@@ -7,6 +7,13 @@
 //! `.stderr` says which (code and line). Each must type check, and
 //! `Session::borrowck` must give those errors and no others.
 //!
+//! Type checking is measured the same way (`typeck_expected_errors_are
+//! _found`, `tests/ui_typeck_todo.txt`): the tests whose expected errors
+//! all have a code of `epitome_rustc::typeck::CODES` must get exactly those
+//! from `Session::typeck_diagnostics`. A test where type checking stopped
+//! at something Epitome cannot check yet (an error with no code) is listed
+//! as `cannot check`.
+//!
 //! Set `EPITOME_RUST` to a checkout of rust-lang/rust with `tests/ui`,
 //! `tests/auxiliary` and `library` (a sparse checkout of those is
 //! enough), at the commit named
@@ -53,6 +60,7 @@
 //! runs only the tests whose path has it in (`EPITOME_UI_FILTER=/ui/fmt/`).
 
 use epitome_rustc::cfg::CfgSet;
+use epitome_rustc::error::Code;
 use epitome_rustc::lexer::Edition;
 use epitome_rustc::session::{CrateRoot, Options, Session};
 use std::collections::BTreeMap;
@@ -104,6 +112,8 @@ enum Want {
     Pass,
     /// Tests that expect borrow-checking errors: found exactly.
     Borrowck,
+    /// Tests that expect type-checking errors: found exactly.
+    Typeck,
     /// Tests with `#[rustc_dump_variances]`: the variances printed are
     /// rustc's.
     Variance,
@@ -114,7 +124,17 @@ impl Want {
         match std::env::var("EPITOME_UI_WANT").as_deref() {
             Ok("borrowck") => Want::Borrowck,
             Ok("variance") => Want::Variance,
+            Ok("typeck") => Want::Typeck,
             _ => Want::Pass,
+        }
+    }
+
+    /// The error codes of the tests it is for.
+    fn codes(self) -> &'static [Code] {
+        match self {
+            Want::Borrowck => epitome_rustc::borrowck::CODES,
+            Want::Typeck => epitome_rustc::typeck::CODES,
+            Want::Pass | Want::Variance => &[],
         }
     }
 
@@ -123,6 +143,7 @@ impl Want {
             Want::Pass => "check-pass",
             Want::Borrowck => "borrowck",
             Want::Variance => "variance",
+            Want::Typeck => "typeck",
         }
     }
 }
@@ -154,8 +175,8 @@ fn expected_variances(path: &Path, rev: Option<&str>) -> Option<Vec<(usize, Stri
 
 /// The errors a test expects, from its `.stderr` (the revision's, if it has
 /// one): each as (error code, line). `None` unless it expects errors and
-/// all of them are borrow-checking ones in the test's own file.
-fn expected_errors(path: &Path, rev: Option<&str>) -> Option<Vec<(String, usize)>> {
+/// all of them have one of `codes` and are in the test's own file.
+fn expected_errors(path: &Path, rev: Option<&str>, codes: &[Code]) -> Option<Vec<(String, usize)>> {
     let stem = path.file_stem()?.to_string_lossy().into_owned();
     let name = path.file_name()?.to_string_lossy().into_owned();
     let stderr = match rev {
@@ -190,8 +211,7 @@ fn expected_errors(path: &Path, rev: Option<&str>) -> Option<Vec<(String, usize)
             out.push((code, line_no.parse().ok()?));
         }
     }
-    let codes = epitome_rustc::borrowck::CODES;
-    (!out.is_empty() && out.iter().all(|(c, _)| epitome_rustc::error::Code::parse(c).is_some_and(|c| codes.contains(&c)))).then_some(out)
+    (!out.is_empty() && out.iter().all(|(c, _)| Code::parse(c).is_some_and(|c| codes.contains(&c)))).then_some(out)
 }
 
 /// The reason a test that builds fails because borrow checking finds errors.
@@ -281,8 +301,8 @@ fn select_one(path: &Path, name: String, directives: &[(&str, &str)], rev: Optio
             }
         }
         // No mode is a test of errors; so are `check-fail` and `build-fail`.
-        Want::Borrowck => {
-            if !matches!(mode, None | Some("check-fail") | Some("build-fail")) || expected_errors(path, rev).is_none() {
+        Want::Borrowck | Want::Typeck => {
+            if !matches!(mode, None | Some("check-fail") | Some("build-fail")) || expected_errors(path, rev, want.codes()).is_none() {
                 return None;
             }
         }
@@ -769,7 +789,11 @@ fn run(library: &Path, tests: &[&Test], want: Want) -> Vec<Option<String>> {
     // The borrow checker, over the tests' crates.
     // (Also for a `check-pass` test, where it must find nothing.)
     let only: Vec<u32> = (first as u32..crates.len() as u32).collect();
-    let diagnostics = if want == Want::Variance { Vec::new() } else { session.borrowck(&crates, &r, &tcx, &res, &only) };
+    let diagnostics = match want {
+        Want::Variance => Vec::new(),
+        Want::Typeck => session.typeck_diagnostics(&crates, &res, &only),
+        Want::Pass | Want::Borrowck => session.borrowck(&crates, &r, &tcx, &res, &only),
+    };
     let dumped = if want == Want::Variance { session.dump_variances(&crates, &r, &tcx, &only) } else { Vec::new() };
     // How far rustc goes: `-Zunpretty=expanded` stops after expansion,
     // `-Zunpretty=hir` after name resolution (see `Stage`).
@@ -816,7 +840,8 @@ fn run(library: &Path, tests: &[&Test], want: Want) -> Vec<Option<String>> {
             // An auxiliary crate that fails fails the test.
             let stage = match want {
                 Want::Borrowck => Stage::Check,
-                Want::Variance => Stage::Resolve,
+                // What type checking finds is compared below.
+                Want::Variance | Want::Typeck => Stage::Resolve,
                 Want::Pass => Stage::of(&t.cfg),
             };
             for a in &t.aux {
@@ -854,7 +879,15 @@ fn run(library: &Path, tests: &[&Test], want: Want) -> Vec<Option<String>> {
             }
             // A test of the borrow checker must get to it.
             if let Some(why) = v {
-                return Some(format!("before borrowck: {why}"));
+                let before = if want == Want::Typeck { "type check" } else { "borrowck" };
+                return Some(format!("before {before}: {why}"));
+            }
+            // A test of type checking is compared only where it can check:
+            // an error with no code is something Epitome cannot do yet.
+            if want == Want::Typeck
+                && let Some((why, _)) = res.crate_stats[first + i].reasons.iter().find(|(w, _)| w.code().is_none())
+            {
+                return Some(format!("cannot check: {why}"));
             }
             let rev = t.rel.split_once('#').map(|x| x.1);
             if want == Want::Variance {
@@ -869,7 +902,7 @@ fn run(library: &Path, tests: &[&Test], want: Want) -> Vec<Option<String>> {
                 let show = |v: &[(usize, String)]| v.iter().map(|(l, t)| format!("{l}:{t}")).collect::<Vec<_>>().join(" ");
                 return Some(format!("wrong variances (expected {}; got {})", show(&expected), show(&got)));
             }
-            let mut expected = expected_errors(&t.path, rev).unwrap_or_default();
+            let mut expected = expected_errors(&t.path, rev, want.codes()).unwrap_or_default();
             let mut got: Vec<(String, usize)> =
                 diagnostics.iter().filter(|d| d.krate as usize == first + i).map(|d| (d.code.to_string(), d.line)).collect();
             expected.sort();
@@ -1063,6 +1096,13 @@ fn borrowck_expected_errors_are_found() {
     drive(Want::Borrowck);
 }
 
+/// The tests that expect type-checking errors (`epitome_rustc::typeck::
+/// CODES`): each gets exactly those (`tests/ui_typeck_todo.txt`).
+#[test]
+fn typeck_expected_errors_are_found() {
+    drive(Want::Typeck);
+}
+
 fn drive(want: Want) {
     let Some(rust) = std::env::var_os("EPITOME_RUST").map(PathBuf::from) else {
         eprintln!("EPITOME_RUST not set: skipped");
@@ -1074,6 +1114,7 @@ fn drive(want: Want) {
         Want::Pass => "tests/ui_check_pass_todo.txt",
         Want::Borrowck => "tests/ui_borrowck_todo.txt",
         Want::Variance => "tests/ui_variance_todo.txt",
+        Want::Typeck => "tests/ui_typeck_todo.txt",
     };
     let list_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(list_name);
     let list = std::fs::read_to_string(&list_path).unwrap_or_default();

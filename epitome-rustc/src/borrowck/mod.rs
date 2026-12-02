@@ -130,7 +130,7 @@ impl Session {
     /// A diagnostic for `node` of `ast` (in crate `krate`).
     /// Every kind borrow checking reports has a code.
     pub fn diagnostic_at(&self, ast: &Ast<'_>, node: NodeId, krate: u32, kind: ErrorKind) -> Diagnostic {
-        let code = kind.code().expect("a borrow-checking error has a code");
+        let code = kind.code().expect("a diagnostic has a code");
         // (A node a macro made is at the macro's call.)
         let tok = ast.token_origin(ast.node(node).first as usize).0;
         let at = self.sources.find(tok).map(|s| s.locate(tok));

@@ -19,6 +19,7 @@ pub(crate) mod collect;
 pub(crate) mod lower;
 mod print;
 
+use crate::error::ErrorKind;
 use crate::ast::NodeId;
 use crate::hash::FastMap;
 use crate::intern::Interner;
@@ -315,7 +316,7 @@ pub struct TyCtxt<'s> {
     pub impl_index: FastMap<DefId, usize>,
     opaques: std::sync::Mutex<Vec<OpaqueDef>>,
     /// Why types came out as errors, with counts.
-    errors: std::sync::Mutex<FastMap<String, usize>>,
+    errors: std::sync::Mutex<FastMap<ErrorKind, usize>>,
     /// How many items have a signature, and how many contain an error.
     pub sig_count: usize,
     pub sig_errors: usize,
@@ -370,8 +371,8 @@ impl<'s> TyCtxt<'s> {
     }
 
     /// Counts a type that came out as an error, by reason.
-    pub(crate) fn note_error(&self, why: &str) {
-        *self.errors.lock().unwrap().entry(why.to_string()).or_default() += 1;
+    pub(crate) fn note_error(&self, why: ErrorKind) {
+        *self.errors.lock().unwrap().entry(why).or_default() += 1;
     }
 
     pub fn mk(&self, k: TyKind) -> Ty {
@@ -500,7 +501,7 @@ pub struct TypeStats {
     pub distinct_types: usize,
     pub impls: usize,
     /// Why types came out as errors, most common first.
-    pub reasons: Vec<(String, usize)>,
+    pub reasons: Vec<(ErrorKind, usize)>,
 }
 
 impl Session {
@@ -545,8 +546,7 @@ impl TyCtxt<'_> {
     }
 
     pub fn stats(&self) -> TypeStats {
-        let mut reasons: Vec<(String, usize)> = self.errors.lock().unwrap().iter().map(|(k, v)| (k.clone(), *v)).collect();
-        reasons.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        let reasons = crate::error::most_common(self.errors.lock().unwrap().clone());
         TypeStats {
             signatures: self.sig_count,
             with_errors: self.sig_errors,

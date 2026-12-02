@@ -1,5 +1,6 @@
 //! Checking one body.
 
+use crate::error::ErrorKind;
 use super::{Adjust, BindingMode, BodyResult};
 use super::infer::{Infer, VarKind};
 use super::traits::TraitImpls;
@@ -288,7 +289,7 @@ pub(super) struct FnCtxt<'a, 's> {
     /// (2024) or `()` (before), as for rustc's diverging variables.
     diverging: Vec<Ty>,
     loops: Vec<Loop<'s>>,
-    errors: FastMap<String, usize>,
+    errors: FastMap<ErrorKind, usize>,
     /// Nodes already counted as errors.
     reported: FastSet<NodeId>,
     /// What the body may assume (`traits.rs`).
@@ -577,17 +578,18 @@ impl<'a, 's> FnCtxt<'a, 's> {
     }
 
     /// Counts why a type is an error (once per node), and gives `Error`.
-    fn err(&mut self, n: NodeId, why: &str) -> Ty {
+    fn err(&mut self, n: NodeId, why: ErrorKind) -> Ty {
         if self.reported.insert(n) {
-            *self.errors.entry(why.to_string()).or_default() += 1;
+            let text = why.to_string();
+            *self.errors.entry(why).or_default() += 1;
             // `EPITOME_TYPECK_WHY=text`: print the errors whose reason
             // has `text` in it, with where they are.
             if let Some(w) = why_filter()
-                && why.contains(w)
+                && text.contains(w)
             {
-                let mut text = self.ast.text(n).replace('\n', " ");
-                text.truncate((0..=80.min(text.len())).rev().find(|&i| text.is_char_boundary(i)).unwrap_or(0));
-                eprintln!("{why}: {} in {}", text, self.r.def_path(self.owner));
+                let mut node = self.ast.text(n).replace('\n', " ");
+                node.truncate((0..=80.min(node.len())).rev().find(|&i| node.is_char_boundary(i)).unwrap_or(0));
+                eprintln!("{text}: {} in {}", node, self.r.def_path(self.owner));
             }
         }
         self.tcx.error()
@@ -987,7 +989,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         if self.infer.unify(g, w) {
             return true;
         }
-        self.err(n, "mismatched types");
+        self.err(n, ErrorKind::MismatchedTypes);
         false
     }
 
@@ -1361,11 +1363,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// The type of a path used as a value.
     fn path_value(&mut self, n: NodeId, path: NodeId) -> Ty {
         let tcx = self.tcx;
-        let Some(res) = self.res(path) else { return self.err(n, "unresolved path") };
+        let Some(res) = self.res(path) else { return self.err(n, ErrorKind::UnresolvedPath) };
         match res {
             Res::Local(p) => match self.types.get(p) {
                 Some(&t) => t,
-                None => self.err(n, "local without a type"),
+                None => self.err(n, ErrorKind::LocalWithoutType),
             },
             Res::Def(d) => {
                 let d = *d;
@@ -1385,7 +1387,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         match kind {
                             Some(CtorKind::Tuple) => self.mk(TyKind::FnDef(d, tcx.list(args))),
                             Some(CtorKind::Unit) => self.mk(TyKind::Adt(d, tcx.list(args))),
-                            _ => self.err(n, "struct used as a value"),
+                            _ => self.err(n, ErrorKind::StructAsValue),
                         }
                     }
                     DefKind::Variant => {
@@ -1395,7 +1397,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         match (kind, e) {
                             (Some(CtorKind::Tuple), _) => self.mk(TyKind::FnDef(d, tcx.list(args))),
                             (Some(CtorKind::Unit), Some(e)) => self.mk(TyKind::Adt(e, tcx.list(args))),
-                            _ => self.err(n, "variant used as a value"),
+                            _ => self.err(n, ErrorKind::VariantAsValue),
                         }
                     }
                     DefKind::Const | DefKind::Static | DefKind::AssocConst | DefKind::ForeignStatic => {
@@ -1405,10 +1407,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         }
                         match tcx.type_of(d) {
                             Some(t) => subst(tcx, t, &tcx.all_params(d), &args),
-                            None => self.err(n, "constant without a type"),
+                            None => self.err(n, ErrorKind::ConstWithoutType),
                         }
                     }
-                    _ => self.err(n, "path to something that is not a value"),
+                    _ => self.err(n, ErrorKind::PathNotValue),
                 }
             }
             Res::Generic(p) => {
@@ -1416,19 +1418,19 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let p = *p;
                 match self.ast.children(p).iter().copied().find(|&c| is_type(self.ast.kind(c))) {
                     Some(t) => self.written_ty(t),
-                    None => self.err(n, "generic parameter used as a value"),
+                    None => self.err(n, ErrorKind::GenericParamAsValue),
                 }
             }
             Res::SelfTy(f, s) => {
                 // `Self` as a unit struct value or tuple constructor.
-                let Some(&st) = tcx.self_ty.get(&(self.k, *f, *s)) else { return self.err(n, "`Self` has no type") };
+                let Some(&st) = tcx.self_ty.get(&(self.k, *f, *s)) else { return self.err(n, ErrorKind::SelfNoType) };
                 match tcx.kind(st) {
                     TyKind::Adt(d, l) => match tcx.adts.get(&d).and_then(|a| a.variants.first()).map(|v| v.kind) {
                         Some(CtorKind::Tuple) => self.mk(TyKind::FnDef(d, l)),
                         Some(CtorKind::Unit) => st,
-                        _ => self.err(n, "`Self` used as a value"),
+                        _ => self.err(n, ErrorKind::SelfAsValue),
                     },
-                    _ => self.err(n, "`Self` used as a value"),
+                    _ => self.err(n, ErrorKind::SelfAsValue),
                 }
             }
             Res::Partial(base, 1) => {
@@ -1455,17 +1457,17 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let segs: Vec<NodeId> = self.ast.children(path).iter().copied().filter(|&s| self.ast.kind(s) == Kind::Segment).collect();
                 let mid = self.ast.token(segs[segs.len() - 2]).0;
                 let name = self.last_segment_name(path);
-                let Some(bt) = self.base_ty(path, &base) else { return self.err(n, "path through an associated item") };
+                let Some(bt) = self.base_ty(path, &base) else { return self.err(n, ErrorKind::PathThroughAssocItem) };
                 // `<T as Trait>::Assoc::item`: `Assoc` of that trait.
                 let at = if let Some(q) = self.ast.child(path, Kind::QSelf)
                     && let Some(&tr) = self.ast.children(q).get(1)
                     && let Some(&tp) = self.ast.children(tr).first()
                 {
                     let Some((self_ty, trait_ref)) = self.qualified_trait_ref(q, tp) else {
-                        return self.err(n, "trait in qualified path not found");
+                        return self.err(n, ErrorKind::QualifiedTraitNotFound);
                     };
                     let Some(a) = self.trait_item(trait_ref.def, mid, Ns::Type) else {
-                        return self.err(n, "associated type not found");
+                        return self.err(n, ErrorKind::AssocTypeNotFound);
                     };
                     let mut args = vec![self_ty];
                     for t in tcx.tys(trait_ref.args) {
@@ -1495,7 +1497,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     }
                     subst(tcx, ty, &params, &args)
                 } else {
-                    let Some(at) = self.assoc_type_of(bt, mid) else { return self.err(n, "associated type not found") };
+                    let Some(at) = self.assoc_type_of(bt, mid) else { return self.err(n, ErrorKind::AssocTypeNotFound) };
                     at
                 };
                 let at = self.norm(at);
@@ -1509,11 +1511,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
                 match self.trait_assoc_value(n, at, name) {
                     Some(t) => self.path_turbofish(path, t),
-                    None => self.err(n, "associated item not found"),
+                    None => self.err(n, ErrorKind::AssocItemNotFound),
                 }
             }
-            Res::Partial(..) => self.err(n, "path through an associated item"),
-            Res::PrimTy(_) => self.err(n, "a type used as a value"),
+            Res::Partial(..) => self.err(n, ErrorKind::PathThroughAssocItem),
+            Res::PrimTy(_) => self.err(n, ErrorKind::TypeAsValue),
         }
     }
 
@@ -1550,12 +1552,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// `<T as Trait>::name` as a value.
     fn qualified_trait_value(&mut self, n: NodeId, q: NodeId, tr: NodeId, name: &str) -> Ty {
         let tcx = self.tcx;
-        let Some(&tp) = self.ast.children(tr).first() else { return self.err(n, "bad qualified path") };
+        let Some(&tp) = self.ast.children(tr).first() else { return self.err(n, ErrorKind::BadQualifiedPath) };
         let Some((self_ty, trait_ref)) = self.qualified_trait_ref(q, tp) else {
-            return self.err(n, "trait in qualified path not found");
+            return self.err(n, ErrorKind::QualifiedTraitNotFound);
         };
         let Some(item) = self.trait_item(trait_ref.def, name, Ns::Value) else {
-            return self.err(n, "no such item in the trait of a qualified path");
+            return self.err(n, ErrorKind::NoSuchQualifiedItem);
         };
         let params = tcx.all_params(item);
         let mut args = vec![self_ty];
@@ -1575,9 +1577,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     let t = subst(tcx, t, &params, &args);
                     self.normalize(t, 0)
                 }
-                None => self.err(n, "constant without a type"),
+                None => self.err(n, ErrorKind::ConstWithoutType),
             },
-            _ => self.err(n, "qualified path to something that is not a value"),
+            _ => self.err(n, ErrorKind::QualifiedPathNotValue),
         }
     }
 
@@ -1683,7 +1685,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// `Type::name` as a value: an associated function or constant of an
     /// inherent impl of the type.
     fn assoc_value(&mut self, n: NodeId, path: NodeId, base: &Res, name: &str) -> Ty {
-        let Some(bt) = self.base_ty(path, base) else { return self.err(n, "associated item of something that is not a type") };
+        let Some(bt) = self.base_ty(path, base) else { return self.err(n, ErrorKind::AssocItemOfNonType) };
         let bt = self.norm(bt);
         let tcx = self.tcx;
         // `Self::Variant` and `Alias::Variant`.
@@ -1695,7 +1697,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             return match (v.kind, v.def) {
                 (CtorKind::Unit, _) => bt,
                 (CtorKind::Tuple, Some(vd)) => self.mk(TyKind::FnDef(vd, l)),
-                _ => self.err(n, "struct variant used as a value"),
+                _ => self.err(n, ErrorKind::StructVariantAsValue),
             };
         }
         match self.inherent_item(bt, name, Ns::Value) {
@@ -1713,14 +1715,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
                             let t = subst(tcx, t, &tcx.all_params(item), &args);
                             self.normalize(t, 0)
                         }
-                        None => self.err(n, "constant without a type"),
+                        None => self.err(n, ErrorKind::ConstWithoutType),
                     },
-                    _ => self.err(n, "associated item is not a value"),
+                    _ => self.err(n, ErrorKind::AssocItemNotValue),
                 }
             }
             None => match self.trait_assoc_value(n, bt, name) {
                 Some(t) => t,
-                None => self.err(n, "associated item not found"),
+                None => self.err(n, ErrorKind::AssocItemNotFound),
             },
         }
     }
@@ -2123,7 +2125,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         for &a in &args {
                             self.expr(a, None);
                         }
-                        self.err(n, "method not found")
+                        self.err(n, ErrorKind::MethodNotFound)
                     }
                 }
             }
@@ -2331,7 +2333,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let s = self.norm(t);
                 match self.await_output(s) {
                     Some(o) => o,
-                    None => self.err(n, "`.await` on something that is not a future"),
+                    None => self.err(n, ErrorKind::AwaitNotFuture),
                 }
             }
             Kind::Builtin => self.builtin_expr(n, &kids, expect),
@@ -2347,7 +2349,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     None => {
                         let u = self.unit();
                         if !self.infer.unify(u, yields) {
-                            self.err(n, "mismatched types");
+                            self.err(n, ErrorKind::MismatchedTypes);
                         }
                     }
                 }
@@ -2370,9 +2372,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         self.expr(c, None);
                     }
                 }
-                self.err(n, "unsupported expression")
+                self.err(n, ErrorKind::UnsupportedExpression)
             }
-            _ => self.err(n, "not an expression"),
+            _ => self.err(n, ErrorKind::NotAnExpression),
         }
     }
 
@@ -2465,7 +2467,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         if self.ast.kind(kids[0]) == Kind::Keyword {
             // `box e`.
             let t = self.expr(kids[1], None);
-            return self.lang_adt("owned_box", vec![t]).unwrap_or_else(|| self.err(n, "`box` without `Box`"));
+            return self.lang_adt("owned_box", vec![t]).unwrap_or_else(|| self.err(n, ErrorKind::BoxWithoutBox));
         }
         let t = self.expr(kids[1], if op == "*" { None } else { expect });
         let s = self.norm(t);
@@ -2481,7 +2483,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         }
                         x
                     }
-                    None => self.err(n, "dereference of something that does not implement `Deref`"),
+                    None => self.err(n, ErrorKind::DerefNotDeref),
                 },
             },
             "-" if self.infer.is_numeric(s) => t,
@@ -2490,7 +2492,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let (lang, method) = if op == "-" { ("neg", "neg") } else { ("not", "not") };
                 match self.op_trait(n, lang, method, s, None) {
                     Some(o) => o,
-                    None => self.err(n, "unary operator on a type that does not implement it"),
+                    None => self.err(n, ErrorKind::UnaryOpNotImplemented),
                 }
             }
         }
@@ -2585,7 +2587,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             "^" => "bitxor",
             "<<" => "shl",
             ">>" => "shr",
-            _ => return self.err(n, "unknown operator"),
+            _ => return self.err(n, ErrorKind::UnknownOperator),
         };
         let (sa, sb) = (self.norm(a), self.norm(b));
         if assign {
@@ -2604,7 +2606,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 },
                 _ => false,
             };
-            return if ok { self.unit() } else { self.err(n, "operator on types that do not implement it") };
+            return if ok { self.unit() } else { self.err(n, ErrorKind::BinaryOpNotImplemented) };
         }
         if let Some(o) = self.op_trait(n, lang, lang, sa, Some(sb)) {
             return o;
@@ -2615,7 +2617,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         {
             return o;
         }
-        self.err(n, "operator on types that do not implement it")
+        self.err(n, ErrorKind::BinaryOpNotImplemented)
     }
 
     /// `s += &string`, `s + &string`: the right operand, a reference,
@@ -2661,7 +2663,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             (false, true, true) => "RangeToInclusive",
         };
         let args = if name == "RangeFull" { vec![] } else { vec![elem] };
-        self.lang_adt(name, args).unwrap_or_else(|| self.err(n, "range type not found"))
+        self.lang_adt(name, args).unwrap_or_else(|| self.err(n, ErrorKind::RangeTypeNotFound))
     }
 
     fn check_args(&mut self, n: NodeId, args: &[NodeId], inputs: &[Ty]) {
@@ -2673,7 +2675,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// parameter's type.
     fn check_args_hinted(&mut self, n: NodeId, args: &[NodeId], inputs: &[Ty], hints: Option<&[Ty]>) {
         if args.len() != inputs.len() {
-            self.err(n, "wrong number of arguments");
+            self.err(n, ErrorKind::WrongArgCount);
         }
         // Closures last, so that the other arguments settle what they take.
         let mut order: Vec<usize> = (0..args.len()).filter(|&i| self.ast.kind(args[i]) != Kind::Closure).collect();
@@ -2798,7 +2800,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 for &a in &args {
                     self.expr(a, None);
                 }
-                self.err(n, "call of something that is not a function")
+                self.err(n, ErrorKind::CallNotFunction)
             }
         }
     }
@@ -2850,7 +2852,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         return self.normalize(ft, 0);
                     }
                 }
-                TyKind::Infer(_) => return self.err(n, "field of a value whose type is not yet known"),
+                TyKind::Infer(_) => return self.err(n, ErrorKind::FieldOfUnknown),
                 _ => {}
             }
         }
@@ -2862,7 +2864,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             self.adjust(base_node, Self::step_adjustments(&steps, k, None), steps[k].0);
             return self.normalize(ft, 0);
         }
-        self.err(n, "field not found")
+        self.err(n, ErrorKind::FieldNotFound)
     }
 
     /// Whether field `i` of struct `d` is private to a module this body is
@@ -2908,7 +2910,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     self.adjust(base_node, Self::step_adjustments(&steps, k, None), steps[k].0);
                     return e;
                 }
-                TyKind::Infer(_) => return self.err(n, "indexing a value whose type is not yet known"),
+                TyKind::Infer(_) => return self.err(n, ErrorKind::IndexOfUnknown),
                 _ => {}
             }
             if let Some(tr) = self.lang("index")
@@ -2933,7 +2935,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
             }
         }
-        self.err(n, "indexing something that does not implement `Index`")
+        self.err(n, ErrorKind::IndexNotIndex)
     }
 
     fn struct_expr(&mut self, n: NodeId, kids: &[NodeId]) -> Ty {
@@ -3077,7 +3079,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
         }
         if variant.is_none() {
-            return self.err(n, "struct literal of something that is not a struct or variant");
+            return self.err(n, ErrorKind::StructLiteralOfNonStruct);
         }
         adt_ty
     }
@@ -3093,9 +3095,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
             TyKind::Adt(d, l) if ["Range", "RangeFrom", "RangeInclusive"].iter().any(|r| tcx.lang.get(r) == Some(&d)) => tcx.tys(l)[0],
             TyKind::Ref(m, x) => match tcx.kind(self.infer.shallow(x)) {
                 TyKind::Array(e, _) | TyKind::Slice(e) => self.mk(TyKind::Ref(m, e)),
-                _ => self.err(n, "iterating needs `IntoIterator`"),
+                _ => self.err(n, ErrorKind::NotIntoIterator),
             },
-            _ => self.err(n, "iterating needs `IntoIterator`"),
+            _ => self.err(n, ErrorKind::NotIntoIterator),
         }
     }
 
@@ -3110,7 +3112,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             TyKind::Adt(d, l) if tcx.lang.get("Option") == Some(&d) || self.r.defs[d.0 as usize].name == "Result" => {
                 tcx.tys(l)[0]
             }
-            _ => self.err(n, "`?` on something other than `Option` or `Result` (needs `Try`)"),
+            _ => self.err(n, ErrorKind::TryNotTry),
         }
     }
 
@@ -3288,7 +3290,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let mut cur = self.norm(t);
                 while !path.is_empty() {
                     let Some((_, _, ft, used)) = self.tcx.field_step(cur, &path) else {
-                        return self.err(n, "`offset_of` of a field not found");
+                        return self.err(n, ErrorKind::OffsetOfNotFound);
                     };
                     path.drain(..used);
                     cur = self.norm(ft);
@@ -3309,17 +3311,17 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
                 e
             }
-            _ => self.err(n, "unsupported expression"),
+            _ => self.err(n, ErrorKind::UnsupportedExpression),
         }
     }
 
     /// Built-in macros left as calls.
     fn builtin_call(&mut self, n: NodeId, kids: &[NodeId]) -> Ty {
-        let Some(&path) = kids.first() else { return self.err(n, "macro call") };
+        let Some(&path) = kids.first() else { return self.err(n, ErrorKind::UnexpandedMacro) };
         let name = self.last_segment_name(path);
         match name {
             "format_args" | "const_format_args" | "format_args_nl" => {
-                self.lang_adt("format_arguments", Vec::new()).unwrap_or_else(|| self.err(n, "`Arguments` not found"))
+                self.lang_adt("format_arguments", Vec::new()).unwrap_or_else(|| self.err(n, ErrorKind::ArgumentsNotFound))
             }
             "include_str" => {
                 let s = self.mk(TyKind::Str);
@@ -3411,7 +3413,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 // (`async { unimplemented!() }`: falls back as `!` does.)
                 self.diverges_into(out);
             } else if !self.infer.unify(bt, out) {
-                self.err(n, "mismatched types");
+                self.err(n, ErrorKind::MismatchedTypes);
             }
             let id = tcx.closure_id((self.k, self.file, n));
             return self.mk(TyKind::AsyncBlock(id, out, tcx.identity_args(self.owner)));
@@ -3584,7 +3586,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let b = self.mk(TyKind::Bool);
                 let g = self.expr(kids[1], Some(b));
                 if !self.infer.unify(g, b) {
-                    self.err(kids[1], "mismatched types");
+                    self.err(kids[1], ErrorKind::MismatchedTypes);
                 }
             }
             Kind::OrPat => {
@@ -3611,7 +3613,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 // `&pin mut p`: through a `Pin<&mut T>`.
                 let rt = if keyword("pin") { tcx.pin(rt) } else { rt };
                 if !self.infer.unify(rt, t) {
-                    self.err(p, "reference pattern on a value that is not a reference");
+                    self.err(p, ErrorKind::RefPatternNotRef);
                 }
                 self.pat(inner, it, Mutbl::Not, false);
             }
@@ -3627,7 +3629,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         v
                     }
                     _ => {
-                        self.err(p, "tuple pattern with `..` on a value whose type is not yet known");
+                        self.err(p, ErrorKind::TupleRestOfUnknown);
                         return;
                     }
                 };
@@ -3654,7 +3656,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         let sub = fk[0];
                         (ast.child(sub, Kind::Name).map_or("", |n| ast.token(n).ident_name()), sub)
                     };
-                    let ft = fields.iter().find(|x| x.0 == name).map(|x| x.1).unwrap_or_else(|| self.err(f, "no such field in pattern"));
+                    let ft = fields.iter().find(|x| x.0 == name).map(|x| x.1).unwrap_or_else(|| self.err(f, ErrorKind::NoSuchPatternField));
                     self.pat(sub, ft, bm, by_ref);
                 }
             }
@@ -3730,7 +3732,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         self.pat(kids[1], x, bm, by_ref);
                     }
                     None => {
-                        self.err(p, "`deref!` of something that does not implement `Deref`");
+                        self.err(p, ErrorKind::DerefPatternNotDeref);
                     }
                 }
             }
@@ -3746,7 +3748,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 self.infer.unify(ct, t);
             }
             _ => {
-                self.err(p, "unsupported pattern");
+                self.err(p, ErrorKind::UnsupportedPattern);
             }
         }
     }
@@ -3774,7 +3776,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             TyKind::FnDef(d, l) => match self.callable_sig(d, l) {
                 Some((inputs, output)) => {
                     if !self.infer.unify(output, t) {
-                        self.err(p, "pattern of another type");
+                        self.err(p, ErrorKind::PatternOfOtherType);
                     }
                     inputs
                 }

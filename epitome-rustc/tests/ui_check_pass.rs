@@ -804,7 +804,7 @@ fn run(library: &Path, tests: &[&Test], want: Want) -> Vec<Option<String>> {
         }
         let t = &res.crate_stats[k];
         if t.clean_bodies < t.bodies {
-            let why = t.reasons.first().map_or("a type left unknown", |w| w.0.as_str());
+            let why = t.reasons.first().map_or("a type left unknown".to_string(), |w| w.0.to_string());
             return Some(format!("type check: {why}"));
         }
         None

@@ -17,6 +17,7 @@ mod check;
 pub mod infer;
 mod traits;
 
+use crate::error::ErrorKind;
 use crate::ast::NodeId;
 use crate::hash::{FastMap, FastSet};
 use crate::pool;
@@ -48,8 +49,8 @@ pub struct TypeckResults {
     /// demand (`Session::typeck_owners`).
     pub checked: FastSet<DefId>,
     /// The counts behind `stats.reasons` and each crate's.
-    reasons: FastMap<String, usize>,
-    crate_reasons: Vec<FastMap<String, usize>>,
+    reasons: FastMap<ErrorKind, usize>,
+    crate_reasons: Vec<FastMap<ErrorKind, usize>>,
 }
 
 #[derive(Default, Debug)]
@@ -64,7 +65,7 @@ pub struct TypeckStats {
     /// ... whose type was left unknown.
     pub unknown_nodes: usize,
     /// Why, most common first.
-    pub reasons: Vec<(String, usize)>,
+    pub reasons: Vec<(ErrorKind, usize)>,
 }
 
 /// A step that turns an expression's value into what its use wants, in
@@ -173,7 +174,7 @@ struct BodyResult {
     hidden: Vec<(crate::ty::OpaqueId, Ty)>,
     closures: Vec<(crate::ty::ClosureId, DefId)>,
     captures: Vec<(crate::ty::ClosureId, Vec<Capture>)>,
-    errors: FastMap<String, usize>,
+    errors: FastMap<ErrorKind, usize>,
     error_nodes: usize,
     unknown_nodes: usize,
 }
@@ -400,9 +401,9 @@ impl Session {
         for b in out {
             res.add(b);
         }
-        res.stats.reasons = most_common(res.reasons.clone());
+        res.stats.reasons = crate::error::most_common(res.reasons.clone());
         for (s, r) in res.crate_stats.iter_mut().zip(&res.crate_reasons) {
-            s.reasons = most_common(r.clone());
+            s.reasons = crate::error::most_common(r.clone());
         }
         res.bodies.sort();
     }
@@ -473,12 +474,6 @@ impl TypeckResults {
     }
 }
 
-/// Counts by reason, most common first.
-fn most_common(counts: FastMap<String, usize>) -> Vec<(String, usize)> {
-    let mut v: Vec<(String, usize)> = counts.into_iter().collect();
-    v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    v
-}
 
 impl TypeckResults {
     /// Each checked body's expressions and patterns with their types, in

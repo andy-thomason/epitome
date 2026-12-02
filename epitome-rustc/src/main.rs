@@ -30,6 +30,7 @@
 //! - `--types-stats`: count signatures, and why any have error types.
 //! - `--dump-types`: type check every body, and print each expression's
 //!   and pattern's type.
+//! - `--typeck`: type check, and print the errors that have a rustc code.
 //! - `--typeck-stats`: type check every body, and count what failed and why.
 //! - `--dump-mono`: monomorphise from the last crate's `main` (or its
 //!   non-generic functions), and print every item needed.
@@ -116,6 +117,7 @@ fn main() -> ExitCode {
     let (mut resolve_stats, mut dump_res) = (false, false);
     let (mut dump_sigs, mut types_stats) = (false, false);
     let (mut dump_types, mut typeck_stats) = (false, false);
+    let mut typeck = false;
     let (mut borrowck, mut borrowck_all) = (false, false);
     let mut dump_variances = false;
     let (mut dump_cfg, mut cfg_stats, mut cfg_compilable, mut dump_cfg_rust) = (false, false, false, false);
@@ -156,6 +158,7 @@ fn main() -> ExitCode {
             "--types-stats" => types_stats = true,
             "--dump-types" => dump_types = true,
             "--typeck-stats" => typeck_stats = true,
+            "--typeck" => typeck = true,
             "--dump-variances" => dump_variances = true,
             "--borrowck" => borrowck = true,
             "--borrowck-all" => {
@@ -409,7 +412,7 @@ fn main() -> ExitCode {
             }
         }
     }
-    if dump_variances || dump_sigs || types_stats || dump_types || typeck_stats || borrowck || dump_cfg || cfg_stats || dump_layout || dump_mono || mono_stats || dump_ir || lower_stats || output.is_some() {
+    if dump_variances || dump_sigs || types_stats || dump_types || typeck_stats || typeck || borrowck || dump_cfg || cfg_stats || dump_layout || dump_mono || mono_stats || dump_ir || lower_stats || output.is_some() {
         let r = session.resolve(&crates);
         let t = std::time::Instant::now();
         let tcx = session.collect_types(&crates, &r);
@@ -646,6 +649,17 @@ fn main() -> ExitCode {
             let res = session.typeck(&crates, &r, &tcx);
             let only: Vec<u32> = if borrowck_all { (0..crates.len() as u32).collect() } else { vec![crates.len() as u32 - 1] };
             let diags = session.borrowck(&crates, &r, &tcx, &res, &only);
+            for d in &diags {
+                println!("{d}");
+            }
+            if !diags.is_empty() {
+                return ExitCode::FAILURE;
+            }
+        }
+        if typeck {
+            // The last crate given is the program.
+            let res = session.typeck(&crates, &r, &tcx);
+            let diags = session.typeck_diagnostics(&crates, &res, &[crates.len() as u32 - 1]);
             for d in &diags {
                 println!("{d}");
             }

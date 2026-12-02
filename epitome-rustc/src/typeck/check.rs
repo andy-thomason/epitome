@@ -994,6 +994,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
         if self.infer.unify(g, w) {
             return true;
         }
+        // A type made of an error (a closure whose body is one) has been
+        // reported already.
+        let (g, w) = (self.infer.resolve(g), self.infer.resolve(w));
+        if tcx.has_error(g) || tcx.has_error(w) {
+            return false;
+        }
         let at = self.value_node(n);
         self.err(at, ErrorKind::MismatchedTypes);
         false
@@ -2294,13 +2300,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     Some(l) => self.loops.iter().rposition(|x| x.label == Some(l)),
                     None => self.loops.len().checked_sub(1),
                 };
-                let want = target.and_then(|i| {
-                    self.loops[i].broke = true;
-                    self.loops[i].ty
-                });
+                let want = target.and_then(|i| self.loops[i].ty);
+                // A `break` whose value diverges is never reached.
+                let mut reached = true;
                 match (value, want) {
                     (Some(v), Some(w)) => {
                         let t = self.expr(v, Some(w));
+                        reached = tcx.kind(self.infer.shallow(t)) != TyKind::Never;
                         self.coerce(v, t, w);
                     }
                     (Some(v), None) => {
@@ -2311,6 +2317,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         self.infer.unify(w, unit);
                     }
                     (None, None) => {}
+                }
+                if let Some(i) = target
+                    && reached
+                {
+                    self.loops[i].broke = true;
                 }
                 self.mk(TyKind::Never)
             }
@@ -2757,7 +2768,15 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         )
                     {
                         let p = self.probe();
+                        let before = self.located.len();
                         if self.coerce(a, t, hint) && self.infer.unify(want, hint) {
+                            continue;
+                        }
+                        // Not coerced to a type wholly known: the argument
+                        // is wrong, and the parameter is still that type,
+                        // so that the call's result is not wrong too.
+                        if self.located.len() > before && !self.tcx.has_infer(self.infer.resolve(hint)) {
+                            self.infer.unify(want, hint);
                             continue;
                         }
                         self.rollback(p);
@@ -2845,6 +2864,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
             None => {
                 for &a in &args {
                     self.expr(a, None);
+                }
+                // A callee that is already an error has been reported.
+                if matches!(tcx.kind(s), TyKind::Error) {
+                    return tcx.error();
                 }
                 self.err(n, ErrorKind::CallNotFunction)
             }
@@ -3509,6 +3532,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     let t = match rest.first() {
                         Some(&init) => {
                             let got = self.expr(init, ty);
+                            if self.tcx.kind(self.infer.shallow(got)) == TyKind::Never {
+                                diverges = true;
+                            }
                             match ty {
                                 Some(w) => {
                                     self.coerce(init, got, w);
@@ -3554,6 +3580,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     let is_tail = Some(i) == last;
                     let t = self.expr(s, if is_tail { expect } else { None });
                     if is_tail {
+                        // After a statement that diverges, a block with
+                        // nothing expected of it is `!` whatever its tail.
+                        let free = expect.is_none_or(|e| self.infer.var_kind(self.infer.shallow(e)) == Some(VarKind::General));
+                        if diverges && free {
+                            return self.mk(TyKind::Never);
+                        }
                         return t;
                     }
                     if self.tcx.kind(self.infer.shallow(t)) == TyKind::Never {

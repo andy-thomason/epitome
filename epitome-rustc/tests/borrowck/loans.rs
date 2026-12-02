@@ -1,3 +1,4 @@
+#![feature(dropck_eyepatch)]
 // Loans: borrows that conflict with what is done while they are in use.
 // `//~ E0xxx` says the error that line has; there are no others.
 fn use_ref<T>(_: &T) {}
@@ -248,6 +249,43 @@ fn closure_param_escapes() {
     let mut keep: Option<&u8> = None;
     needs_any_lifetime(|y| keep = Some(y)); //~ E0521
     let _ = keep;
+}
+
+// `#[may_dangle]` is per parameter: a drop reads the slots of the others.
+struct Two<A, B>(A, B);
+unsafe impl<#[may_dangle] A, B> Drop for Two<A, B> {
+    fn drop(&mut self) {}
+}
+
+fn may_dangle_first() {
+    let (_t, short): (Two<&u32, u32>, u32);
+    short = 1;
+    _t = Two(&short, 2);
+}
+
+fn may_dangle_not_second() {
+    let (_t, short): (Two<u32, &u32>, u32);
+    short = 1;
+    _t = Two(2, &short); //~ E0597
+}
+
+// A `&self` call whose receiver is invariant in what it is given
+// (`Cell::set`) stores the borrow in the receiver.
+struct InCell<'a>(core::cell::Cell<Option<&'a u32>>);
+impl<'a> Drop for InCell<'a> {
+    fn drop(&mut self) {}
+}
+
+fn cell_set_keeps_borrow() {
+    let c = InCell(core::cell::Cell::new(None));
+    let x = 1;
+    c.0.set(Some(&x)); //~ E0597
+}
+
+fn cell_set_outlived() {
+    let x = 1;
+    let c = InCell(core::cell::Cell::new(None));
+    c.0.set(Some(&x));
 }
 
 // Lifetimes the source writes in explicit type arguments.

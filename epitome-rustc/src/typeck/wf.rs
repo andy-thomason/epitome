@@ -1,0 +1,294 @@
+//! E0277 for types that must have a size known at compile time: fields,
+//! statics, constants, parameters, return types, and the arguments of
+//! type parameters not declared `?Sized`.
+
+use crate::ast::{Ast, Kind, NodeId};
+use crate::error::ErrorKind;
+use crate::resolve::{DefId, DefKind};
+use super::{Index, Solver};
+use crate::ty::collect::subst;
+use crate::ty::lower::{Env, is_type};
+use crate::ty::{AdtKind, ParamId, Pred, Ty, TyCtxt, TyKind};
+
+/// Whether parameter `p` is declared `?Sized`, where it is or in its
+/// owner's `where` clause.
+fn relaxed(tcx: &TyCtxt, env: &Env, p: ParamId) -> bool {
+    let def = &tcx.params[p.0 as usize];
+    let (k, f, node) = def.at;
+    // A trait's `Self` has no size unless a bound gives it one.
+    if def.name == "Self" {
+        return true;
+    }
+    let ast = env.ast(k, f);
+    if writes_maybe(ast, node) {
+        return true;
+    }
+    let (k, f, owner) = env.at_of(def.owner);
+    let ast = env.ast(k, f);
+    ast.children(owner).iter().filter(|&&c| ast.kind(c) == Kind::WhereClause).any(|&w| {
+        ast.children(w)
+            .iter()
+            .any(|&pred| ast.children(pred).first().is_some_and(|&t| ast.text(t).trim() == def.name) && writes_maybe(ast, pred))
+    })
+}
+
+/// Whether a `?Trait` bound is written under `n`.
+fn writes_maybe(ast: &Ast, n: NodeId) -> bool {
+    let mut stack = vec![n];
+    while let Some(c) = stack.pop() {
+        if ast.kind(c) == Kind::TraitBound && ast.children(c).first().is_some_and(|&o| ast.kind(o) == Kind::Op && ast.token(o).0 == "?") {
+            return true;
+        }
+        stack.extend(ast.children(c).iter().copied());
+    }
+    false
+}
+
+/// Whether trait `tr` is `Sized` or has it as a supertrait.
+fn implies_sized(tcx: &TyCtxt, tr: DefId, depth: u32) -> bool {
+    tcx.lang.get("sized") == Some(&tr)
+        || depth < 8 && tcx.traits.get(&tr).is_some_and(|t| t.supertraits.iter().any(|s| implies_sized(tcx, s.def, depth + 1)))
+}
+
+/// Whether `t`, in item `context`, certainly has no size known at compile
+/// time. (`Self` of a trait and projections are not judged.)
+pub(super) fn is_unsized(tcx: &TyCtxt, env: &Env, context: DefId, t: Ty, depth: u32) -> bool {
+    if depth > 8 {
+        return false;
+    }
+    match tcx.kind(t) {
+        TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(_) => true,
+        TyKind::Tuple(l) => tcx.tys(l).last().is_some_and(|&x| is_unsized(tcx, env, context, x, depth + 1)),
+        TyKind::Adt(d, l) => {
+            let Some(adt) = tcx.adts.get(&d).filter(|a| a.kind == AdtKind::Struct) else { return false };
+            let Some(f) = adt.variants.first().and_then(|v| v.fields.last()) else { return false };
+            let ft = subst(tcx, f.ty, &tcx.all_params(d), &tcx.tys(l));
+            is_unsized(tcx, env, context, ft, depth + 1)
+        }
+        TyKind::Param(p) => {
+            if tcx.params[p.0 as usize].name == "Self" || !relaxed(tcx, env, p) {
+                return false;
+            }
+            let mut o = Some(context);
+            while let Some(x) = o {
+                if tcx.predicates[x.0 as usize].iter().any(|q| matches!(q, Pred::Trait(s, tr) if *s == t && implies_sized(tcx, tr.def, 0))) {
+                    return false;
+                }
+                o = tcx.generics[x.0 as usize].parent;
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Whether argument `t` for parameter `p` lacks the size `p` asks for.
+pub(super) fn bad_argument(tcx: &TyCtxt, env: &Env, context: DefId, p: ParamId, t: Ty) -> bool {
+    !tcx.params[p.0 as usize].is_const && is_unsized(tcx, env, context, t, 0) && !relaxed(tcx, env, p)
+}
+
+/// How many places in the type `t` need a size and are given a type
+/// without one.
+fn violations(tcx: &TyCtxt, env: &Env, context: DefId, t: Ty) -> usize {
+    let inner = |x: Ty| violations(tcx, env, context, x);
+    let needs = |x: Ty| usize::from(is_unsized(tcx, env, context, x, 0));
+    match tcx.kind(t) {
+        TyKind::Adt(d, l) => {
+            let args = tcx.tys(l);
+            let params = tcx.all_params(d);
+            let own = if params.len() == args.len() {
+                params.iter().zip(&args).filter(|&(&p, &a)| bad_argument(tcx, env, context, p, a)).count()
+            } else {
+                0
+            };
+            own + args.into_iter().map(inner).sum::<usize>()
+        }
+        TyKind::Slice(x) | TyKind::Array(x, _) => needs(x) + inner(x),
+        TyKind::Tuple(l) => {
+            let v = tcx.tys(l);
+            let n = v.len();
+            v.iter().take(n.saturating_sub(1)).map(|&x| needs(x)).sum::<usize>() + v.into_iter().map(inner).sum::<usize>()
+        }
+        TyKind::Ref(_, x) | TyKind::Ptr(_, x) => inner(x),
+        _ => 0,
+    }
+}
+
+/// Whether crate `k` allows unsized parameters and locals.
+pub(super) fn unsized_locals_allowed(env: &Env, k: u32) -> bool {
+    let c = &env.crates[k as usize];
+    c.files.iter().any(|f| {
+        let ast = &f.ast;
+        (0..ast.nodes.len() as u32)
+            .map(NodeId)
+            .filter(|&n| ast.kind(n) == Kind::InnerAttribute)
+            .any(|n| ast.text(n).contains("unsized_fn_params") || ast.text(n).contains("unsized_locals"))
+    })
+}
+
+fn kids(ast: &Ast, n: NodeId, of: impl Fn(Kind) -> bool) -> Vec<NodeId> {
+    ast.children(n).iter().copied().filter(|&c| of(ast.kind(c))).collect()
+}
+
+/// The types naming a definition, with its arguments, anywhere in `t`.
+fn named(tcx: &TyCtxt, t: Ty, out: &mut Vec<(DefId, Vec<Ty>)>) {
+    match tcx.kind(t) {
+        TyKind::Adt(d, l) => {
+            let args = tcx.tys(l);
+            for &a in &args {
+                named(tcx, a, out);
+            }
+            out.push((d, args));
+        }
+        TyKind::Tuple(l) => tcx.tys(l).into_iter().for_each(|x| named(tcx, x, out)),
+        TyKind::Ref(_, x) | TyKind::Ptr(_, x) | TyKind::Slice(x) | TyKind::Array(x, _) => named(tcx, x, out),
+        _ => {}
+    }
+}
+
+/// A bound an item must satisfy: where it is written, in which item, and
+/// `ty: Trait<args>`.
+struct Bound {
+    at: (u32, u32, NodeId),
+    owner: DefId,
+    ty: Ty,
+    tr: DefId,
+    args: Vec<Ty>,
+}
+
+/// The `where` clauses of definition `d` at `args`, as bounds of `owner`
+/// written at `at`.
+fn bounds_of(tcx: &TyCtxt, at: (u32, u32, NodeId), owner: DefId, d: DefId, args: &[Ty], out: &mut Vec<Bound>) {
+    let params = tcx.all_params(d);
+    if params.len() != args.len() {
+        return;
+    }
+    for p in &tcx.predicates[d.0 as usize] {
+        if let Pred::Trait(t, tr) = p {
+            let s = |t: Ty| subst(tcx, t, &params, args);
+            out.push(Bound { at, owner, ty: s(*t), tr: tr.def, args: tcx.tys(tr.args).into_iter().map(s).collect() });
+        }
+    }
+}
+
+/// What each impl of a trait must satisfy: the trait's `where` clauses
+/// and supertraits.
+fn impl_bounds(tcx: &TyCtxt, env: &Env, out: &mut Vec<Bound>) {
+    for i in &tcx.impls {
+        let Some(tr) = i.trait_ref.as_ref().filter(|_| !i.negative) else { continue };
+        let (k, f, node) = env.at_of(i.def);
+        let ast = env.ast(k, f);
+        let Some(n) = kids(ast, node, is_type).pop() else { continue };
+        let mut args = vec![i.self_ty];
+        args.extend(tcx.tys(tr.args));
+        bounds_of(tcx, (k, f, n), i.def, tr.def, &args, out);
+        let params = tcx.all_params(tr.def);
+        if params.len() != args.len() {
+            continue;
+        }
+        for sup in tcx.traits.get(&tr.def).into_iter().flat_map(|t| &t.supertraits) {
+            let targs = tcx.tys(sup.args).into_iter().map(|t| subst(tcx, t, &params, &args)).collect();
+            out.push(Bound { at: (k, f, n), owner: i.def, ty: i.self_ty, tr: sup.def, args: targs });
+        }
+    }
+}
+
+/// E0277 for the bounds no impl or assumption satisfies.
+fn check_bounds<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index<'s>, mut bounds: Vec<Bound>, out: &mut Vec<(u32, u32, NodeId, ErrorKind)>) {
+    bounds.sort_by_key(|b| b.owner);
+    let mut solver: Option<(DefId, Solver)> = None;
+    for b in bounds {
+        let known = |t: Ty| !tcx.has_infer(t) && !tcx.has_error(t);
+        if !known(b.ty) || !b.args.iter().all(|&a| known(a)) {
+            continue;
+        }
+        if solver.as_ref().is_none_or(|s| s.0 != b.owner) {
+            solver = Some((b.owner, Solver::for_owner(tcx, env.r, env.crates, index, b.owner)));
+        }
+        let Some((_, s)) = &mut solver else { continue };
+        let t = s.normalize(b.ty);
+        let args: Vec<Ty> = b.args.iter().map(|&a| s.normalize(a)).collect();
+        // `T: PartialEq` is `T: PartialEq<T>`.
+        let args = s.cx.full_trait_args(b.tr, t, args);
+        if s.cx.is_judged(t) && args.iter().all(|&a| s.cx.is_judged(a)) && s.cx.unmet(t, b.tr, &args) {
+            out.push((b.at.0, b.at.1, b.at.2, ErrorKind::TraitNotImplemented));
+        }
+    }
+}
+
+/// The errors in the items of every crate, by where they are.
+pub(super) fn check_items<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index<'s>) -> Vec<(u32, u32, NodeId, ErrorKind)> {
+    let mut out = Vec::new();
+    let mut bounds = Vec::new();
+    impl_bounds(tcx, env, &mut bounds);
+    let allowed: Vec<bool> = (0..env.crates.len() as u32).map(|k| unsized_locals_allowed(env, k)).collect();
+    for (i, def) in env.r.defs.iter().enumerate() {
+        let d = DefId(i as u32);
+        if def.parent.is_none() || !matches!(def.kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Static | DefKind::Const | DefKind::Fn | DefKind::AssocFn) {
+            continue;
+        }
+        let (k, f, node) = env.at_of(d);
+        let ast = env.ast(k, f);
+        // `must`: the type itself needs a size, besides what is in it.
+        let mut judge = |n: NodeId, t: Ty, must: bool| {
+            let mut types = Vec::new();
+            named(tcx, t, &mut types);
+            for (a, args) in types {
+                bounds_of(tcx, (k, f, n), d, a, &args, &mut bounds);
+            }
+            let count = violations(tcx, env, d, t) + usize::from(must && is_unsized(tcx, env, d, t, 0));
+            if count > 0 {
+                out.push((k, f, n, ErrorKind::TraitNotImplemented));
+            }
+        };
+        match def.kind {
+            DefKind::Struct | DefKind::Enum | DefKind::Union => {
+                let Some(adt) = tcx.adts.get(&d) else { continue };
+                let nodes = if def.kind == DefKind::Enum { kids(ast, node, |k| k == Kind::Variant) } else { vec![node] };
+                if nodes.len() != adt.variants.len() {
+                    continue;
+                }
+                for (&v, var) in nodes.iter().zip(&adt.variants) {
+                    let fields: Vec<NodeId> = kids(ast, v, |k| matches!(k, Kind::NamedFields | Kind::TupleFields))
+                        .into_iter()
+                        .flat_map(|l| kids(ast, l, |k| matches!(k, Kind::FieldDef | Kind::TupleField)))
+                        .collect();
+                    if fields.len() != var.fields.len() {
+                        continue;
+                    }
+                    for (j, (&n, field)) in fields.iter().zip(&var.fields).enumerate() {
+                        let Some(ty) = kids(ast, n, is_type).pop() else { continue };
+                        let last = def.kind == DefKind::Struct && j + 1 == fields.len();
+                        judge(ty, field.ty, !last);
+                    }
+                }
+            }
+            DefKind::Static | DefKind::Const => {
+                if let (Some(t), Some(&n)) = (tcx.type_of(d), kids(ast, node, is_type).first()) {
+                    judge(n, t, true);
+                }
+            }
+            _ => {
+                if ast.kind(node) != Kind::Fn {
+                    continue;
+                }
+                let Some(sig) = tcx.fn_sig[i] else { continue };
+                let sig = tcx.sig_of(sig);
+                let body = ast.child(node, Kind::Block).is_some() && !allowed[k as usize];
+                if let Some(params) = ast.child(node, Kind::Params) {
+                    let params = kids(ast, params, |k| matches!(k, Kind::Param | Kind::SelfParam));
+                    for (&p, t) in params.iter().zip(tcx.tys(sig.inputs)) {
+                        if let Some(n) = kids(ast, p, is_type).pop() {
+                            judge(n, t, body);
+                        }
+                    }
+                }
+                if let Some(n) = kids(ast, node, is_type).pop() {
+                    judge(n, sig.output, ast.child(node, Kind::Block).is_some());
+                }
+            }
+        }
+    }
+    check_bounds(tcx, env, index, bounds, &mut out);
+    out
+}

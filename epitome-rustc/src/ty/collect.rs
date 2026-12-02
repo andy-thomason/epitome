@@ -6,6 +6,7 @@
 //! types of aliases, constants and statics. Aliases are expanded when they
 //! are first needed, so their order does not matter.
 
+use crate::error::ErrorKind;
 use super::lower::{At, Env, Lower, is_type};
 use super::{Abi, Mutbl, TraitDef, TraitRef, Ty, TyCtxt, TyKind, VariantDef};
 use super::{AdtDef, AdtKind, CtorKind, FieldDef, FnSig, Generics, ImplDef, ParamDef, ParamId, Pred};
@@ -265,7 +266,7 @@ fn impl_header<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, d: DefId) -> (ImplDef, b
         let t = l.trait_ref(path);
         if t.is_none() {
             l.failed = true;
-            l.tcx.note_error("impl of something that is not a trait");
+            l.tcx.note_error(ErrorKind::ImplOfNonTrait);
         }
         t
     });
@@ -535,7 +536,7 @@ pub(crate) fn alias_ty<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, expanding: &mut 
         return t;
     }
     if !expanding.insert(d) {
-        tcx.note_error("type alias that refers to itself");
+        tcx.note_error(ErrorKind::RecursiveTypeAlias);
         return tcx.error();
     }
     let (at, ast) = node_of(env, d);

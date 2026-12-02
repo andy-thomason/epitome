@@ -7,6 +7,7 @@
 //! `<T as Tr>::Item`) is an associated type of a trait that bounds the type:
 //! a projection.
 
+use crate::error::ErrorKind;
 use super::{Abi, FloatTy, IntTy, UintTy};
 use super::{Const, DynData, FnSig, Mutbl, OpaqueDef, ParamId, TraitRef, Ty, TyCtxt, TyKind};
 use crate::ast::{Ast, Kind, NodeId};
@@ -59,7 +60,7 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
         self.env.ast(self.k, self.file)
     }
 
-    fn err(&mut self, why: &str) -> Ty {
+    fn err(&mut self, why: ErrorKind) -> Ty {
         self.failed = true;
         self.tcx.note_error(why);
         self.tcx.error()
@@ -77,7 +78,7 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
         match ast.kind(n) {
             Kind::PathType => match kids.first() {
                 Some(&p) => self.path_ty(p),
-                None => self.err("empty path type"),
+                None => self.err(ErrorKind::EmptyPathType),
             },
             Kind::RefType => {
                 let keyword = |k: &str| kids.iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == k);
@@ -121,7 +122,7 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
             }
             Kind::NeverType => self.tcx.mk(TyKind::Never),
             Kind::InferType if self.holes => self.tcx.mk(TyKind::Infer(u32::MAX)),
-            Kind::InferType => self.err("`_` in a signature"),
+            Kind::InferType => self.err(ErrorKind::InferInSignature),
             Kind::FnPtrType => self.fn_ptr(n),
             // In a parameter's type: the parameter it stands for.
             Kind::ImplTraitType if let Some(&p) = self.tcx.param_at.get(&(self.k, self.file, n)) => self.tcx.mk(TyKind::Param(p)),
@@ -134,7 +135,7 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                 let b = kids.iter().copied().find(|&c| ast.kind(c) == Kind::Bounds);
                 let mut traits = b.map(|b| self.bounds(b)).unwrap_or_default();
                 if traits.is_empty() {
-                    return self.err("`dyn` with no trait");
+                    return self.err(ErrorKind::DynWithoutTrait);
                 }
                 // The principal trait first, then the auto traits in order
                 // of definition: `dyn Send + FnOnce()` is `dyn FnOnce() +
@@ -148,15 +149,15 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                 let d = self.tcx.dyn_(DynData { traits });
                 self.tcx.mk(TyKind::Dyn(d))
             }
-            Kind::TypeMacro => self.err("unexpanded macro in a type"),
+            Kind::TypeMacro => self.err(ErrorKind::MacroInType),
             // Lifetimes are not kept: the type it binds.
             Kind::UnsafeBinderType => self.ty(*kids.last().unwrap()),
             Kind::BuiltinType => {
                 // `field_of(T, f)`: `FieldRepresentingType<T, VARIANT, FIELD>`.
                 let t = self.ty(kids[1]);
                 let path = field_path(&ast.text(kids[2]));
-                let Some((v, f)) = self.tcx.field_index(t, &path) else { return self.err("`field_of` of a field not found") };
-                let Some(&frt) = self.tcx.lang.get("field_representing_type") else { return self.err("no `FieldRepresentingType`") };
+                let Some((v, f)) = self.tcx.field_index(t, &path) else { return self.err(ErrorKind::FieldOfNotFound) };
+                let Some(&frt) = self.tcx.lang.get("field_representing_type") else { return self.err(ErrorKind::NoFieldRepresentingType) };
                 let c = |cx: &mut Self, x: u32| {
                     let k = cx.tcx.konst(Const::Value(x as u128));
                     cx.tcx.mk(TyKind::ConstArg(k))
@@ -165,7 +166,7 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                 let args = self.tcx.list(vec![t, v, f]);
                 self.tcx.mk(TyKind::Adt(frt, args))
             }
-            _ => self.err("not a type"),
+            _ => self.err(ErrorKind::NotAType),
         }
     }
 
@@ -266,7 +267,7 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
         let Some(res) = self.res(path) else {
             let first =
                 ast.children(path).iter().find(|&&s| ast.kind(s) == Kind::Segment).map_or("", |&s| ast.token(s).0);
-            return self.err(&format!("unresolved path in a type: {first}"));
+            return self.err(ErrorKind::UnresolvedTypePath(first.to_string()));
         };
         let last = ast.children(path).iter().rev().copied().find(|&s| ast.kind(s) == Kind::Segment);
         match res {
@@ -291,7 +292,7 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                                 let d = self.tcx.dyn_(DynData { traits: vec![t] });
                                 self.tcx.mk(TyKind::Dyn(d))
                             }
-                            None => self.err("bad trait object"),
+                            None => self.err(ErrorKind::BadTraitObject),
                         }
                     }
                     DefKind::ForeignType => self.tcx.mk(TyKind::Foreign(d)),
@@ -299,8 +300,8 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                         let c = self.tcx.konst(Const::Expr(self.k, self.file, path));
                         self.tcx.mk(TyKind::ConstArg(c))
                     }
-                    DefKind::AssocType => self.err("associated type named without its self type"),
-                    other => self.err(&format!("a path to a {other:?} in a type")),
+                    DefKind::AssocType => self.err(ErrorKind::AssocTypeWithoutSelf),
+                    other => self.err(ErrorKind::PathKindInType(format!("{other:?}"))),
                 }
             }
             Res::PrimTy(p) => prim(self.tcx, p),
@@ -313,7 +314,7 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                         self.tcx.mk(TyKind::Param(p))
                     }
                 }
-                None => self.err("generic parameter not found"),
+                None => self.err(ErrorKind::GenericParamNotFound),
             },
             Res::SelfTy(f, n) => match self.self_ty_at(&(self.k, *f, *n)) {
                 Some(t) => t,
@@ -324,7 +325,7 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                         .get(&(self.k, *f, *n))
                         .map(|d| format!("{:?}", self.env.r.defs[d.0 as usize].kind));
                     let node_kind = format!("{:?}", self.env.ast(self.k, *f).kind(*n));
-                    self.err(&format!("`Self` here has no type ({} {node_kind})", what.unwrap_or_default()))
+                    self.err(ErrorKind::SelfHereNoTypeAt { def: what.unwrap_or_default(), node: node_kind })
                 }
             },
             Res::Partial(base, rest) if *rest == 1 => {
@@ -346,8 +347,8 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                 let t = self.assoc_of(base, name, last);
                 self.gat_args(t, last)
             }
-            Res::Partial(..) => self.err("associated item path of more than one segment"),
-            Res::Local(_) => self.err("a local variable in a type"),
+            Res::Partial(..) => self.err(ErrorKind::AssocPathSegments),
+            Res::Local(_) => self.err(ErrorKind::LocalInType),
         }
     }
 
@@ -359,7 +360,7 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
         let seg = ast.children(path).iter().copied().find(|&s| ast.kind(s) == Kind::Segment);
         let name = seg.map_or("", |s| ast.token(s).0);
         if ast.children(path).iter().filter(|&&s| ast.kind(s) == Kind::Segment).count() != 1 {
-            return self.err("qualified path of more than one segment");
+            return self.err(ErrorKind::QualifiedPathSegments);
         }
         let t = self.qualified_assoc(self_ty, &qk, name);
         self.gat_args(t, seg)
@@ -370,15 +371,15 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
         let ast = self.ast();
         match qk.get(1) {
             Some(&tr) => {
-                let Some(&tp) = ast.children(tr).first() else { return self.err("bad trait in qualified path") };
-                let Some(t) = self.trait_ref(tp) else { return self.err("trait in qualified path not found") };
+                let Some(&tp) = ast.children(tr).first() else { return self.err(ErrorKind::BadQualifiedTrait) };
+                let Some(t) = self.trait_ref(tp) else { return self.err(ErrorKind::QualifiedTraitNotFound) };
                 self.projection(self_ty, &t, name)
             }
             None => {
                 // `<T>::Assoc`: as `T::Assoc`.
                 match self.tcx.kind(self_ty) {
                     TyKind::Param(p) => self.assoc_of_param(p, self_ty, name),
-                    _ => self.err("associated type of a concrete type"),
+                    _ => self.err(ErrorKind::AssocTypeOfConcrete),
                 }
             }
         }
@@ -407,12 +408,12 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                     let t = self.tcx.mk(TyKind::Param(p));
                     self.assoc_of_param(p, t, name)
                 }
-                None => self.err("generic parameter not found"),
+                None => self.err(ErrorKind::GenericParamNotFound),
             },
             Res::SelfTy(f, n) => {
                 let at = (self.k, *f, *n);
-                let Some(self_ty) = self.self_ty_at(&at) else { return self.err("`Self` here has no type") };
-                let Some(&d) = self.tcx.def_at.get(&at) else { return self.err("`Self` of nothing") };
+                let Some(self_ty) = self.self_ty_at(&at) else { return self.err(ErrorKind::SelfHereNoType) };
+                let Some(&d) = self.tcx.def_at.get(&at) else { return self.err(ErrorKind::SelfOfNothing) };
                 match self.env.r.defs[d.0 as usize].kind {
                     DefKind::Trait => {
                         // The trait's own, or one a `where Self: Tr` on
@@ -442,13 +443,13 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                         }
                         match self.tcx.impl_index.get(&d).map(|&i| self.tcx.impls[i].trait_ref.clone()) {
                             Some(Some(t)) => self.projection(self_ty, &t, name),
-                            _ => self.err("associated type of an inherent impl's `Self`"),
+                            _ => self.err(ErrorKind::InherentAssocType),
                         }
                     }
-                    _ => self.err("associated type of a concrete type"),
+                    _ => self.err(ErrorKind::AssocTypeOfConcrete),
                 }
             }
-            _ => self.err("associated type of a concrete type"),
+            _ => self.err(ErrorKind::AssocTypeOfConcrete),
         }
     }
 
@@ -510,7 +511,7 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                 return self.projection(self_ty, &t, name);
             }
         }
-        self.err("associated type not found in the parameter's bounds")
+        self.err(ErrorKind::AssocTypeNotInBounds)
     }
 
     /// The trait refs written as bounds on parameter `p` (on it and in
@@ -580,7 +581,7 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                 let l = self.tcx.list(args);
                 self.tcx.mk(TyKind::Projection(assoc, l))
             }
-            None => self.err("associated type not found in the trait"),
+            None => self.err(ErrorKind::AssocTypeNotInTrait),
         }
     }
 
@@ -616,7 +617,7 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                     tys.push(super::collect::subst(self.tcx, t, &params, &sofar));
                 }
                 None => {
-                    let e = self.err("missing generic argument");
+                    let e = self.err(ErrorKind::MissingGenericArg);
                     tys.push(e);
                 }
             }
@@ -778,7 +779,7 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
             match self.trait_ref(path) {
                 Some(t) => out.push(self.async_bound(tb, t)),
                 None => {
-                    self.err("bound is not a trait");
+                    self.err(ErrorKind::BoundNotTrait);
                 }
             }
         }

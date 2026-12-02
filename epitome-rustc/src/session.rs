@@ -17,6 +17,7 @@
 //! jobs ran in: each file is placed by its position in the text of the
 //! crate (`ParsedFile::pos`).
 
+use crate::error::ErrorKind;
 use crate::ast::{Ast, Kind, NodeId};
 use crate::cfg::{CfgSet, strip};
 use crate::hash::FastSet;
@@ -337,7 +338,7 @@ impl Session {
             Ok(t) => t,
             Err(e) => {
                 let at = job.decl.as_ref().map_or("", |d| d.2);
-                done.errors.push(Error::new(at, format!("cannot read `{}`: {e}", job.path.display())));
+                done.errors.push(Error::new(at, ErrorKind::CannotRead { path: job.path.display().to_string(), error: e.to_string() }));
                 return done;
             }
         };

@@ -1,5 +1,6 @@
 //! Paths, generics, bounds, `where` clauses and types.
 
+use crate::error::Expected;
 use super::{PResult, Parser};
 use crate::ast::Kind;
 
@@ -82,7 +83,7 @@ impl<'a> Parser<'a> {
         } else if self.segment_at(0) {
             self.leaf(Kind::Name, 1);
         } else {
-            return self.error("expected a path segment");
+            return self.error(Expected::PathSegment);
         }
         match mode {
             PathMode::Simple => {}
@@ -304,7 +305,7 @@ impl<'a> Parser<'a> {
             self.leaf(Kind::Name, 1);
             Ok(())
         } else {
-            self.error("expected a name")
+            self.error(Expected::Name)
         }
     }
 
@@ -434,7 +435,7 @@ impl<'a> Parser<'a> {
                 } else if self.segment_at(0) {
                     self.leaf(Kind::Name, 1);
                 } else {
-                    return self.error("expected a lifetime or a name");
+                    return self.error(Expected::LifetimeOrName);
                 }
                 if !self.eat(",") {
                     break;
@@ -557,7 +558,7 @@ impl<'a> Parser<'a> {
                 if self.at("const") || self.at("mut") {
                     self.leaf(Kind::Keyword, 1);
                 } else {
-                    return self.error("expected `const` or `mut`");
+                    return self.error(Expected::ConstOrMut);
                 }
                 self.ty_no_plus()?;
                 self.finish(m, Kind::PtrType);
@@ -648,7 +649,7 @@ impl<'a> Parser<'a> {
                     }
                 }
             }
-            _ => return self.error("expected a type"),
+            _ => return self.error(Expected::Type),
         }
         Ok(())
     }

@@ -15,6 +15,7 @@
 //!   form (`if`, `match`, a block, a loop, a brace macro call) ends there
 //!   unless a `.` or `?` follows, so `if c {} -1` is two statements.
 
+use crate::error::Expected;
 use super::types::PathMode;
 use super::{Mark, PResult, Parser};
 use crate::ast::Kind;
@@ -250,7 +251,7 @@ impl<'a> Parser<'a> {
                         self.finish(m, Kind::Field);
                     }
                 } else {
-                    return self.error("expected a field or method name");
+                    return self.error(Expected::FieldOrMethodName);
                 }
             } else {
                 return Ok(());
@@ -433,7 +434,7 @@ impl<'a> Parser<'a> {
                 self.finish(m, Kind::Unary);
             }
             _ if self.path_start_at(0) => return self.path_expr(m, r),
-            _ => return self.error("expected an expression"),
+            _ => return self.error(Expected::Expression),
         }
         Ok(())
     }
@@ -481,7 +482,7 @@ impl<'a> Parser<'a> {
     fn labelled(&mut self, r: Restrict) -> PResult<'a> {
         let m = self.mark();
         if !self.at_n(1, ":") {
-            return self.error("expected an expression");
+            return self.error(Expected::Expression);
         }
         self.leaf(Kind::Lifetime, 1);
         self.bump();
@@ -490,7 +491,7 @@ impl<'a> Parser<'a> {
             "{" | "unsafe" => self.block_expr_from(m),
             _ => {
                 let _ = r;
-                self.error("expected a loop or block after a label")
+                self.error(Expected::LabelTarget)
             }
         }
     }
@@ -568,13 +569,13 @@ impl<'a> Parser<'a> {
                 let block_like = self.stmt_like_expr()?;
                 self.finish(am, Kind::MatchArm);
                 if !self.eat(",") && !block_like && !self.at("}") {
-                    return self.error("expected `,` or `}` after a match arm");
+                    return self.error(Expected::ArmSeparator);
                 }
             } else {
                 // A never pattern needs no body.
                 self.finish(am, Kind::MatchArm);
                 if !self.eat(",") && !self.at("}") {
-                    return self.error("expected `=>`");
+                    return self.error(Expected::Token("=>".into()));
                 }
             }
         }
@@ -669,7 +670,7 @@ impl<'a> Parser<'a> {
         self.inner_attributes()?;
         while !self.at("}") {
             if self.at_eof() {
-                return self.error("expected `}`");
+                return self.error(Expected::Token("}".into()));
             }
             self.stmt(Some("}"))?;
         }
@@ -785,7 +786,7 @@ impl<'a> Parser<'a> {
             // without its `;`.
             let ends = self.at_eof() || close.is_some_and(|c| self.at(c));
             if !self.eat(";") && !ends {
-                return self.error("expected `;`");
+                return self.error(Expected::Token(";".into()));
             }
             self.finish(m, Kind::LetStmt);
             return Ok(());
@@ -802,7 +803,7 @@ impl<'a> Parser<'a> {
                 self.finish(m, Kind::AttrExpr);
             }
         } else {
-            return self.error("expected `;`");
+            return self.error(Expected::Token(";".into()));
         }
         Ok(())
     }

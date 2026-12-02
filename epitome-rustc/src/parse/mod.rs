@@ -26,6 +26,7 @@ mod types;
 #[cfg(test)]
 mod tests;
 
+use crate::error::{ErrorKind, Expected};
 use crate::ast::{Ast, Kind, NodeId};
 use crate::lexer::{Edition, Token};
 use crate::source::Error;
@@ -134,7 +135,7 @@ pub fn parse_fragment<'a>(
         }
     };
     if !p.at_eof() {
-        return p.error("expected the end of the input");
+        return p.error(Expected::EndOfInput);
     }
     p.ast.root = root;
     Ok(p.ast)
@@ -289,11 +290,11 @@ impl<'a> Parser<'a> {
     }
 
     pub(crate) fn expect(&mut self, s: &str) -> PResult<'a> {
-        if self.eat(s) { Ok(()) } else { self.error(&format!("expected `{s}`")) }
+        if self.eat(s) { Ok(()) } else { self.error(Expected::Token(s.to_string())) }
     }
 
     pub(crate) fn expect_op(&mut self, op: &str) -> PResult<'a> {
-        if self.eat_op(op) { Ok(()) } else { self.error(&format!("expected `{op}`")) }
+        if self.eat_op(op) { Ok(()) } else { self.error(Expected::Token(op.to_string())) }
     }
 
     /// Eats one `>` closing generics, even if it touches another token
@@ -302,10 +303,10 @@ impl<'a> Parser<'a> {
         self.expect(">")
     }
 
-    pub(crate) fn error<T>(&self, message: &str) -> PResult<'a, T> {
+    pub(crate) fn error<T>(&self, what: Expected) -> PResult<'a, T> {
         let t = self.tok(0);
-        let found = if t.is_eof() { "the end of the input".to_string() } else { format!("`{}`", t.0) };
-        Err(Error::new(t.0, format!("{message}, found {found}")))
+        let found = if t.is_eof() { None } else { Some(t.0.to_string()) };
+        Err(Error::new(t.0, ErrorKind::Expected { what, found }))
     }
 
     /// Whether token `n` is a keyword in this edition (not raw).
@@ -406,17 +407,17 @@ impl<'a> Parser<'a> {
                     };
                     match open.pop() {
                         Some(o) if o.0 == want => {}
-                        Some(o) => return Err(Error::new(t.0, format!("`{}` does not match `{}`", t.0, o.0))),
-                        None => return self.error("expected `(`, `[` or `{`"),
+                        Some(o) => return Err(Error::new(t.0, ErrorKind::Mismatched { close: t.0.to_string(), open: o.0.to_string() })),
+                        None => return self.error(Expected::Delimiter),
                     }
                 }
                 "" if t.is_eof() => {
                     return match open.last() {
-                        Some(o) => Err(Error::new(o.0, format!("unclosed `{}`", o.0))),
-                        None => self.error("expected `(`, `[` or `{`"),
+                        Some(o) => Err(Error::new(o.0, ErrorKind::Unclosed(o.0.to_string()))),
+                        None => self.error(Expected::Delimiter),
                     };
                 }
-                _ if open.is_empty() => return self.error("expected `(`, `[` or `{`"),
+                _ if open.is_empty() => return self.error(Expected::Delimiter),
                 _ => {}
             }
             self.bump();

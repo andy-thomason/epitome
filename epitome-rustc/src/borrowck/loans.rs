@@ -24,6 +24,7 @@
 //! Where it is unsure it holds less (never more), so that what rustc
 //! accepts is accepted.
 
+use crate::error::{Code, ErrorKind};
 use super::cfg::*;
 use super::moves::Raw;
 use crate::ast::NodeId;
@@ -1758,14 +1759,14 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             // A two-phase borrow only reserves until its call: it is as a
             // shared borrow to what only reads.
             let reserved = loan.reserved.contains(&pt);
-            let (code, what): (&'static str, String) = match (acc.kind, loan.mutbl) {
-                (Kind::Read, Mutbl::Mut) if !reserved => ("E0503", "cannot use a value while it is mutably borrowed".into()),
-                (Kind::Reserve, Mutbl::Mut) if !reserved => ("E0499", "cannot borrow as mutable more than once at a time".into()),
-                (Kind::SharedBorrow, Mutbl::Mut) if !reserved => ("E0502", "cannot borrow as immutable because it is also borrowed as mutable".into()),
-                (Kind::MutBorrow, Mutbl::Mut) => ("E0499", "cannot borrow as mutable more than once at a time".into()),
-                (Kind::MutBorrow, Mutbl::Not) => ("E0502", "cannot borrow as mutable because it is also borrowed as immutable".into()),
-                (Kind::Write, _) => ("E0506", "cannot assign to a borrowed value".into()),
-                (Kind::Move, _) => ("E0505", "cannot move out of a value while it is borrowed".into()),
+            let kind: ErrorKind = match (acc.kind, loan.mutbl) {
+                (Kind::Read, Mutbl::Mut) if !reserved => ErrorKind::UseWhileMutBorrowed,
+                (Kind::Reserve, Mutbl::Mut) if !reserved => ErrorKind::MutBorrowTwice,
+                (Kind::SharedBorrow, Mutbl::Mut) if !reserved => ErrorKind::SharedWhileMutBorrowed,
+                (Kind::MutBorrow, Mutbl::Mut) => ErrorKind::MutBorrowTwice,
+                (Kind::MutBorrow, Mutbl::Not) => ErrorKind::MutWhileShared,
+                (Kind::Write, _) => ErrorKind::AssignBorrowed,
+                (Kind::Move, _) => ErrorKind::MoveBorrowed,
                 (Kind::Dead, _) => {
                     let local = loan.place.local;
                     // (What a macro declares is not for us to judge.)
@@ -1780,43 +1781,44 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         if self.cfg.locals[local.0 as usize].kind != LocalKind::Var || returns.binary_search(&l).is_err() || matches!(self.cx.tcx.kind(self.cfg.locals[0].ty), TyKind::Ptr(..)) {
                             continue;
                         }
-                        ("E0597", "a borrowed value does not live long enough".into())
+                        ErrorKind::DoesNotLiveLongEnough
                     } else if loan.capture && returns.binary_search(&l).is_ok() && self.hidden_return && self.result_def(pt.0).1 {
-                        ("E0597", "a borrowed value does not live long enough".into())
+                        ErrorKind::DoesNotLiveLongEnough
                     } else if loan.capture && returns.binary_search(&l).is_ok() {
-                        ("E0373", self.e0373(&loan.place))
+                        self.e0373(&loan.place)
                     } else if returns.binary_search(&l).is_ok() && !self.hidden_return {
-                        ("E0515", "cannot return a value referencing data owned by the current function".into())
+                        ErrorKind::ReturnsLocalData
                     } else if self.cfg.locals[local.0 as usize].kind == LocalKind::Temp {
-                        ("E0716", "a temporary value is dropped while borrowed".into())
+                        ErrorKind::TemporaryDropped
                     } else if loan.capture
                         && st.held.iter().any(|(&h, slots)| h != 0 && live.get(h) && slots.iter().any(|s| s.contains(&l)) && self.cfg.locals[h as usize].kind == LocalKind::Temp && self.flows_to_return(h))
                     {
                         // A closure on its way to being returned.
-                        ("E0373", self.e0373(&loan.place))
+                        self.e0373(&loan.place)
                     } else if loan.capture
                         && st.held.iter().any(|(&h, slots)| h != 0 && h < local.0 && live.get(h) && slots.iter().any(|s| s.contains(&l)) && !self.moved_from_temp(h))
                     {
                         // A closure that outlives what it borrows, held by a
                         // variable declared before it.
-                        ("E0373", "closure may outlive the current block, but it borrows a variable".into())
+                        ErrorKind::ClosureOutlivesBlock
                     } else {
-                        ("E0597", "a borrowed value does not live long enough".into())
+                        ErrorKind::DoesNotLiveLongEnough
                     }
                 }
                 _ => continue,
             };
+            let code = kind.code();
             let node = match code {
-                "E0515" if returns.binary_search(&l).is_ok() => self.result_def(pt.0).0.unwrap_or(loan.node),
-                "E0597" if loan.capture => loan.use_node.unwrap_or(loan.node),
-                "E0597" | "E0515" | "E0373" => loan.node,
-                "E0716" => self.def_node.get(&loan.place.local.0).copied().unwrap_or(loan.node),
+                Some(Code::E0515) if returns.binary_search(&l).is_ok() => self.result_def(pt.0).0.unwrap_or(loan.node),
+                Some(Code::E0597) if loan.capture => loan.use_node.unwrap_or(loan.node),
+                Some(Code::E0597 | Code::E0515 | Code::E0373) => loan.node,
+                Some(Code::E0716) => self.def_node.get(&loan.place.local.0).copied().unwrap_or(loan.node),
                 _ => acc.node,
             };
-            self.out.push(Raw { code, node, message: what, local: None });
+            self.out.push(Raw { kind, node, local: None });
             // (One error for what dies, at the first borrow of it.)
             // (A closure's captures of different parts are each reported.)
-            if acc.kind == Kind::Dead && code != "E0373" {
+            if acc.kind == Kind::Dead && code != Some(Code::E0373) {
                 break;
             }
         }
@@ -1979,7 +1981,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                                     && orig(n)
                                 {
                                     let node = loan.node;
-                                    self.out.push(Raw { code: "E0597", node, message: "a borrowed value does not live long enough".into(), local: None });
+                                    self.out.push(Raw { kind: ErrorKind::DoesNotLiveLongEnough, node, local: None });
                                 }
                                 continue;
                             }
@@ -1988,25 +1990,24 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                             // (Returned as an `impl Trait` with no lifetime bound,
                             // rustc says the borrow does not live long enough.)
                             let temp = self.cfg.locals[loan.place.local.0 as usize].kind == LocalKind::Temp;
-                            let code = if loan.capture && self.hidden_return && from_var {
-                                "E0597"
+                            let kind = if loan.capture && self.hidden_return && from_var {
+                                ErrorKind::DoesNotLiveLongEnough
                             } else if loan.capture {
-                                "E0373"
+                                self.e0373(&loan.place)
                             } else if self.hidden_return && temp {
-                                "E0716"
+                                ErrorKind::TemporaryDropped
                             } else if self.hidden_return {
-                                "E0597"
+                                ErrorKind::DoesNotLiveLongEnough
                             } else {
-                                "E0515"
+                                ErrorKind::ReturnsLocalData
                             };
-                            let node = match code {
-                                "E0597" if loan.capture => loan.use_node.unwrap_or(loan.node),
-                                "E0597" | "E0373" => loan.node,
-                                "E0716" => self.def_node.get(&loan.place.local.0).copied().unwrap_or(loan.node),
+                            let node = match kind.code() {
+                                Some(Code::E0597) if loan.capture => loan.use_node.unwrap_or(loan.node),
+                                Some(Code::E0597 | Code::E0373) => loan.node,
+                                Some(Code::E0716) => self.def_node.get(&loan.place.local.0).copied().unwrap_or(loan.node),
                                 _ => node,
                             };
-                            let message = if code == "E0373" { self.e0373(&loan.place) } else { "cannot return a value referencing data owned by the current function".into() };
-                            self.out.push(Raw { code, node, message, local: None });
+                            self.out.push(Raw { kind, node, local: None });
                         }
                     }
                 }
@@ -2018,7 +2019,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         }
         let mut seen = std::collections::HashSet::new();
         // (A closure that outlives several variables: an error for each.)
-        self.out.retain(|r| seen.insert((r.code, r.node, if r.code == "E0373" { r.message.clone() } else { String::new() })));
+        self.out.retain(|r| seen.insert((r.kind.code(), r.node, (r.kind.code() == Some(Code::E0373)).then(|| r.kind.clone()))));
         self.out
     }
 
@@ -2051,9 +2052,10 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         best
     }
 
-    fn e0373(&self, p: &Place) -> String {
+    /// E0373 for a closure that borrows `p` and outlives the function.
+    fn e0373(&self, p: &Place) -> ErrorKind {
         let Some(n) = &self.cfg.locals[p.local.0 as usize].name else {
-            return "closure may outlive the current function, but it borrows a variable".into();
+            return ErrorKind::ClosureOutlivesFunction(None);
         };
         // `self.start.line`: the fields named, through any derefs.
         let mut name = n.clone();
@@ -2070,7 +2072,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             }
             t = self.cx.after(t, pr);
         }
-        format!("closure may outlive the current function, but it borrows `{name}`")
+        ErrorKind::ClosureOutlivesFunction(Some(name))
     }
 
     fn result_def(&self, b: u32) -> (Option<NodeId>, bool) {
@@ -2126,8 +2128,8 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             {
                 continue;
             }
-            let (code, node) = if temp { ("E0716", self.def_node.get(&local.0).copied().unwrap_or(loan.node)) } else { ("E0597", loan.node) };
-            self.out.push(Raw { code, node, message: "borrowed data must outlive 'static".into(), local: None });
+            let (kind, node) = if temp { (ErrorKind::TemporaryDropped, self.def_node.get(&local.0).copied().unwrap_or(loan.node)) } else { (ErrorKind::DoesNotLiveLongEnough, loan.node) };
+            self.out.push(Raw { kind, node, local: None });
         }
     }
 
@@ -2191,7 +2193,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
 
     fn closure_env(&mut self, before: bool, st: &State, at: NodeId) {
         if !before && self.env_holds(st) {
-            self.out.push(Raw { code: "E0521", node: at, message: "borrowed data escapes outside of closure".into(), local: None });
+            self.out.push(Raw { kind: ErrorKind::EscapesClosure, node: at, local: None });
         }
     }
 
@@ -2237,7 +2239,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                             Operand::Use(p) => p.at.unwrap_or(at),
                             Operand::Const(..) => at,
                         };
-                        self.out.push(Raw { code: "E0521", node, message: "borrowed data escapes outside of the function".into(), local: None });
+                        self.out.push(Raw { kind: ErrorKind::EscapesFunction, node, local: None });
                         continue;
                     }
                     if loan.ignored || self.through_ref(&loan.place) {
@@ -2250,16 +2252,14 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     {
                         continue;
                     }
-                    let from_var = matches!(&args[j], Operand::Use(p) if self.cfg.locals[p.local.0 as usize].kind == LocalKind::Var);
-                    let _ = from_var;
-                    let (code, node) = if loan.capture {
-                        ("E0373", loan.node)
+                    let (kind, node) = if loan.capture {
+                        (self.e0373(&loan.place), loan.node)
                     } else if self.cfg.locals[local.0 as usize].kind == LocalKind::Temp {
-                        ("E0716", self.def_node.get(&local.0).copied().unwrap_or(loan.node))
+                        (ErrorKind::TemporaryDropped, self.def_node.get(&local.0).copied().unwrap_or(loan.node))
                     } else {
-                        ("E0597", loan.node)
+                        (ErrorKind::DoesNotLiveLongEnough, loan.node)
                     };
-                    self.out.push(Raw { code, node, message: "borrowed data must outlive `'static`".into(), local: None });
+                    self.out.push(Raw { kind, node, local: None });
                 }
             }
         }

@@ -9,6 +9,7 @@
 //! as long as the map. Which source a slice belongs to is found from its
 //! address.
 
+use crate::error::ErrorKind;
 use std::fmt;
 use std::sync::Mutex;
 
@@ -111,12 +112,17 @@ impl fmt::Display for Location {
 #[derive(Clone, Debug)]
 pub struct Error<'a> {
     pub at: &'a str,
-    pub message: String,
+    pub kind: ErrorKind,
 }
 
 impl<'a> Error<'a> {
-    pub fn new(at: &'a str, message: impl Into<String>) -> Self {
-        Error { at, message: message.into() }
+    pub fn new(at: &'a str, kind: impl Into<ErrorKind>) -> Self {
+        Error { at, kind: kind.into() }
+    }
+
+    /// The message, as it is printed.
+    pub fn message(&self) -> String {
+        self.kind.to_string()
     }
 
     /// `name:line:col: error: message`, then the line and a caret.
@@ -124,14 +130,14 @@ impl<'a> Error<'a> {
         let loc = src.locate(self.at);
         let line = src.line_of(self.at);
         let caret: String = line.chars().take(loc.col - 1).map(|c| if c == '\t' { '\t' } else { ' ' }).collect();
-        format!("{loc}: error: {}\n{line}\n{caret}^\n", self.message)
+        format!("{loc}: error: {}\n{line}\n{caret}^\n", self.kind)
     }
 
     /// As `render`, finding the source in a map.
     pub fn render_in(&self, map: &SourceMap) -> String {
         match map.find(self.at) {
             Some(src) => self.render(src),
-            None => format!("error: {}\n", self.message),
+            None => format!("error: {}\n", self.kind),
         }
     }
 }

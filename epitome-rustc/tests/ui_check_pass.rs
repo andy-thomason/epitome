@@ -189,7 +189,7 @@ fn expected_errors(path: &Path, rev: Option<&str>) -> Option<Vec<(String, usize)
         }
     }
     let codes = epitome_rustc::borrowck::CODES;
-    (!out.is_empty() && out.iter().all(|(c, _)| codes.contains(&c.as_str()))).then_some(out)
+    (!out.is_empty() && out.iter().all(|(c, _)| epitome_rustc::error::Code::parse(c).is_some_and(|c| codes.contains(&c)))).then_some(out)
 }
 
 const STD: [&str; 4] = ["core", "alloc", "std", "proc_macro"];

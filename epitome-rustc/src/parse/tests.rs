@@ -7,7 +7,7 @@ fn frag(src: &str, what: Fragment) -> String {
     let tokens = lex(src).unwrap();
     match parse_fragment(tokens, Token(&src[src.len()..]), Edition::E2024, what) {
         Ok(ast) => ast.sexp(ast.root),
-        Err(e) => panic!("{src}: {} at {:?}", e.message, e.at),
+        Err(e) => panic!("{src}: {} at {:?}", e.message(), e.at),
     }
 }
 
@@ -34,7 +34,7 @@ fn stmts(src: &str) -> String {
 fn fails(src: &str) -> String {
     match parse_str(src, Edition::E2024) {
         Ok(ast) => panic!("{src} parsed: {}", ast.sexp(ast.root)),
-        Err(e) => e.message,
+        Err(e) => e.message(),
     }
 }
 

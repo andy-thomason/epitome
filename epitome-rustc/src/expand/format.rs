@@ -22,6 +22,7 @@
 //! rustc's expansion does. A format string with no placeholders is
 //! `Arguments::from_str`.
 
+use crate::error::ErrorKind;
 use super::builtin::{Context, Eager, args, eager_literal};
 use crate::lexer::Token;
 use crate::source::Error;
@@ -339,7 +340,7 @@ pub fn format_args<'s>(
         parts.pop();
     }
     let Some((&first, rest)) = parts.split_first() else {
-        return Err(cx.error("`format_args!` without a format string"));
+        return Err(cx.error(ErrorKind::FormatArgsNoString));
     };
     let expanded;
     let first = match eager_literal(cx, first)? {
@@ -353,7 +354,7 @@ pub fn format_args<'s>(
     let text = match first {
         [t] if t.is_string() && !t.0.starts_with('b') && !t.0.starts_with('c') => crate::lower::parse_str(t.0)
             .and_then(|b| String::from_utf8(b).ok())
-            .ok_or_else(|| cx.error("bad format string"))?,
+            .ok_or_else(|| cx.error(ErrorKind::BadFormatString))?,
         _ => return Ok(None),
     };
     let mut text = text;
@@ -373,7 +374,7 @@ pub fn format_args<'s>(
                 named.push((n.0.to_string(), e.to_vec()))
             }
             _ if named.is_empty() => positional.push(p),
-            _ => return Err(cx.error("a positional argument after named ones in `format_args!`")),
+            _ => return Err(cx.error(ErrorKind::PositionalAfterNamed)),
         }
     }
     let capture = |name: &str, named: &mut Vec<(String, Vec<Token<'s>>)>| -> Result<usize, Error<'s>> {
@@ -496,7 +497,7 @@ pub fn format_args<'s>(
     }
     let nslots = positional.len() + named.len();
     if let Some(&(s, _)) = entries.iter().find(|(s, _)| *s >= nslots) {
-        return Err(cx.error(format!("`format_args!` refers to argument {s}, but has {nslots}")));
+        return Err(cx.error(ErrorKind::FormatArgument { index: s.to_string(), count: nslots }));
     }
     out.extend(code(cx, "match (".to_string())?);
     push_args(cx, &mut out, &positional, &named)?;

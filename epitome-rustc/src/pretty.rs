@@ -1556,7 +1556,7 @@ mod tests {
         let out = pretty(&a);
         let b = match parse_str(&out, Edition::E2024) {
             Ok(b) => b,
-            Err(e) => panic!("{out}\ndoes not parse: {} at {:?}", e.message, e.at),
+            Err(e) => panic!("{out}\ndoes not parse: {} at {:?}", e.message(), e.at),
         };
         if let Some((x, y)) = first_difference(&a, a.root, &b, b.root) {
             panic!("{out}\nchanged:\n{x}\n{y}");

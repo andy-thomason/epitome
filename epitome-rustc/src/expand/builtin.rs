@@ -4,6 +4,7 @@
 //! `format_args!` in `format.rs`), and those it leaves as calls for later
 //! stages (`asm!`, ...).
 
+use crate::error::ErrorKind;
 use super::{lex_builtin_text, lex_text};
 use crate::ast::NodeId;
 use crate::cfg::string_value;
@@ -94,8 +95,8 @@ impl<'c, 's> Context<'c, 's> {
         ast.tokens[i]
     }
 
-    pub(super) fn error(&self, message: impl Into<String>) -> Error<'s> {
-        Error::new(self.site().0, message)
+    pub(super) fn error(&self, kind: impl Into<ErrorKind>) -> Error<'s> {
+        Error::new(self.site().0, kind)
     }
 
     pub(super) fn text(&self, name: &str, text: String) -> Result<Vec<Token<'s>>, Error<'s>> {
@@ -196,7 +197,7 @@ pub fn expand<'s>(cx: &Context<'_, 's>, name: &str, input: &[Token<'s>]) -> Resu
             let value = given.or_else(|| std::env::var(var).ok());
             let text = match (name, value) {
                 ("env", Some(v)) => quote(&v),
-                ("env", None) => return Err(cx.error(format!("environment variable `{var}` is not set"))),
+                ("env", None) => return Err(cx.error(ErrorKind::EnvNotSet(var.to_string()))),
                 (_, Some(v)) => format!("::core::option::Option::Some({})", quote(&v)),
                 (_, None) => "::core::option::Option::None::<&'static str>".to_string(),
             };
@@ -321,7 +322,7 @@ fn cfg_select<'s>(cx: &Context<'_, 's>, input: &[Token<'s>]) -> Result<Option<Ve
             i += 1;
         }
         if i >= input.len() {
-            return Err(cx.error("expected `=>` in `cfg_select!`"));
+            return Err(cx.error(ErrorKind::CfgSelectArrow));
         }
         let pred = &input[start..i];
         i += 2;
@@ -349,7 +350,7 @@ fn cfg_select<'s>(cx: &Context<'_, 's>, input: &[Token<'s>]) -> Result<Option<Ve
             return Ok(Some(body.to_vec()));
         }
     }
-    Err(cx.error("no arm of `cfg_select!` matches"))
+    Err(cx.error(ErrorKind::CfgSelectNoArm))
 }
 
 /// `concat!("a", 1, 'c', true)`: one string literal. Arguments that are not
@@ -432,7 +433,7 @@ fn include<'s>(cx: &Context<'_, 's>, input: &[Token<'s>]) -> Result<Option<Vec<T
     let dir = cx.file.path.parent().unwrap_or(std::path::Path::new(""));
     let path = dir.join(rel);
     let text =
-        std::fs::read_to_string(&path).map_err(|e| cx.error(format!("cannot read `{}`: {e}", path.display())))?;
+        std::fs::read_to_string(&path).map_err(|e| cx.error(ErrorKind::CannotRead { path: path.display().to_string(), error: e.to_string() }))?;
     cx.session.included.lock().unwrap().push(path.clone());
     // Source like the including file's, not code of the macro's own.
     lex_text(cx.session, &path.display().to_string(), text).map(Some)

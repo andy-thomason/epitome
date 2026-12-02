@@ -14,6 +14,7 @@
 //! operand (`a + b`) is put in parentheses, so that it stays one
 //! expression wherever it lands (`$e * 2`), as rustc keeps it one node.
 
+use crate::error::ErrorKind;
 use crate::ast::Kind;
 use crate::hash::FastMap;
 use crate::lexer::{Edition, Token};
@@ -151,7 +152,7 @@ impl<'a> Rules<'a> {
                 continue;
             }
             if !is_open(toks[i].0) || close[i] == usize::MAX {
-                return Err(Error::new(toks[i].0, "expected a macro matcher in delimiters"));
+                return Err(Error::new(toks[i].0, ErrorKind::MatcherDelimiters));
             }
             let m_end = close[i];
             let matcher = compile_matcher(toks, &close, i + 1, m_end, edition)?;
@@ -159,11 +160,11 @@ impl<'a> Rules<'a> {
             if !(toks.get(i).is_some_and(|t| t.0 == "=")
                 && toks.get(i + 1).is_some_and(|t| t.0 == ">" && toks[i].touches(*t)))
             {
-                return Err(Error::new(toks.get(i).map_or("", |t| t.0), "expected `=>`"));
+                return Err(Error::new(toks.get(i).map_or("", |t| t.0), ErrorKind::RuleArrow));
             }
             i += 2;
             if i >= toks.len() || !is_open(toks[i].0) || close[i] == usize::MAX {
-                return Err(Error::new(toks.get(i).map_or("", |t| t.0), "expected a macro transcriber in delimiters"));
+                return Err(Error::new(toks.get(i).map_or("", |t| t.0), ErrorKind::TranscriberDelimiters));
             }
             let t_end = close[i];
             let transcriber = compile_transcriber(toks, &close, i + 1, t_end)?;
@@ -229,7 +230,7 @@ fn compile_matcher<'a>(
             if n.is_ident() && toks.get(i + 2).is_some_and(|c| c.0 == ":") && i + 3 < end {
                 let f = toks[i + 3];
                 let Some(frag) = frag_of(f.0, edition) else {
-                    return Err(Error::new(f.0, format!("unknown fragment specifier `{}`", f.0)));
+                    return Err(Error::new(f.0, ErrorKind::FragmentSpecifier(f.0.to_string())));
                 };
                 out.push(M::Var(n.ident_name(), frag));
                 i += 4;
@@ -279,7 +280,7 @@ fn separator<'a>(toks: &[Token<'a>], i: usize, end: usize) -> Result<(Vec<Token<
     }
     match op(toks.get(j)).filter(|_| j < end) {
         Some(o) => Ok((toks[i..j].to_vec(), o, j + 1)),
-        None => Err(Error::new(toks.get(i).map_or("", |t| t.0), "expected `*`, `+` or `?` after a repetition")),
+        None => Err(Error::new(toks.get(i).map_or("", |t| t.0), ErrorKind::RepetitionOperator)),
     }
 }
 
@@ -332,7 +333,7 @@ fn compile_transcriber<'a>(
 
 /// `count(x)`, `count(x, 1)`, `index()`, `index(1)`, `ignore(x)`.
 fn meta_expr<'a>(toks: &[Token<'a>], at: Token<'a>) -> Result<T<'a>, Error<'a>> {
-    let bad = || Error::new(at.0, "unknown metavariable expression");
+    let bad = || Error::new(at.0, ErrorKind::MetavariableExpression);
     let name = toks.first().ok_or_else(bad)?.0;
     // The arguments between the parentheses: `$x`, a depth, separated by
     // commas.
@@ -735,7 +736,7 @@ mod tests {
 
     fn expand(def: &str, input: &str) -> Result<String, String> {
         let dt = lex(def).unwrap();
-        let rules = Rules::compile(&dt, Edition::E2024).map_err(|e| e.message)?;
+        let rules = Rules::compile(&dt, Edition::E2024).map_err(|e| e.message())?;
         let it = lex(input).unwrap();
         let make = |s: String| Token(Box::leak(s.into_boxed_str()));
         let mut cx = Transcribe { dollar_crate: vec![Token("crate")], make: &make, parens: (Token("("), Token(")")) };

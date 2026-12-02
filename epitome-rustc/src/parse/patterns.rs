@@ -1,5 +1,6 @@
 //! Patterns.
 
+use crate::error::Expected;
 use super::types::PathMode;
 use super::{PResult, Parser};
 use crate::ast::Kind;
@@ -148,7 +149,7 @@ impl<'a> Parser<'a> {
                     self.maybe_range(m)?;
                 }
             }
-            _ => return self.error("expected a pattern"),
+            _ => return self.error(Expected::Pattern),
         }
         Ok(())
     }

@@ -12,6 +12,8 @@ pub mod cfg;
 pub mod device;
 pub mod consteval;
 pub mod drops;
+pub mod error;
+pub mod error_codes;
 pub mod expand;
 pub mod hash;
 pub mod intern;

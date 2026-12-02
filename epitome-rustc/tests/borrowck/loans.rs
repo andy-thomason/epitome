@@ -1,3 +1,4 @@
+#![feature(dropck_eyepatch)]
 // Loans: borrows that conflict with what is done while they are in use.
 // `//~ E0xxx` says the error that line has; there are no others.
 fn use_ref<T>(_: &T) {}
@@ -280,3 +281,70 @@ fn closure_returned_via_var(x: u32) -> impl Fn() -> u32 {
     f
 }
 
+// `#[may_dangle]` is per parameter: a drop reads the slots of the others.
+struct Two<A, B>(A, B);
+unsafe impl<#[may_dangle] A, B> Drop for Two<A, B> {
+    fn drop(&mut self) {}
+}
+
+fn may_dangle_first() {
+    let (_t, short): (Two<&u32, u32>, u32);
+    short = 1;
+    _t = Two(&short, 2);
+}
+
+fn may_dangle_not_second() {
+    let (_t, short): (Two<u32, &u32>, u32);
+    short = 1;
+    _t = Two(2, &short); //~ E0597
+}
+
+// A `&self` call whose receiver is invariant in what it is given
+// (`Cell::set`) stores the borrow in the receiver.
+struct InCell<'a>(core::cell::Cell<Option<&'a u32>>);
+impl<'a> Drop for InCell<'a> {
+    fn drop(&mut self) {}
+}
+
+fn cell_set_keeps_borrow() {
+    let c = InCell(core::cell::Cell::new(None));
+    let x = 1;
+    c.0.set(Some(&x)); //~ E0597
+}
+
+fn cell_set_outlived() {
+    let x = 1;
+    let c = InCell(core::cell::Cell::new(None));
+    c.0.set(Some(&x));
+}
+
+// Lifetimes the source writes in explicit type arguments.
+struct Wrap<T> { t: T }
+impl<T> Wrap<T> {
+    fn with<U>(&self, _u: U) {}
+}
+
+fn turbofish_static() {
+    let c = 66;
+    take::<&'static u32>(&c); //~ E0597
+    take::<&u32>(&c);
+    take::<_>(&c);
+}
+
+fn turbofish_named<'a>(d: &'a u32) {
+    let c = 66;
+    take::<&'a u32>(&c); //~ E0597
+    take::<&'a u32>(d);
+    let _w = Wrap::<&'a u32> { t: &c }; //~ E0597
+    let w = Wrap::<&u32> { t: &c };
+    w.with::<&'a u32>(&c); //~ E0597
+    w.with::<&'a u32>(d);
+}
+
+fn turbofish_in_closure<'a>(d: &'a u32) {
+    let _f = || {
+        let c = 66;
+        take::<&'a u32>(&c); //~ E0597
+    };
+    let _g = || take::<&'a u32>(d);
+}

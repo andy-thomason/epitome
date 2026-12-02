@@ -302,6 +302,9 @@ pub(super) struct FnCtxt<'a, 's> {
     pub(super) params_strict: bool,
     /// Predicates on variables, from generic items used in the body.
     pub(super) obligations: Vec<Pred>,
+    /// Generic functions used, each where, with its arguments: their
+    /// bounds must hold once the body's types are known.
+    wanted: Vec<(NodeId, DefId, Vec<Ty>)>,
     /// Projections waiting for their types to be known: `<args>::assoc`
     /// is the variable.
     pub(super) pending: Vec<(DefId, crate::ty::List, Ty)>,
@@ -365,6 +368,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             env_preds: Vec::new(),
             params_strict: false,
             obligations: Vec::new(),
+            wanted: Vec::new(),
             pending: Vec::new(),
             pending_traits: Vec::new(),
             scope_cache: FastMap::default(),
@@ -457,6 +461,93 @@ impl<'a, 's> FnCtxt<'a, 's> {
         out
     }
 
+    /// E0277: the bounds of the generic functions used (and, for a
+    /// trait's method, the trait itself of its `Self`) that no impl or
+    /// assumption satisfies. Only predicates wholly known are judged.
+    fn check_bounds(&mut self, skip: &FastSet<NodeId>) {
+        let tcx = self.tcx;
+        let mut wanted = std::mem::take(&mut self.wanted);
+        wanted.extend(self.methods.iter().cloned());
+        for (n, d, args) in wanted {
+            let params = tcx.all_params(d);
+            if params.len() != args.len() || skip.contains(&n) {
+                continue;
+            }
+            let mut preds: Vec<(Ty, DefId, Vec<Ty>)> = Vec::new();
+            for p in &tcx.predicates[d.0 as usize] {
+                if let Pred::Trait(t, tr) = p {
+                    preds.push((*t, tr.def, tcx.tys(tr.args)));
+                }
+            }
+            if let Some(tr) = self.trait_of(d) {
+                let tparams = tcx.all_params(tr);
+                if let Some(&first) = params.first()
+                    && !tparams.is_empty()
+                {
+                    let own: Vec<Ty> = tparams.iter().map(|&p| self.mk(TyKind::Param(p))).collect();
+                    preds.push((self.mk(TyKind::Param(first)), tr, own[1..].to_vec()));
+                }
+            }
+            for (t, tr, targs) in preds {
+                let known = |cx: &mut Self, t: Ty| {
+                    let t = subst(tcx, t, &params, &args);
+                    let t = cx.infer.resolve(t);
+                    let t = cx.normalize(t, 1);
+                    let t = cx.infer.resolve(t);
+                    (!tcx.has_infer(t) && !tcx.has_error(t) && cx.is_judged(t)).then_some(t)
+                };
+                let Some(st) = known(self, t) else { continue };
+                // (A trait alias is not selected.)
+                if self.r.defs[tr.0 as usize].kind == DefKind::TraitAlias {
+                    continue;
+                }
+                let Some(targs) = targs.into_iter().map(|a| known(self, a)).collect::<Option<Vec<Ty>>>() else { continue };
+                // Traits the compiler implements itself are not judged.
+                if tcx.traits.get(&tr).is_some_and(|x| x.is_auto)
+                    || ["sized", "meta_sized", "pointee_sized", "destruct", "freeze", "unsize", "tuple_trait", "discriminant_kind", "pointee_trait", "transmute_trait", "fn", "fn_mut", "fn_once", "async_fn", "async_fn_mut", "async_fn_once"]
+                        .iter()
+                        .any(|l| tcx.lang.get(l) == Some(&tr))
+                {
+                    continue;
+                }
+                let s = self.probe();
+                let no = matches!(self.select(st, tr, &targs, 0), super::traits::Select::No);
+                self.rollback(s);
+                if no {
+                    self.err(n, ErrorKind::TraitNotImplemented);
+                }
+            }
+        }
+    }
+
+    /// Whether selection is relied on to say that `t` implements nothing:
+    /// not for types made of what only this body or its bounds can see
+    /// through.
+    fn is_judged(&self, t: Ty) -> bool {
+        let tcx = self.tcx;
+        match tcx.kind(t) {
+            TyKind::Bool | TyKind::Str | TyKind::Param(_) => true,
+            TyKind::Tuple(l) | TyKind::Adt(_, l) => tcx.tys(l).into_iter().all(|x| self.is_judged(x)),
+            TyKind::Ref(_, x) | TyKind::Slice(x) | TyKind::Array(x, _) => self.is_judged(x),
+            TyKind::Projection(..) | TyKind::Opaque(..) | TyKind::Dyn(_) | TyKind::Closure(..) | TyKind::FnDef(..) | TyKind::FnPtr(_) => false,
+            TyKind::Ptr(..) | TyKind::AsyncBlock(..) | TyKind::Coroutine(..) | TyKind::GenBlock(..) | TyKind::Infer(_) | TyKind::Error => false,
+            _ => true,
+        }
+    }
+
+    /// What an operator `lang` with no impl for `lhs` is: arithmetic on a
+    /// number is a trait bound not satisfied (E0277), as its other
+    /// operands have impls; anything else, E0369.
+    fn no_operator(&self, lhs: Ty, lang: &str) -> ErrorKind {
+        let number = matches!(self.tcx.kind(lhs), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_))
+            || matches!(self.infer.var_kind(lhs), Some(VarKind::Int | VarKind::Float));
+        if number && !matches!(lang, "eq" | "partial_ord") {
+            ErrorKind::TraitNotImplemented
+        } else {
+            ErrorKind::BinaryOpNotImplemented
+        }
+    }
+
     fn finish(mut self) -> BodyResult {
         self.process_pending();
         // An opaque type this body could define but did not settle: a use
@@ -468,6 +559,18 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
         }
         let edition = self.env.crates[self.k as usize].edition;
+        // Uses whose arguments only a diverging value's fallback settles
+        // are not judged.
+        let diverging: Vec<Ty> = self.diverging.iter().map(|&v| self.infer.shallow(v)).collect();
+        let diverging: Vec<Ty> = diverging.into_iter().filter(|&v| self.infer.var_kind(v) == Some(VarKind::General)).collect();
+        let fallen: FastSet<NodeId> = self
+            .wanted
+            .iter()
+            .map(|w| (w.0, &w.2))
+            .chain(self.methods.iter().map(|m| (m.0, &m.2)))
+            .filter(|(_, args)| args.iter().any(|&a| diverging.contains(&self.infer.shallow(a))))
+            .map(|(n, _)| n)
+            .collect();
         for v in std::mem::take(&mut self.diverging) {
             if self.infer.var_kind(self.infer.shallow(v)) == Some(VarKind::General) {
                 let t = if edition >= crate::lexer::Edition::E2024 { self.mk(TyKind::Never) } else { self.unit() };
@@ -476,6 +579,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
         self.infer.fallback();
         self.process_pending();
+        self.check_bounds(&fallen);
         let captures: Vec<(crate::ty::ClosureId, Vec<super::Capture>)> =
             self.closures.clone().into_iter().map(|c| (c, self.captures(c))).collect();
         let mut types = Vec::with_capacity(self.types.len());
@@ -1405,6 +1509,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 match self.r.defs[d.0 as usize].kind {
                     DefKind::Fn | DefKind::AssocFn | DefKind::ForeignFn => {
                         let args = self.item_args(d, path);
+                        self.wanted.push((n, d, args.clone()));
                         // Not called (`f::<T, fn(_)>;`): its `where` clauses
                         // still say what unknowns in its arguments are.
                         if self.callee != Some(n) && args.iter().any(|&a| tcx.has_infer(self.infer.resolve(a))) {
@@ -2642,7 +2747,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 },
                 _ => false,
             };
-            return if ok { self.unit() } else { self.err(n, ErrorKind::BinaryOpNotImplemented) };
+            if ok {
+                return self.unit();
+            }
+            let why = self.no_operator(sa, lang);
+            return self.err(n, why);
         }
         if let Some(o) = self.op_trait(n, lang, lang, sa, Some(sb)) {
             return o;
@@ -2653,7 +2762,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
         {
             return o;
         }
-        self.err(n, ErrorKind::BinaryOpNotImplemented)
+        let why = self.no_operator(sa, lang);
+        self.err(n, why)
     }
 
     /// `s += &string`, `s + &string`: the right operand, a reference,
@@ -3001,6 +3111,19 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     self.adjust(base_node, Self::step_adjustments(&steps, k, None), steps[k].0);
                     self.record_trait_method(n, tr, "index", t, &[w]);
                     return self.project_or_var(out, &[t, w]);
+                }
+            }
+        }
+        // Something that is indexed, by another type: the bound
+        // `Index<Idx>` is what is not satisfied.
+        if let Some(tr) = self.lang("index") {
+            for k in 0..steps.len() {
+                let s = self.probe();
+                let any = self.infer.fresh();
+                let indexed = !matches!(self.select(steps[k].0, tr, &[any], 0), super::traits::Select::No);
+                self.rollback(s);
+                if indexed {
+                    return self.err(n, ErrorKind::TraitNotImplemented);
                 }
             }
         }

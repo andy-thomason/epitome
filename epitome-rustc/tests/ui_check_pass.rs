@@ -42,7 +42,9 @@
 //! stage and the first error; those left out say what they need that the
 //! runner cannot give yet (`--extern`, `--test`).
 //! Tests for other hosts (`ignore-*`, `only-*`) are not listed. The list
-//! is for one rust-lang/rust commit and one host, named on its first line.
+//! is for one rust-lang/rust commit and one host, named on its first line;
+//! on another, only what borrow checking rejects is compared (a test that
+//! builds and that it rejects fails the test anywhere).
 //!
 //! The test fails if a test not on the list fails, one on it now crashes
 //! the compiler (where its reason was not a crash), or one on it passes:
@@ -191,6 +193,9 @@ fn expected_errors(path: &Path, rev: Option<&str>) -> Option<Vec<(String, usize)
     let codes = epitome_rustc::borrowck::CODES;
     (!out.is_empty() && out.iter().all(|(c, _)| epitome_rustc::error::Code::parse(c).is_some_and(|c| codes.contains(&c)))).then_some(out)
 }
+
+/// The reason a test that builds fails because borrow checking finds errors.
+const REJECTS: &str = "borrowck rejects it";
 
 const STD: [&str; 4] = ["core", "alloc", "std", "proc_macro"];
 
@@ -842,7 +847,7 @@ fn run(library: &Path, tests: &[&Test], want: Want) -> Vec<Option<String>> {
                     let found: Vec<String> =
                         diagnostics.iter().filter(|d| d.krate as usize == first + i).map(|d| format!("{}@{}", d.code, d.line)).collect();
                     if !found.is_empty() {
-                        return Some(format!("borrowck rejects it ({})", found.join(" ")));
+                        return Some(format!("{REJECTS} ({})", found.join(" ")));
                     }
                 }
                 return v;
@@ -1169,7 +1174,23 @@ fn drive(want: Want) {
         return;
     }
     if pinned != head {
-        eprintln!("the list is for rust-lang/rust {pinned:?}, the checkout is {head:?}: not compared");
+        // Which tests are ignored, and some reasons, depend on the host and
+        // the checkout; what borrow checking rejects does not. A program that
+        // builds and that it rejects is the one thing it must never do.
+        let listed_rejects: Vec<&str> = list
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .filter_map(|l| l.split_once(": "))
+            .filter(|(_, why)| why.starts_with(REJECTS))
+            .map(|(p, _)| p)
+            .collect();
+        let new_rejects: Vec<String> = todo
+            .iter()
+            .filter(|(p, why)| why.starts_with(REJECTS) && !listed_rejects.contains(&p.as_str()))
+            .map(|(p, why)| format!("  {p}: {why}"))
+            .collect();
+        eprintln!("the list is for rust-lang/rust {pinned:?}, the checkout is {head:?}: only what borrow checking rejects is compared");
+        assert!(new_rejects.is_empty(), "{} tests that build are rejected by borrow checking:\n{}", new_rejects.len(), new_rejects.join("\n"));
         return;
     }
     // Only the paths are compared: a test may fail for a new reason.

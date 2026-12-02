@@ -2052,6 +2052,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     None => false,
                 }
             }
+            (_, TyKind::Dyn(_)) if super::wf::is_unsized(tcx, &self.env, self.owner, t, 0) => false,
             (_, TyKind::Dyn(d)) => match tcx.dyn_of(d).traits.first() {
                 Some(tr) => {
                     let args = tcx.tys(tr.args);

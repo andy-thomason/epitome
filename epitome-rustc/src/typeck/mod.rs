@@ -16,6 +16,7 @@
 mod check;
 pub mod infer;
 mod traits;
+mod wf;
 
 use crate::error::{Code, ErrorKind};
 use crate::ast::NodeId;
@@ -408,6 +409,7 @@ impl Session {
         let owners: Vec<DefId> = (0..r.defs.len() as u32).map(DefId).filter(|&d| body_of(r, d).is_some()).collect();
         let mut res = TypeckResults::empty(crates);
         self.typeck_owners(crates, r, tcx, index, &owners, &mut res);
+        res.errors.extend(wf::check_items(tcx, &crate::ty::lower::Env { r, crates }, index));
         res
     }
 

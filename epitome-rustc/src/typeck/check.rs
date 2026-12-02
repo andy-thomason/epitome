@@ -155,6 +155,7 @@ pub(super) fn check_body<'s>(
                         let kids: Vec<NodeId> =
                             ast.children(p).iter().copied().filter(|&c| !matches!(ast.kind(c), Kind::Attribute | Kind::DocComment)).collect();
                         if kids.len() == 2 {
+                            cx.param_pats.insert(kids[0]);
                             cx.pat(kids[0], t, Mutbl::Not, false);
                         }
                         i += 1;
@@ -262,6 +263,9 @@ pub(super) struct FnCtxt<'a, 's> {
     adjustments: FastMap<NodeId, Vec<Adjust>>,
     pat_derefs: FastMap<NodeId, u32>,
     bindings: FastMap<NodeId, BindingMode>,
+    /// The patterns of the parameters, whose types are judged with the
+    /// signature.
+    param_pats: FastSet<NodeId>,
     /// The type of an adjusted expression after its adjustments.
     adjusted: FastMap<NodeId, Ty>,
     /// Calls a node makes without writing them.
@@ -346,6 +350,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             adjustments: FastMap::default(),
             pat_derefs: FastMap::default(),
             bindings: FastMap::default(),
+            param_pats: FastSet::default(),
             adjusted: FastMap::default(),
             implicit: FastMap::default(),
             hidden: Vec::new(),
@@ -488,6 +493,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     preds.push((self.mk(TyKind::Param(first)), tr, own[1..].to_vec()));
                 }
             }
+            for (&p, &a) in params.iter().zip(&args) {
+                let a = self.infer.resolve(a);
+                if super::wf::bad_argument(tcx, &self.env, self.owner, p, a) {
+                    self.err(n, ErrorKind::TraitNotImplemented);
+                }
+            }
             for (t, tr, targs) in preds {
                 let known = |cx: &mut Self, t: Ty| {
                     let t = subst(tcx, t, &params, &args);
@@ -497,33 +508,38 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     (!tcx.has_infer(t) && !tcx.has_error(t) && cx.is_judged(t)).then_some(t)
                 };
                 let Some(st) = known(self, t) else { continue };
-                // (A trait alias is not selected.)
-                if self.r.defs[tr.0 as usize].kind == DefKind::TraitAlias {
-                    continue;
-                }
                 let Some(targs) = targs.into_iter().map(|a| known(self, a)).collect::<Option<Vec<Ty>>>() else { continue };
-                // Traits the compiler implements itself are not judged.
-                if tcx.traits.get(&tr).is_some_and(|x| x.is_auto)
-                    || ["sized", "meta_sized", "pointee_sized", "destruct", "freeze", "unsize", "tuple_trait", "discriminant_kind", "pointee_trait", "transmute_trait", "fn", "fn_mut", "fn_once", "async_fn", "async_fn_mut", "async_fn_once"]
-                        .iter()
-                        .any(|l| tcx.lang.get(l) == Some(&tr))
-                {
-                    continue;
-                }
-                let s = self.probe();
-                let no = matches!(self.select(st, tr, &targs, 0), super::traits::Select::No);
-                self.rollback(s);
-                if no {
+                if self.unmet(st, tr, &targs) {
                     self.err(n, ErrorKind::TraitNotImplemented);
                 }
             }
         }
     }
 
+    /// Whether `t: tr<targs>`, all of them wholly known and judged, is
+    /// certainly not so.
+    pub(super) fn unmet(&mut self, t: Ty, tr: DefId, targs: &[Ty]) -> bool {
+        let tcx = self.tcx;
+        // (A trait alias is not selected, and traits the compiler
+        // implements itself are not judged.)
+        if self.r.defs[tr.0 as usize].kind == DefKind::TraitAlias
+            || tcx.traits.get(&tr).is_some_and(|x| x.is_auto)
+            || ["sized", "meta_sized", "pointee_sized", "destruct", "freeze", "unsize", "tuple_trait", "discriminant_kind", "pointee_trait", "transmute_trait", "fn", "fn_mut", "fn_once", "async_fn", "async_fn_mut", "async_fn_once"]
+                .iter()
+                .any(|l| tcx.lang.get(l) == Some(&tr))
+        {
+            return false;
+        }
+        let s = self.probe();
+        let no = matches!(self.select(t, tr, targs, 0), super::traits::Select::No);
+        self.rollback(s);
+        no
+    }
+
     /// Whether selection is relied on to say that `t` implements nothing:
     /// not for types made of what only this body or its bounds can see
     /// through.
-    fn is_judged(&self, t: Ty) -> bool {
+    pub(super) fn is_judged(&self, t: Ty) -> bool {
         let tcx = self.tcx;
         match tcx.kind(t) {
             TyKind::Bool | TyKind::Str | TyKind::Param(_) => true,
@@ -545,6 +561,25 @@ impl<'a, 's> FnCtxt<'a, 's> {
             ErrorKind::TraitNotImplemented
         } else {
             ErrorKind::BinaryOpNotImplemented
+        }
+    }
+
+    /// E0277: a variable bound by value to a type with no size.
+    fn check_sized_locals(&mut self) {
+        if super::wf::unsized_locals_allowed(&self.env, self.k) {
+            return;
+        }
+        let mut bound: Vec<NodeId> = self.bindings.iter().filter(|(_, m)| matches!(m, BindingMode::Value)).map(|(&n, _)| n).collect();
+        bound.sort_by_key(|n| n.0);
+        for n in bound {
+            if self.param_pats.contains(&n) {
+                continue;
+            }
+            let Some(&t) = self.types.get(&n) else { continue };
+            let t = self.infer.resolve(t);
+            if super::wf::is_unsized(self.tcx, &self.env, self.owner, t, 0) {
+                self.err(n, ErrorKind::TraitNotImplemented);
+            }
         }
     }
 
@@ -580,6 +615,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         self.infer.fallback();
         self.process_pending();
         self.check_bounds(&fallen);
+        self.check_sized_locals();
         let captures: Vec<(crate::ty::ClosureId, Vec<super::Capture>)> =
             self.closures.clone().into_iter().map(|c| (c, self.captures(c))).collect();
         let mut types = Vec::with_capacity(self.types.len());
@@ -1105,8 +1141,38 @@ impl<'a, 's> FnCtxt<'a, 's> {
             return false;
         }
         let at = self.value_node(n);
-        self.err(at, ErrorKind::MismatchedTypes);
+        let why = if self.fails_dyn_bound(g, w) { ErrorKind::TraitNotImplemented } else { ErrorKind::MismatchedTypes };
+        self.err(at, why);
         false
+    }
+
+    /// Whether `got` fails to become `want` only because what it points
+    /// to cannot be the trait object `want` points to: it has no size, or
+    /// does not implement the trait.
+    fn fails_dyn_bound(&mut self, got: Ty, want: Ty) -> bool {
+        let tcx = self.tcx;
+        let (x, y) = match (tcx.kind(got), tcx.kind(want)) {
+            (TyKind::Ref(m, x), TyKind::Ref(m2, y)) if m == m2 || m == Mutbl::Mut => (x, y),
+            (TyKind::Adt(a, x), TyKind::Adt(b, y)) if a == b && Some(a) == self.lang("owned_box") => (tcx.tys(x)[0], tcx.tys(y)[0]),
+            _ => return false,
+        };
+        let (x, y) = (self.infer.shallow(x), self.infer.shallow(y));
+        let TyKind::Dyn(d) = tcx.kind(y) else { return false };
+        if matches!(tcx.kind(x), TyKind::Dyn(_)) || tcx.has_infer(x) {
+            return false;
+        }
+        if super::wf::is_unsized(tcx, &self.env, self.owner, x, 0) {
+            return true;
+        }
+        let Some(tr) = tcx.dyn_of(d).traits.first().cloned() else { return false };
+        if !self.is_judged(x) {
+            return false;
+        }
+        let args = tcx.tys(tr.args);
+        let s = self.probe();
+        let no = matches!(self.select(x, tr.def, &args, 0), super::traits::Select::No);
+        self.rollback(s);
+        no
     }
 
     /// Where a type error in the value of `n` is: in a block with a tail

@@ -486,7 +486,7 @@ struct FoundModule<'s> {
     inline: Vec<ScopeStep>,
     /// The module's file and whether it owns its directory; or why there
     /// is none (`None` when it may be configured away).
-    file: Result<(PathBuf, bool), Option<String>>,
+    file: Result<(PathBuf, bool), Option<ErrorKind>>,
 }
 
 /// Finds the `mod name;` items under `node` (the file's root or an inline
@@ -554,14 +554,14 @@ fn scan_into<'s>(
                 (true, false) => Ok((flat, false)),
                 (false, true) => Ok((nested, true)),
                 (true, true) => {
-                    Err(Some(format!("module `{name}` is in both `{}` and `{}`", flat.display(), nested.display())))
+                    Err(Some(ErrorKind::ModuleInTwoFiles { name: name.to_string(), flat: flat.display().to_string(), nested: nested.display().to_string() }))
                 }
                 (false, false) if configured => Err(None),
-                (false, false) => Err(Some(format!(
-                    "no file for module `{name}`: neither `{}` nor `{}`",
-                    flat.display(),
-                    nested.display()
-                ))),
+                (false, false) => Err(Some(ErrorKind::ModuleFileMissing {
+                    name: name.to_string(),
+                    flat: flat.display().to_string(),
+                    nested: nested.display().to_string(),
+                })),
             }
         };
         out.push(FoundModule { item, name, inline: inline.clone(), file });

@@ -191,7 +191,7 @@ impl<'a> Rules<'a> {
         input: &[Token<'a>],
         eof: Token<'a>,
         cx: &mut Transcribe<'_, 'a>,
-    ) -> Result<Vec<Token<'a>>, String> {
+    ) -> Result<Vec<Token<'a>>, ErrorKind> {
         let close = match_delims(input);
         let mut parsers: FastMap<usize, FragmentParser<'a>> = FastMap::default();
         for (matcher, transcriber) in &self.rules {
@@ -203,7 +203,7 @@ impl<'a> Rules<'a> {
                 return Ok(out);
             }
         }
-        Err("no rule of the macro matches this input".to_string())
+        Err(ErrorKind::NoRuleMatches)
     }
 }
 
@@ -574,7 +574,7 @@ fn lookup<'b>(b: &'b Bindings, name: &str, idx: &[usize]) -> Option<&'b Binding>
 
 /// How many times a repetition runs: the length of the sequences of the
 /// metavariables used in it, which must agree.
-fn rep_count(sub: &[T], b: &Bindings, idx: &[usize]) -> Result<usize, String> {
+fn rep_count(sub: &[T], b: &Bindings, idx: &[usize]) -> Result<usize, ErrorKind> {
     let mut count: Option<usize> = None;
     let mut names = Vec::new();
     used_vars(sub, &mut names);
@@ -582,13 +582,13 @@ fn rep_count(sub: &[T], b: &Bindings, idx: &[usize]) -> Result<usize, String> {
         if let Some(Binding::Seq(v)) = lookup(b, n, idx) {
             match count {
                 Some(c) if c != v.len() => {
-                    return Err(format!("metavariable `{n}` repeats {} times, but others {c}", v.len()));
+                    return Err(ErrorKind::RepeatMismatch { name: n.to_string(), count: v.len(), others: c });
                 }
                 _ => count = Some(v.len()),
             }
         }
     }
-    count.ok_or_else(|| "a repetition in the transcriber uses no repeating metavariable".to_string())
+    count.ok_or(ErrorKind::RepetitionWithoutVariable)
 }
 
 fn used_vars<'a>(t: &[T<'a>], out: &mut Vec<&'a str>) {
@@ -643,7 +643,7 @@ fn transcribe<'a>(
     idx: &mut Vec<usize>,
     cx: &mut Transcribe<'_, 'a>,
     out: &mut Vec<Token<'a>>,
-) -> Result<(), String> {
+) -> Result<(), ErrorKind> {
     for x in t {
         match x {
             T::Tok(tok) => out.push(*tok),
@@ -659,7 +659,7 @@ fn transcribe<'a>(
                         out.push(cx.parens.1);
                     }
                 }
-                Some(Binding::Seq(_)) => return Err(format!("metavariable `{name}` is still repeating here")),
+                Some(Binding::Seq(_)) => return Err(ErrorKind::StillRepeating(name.to_string())),
                 // Not a metavariable: the `$` and the name are kept.
                 None => {
                     out.push(*dollar);
@@ -683,7 +683,7 @@ fn transcribe<'a>(
                 out.push((cx.make)(n.to_string()));
             }
             T::Index(depth) => {
-                let k = idx.len().checked_sub(1 + depth).map(|d| idx[d]).ok_or("`${index()}` outside a repetition")?;
+                let k = idx.len().checked_sub(1 + depth).map(|d| idx[d]).ok_or(ErrorKind::IndexOutsideRepetition)?;
                 out.push((cx.make)(k.to_string()));
             }
             T::Ignore(_) => {}
@@ -699,7 +699,7 @@ fn transcribe<'a>(
                                     name.push_str(crate::cfg::string_value(t));
                                 }
                             }
-                            _ => return Err(format!("`${{concat}}` needs `{v}` to be one token here")),
+                            _ => return Err(ErrorKind::ConcatToken(v.to_string())),
                         },
                     }
                 }
@@ -740,7 +740,7 @@ mod tests {
         let it = lex(input).unwrap();
         let make = |s: String| Token(Box::leak(s.into_boxed_str()));
         let mut cx = Transcribe { dollar_crate: vec![Token("crate")], make: &make, parens: (Token("("), Token(")")) };
-        let out = rules.expand(&it, Token(""), &mut cx)?;
+        let out = rules.expand(&it, Token(""), &mut cx).map_err(|e| e.to_string())?;
         Ok(out.iter().map(|t| t.0).collect::<Vec<_>>().join(" "))
     }
 

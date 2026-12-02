@@ -6,14 +6,15 @@
 //! after the static, each calling the static's `GlobalAlloc` method, and
 //! `#[no_mangle]` so they are the functions `alloc` calls.
 
+use crate::error::ErrorKind;
 use crate::ast::{Ast, Kind, NodeId};
 
 /// The shim for the static `item`, as source.
-pub fn shim(ast: &Ast, item: NodeId) -> Result<String, String> {
+pub fn shim(ast: &Ast, item: NodeId) -> Result<String, ErrorKind> {
     if ast.kind(item) != Kind::Static {
-        return Err("`#[global_allocator]` applies only to statics".into());
+        return Err(ErrorKind::GlobalAllocatorNotStatic);
     }
-    let name = ast.child(item, Kind::Name).map(|n| ast.token(n).ident_name()).ok_or("a static without a name")?;
+    let name = ast.child(item, Kind::Name).map(|n| ast.token(n).ident_name()).ok_or(ErrorKind::StaticWithoutName)?;
     let layout = "::core::alloc::Layout::from_size_align_unchecked";
     Ok(format!(
         "const _: () = {{

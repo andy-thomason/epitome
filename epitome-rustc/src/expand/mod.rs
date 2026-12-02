@@ -761,7 +761,7 @@ impl<'x, 's> Expander<'x, 's> {
                         Ok(t) => keep_dollar_crate(t),
                         Err(msg) => {
                             let at = ast.token(path).0;
-                            self.result.errors.push(Error::new(at, ErrorKind::InMacro { name: name.to_string(), message: msg.to_string() }));
+                            self.result.errors.push(Error::new(at, ErrorKind::InMacro { name: name.to_string(), inner: Box::new(msg) }));
                             return None;
                         }
                     }
@@ -829,7 +829,7 @@ impl<'x, 's> Expander<'x, 's> {
                 }
             },
             Err(e) => {
-                self.result.errors.push(Error::new(site, ErrorKind::ProcMacro { name: name.to_string(), message: e.to_string() }));
+                self.result.errors.push(Error::new(site, ErrorKind::ProcMacro { name: name.to_string(), inner: Box::new(e) }));
                 None
             }
         }

@@ -25,6 +25,7 @@
 //! The server's API is unstable and tied to the toolchain that built the
 //! libraries, so the server must come from that toolchain.
 
+use crate::error::ErrorKind;
 use crate::expand::mbe_delims;
 use crate::hash::FastMap;
 use crate::json::{Json, nums, obj};
@@ -77,7 +78,7 @@ impl Server {
 
     /// Sends a request and reads the answer. A server that has failed is
     /// started again for the next request.
-    fn request(&self, req: &Json) -> Result<Json, String> {
+    fn request(&self, req: &Json) -> Result<Json, ErrorKind> {
         let mut guard = self.process.lock().unwrap();
         if guard.is_none() {
             let mut child = Command::new(&self.path)
@@ -86,7 +87,7 @@ impl Server {
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
                 .spawn()
-                .map_err(|e| format!("cannot start `{}`: {e}", self.path.display()))?;
+                .map_err(|e| ErrorKind::ProcMacroStart { path: self.path.display().to_string(), error: e.to_string() })?;
             let stdin = child.stdin.take().unwrap();
             let stdout = BufReader::new(child.stdout.take().unwrap());
             *guard = Some(Process { child, stdin, stdout });
@@ -96,7 +97,7 @@ impl Server {
         line.push('\n');
         if p.stdin.write_all(line.as_bytes()).and_then(|_| p.stdin.flush()).is_err() {
             *guard = None;
-            return Err("the proc-macro server stopped (a macro may have crashed it)".to_string());
+            return Err(ErrorKind::ProcMacroStopped);
         }
         // The answer is a line of JSON; a macro that prints writes to the
         // same stream, and its lines are passed over.
@@ -104,7 +105,7 @@ impl Server {
             let mut answer = String::new();
             if !p.stdout.read_line(&mut answer).is_ok_and(|n| n > 0) {
                 *guard = None;
-                return Err("the proc-macro server stopped (a macro may have crashed it)".to_string());
+                return Err(ErrorKind::ProcMacroStopped);
             }
             if answer.trim_start().starts_with('{')
                 && let Ok(json) = Json::parse(&answer)
@@ -115,19 +116,19 @@ impl Server {
     }
 
     /// The procedural macros in a library.
-    pub fn list_macros(&self, dylib: &Path) -> Result<Vec<(String, ProcMacroKind)>, String> {
+    pub fn list_macros(&self, dylib: &Path) -> Result<Vec<(String, ProcMacroKind)>, ErrorKind> {
         let req = obj(vec![("ListMacros", obj(vec![("dylib_path", Json::String(dylib.display().to_string()))]))]);
         let answer = self.request(&req)?;
-        let result = answer.get("ListMacros").ok_or("bad answer to ListMacros")?;
+        let result = answer.get("ListMacros").ok_or(ErrorKind::ProcMacroBadAnswer("ListMacros"))?;
         if let Some(e) = result.get("Err") {
-            return Err(format!("cannot load `{}`: {}", dylib.display(), e.to_text()));
+            return Err(ErrorKind::ProcMacroLoad { lib: dylib.display().to_string(), error: e.to_text() });
         }
-        let list = result.get("Ok").and_then(Json::as_array).ok_or("bad answer to ListMacros")?;
+        let list = result.get("Ok").and_then(Json::as_array).ok_or(ErrorKind::ProcMacroBadAnswer("ListMacros"))?;
         let mut out = Vec::new();
         for m in list {
-            let pair = m.as_array().ok_or("bad macro in ListMacros")?;
+            let pair = m.as_array().ok_or(ErrorKind::ProcMacroBadMacro)?;
             let (Some(name), Some(kind)) = (pair[0].as_str(), pair.get(1).and_then(Json::as_str)) else {
-                return Err("bad macro in ListMacros".into());
+                return Err(ErrorKind::ProcMacroBadMacro);
             };
             let kind = match kind {
                 "CustomDerive" => ProcMacroKind::Derive,
@@ -148,7 +149,7 @@ impl Server {
         body: &[Token],
         attr: Option<&[Token]>,
         current_dir: &Path,
-    ) -> Result<String, String> {
+    ) -> Result<String, ErrorKind> {
         let mut fields = vec![
             ("lib", Json::String(dylib.display().to_string())),
             ("env", Json::Array(Vec::new())),
@@ -160,13 +161,13 @@ impl Server {
             fields.push(("attributes", to_flat(a)));
         }
         let answer = self.request(&obj(vec![("ExpandMacro", obj(fields))]))?;
-        let result = answer.get("ExpandMacro").ok_or("bad answer to ExpandMacro")?;
+        let result = answer.get("ExpandMacro").ok_or(ErrorKind::ProcMacroBadAnswer("ExpandMacro"))?;
         if let Some(e) = result.get("Err") {
             let msg =
                 e.as_str().map(str::to_string).or_else(|| e.get("message").and_then(Json::as_str).map(str::to_string));
-            return Err(msg.unwrap_or_else(|| e.to_text()));
+            return Err(ErrorKind::ProcMacroFailed(msg.unwrap_or_else(|| e.to_text())));
         }
-        from_flat(result.get("Ok").ok_or("bad answer to ExpandMacro")?)
+        from_flat(result.get("Ok").ok_or(ErrorKind::ProcMacroBadAnswer("ExpandMacro"))?)
     }
 }
 
@@ -380,8 +381,8 @@ fn to_flat(tokens: &[Token]) -> Json {
 
 /// A flat token tree as source text: tokens separated by spaces, except
 /// after a joint punctuation character.
-fn from_flat(tree: &Json) -> Result<String, String> {
-    let get = |k: &str| tree.get(k).and_then(Json::as_u32s).ok_or_else(|| format!("bad token tree: no `{k}`"));
+fn from_flat(tree: &Json) -> Result<String, ErrorKind> {
+    let get = |k: &'static str| tree.get(k).and_then(Json::as_u32s).ok_or(ErrorKind::BadTokenTree(k));
     let subtree = get("subtree")?;
     let literal = get("literal")?;
     let punct = get("punct")?;
@@ -390,7 +391,7 @@ fn from_flat(tree: &Json) -> Result<String, String> {
     let text: Vec<&str> = tree
         .get("text")
         .and_then(Json::as_array)
-        .ok_or("bad token tree: no `text`")?
+        .ok_or(ErrorKind::BadTokenTree("text"))?
         .iter()
         .map(|t| t.as_str().unwrap_or(""))
         .collect();
@@ -444,7 +445,7 @@ fn from_flat(tree: &Json) -> Result<String, String> {
         }
     };
     if subtree.len() < 5 {
-        return Err("bad token tree: no root".into());
+        return Err(ErrorKind::BadTokenTree("root"));
     }
     group(0, &mut out, &subtree, &token_tree, &member);
     Ok(out.trim_end().to_string())

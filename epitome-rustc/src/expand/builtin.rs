@@ -205,7 +205,7 @@ pub fn expand<'s>(cx: &Context<'_, 's>, name: &str, input: &[Token<'s>]) -> Resu
         }
         "compile_error" => {
             let msg = string_arg(input).unwrap_or("compile_error!");
-            Err(cx.error(msg.to_string()))
+            Err(cx.error(ErrorKind::CompileError(msg.to_string())))
         }
         "include" => include(cx, input),
         // `include_bytes!("file")`: a byte string of the file's bytes

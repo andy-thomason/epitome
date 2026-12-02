@@ -13,6 +13,7 @@
 //! derive does (fields in declaration order; variants compared by their
 //! order, then their fields), not what rustc's derives print.
 
+use crate::error::ErrorKind;
 use crate::ast::{Ast, Kind, NodeId};
 use crate::pretty::pretty_node;
 
@@ -264,8 +265,8 @@ fn variant_index(variants: &[(String, Fields, bool)], of: &str) -> String {
 
 /// The impl for derive `which` on `item`, as source text, or why there is
 /// none.
-pub fn derive(ast: &Ast, item: NodeId, which: &str) -> Result<String, String> {
-    let s = shape(ast, item).ok_or("`derive` applies only to structs, enums and unions")?;
+pub fn derive(ast: &Ast, item: NodeId, which: &str) -> Result<String, ErrorKind> {
+    let s = shape(ast, item).ok_or(ErrorKind::DeriveTarget)?;
     let text = match which {
         "Copy" => s.imp("::core::marker::Copy", ""),
         "Eq" => s.imp("::core::cmp::Eq", ""),
@@ -296,7 +297,7 @@ pub fn derive(ast: &Ast, item: NodeId, which: &str) -> Result<String, String> {
         "Debug" => {
             let body = match &s.body {
                 Body::Struct(f) => debug_expr(&s.name, f, &self_fields(f, "self")),
-                Body::Union => return Err("`Debug` cannot be derived for a union".into()),
+                Body::Union => return Err(ErrorKind::DeriveOnUnion("Debug".into())),
                 Body::Enum(vs) if vs.is_empty() => "match *self {}".to_string(),
                 Body::Enum(vs) => {
                     let arms: Vec<String> = vs
@@ -325,13 +326,13 @@ pub fn derive(ast: &Ast, item: NodeId, which: &str) -> Result<String, String> {
                     };
                     build("Self", f, &vec![default.to_string(); n])
                 }
-                Body::Union => return Err("`Default` cannot be derived for a union".into()),
+                Body::Union => return Err(ErrorKind::DeriveOnUnion("Default".into())),
                 Body::Enum(vs) => {
                     let Some((v, f, _)) = vs.iter().find(|v| v.2) else {
-                        return Err("`#[derive(Default)]` on an enum needs a `#[default]` variant".into());
+                        return Err(ErrorKind::DefaultNeedsVariant);
                     };
                     if !matches!(f, Fields::Unit) {
-                        return Err("the `#[default]` variant must be a unit variant".into());
+                        return Err(ErrorKind::DefaultVariantNotUnit);
                     }
                     format!("Self::{v}")
                 }
@@ -346,7 +347,7 @@ pub fn derive(ast: &Ast, item: NodeId, which: &str) -> Result<String, String> {
                     let parts: Vec<String> = a.iter().zip(&b).map(|(x, y)| format!("*{x} == *{y}")).collect();
                     if parts.is_empty() { "true".to_string() } else { parts.join(" && ") }
                 }
-                Body::Union => return Err("`PartialEq` cannot be derived for a union".into()),
+                Body::Union => return Err(ErrorKind::DeriveOnUnion("PartialEq".into())),
                 Body::Enum(vs) if vs.is_empty() => "match *self {}".to_string(),
                 Body::Enum(vs) => {
                     let mut arms: Vec<String> = vs
@@ -371,7 +372,7 @@ pub fn derive(ast: &Ast, item: NodeId, which: &str) -> Result<String, String> {
             let partial = which == "PartialOrd";
             let body = match &s.body {
                 Body::Struct(f) => compare_chain(&self_fields(f, "self"), &self_fields(f, "other"), partial),
-                Body::Union => return Err(format!("`{which}` cannot be derived for a union")),
+                Body::Union => return Err(ErrorKind::DeriveOnUnion(which.to_string())),
                 Body::Enum(vs) if vs.is_empty() => "match *self {}".to_string(),
                 Body::Enum(vs) => {
                     let mut arms: Vec<String> = vs
@@ -412,7 +413,7 @@ pub fn derive(ast: &Ast, item: NodeId, which: &str) -> Result<String, String> {
             let hash = |x: &str| format!("::core::hash::Hash::hash({x}, state);");
             let body = match &s.body {
                 Body::Struct(f) => self_fields(f, "self").iter().map(|x| hash(x)).collect::<Vec<_>>().join(" "),
-                Body::Union => return Err("`Hash` cannot be derived for a union".into()),
+                Body::Union => return Err(ErrorKind::DeriveOnUnion("Hash".into())),
                 Body::Enum(vs) if vs.is_empty() => "match *self {}".to_string(),
                 Body::Enum(vs) => {
                     let arms: Vec<String> = vs
@@ -435,7 +436,7 @@ pub fn derive(ast: &Ast, item: NodeId, which: &str) -> Result<String, String> {
                 &format!("fn hash<__H: ::core::hash::Hasher>(&self, state: &mut __H) {{ {body} }}"),
             )
         }
-        _ => return Err(format!("`{which}` is not a built-in derive")),
+        _ => return Err(ErrorKind::NotBuiltinDerive(which.to_string())),
     };
     Ok(text)
 }

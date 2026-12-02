@@ -280,6 +280,21 @@ fn has_opaque(t: &RTy) -> bool {
     }
 }
 
+/// An `impl Trait` in `t` that names no lifetime (`+ 'a`, `Trait<'a>`).
+fn hidden_opaque(t: &RTy) -> bool {
+    match t {
+        RTy::Opaque(..) => {
+            let mut v = Vec::new();
+            t.regions(&mut v);
+            v.is_empty()
+        }
+        RTy::Ref(_, _, i) | RTy::Ptr(_, i) | RTy::Slice(i) | RTy::Array(i) => hidden_opaque(i),
+        RTy::Tuple(ts) => ts.iter().any(hidden_opaque),
+        RTy::Adt(_, a) => a.iter().any(|x| matches!(x, RArg::Ty(t) if hidden_opaque(t))),
+        _ => false,
+    }
+}
+
 /// A set of loans, sorted.
 type Set = Vec<u32>;
 
@@ -347,6 +362,8 @@ struct Loan {
     capture: bool,
     /// Not a borrow: what a parameter's region stands for (the caller's).
     universal: bool,
+    /// For a capture: where the closure first uses the variable.
+    use_node: Option<NodeId>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -428,6 +445,8 @@ struct An<'a, 'c, 's> {
     /// Types the function says outlive `'static`: they hold no loans.
     static_proj: bool,
     static_params: Vec<ParamId>,
+    /// The function returns an `impl Trait` with no lifetime bound.
+    hidden_return: bool,
     /// Whether a node is written in the file (not made by a macro).
     original: Option<&'a dyn Fn(NodeId) -> bool>,
     trace: bool,
@@ -467,6 +486,8 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             const_mode: false,
             static_proj,
             static_params,
+            hidden_return: cfg.closure.is_none() && owner_sig.as_ref().is_some_and(|s| hidden_opaque(&s.output)),
+
             original: None,
             trace: std::env::var_os("EPITOME_LOANS_TRACE").is_some_and(|f| cfg.name.contains(f.to_str().unwrap_or(""))),
             cx,
@@ -502,7 +523,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                             || promoted.get(&p.local.0).is_some_and(|&empty_array| *m == Mutbl::Not || empty_array);
                         let id = an.loans.len() as u32;
                         an.rooted[p.local.0 as usize].push(id);
-                        an.loans.push(Loan { place: p.clone(), mutbl: *m, node: p.at.unwrap_or(s.node), block: b.0, idx: i as u32, act, reserved, ignored, capture: false, universal: false });
+                        an.loans.push(Loan { place: p.clone(), mutbl: *m, node: p.at.unwrap_or(s.node), block: b.0, idx: i as u32, act, reserved, ignored, capture: false, universal: false, use_node: None });
                         an.loan_at.insert((b.0, i as u32), id);
                     }
                 }
@@ -544,6 +565,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     ignored: true,
                     capture: false,
                     universal: true,
+                    use_node: None,
                 });
                 let mut slots: Vec<Set> = vec![Vec::new(); cx.slots(ty) as usize];
                 slots[0] = vec![id];
@@ -578,6 +600,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     ignored: true,
                     capture: false,
                     universal: true,
+                    use_node: None,
                 });
                 slots[k] = vec![id];
             }
@@ -627,6 +650,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     let id = self.loans.len() as u32;
                     self.rooted[place.local.0 as usize].push(id);
                     let mutbl = if u.mutated { Mutbl::Mut } else { Mutbl::Not };
+                    let use_node = self.capture_use(data.stmts[at as usize].node, src).or(u.first);
                     self.loans.push(Loan {
                         place: place.clone(),
                         mutbl,
@@ -638,6 +662,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         ignored,
                         capture: true,
                         universal: false,
+                        use_node,
                     });
                     ids.push(id);
                 }
@@ -1603,14 +1628,19 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                             continue;
                         }
                         ("E0597", "a borrowed value does not live long enough".into())
-                    } else if loan.capture && returns.binary_search(&l).is_ok() && !self.result_def(pt.0).1 {
-                        ("E0373", "closure may outlive the current function, but it borrows a variable".into())
-                    } else if loan.capture && returns.binary_search(&l).is_ok() {
+                    } else if loan.capture && returns.binary_search(&l).is_ok() && self.hidden_return && self.result_def(pt.0).1 {
                         ("E0597", "a borrowed value does not live long enough".into())
-                    } else if returns.binary_search(&l).is_ok() {
+                    } else if loan.capture && returns.binary_search(&l).is_ok() {
+                        ("E0373", self.e0373(&loan.place))
+                    } else if returns.binary_search(&l).is_ok() && !self.hidden_return {
                         ("E0515", "cannot return a value referencing data owned by the current function".into())
                     } else if self.cfg.locals[local.0 as usize].kind == LocalKind::Temp {
                         ("E0716", "a temporary value is dropped while borrowed".into())
+                    } else if loan.capture
+                        && st.held.iter().any(|(&h, slots)| h != 0 && live.get(h) && slots.iter().any(|s| s.contains(&l)) && self.cfg.locals[h as usize].kind == LocalKind::Temp && self.flows_to_return(h))
+                    {
+                        // A closure on its way to being returned.
+                        ("E0373", self.e0373(&loan.place))
                     } else if loan.capture
                         && st.held.iter().any(|(&h, slots)| h != 0 && h < local.0 && live.get(h) && slots.iter().any(|s| s.contains(&l)) && !self.moved_from_temp(h))
                     {
@@ -1624,14 +1654,16 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 _ => continue,
             };
             let node = match code {
-                "E0515" | "E0373" if returns.binary_search(&l).is_ok() => self.result_def(pt.0).0.unwrap_or(loan.node),
+                "E0515" if returns.binary_search(&l).is_ok() => self.result_def(pt.0).0.unwrap_or(loan.node),
+                "E0597" if loan.capture => loan.use_node.unwrap_or(loan.node),
                 "E0597" | "E0515" | "E0373" => loan.node,
                 "E0716" => self.def_node.get(&loan.place.local.0).copied().unwrap_or(loan.node),
                 _ => acc.node,
             };
             self.out.push(Raw { code, node, message: what, local: None });
             // (One error for what dies, at the first borrow of it.)
-            if acc.kind == Kind::Dead {
+            // (A closure's captures of different parts are each reported.)
+            if acc.kind == Kind::Dead && code != "E0373" {
                 break;
             }
         }
@@ -1639,6 +1671,33 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
 
     /// Whether `h` is given a value by a call, or a block tail (a temporary
     /// moved into it): `let f = { let x = ..; || x };`.
+    /// Whether the value of `h` is copied, moved or cast on into the
+    /// function's result.
+    fn flows_to_return(&self, h: u32) -> bool {
+        let mut seen = vec![h];
+        let mut i = 0;
+        while i < seen.len() {
+            let cur = seen[i];
+            i += 1;
+            for b in &self.cfg.blocks {
+                for s in &b.stmts {
+                    if let StmtKind::Assign(d, Rvalue::Use(Operand::Use(p)) | Rvalue::Cast(Operand::Use(p), _)) = &s.kind
+                        && p.local.0 == cur
+                        && p.proj.is_empty()
+                        && d.proj.is_empty()
+                        && !seen.contains(&d.local.0)
+                    {
+                        if d.local.0 == 0 {
+                            return true;
+                        }
+                        seen.push(d.local.0);
+                    }
+                }
+            }
+        }
+        false
+    }
+
     fn moved_from_temp(&self, h: u32) -> bool {
         self.cfg.blocks.iter().any(|b| {
             matches!(&b.term, Some((Term::Call { dest, .. }, _)) if dest.local.0 == h) ||
@@ -1772,9 +1831,28 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                             }
                             let (rnode, from_var) = self.result_def(b.0);
                             let node = rnode.unwrap_or(loan.node);
-                            let code = if loan.capture && from_var { "E0597" } else if loan.capture { "E0373" } else { "E0515" };
-                            let node = if code == "E0597" { loan.node } else { node };
-                            self.out.push(Raw { code, node, message: "cannot return a value referencing data owned by the current function".into(), local: None });
+                            // (Returned as an `impl Trait` with no lifetime bound,
+                            // rustc says the borrow does not live long enough.)
+                            let temp = self.cfg.locals[loan.place.local.0 as usize].kind == LocalKind::Temp;
+                            let code = if loan.capture && self.hidden_return && from_var {
+                                "E0597"
+                            } else if loan.capture {
+                                "E0373"
+                            } else if self.hidden_return && temp {
+                                "E0716"
+                            } else if self.hidden_return {
+                                "E0597"
+                            } else {
+                                "E0515"
+                            };
+                            let node = match code {
+                                "E0597" if loan.capture => loan.use_node.unwrap_or(loan.node),
+                                "E0597" | "E0373" => loan.node,
+                                "E0716" => self.def_node.get(&loan.place.local.0).copied().unwrap_or(loan.node),
+                                _ => node,
+                            };
+                            let message = if code == "E0373" { self.e0373(&loan.place) } else { "cannot return a value referencing data owned by the current function".into() };
+                            self.out.push(Raw { code, node, message, local: None });
                         }
                     }
                 }
@@ -1785,7 +1863,8 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             self.closure_env(env_before, &st, *term_node);
         }
         let mut seen = std::collections::HashSet::new();
-        self.out.retain(|r| seen.insert((r.code, r.node)));
+        // (A closure that outlives several variables: an error for each.)
+        self.out.retain(|r| seen.insert((r.code, r.node, if r.code == "E0373" { r.message.clone() } else { String::new() })));
         self.out
     }
 
@@ -1793,6 +1872,53 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
     /// operand, the tail), and whether it is copied from a variable (a closure
     /// returned through a variable is E0597, not E0373). In block `b` if it is
     /// there, else the last.
+    /// Where the closure at `n` first names the variable `p` is of.
+    fn capture_use(&self, n: NodeId, p: &Place) -> Option<NodeId> {
+        use crate::ast::Kind;
+        let decl = self.cfg.locals[p.local.0 as usize].node?;
+        let (k, f) = (self.cfg.krate as usize, self.cfg.file as usize);
+        let ast = &self.cx.crates[k].files[f].ast;
+        // (A parameter: its pattern.)
+        let decl = if ast.kind(decl) == Kind::Param { ast.children(decl).first().copied().unwrap_or(decl) } else { decl };
+        let mut stack = vec![n];
+        let mut best: Option<NodeId> = None;
+        while let Some(x) = stack.pop() {
+            if ast.kind(x) == Kind::PathExpr
+                && let Some(path) = ast.child(x, Kind::Path)
+                && matches!(self.cx.r.res_of(k, f, path), Some(crate::resolve::Res::Local(d)) if *d == decl)
+            {
+                if best.is_none_or(|b| ast.node(x).first < ast.node(b).first) {
+                    best = Some(x);
+                }
+                continue;
+            }
+            stack.extend(ast.children(x).iter().copied());
+        }
+        best
+    }
+
+    fn e0373(&self, p: &Place) -> String {
+        let Some(n) = &self.cfg.locals[p.local.0 as usize].name else {
+            return "closure may outlive the current function, but it borrows a variable".into();
+        };
+        // `self.start.line`: the fields named, through any derefs.
+        let mut name = n.clone();
+        let mut t = self.cfg.locals[p.local.0 as usize].ty;
+        for pr in &p.proj {
+            if let Proj::Field(i, _) = pr {
+                let f = match self.cx.tcx.kind(t) {
+                    TyKind::Adt(d, _) => self.cx.tcx.adts.get(&d).and_then(|a| a.variants.first()).and_then(|v| v.fields.get(*i as usize)).map(|f| f.name.to_string()),
+                    TyKind::Tuple(_) => Some(i.to_string()),
+                    _ => None,
+                };
+                name.push('.');
+                name.push_str(f.as_deref().unwrap_or("_"));
+            }
+            t = self.cx.after(t, pr);
+        }
+        format!("closure may outlive the current function, but it borrows `{name}`")
+    }
+
     fn result_def(&self, b: u32) -> (Option<NodeId>, bool) {
         let find = |data: &BlockData| {
             if let Some((Term::Call { dest, .. }, n)) = &data.term
@@ -1964,7 +2090,8 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         continue;
                     }
                     let from_var = matches!(&args[j], Operand::Use(p) if self.cfg.locals[p.local.0 as usize].kind == LocalKind::Var);
-                    let (code, node) = if loan.capture && !from_var {
+                    let _ = from_var;
+                    let (code, node) = if loan.capture {
                         ("E0373", loan.node)
                     } else if self.cfg.locals[local.0 as usize].kind == LocalKind::Temp {
                         ("E0716", self.def_node.get(&local.0).copied().unwrap_or(loan.node))
@@ -2128,6 +2255,8 @@ pub struct UpvarUse {
     /// The parts of it used (field paths); empty if all of it is.
     pub paths: Vec<Vec<Proj>>,
     pub used: bool,
+    /// Where the body first uses it.
+    pub first: Option<NodeId>,
 }
 
 /// For each closure, how its body uses each captured variable.
@@ -2214,6 +2343,9 @@ pub fn closure_uses(cfgs: &[Cfg], tcx: &TyCtxt) -> FastMap<ClosureId, Vec<UpvarU
             let path: Vec<Proj> = rest.iter().take_while(|x| matches!(x, Proj::Field(..) | Proj::Deref | Proj::Downcast(_))).cloned().collect();
             let u = &mut uses[*i as usize];
             u.used = true;
+            if u.first.is_none() {
+                u.first = p.at;
+            }
             u.mutated |= mutating;
             if !u.paths.contains(&path) {
                 u.paths.push(path);

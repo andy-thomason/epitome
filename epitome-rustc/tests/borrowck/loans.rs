@@ -249,3 +249,34 @@ fn closure_param_escapes() {
     needs_any_lifetime(|y| keep = Some(y)); //~ E0521
     let _ = keep;
 }
+
+// Returned through an `impl Trait` that names no lifetime: the borrow does
+// not live long enough (E0597), or the temporary (E0716).
+fn opaque_local() -> impl core::fmt::Debug {
+    let x = 1;
+    &x //~ E0597
+}
+
+fn id(x: u32) -> u32 { x }
+
+fn opaque_temp() -> impl core::fmt::Debug {
+    &core::cell::Cell::new(id(1)) //~ E0716
+}
+
+fn opaque_bounded<'a>(_s: &'a u8) -> impl core::fmt::Debug + 'a {
+    let x = 1;
+    &x //~ E0515
+}
+
+// A closure returned that borrows the function's own data: E0373 at the
+// closure, for each variable; but returned through a variable as an
+// `impl Trait`, E0597 where it is used.
+fn closure_returned(x: u32, y: u32) -> impl Fn(bool) -> u32 {
+    |t| if t { x } else { y } //~ E0373 E0373
+}
+
+fn closure_returned_via_var(x: u32) -> impl Fn() -> u32 {
+    let f = || x; //~ E0597
+    f
+}
+

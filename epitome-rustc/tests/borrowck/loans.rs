@@ -348,3 +348,16 @@ fn turbofish_in_closure<'a>(d: &'a u32) {
     };
     let _g = || take::<&'a u32>(d);
 }
+
+// A `#[may_dangle]` parameter held in a `ManuallyDrop` is not dropped.
+struct NoDrop<T>(core::mem::ManuallyDrop<T>);
+unsafe impl<#[may_dangle] T> Drop for NoDrop<T> {
+    fn drop(&mut self) {}
+}
+
+fn may_dangle_manually_drop() {
+    let mut x = 1;
+    let _n = NoDrop(core::mem::ManuallyDrop::new(Guard(&mut x)));
+    x = 2;
+    take(x);
+}

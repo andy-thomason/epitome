@@ -1891,8 +1891,9 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     }
                     let w = Access { place: dest.clone(), kind: Kind::Write, node: *term_node, shallow: true };
                     self.conflict(&st, &live[n + 1], &w, None, (b.0, ti), &returns);
-                    if let Callee::Fn(d, _) = func {
-                        self.static_requirements(*d, args, &st, *term_node);
+                    if let Callee::Fn(d, targs) = func {
+                        let user = self.user_args(*term_node, *d, *targs);
+                        self.static_requirements(*d, args, &st, *term_node, &user);
                     }
                 }
                 Term::Switch { discr: Operand::Use(p), .. } => {
@@ -2007,8 +2008,9 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
     /// A value stored where the type says `'static`: into a field declared
     /// `&'static T`, before it is stored.
     fn static_fields(&mut self, s: &Stmt, st: &State) {
-        let StmtKind::Assign(_, Rvalue::Aggregate(AggKind::Adt(d, v, _), ops)) = &s.kind else { return };
+        let StmtKind::Assign(_, Rvalue::Aggregate(AggKind::Adt(d, v, targs), ops)) = &s.kind else { return };
         let cx = self.cx;
+        let user = self.user_args(s.node, *d, *targs);
         let Some(fields) = cx.adt_fields(*d) else { return };
         let Some(fs) = fields.get(*v as usize) else { return };
         for (i, o) in ops.iter().enumerate() {
@@ -2021,7 +2023,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 continue;
             }
             for (k, syms) in ds.iter().enumerate() {
-                if syms.iter().any(|x| matches!(x, Sym::Reg(Region::Static))) {
+                if syms.iter().any(|x| matches!(x, Sym::Reg(Region::Static)) || user_wants(&user, x)) {
                     let ids = vals[k].clone();
                     self.flag_static(&ids, s.node);
                 }
@@ -2069,7 +2071,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
 
     /// A call whose signature wants `'static` (`&'static T`, `F: 'static`) of
     /// an argument that holds a borrow of the function's own data.
-    fn static_requirements(&mut self, d: DefId, args: &[Operand], st: &State, at: NodeId) {
+    fn static_requirements(&mut self, d: DefId, args: &[Operand], st: &State, at: NodeId, user: &[(ParamId, Vec<bool>)]) {
         let cx = self.cx;
         let Some(sig) = cx.sig(d) else { return };
         if sig.inputs.len() != args.len() {
@@ -2093,11 +2095,17 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     Sym::Par(p, _) | Sym::ParAny(p) => statics.contains(p),
                     _ => false,
                 });
-                if !needs {
+                // (What the source's own type arguments name: a parameter's
+                // borrow may be the very lifetime it names.)
+                let user_only = !needs && syms.iter().any(|s| user_wants(user, s));
+                if !needs && !user_only {
                     continue;
                 }
                 for &l in &slots[k] {
                     let loan = &self.loans[l as usize];
+                    if loan.universal && user_only {
+                        continue;
+                    }
                     if loan.universal {
                         let node = match &args[j] {
                             Operand::Use(p) => p.at.unwrap_or(at),
@@ -2130,6 +2138,92 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         }
     }
 
+    /// The explicit type arguments the source gives a call, a method call or
+    /// a struct expression at `at` (`f::<&'static u32>(..)`,
+    /// `S::<&'a u32> { .. }`): for each of `d`'s own type parameters given
+    /// one, which of its slots name a lifetime the body does not choose
+    /// (`'static`, or a named one).
+    fn user_args(&self, at: NodeId, d: DefId, targs: crate::ty::List) -> Vec<(ParamId, Vec<bool>)> {
+        use crate::ast::Kind;
+        let cx = self.cx;
+        let ast = &cx.crates[self.cfg.krate as usize].files[self.cfg.file as usize].ast;
+        let seg = match ast.kind(at) {
+            Kind::Call => ast.children(at).first().filter(|&&c| ast.kind(c) == Kind::PathExpr).and_then(|&c| ast.child(c, Kind::Path)).and_then(|p| last_segment(ast, p)),
+            Kind::StructExpr => ast.child(at, Kind::Path).and_then(|p| last_segment(ast, p)),
+            Kind::MethodCall => ast.child(at, Kind::Segment),
+            _ => None,
+        };
+        let Some(g) = seg.and_then(|s| ast.child(s, Kind::GenericArgs)) else { return Vec::new() };
+        let given: Vec<NodeId> = ast.children(g).iter().copied().filter(|&c| !matches!(ast.kind(c), Kind::Lifetime | Kind::AssocConstraint)).collect();
+        let Some(gs) = cx.tcx.generics.get(d.0 as usize) else { return Vec::new() };
+        let tys = cx.tcx.tys(targs);
+        let mut out = Vec::new();
+        for (&pid, &n) in gs.own.iter().zip(&given) {
+            let par = &cx.tcx.params[pid.0 as usize];
+            if par.is_const {
+                continue;
+            }
+            let Some(&t) = tys.get(par.index as usize) else { continue };
+            let mut v = Vec::new();
+            self.user_slots(ast, n, t, &mut v);
+            if v.iter().any(|&x| x) {
+                out.push((pid, v));
+            }
+        }
+        out
+    }
+
+    /// For each slot of `t`, which the written type `n` describes: whether
+    /// it names `'static` or a lifetime parameter.
+    fn user_slots(&self, ast: &crate::ast::Ast, n: NodeId, t: Ty, out: &mut Vec<bool>) {
+        use crate::ast::Kind;
+        let cx = self.cx;
+        let start = out.len();
+        let want = cx.slots(t) as usize;
+        let named = |c: NodeId| ast.kind(c) == Kind::Lifetime && ast.token(c).0 != "'_";
+        match (ast.kind(n), cx.tcx.kind(t)) {
+            (Kind::RefType, TyKind::Ref(_, ti)) => {
+                let kids = ast.children(n);
+                out.push(kids.iter().any(|&c| named(c)));
+                if let Some(&inner) = kids.last()
+                    && ast.kind(inner) != Kind::Lifetime
+                {
+                    self.user_slots(ast, inner, ti, out);
+                }
+            }
+            (Kind::PathType, TyKind::Adt(d, targs)) => {
+                let Some(p) = ast.child(n, Kind::Path) else { return out.resize(start + want, false) };
+                if !matches!(cx.r.res_of(self.cfg.krate as usize, self.cfg.file as usize, p), Some(crate::resolve::Res::Def(d2)) if *d2 == d) {
+                    return out.resize(start + want, false);
+                }
+                let args: Vec<NodeId> = last_segment(ast, p).and_then(|s| ast.child(s, Kind::GenericArgs)).map(|g| ast.children(g).to_vec()).unwrap_or_default();
+                let lts: Vec<NodeId> = args.iter().copied().filter(|&c| ast.kind(c) == Kind::Lifetime).collect();
+                let nl = cx.lifetimes(d) as usize;
+                for i in 0..nl {
+                    out.push(lts.len() == nl && named(lts[i]));
+                }
+                let tys: Vec<NodeId> = args.iter().copied().filter(|&c| !matches!(ast.kind(c), Kind::Lifetime | Kind::AssocConstraint)).collect();
+                for (k, ti) in cx.tcx.tys(targs).into_iter().enumerate() {
+                    match tys.get(k) {
+                        Some(&tn) => self.user_slots(ast, tn, ti, out),
+                        None => out.extend(std::iter::repeat_n(false, cx.slots(ti) as usize)),
+                    }
+                }
+            }
+            (Kind::TupleType, TyKind::Tuple(l)) => {
+                let kids = ast.children(n);
+                let tys = cx.tcx.tys(l);
+                if kids.len() == tys.len() {
+                    for (&c, ti) in kids.iter().zip(tys) {
+                        self.user_slots(ast, c, ti, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+        out.resize(start + want, false);
+    }
+
     /// Whether `p` goes through a reference or a pointer (so it is not the
     /// function's own data).
     fn through_ref(&self, p: &Place) -> bool {
@@ -2148,6 +2242,15 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
 /// filled with what it holds in all.
 /// Marks a use that is only a drop (`uses`).
 const DROP_USE: u32 = 1 << 31;
+/// Whether `s` is a slot of a type parameter the source gave a type naming
+/// a lifetime there.
+fn user_wants(user: &[(ParamId, Vec<bool>)], s: &Sym) -> bool {
+    match s {
+        Sym::Par(p, k) => user.iter().any(|(q, v)| q == p && v.get(*k as usize).copied().unwrap_or(false)),
+        Sym::ParAny(p) => user.iter().any(|(q, v)| q == p && v.iter().all(|&x| x)),
+        _ => false,
+    }
+}
 
 fn last_segment(ast: &crate::ast::Ast, p: NodeId) -> Option<NodeId> {
     ast.children(p).iter().rev().copied().find(|&s| ast.kind(s) == crate::ast::Kind::Segment)

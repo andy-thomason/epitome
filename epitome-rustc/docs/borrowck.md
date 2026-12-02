@@ -242,6 +242,10 @@ stand-in for rustc's region inference, computed by dataflow over the graph.
   call. Slice-pattern elements and fields are disjoint where rustc's are. A call that
   wants `'static` (`&'static T`, `F: 'static`) of an argument that holds a borrow of the
   function's own data is E0597 or E0373.
+- **Type arguments the source writes.** A lifetime named in explicit type arguments
+  (`f::<&'static u32>(&c)`, `S::<&'a u32> { t: &c }`, `x.m::<&'a T>(..)`), `'static` or a
+  lifetime parameter, outlives the body: an argument or field in that parameter's slot
+  must not hold a borrow of the body's own data (E0597, E0716).
 - **Left out so that nothing is wrongly rejected:** what a constant or static borrows
   (promoted to `'static`; so is `&[]`, `&0`, `&Foo { x: 1 }`); borrows behind a shared
   reference; the locals macros declare; what a closure returns of its arguments.

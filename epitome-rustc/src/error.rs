@@ -125,13 +125,56 @@ pub enum ErrorKind {
     /// An error in what a proc macro gave back.
     ProcMacroOutput { name: String, inner: Box<ErrorKind> },
     InAsm(Box<ErrorKind>),
-    /// The proc-macro server's own report.
-    ProcMacro { name: String, message: String },
-    /// No rule of a `macro_rules!` matched, or what it made is wrong.
-    InMacro { name: String, message: String },
+    /// A proc macro that failed.
+    ProcMacro { name: String, inner: Box<ErrorKind> },
+    /// A `macro_rules!` macro that could not be expanded.
+    InMacro { name: String, inner: Box<ErrorKind> },
+    /// `error` is the system's.
     CannotRead { path: String, error: String },
+    /// `#[derive(Trait)]` on a union, for a trait that cannot be.
+    DeriveOnUnion(String),
+    /// `#[derive(Default)]` on an enum with no `#[default]` variant.
+    DefaultNeedsVariant,
+    DefaultVariantNotUnit,
+    NotBuiltinDerive(String),
+    GlobalAllocatorNotStatic,
+    StaticWithoutName,
+    /// `#[derive]` on something that is not a struct, enum or union.
+    DeriveTarget,
+    /// `mod name;` with both `name.rs` and `name/mod.rs`.
+    ModuleInTwoFiles { name: String, flat: String, nested: String },
+    /// `mod name;` with neither.
+    ModuleFileMissing { name: String, flat: String, nested: String },
+
+    // ---- `macro_rules!` expansion ----
+    NoRuleMatches,
+    /// Metavariables of one repetition that repeat different numbers of times.
+    RepeatMismatch { name: String, count: usize, others: usize },
+    StillRepeating(String),
+    /// A repetition in a transcriber with no repeating metavariable in it.
+    RepetitionWithoutVariable,
+    /// `${index()}` outside a repetition.
+    IndexOutsideRepetition,
+    /// `${concat(..)}` of a metavariable that is not one token.
+    ConcatToken(String),
+
+    // ---- the proc-macro server ----
+    /// `error` is the system's.
+    ProcMacroStart { path: String, error: String },
+    ProcMacroStopped,
+    /// An answer to a request (`ListMacros`, `ExpandMacro`) not of its form.
+    ProcMacroBadAnswer(&'static str),
+    ProcMacroBadMacro,
+    /// The server could not load a library: `error` is its report.
+    ProcMacroLoad { lib: String, error: String },
+    /// A macro's own error (its panic message).
+    ProcMacroFailed(String),
+    /// A token tree from the server without the part named.
+    BadTokenTree(&'static str),
 
     // ---- built-in macros ----
+    /// `compile_error!("message")`.
+    CompileError(String),
     EnvNotSet(String),
     CfgSelectArrow,
     CfgSelectNoArm,
@@ -139,6 +182,15 @@ pub enum ErrorKind {
     BadFormatString,
     PositionalAfterNamed,
     FormatArgument { index: String, count: usize },
+    FormatUnmatchedBrace,
+    FormatUnmatchedOpenBrace,
+    /// A width or precision over 65535.
+    FormatCountTooLarge,
+    /// `{inner}` whose precision is not one.
+    FormatPrecision(String),
+    /// `{inner}` that is not a placeholder.
+    FormatPlaceholder(String),
+    FormatTrait(String),
 
     // ---- borrow checking ----
     UseOfMoved,
@@ -167,9 +219,6 @@ pub enum ErrorKind {
     ClosureOutlivesBlock,
     EscapesClosure,
     EscapesFunction,
-
-    /// Not yet one of the above.
-    Other(String),
 }
 
 impl ErrorKind {
@@ -243,10 +292,35 @@ impl fmt::Display for ErrorKind {
             Expanding { name, inner } => return write!(f, "expanding `{name}!`: {inner}"),
             ProcMacroOutput { name, inner } => return write!(f, "output of `{name}`: {inner}"),
             InAsm(inner) => return write!(f, "in `asm!`: {inner}"),
-            ProcMacro { name, message } => return write!(f, "proc macro `{name}`: {message}"),
-            InMacro { name, message } => return write!(f, "in `{name}!`: {message}"),
+            ProcMacro { name, inner } => return write!(f, "proc macro `{name}`: {inner}"),
+            InMacro { name, inner } => return write!(f, "in `{name}!`: {inner}"),
             CannotRead { path, error } => return write!(f, "cannot read `{path}`: {error}"),
+            DeriveOnUnion(t) => return write!(f, "`{t}` cannot be derived for a union"),
+            DefaultNeedsVariant => "`#[derive(Default)]` on an enum needs a `#[default]` variant",
+            DefaultVariantNotUnit => "the `#[default]` variant must be a unit variant",
+            NotBuiltinDerive(t) => return write!(f, "`{t}` is not a built-in derive"),
+            GlobalAllocatorNotStatic => "`#[global_allocator]` applies only to statics",
+            StaticWithoutName => "a static without a name",
+            DeriveTarget => "`derive` applies only to structs, enums and unions",
+            ModuleInTwoFiles { name, flat, nested } => return write!(f, "module `{name}` is in both `{flat}` and `{nested}`"),
+            ModuleFileMissing { name, flat, nested } => return write!(f, "no file for module `{name}`: neither `{flat}` nor `{nested}`"),
 
+            NoRuleMatches => "no rule of the macro matches this input",
+            RepeatMismatch { name, count, others } => return write!(f, "metavariable `{name}` repeats {count} times, but others {others}"),
+            StillRepeating(name) => return write!(f, "metavariable `{name}` is still repeating here"),
+            RepetitionWithoutVariable => "a repetition in the transcriber uses no repeating metavariable",
+            IndexOutsideRepetition => "`${index()}` outside a repetition",
+            ConcatToken(v) => return write!(f, "`${{concat}}` needs `{v}` to be one token here"),
+
+            ProcMacroStart { path, error } => return write!(f, "cannot start `{path}`: {error}"),
+            ProcMacroStopped => "the proc-macro server stopped (a macro may have crashed it)",
+            ProcMacroBadAnswer(req) => return write!(f, "bad answer to {req}"),
+            ProcMacroBadMacro => "bad macro in ListMacros",
+            ProcMacroLoad { lib, error } => return write!(f, "cannot load `{lib}`: {error}"),
+            ProcMacroFailed(m) => m,
+            BadTokenTree(what) => return write!(f, "bad token tree: no `{what}`"),
+
+            CompileError(m) => m,
             EnvNotSet(var) => return write!(f, "environment variable `{var}` is not set"),
             CfgSelectArrow => "expected `=>` in `cfg_select!`",
             CfgSelectNoArm => "no arm of `cfg_select!` matches",
@@ -254,6 +328,12 @@ impl fmt::Display for ErrorKind {
             BadFormatString => "bad format string",
             PositionalAfterNamed => "a positional argument after named ones in `format_args!`",
             FormatArgument { index, count } => return write!(f, "`format_args!` refers to argument {index}, but has {count}"),
+            FormatUnmatchedBrace => "unmatched `}` in format string",
+            FormatUnmatchedOpenBrace => "unmatched `{` in format string",
+            FormatCountTooLarge => "a width or precision over 65535 in a format string",
+            FormatPrecision(inner) => return write!(f, "bad precision in `{{{inner}}}`"),
+            FormatPlaceholder(inner) => return write!(f, "bad placeholder `{{{inner}}}` in format string"),
+            FormatTrait(t) => return write!(f, "unknown format trait `{t}`"),
 
             UseOfMoved => "use of moved value",
             AssignToPartOfMoved => "assign to part of moved value",
@@ -282,22 +362,8 @@ impl fmt::Display for ErrorKind {
             EscapesClosure => "borrowed data escapes outside of closure",
             EscapesFunction => "borrowed data escapes outside of the function",
 
-            Other(s) => s,
         };
         f.write_str(s)
-    }
-}
-
-/// Text not yet made a kind of its own.
-impl From<String> for ErrorKind {
-    fn from(s: String) -> Self {
-        ErrorKind::Other(s)
-    }
-}
-
-impl From<&str> for ErrorKind {
-    fn from(s: &str) -> Self {
-        ErrorKind::Other(s.to_string())
     }
 }
 

@@ -155,7 +155,7 @@ mod tests {
         assert_eq!(src.locate(x).to_string(), "a.rs:2:9");
         assert_eq!(src.line_of(x), "    let x = 1;");
         assert!(std::ptr::eq(map.find(x).unwrap(), src));
-        let e = Error::new(x, "oops").render(src);
-        assert_eq!(e, "a.rs:2:9: error: oops\n    let x = 1;\n        ^\n");
+        let e = Error::new(x, ErrorKind::BadEscape).render(src);
+        assert_eq!(e, "a.rs:2:9: error: bad escape\n    let x = 1;\n        ^\n");
     }
 }

@@ -111,7 +111,7 @@ enum Piece {
 }
 
 /// Parses a format string (its value, escapes undone) into pieces.
-fn parse(s: &str) -> Result<Vec<Piece>, String> {
+fn parse(s: &str) -> Result<Vec<Piece>, ErrorKind> {
     let mut out = Vec::new();
     let mut lit = String::new();
     let cs: Vec<char> = s.chars().collect();
@@ -126,9 +126,9 @@ fn parse(s: &str) -> Result<Vec<Piece>, String> {
                 lit.push('}');
                 i += 2;
             }
-            '}' => return Err("unmatched `}` in format string".into()),
+            '}' => return Err(ErrorKind::FormatUnmatchedBrace),
             '{' => {
-                let close = cs[i..].iter().position(|&c| c == '}').ok_or("unmatched `{` in format string")? + i;
+                let close = cs[i..].iter().position(|&c| c == '}').ok_or(ErrorKind::FormatUnmatchedOpenBrace)? + i;
                 let inner: String = cs[i + 1..close].iter().collect();
                 if !lit.is_empty() {
                     out.push(Piece::Literal(std::mem::take(&mut lit)));
@@ -172,12 +172,12 @@ fn arg_ref(s: &[char]) -> (Option<ArgRef>, usize) {
 
 /// A count (a width or precision) at the start of `s`: a number, or an
 /// argument followed by `$`.
-fn count(s: &[char]) -> Result<(Option<Count>, usize), String> {
+fn count(s: &[char]) -> Result<(Option<Count>, usize), ErrorKind> {
     let (a, n) = arg_ref(s);
     match a {
         Some(a) if s.get(n) == Some(&'$') => Ok((Some(Count::Arg(a)), n + 1)),
         Some(ArgRef::Index(v)) => {
-            let v = u16::try_from(v).map_err(|_| "a width or precision over 65535 in a format string")?;
+            let v = u16::try_from(v).map_err(|_| ErrorKind::FormatCountTooLarge)?;
             Ok((Some(Count::Literal(v)), n))
         }
         _ => Ok((None, 0)),
@@ -185,7 +185,7 @@ fn count(s: &[char]) -> Result<(Option<Count>, usize), String> {
 }
 
 /// What is between a placeholder's braces: `arg:spec`.
-fn placeholder(inner: &str) -> Result<Placeholder, String> {
+fn placeholder(inner: &str) -> Result<Placeholder, ErrorKind> {
     let cs: Vec<char> = inner.trim_end().chars().collect();
     let (arg, mut i) = arg_ref(&cs);
     let mut p = Placeholder {
@@ -199,7 +199,7 @@ fn placeholder(inner: &str) -> Result<Placeholder, String> {
         return Ok(p);
     }
     if cs[i] != ':' {
-        return Err(format!("bad placeholder `{{{inner}}}` in format string"));
+        return Err(ErrorKind::FormatPlaceholder(inner.to_string()));
     }
     i += 1;
     let align = |c: char| match c {
@@ -253,7 +253,7 @@ fn placeholder(inner: &str) -> Result<Placeholder, String> {
             i += 1;
         } else {
             let (c, n) = count(&cs[i..])?;
-            p.precision = Some(c.ok_or_else(|| format!("bad precision in `{{{inner}}}`"))?);
+            p.precision = Some(c.ok_or_else(|| ErrorKind::FormatPrecision(inner.to_string()))?);
             i += n;
         }
     }
@@ -277,7 +277,7 @@ fn placeholder(inner: &str) -> Result<Placeholder, String> {
         "e" => Trait::LowerExp,
         "E" => Trait::UpperExp,
         "p" => Trait::Pointer,
-        _ => return Err(format!("unknown format trait `{ty}`")),
+        _ => return Err(ErrorKind::FormatTrait(ty.to_string())),
     };
     p.flags = flags;
     Ok(p)

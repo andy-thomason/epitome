@@ -19,3 +19,11 @@ sessions may be working on the repository at once, so:
 Epitome is written without reading LLVM's source. LLVM's documentation
 (the LangRef) and the behaviour of LLVM's tools as programs (`llc`,
 `clang`, run and compared against) are fair to use; its code is not.
+
+The same holds for rustc: never read its source code (the `compiler/`
+tree of rust-lang/rust, including `rustc_error_codes`, in a checkout or
+online). Fair to use: published documentation (doc.rust-lang.org, the
+Rust Compiler Error Index), `rustc --explain`, and the behaviour of
+`rustc` run and compared against. From a rust-lang/rust checkout, only
+`tests/ui` (the UI tests and their expected output) and `library/` (the
+standard library, which Epitome compiles as rust-src) are used.

@@ -972,10 +972,16 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                             m.push(!dl.get(i).copied().unwrap_or(false));
                         }
                         for (j, a) in targs.into_iter().enumerate() {
-                            // A library type with lifetimes reads them, not its type parameters.
-                            if !user || dt.get(j).copied().unwrap_or(false) {
+                            if !user {
+                                // A library type with lifetimes reads them, and drops
+                                // what its type parameters are.
                                 let inner = self.drop_mask(solver, a, depth + 1);
                                 m.extend(inner.iter());
+                            } else if dt.get(j).copied().unwrap_or(false) {
+                                // `#[may_dangle]`: not read. Whether it is dropped
+                                // depends on what holds it (not a `ManuallyDrop<T>` or
+                                // a pointer), which is not looked at: nothing.
+                                m.extend(std::iter::repeat_n(false, cx.slots(a) as usize));
                             } else {
                                 m.extend(std::iter::repeat_n(true, cx.slots(a) as usize));
                             }

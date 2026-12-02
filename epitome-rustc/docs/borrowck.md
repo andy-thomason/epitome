@@ -225,11 +225,15 @@ stand-in for rustc's region inference, computed by dataflow over the graph.
   from `regions::sig::adt_fields`). A call's result gets what the signature ties to it:
   an input slot and an output slot with the same lifetime or type parameter. A `&mut`
   argument gets what other arguments tie to what it points to (`v.push(&x)`), and so
-  do the places it borrows. What a signature cannot say (an associated type, an
+  do the places it borrows; so does a `&` argument, in the slots where what it points
+  to is invariant (`c.set(&x)` for a `Cell`). What a signature cannot say (an associated type, an
   `impl Trait`) takes the slots the type has; `Fn(A) -> B` bounds tie nothing.
 - **Live.** A loan is live where a local that holds it is live (used later; the
   arguments and the result are used at the return). An assignment to a variable ends
-  the loans of what it pointed to; so does the end of its scope.
+  the loans of what it pointed to; so does the end of its scope. A local that is live
+  only for its drop holds only the slots the drop reads: all of a type with a `Drop` of
+  its own, but those of its `#[may_dangle]` parameters (a library type's type
+  parameters); what it holds is dropped in turn.
 - **Conflicts.** An access to a place (read, write, move, `&`, `&mut`, a `&mut`
   argument reborrowed, the end of the variable's scope) conflicts with a live loan of
   an overlapping place: E0499, E0502, E0503, E0505, E0506, and E0597 (E0716 for a

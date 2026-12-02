@@ -994,8 +994,28 @@ impl<'a, 's> FnCtxt<'a, 's> {
         if self.infer.unify(g, w) {
             return true;
         }
-        self.err(n, ErrorKind::MismatchedTypes);
+        let at = self.value_node(n);
+        self.err(at, ErrorKind::MismatchedTypes);
         false
+    }
+
+    /// Where a type error in the value of `n` is: in a block with a tail
+    /// expression, the tail (as rustc points), through nested blocks.
+    fn value_node(&self, mut n: NodeId) -> NodeId {
+        let ast = self.ast;
+        while ast.kind(n) == Kind::Block {
+            let kids = self.kids(n);
+            // A block that is `async`, `try`, `gen` or `const` is a value
+            // of its own.
+            if kids.iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 != "unsafe") {
+                break;
+            }
+            match kids.iter().copied().filter(|&c| !matches!(ast.kind(c), Kind::Lifetime | Kind::Keyword | Kind::InnerAttribute) && !is_type(ast.kind(c))).last() {
+                Some(t) if is_expr(ast.kind(t)) => n = t,
+                _ => break,
+            }
+        }
+        n
     }
 
     /// Whether `t` is, or holds as an argument, a slice, `str` or `dyn`:
@@ -2679,9 +2699,30 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// expected result says it should be) where given, then coerced to its
     /// parameter's type.
     fn check_args_hinted(&mut self, n: NodeId, args: &[NodeId], inputs: &[Ty], hints: Option<&[Ty]>) {
-        if args.len() != inputs.len() {
+        let before = self.located.len();
+        let wrong_count = args.len() != inputs.len();
+        if wrong_count {
             self.err(n, ErrorKind::WrongArgCount);
         }
+        self.check_each_arg(args, inputs, hints);
+        // As rustc reports them: with the wrong number of arguments, only
+        // that (E0061); two or more arguments of the wrong type, one error
+        // for the call. (Each is still counted; errors inside an argument
+        // are kept.)
+        let mismatched: Vec<usize> = (before..self.located.len())
+            .filter(|&i| self.located[i].1 == ErrorKind::MismatchedTypes && args.contains(&self.located[i].0))
+            .collect();
+        if wrong_count || mismatched.len() > 1 {
+            for &i in mismatched.iter().rev() {
+                self.located.remove(i);
+            }
+            if !wrong_count {
+                self.located.push((n, ErrorKind::MismatchedTypes));
+            }
+        }
+    }
+
+    fn check_each_arg(&mut self, args: &[NodeId], inputs: &[Ty], hints: Option<&[Ty]>) {
         // Closures last, so that the other arguments settle what they take.
         let mut order: Vec<usize> = (0..args.len()).filter(|&i| self.ast.kind(args[i]) != Kind::Closure).collect();
         order.extend((0..args.len()).filter(|&i| self.ast.kind(args[i]) == Kind::Closure));
@@ -3418,7 +3459,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 // (`async { unimplemented!() }`: falls back as `!` does.)
                 self.diverges_into(out);
             } else if !self.infer.unify(bt, out) {
-                self.err(n, ErrorKind::MismatchedTypes);
+                // (At the block's tail, as for any block.)
+                let tail = stmts.last().copied().filter(|&t| is_expr(ast.kind(t)));
+                let at = tail.map_or(n, |t| self.value_node(t));
+                self.err(at, ErrorKind::MismatchedTypes);
             }
             let id = tcx.closure_id((self.k, self.file, n));
             return self.mk(TyKind::AsyncBlock(id, out, tcx.identity_args(self.owner)));
@@ -3478,7 +3522,16 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     if let Some(&els) = rest.get(1) {
                         let never = self.mk(TyKind::Never);
                         let et = self.expr(els, Some(never));
+                        // An `else` that does not diverge is the whole
+                        // block's error, not its tail's.
+                        let before = self.located.len();
+                        let tail = self.value_node(els);
                         self.coerce(els, et, never);
+                        for e in &mut self.located[before..] {
+                            if e.0 == tail && e.1 == ErrorKind::MismatchedTypes {
+                                e.0 = els;
+                            }
+                        }
                     }
                     self.pat(pat, t, Mutbl::Not, false);
                 }

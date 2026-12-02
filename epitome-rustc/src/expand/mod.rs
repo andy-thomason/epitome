@@ -34,6 +34,7 @@ pub mod mbe;
 
 pub(crate) use mbe::match_delims as mbe_delims;
 
+use crate::error::ErrorKind;
 use crate::ast::{Ast, Kind, NodeId};
 use crate::hash::FastMap;
 use crate::lexer::{Edition, Token, lex};
@@ -341,7 +342,7 @@ impl Session {
             let mut list = Vec::new();
             for (_, lib) in &c.proc_macros {
                 let Some(server) = &self.proc_macro_server else {
-                    c.errors.push(Error::new("", "proc-macro libraries need a proc-macro server"));
+                    c.errors.push(Error::new("", ErrorKind::NoProcMacroServer));
                     break;
                 };
                 if !cache.contains_key(lib) {
@@ -628,7 +629,7 @@ impl<'x, 's> Expander<'x, 's> {
     ) {
         if depth > RECURSION_LIMIT {
             let at = file.ast.token(n).0;
-            self.result.errors.push(Error::new(at, "recursion limit reached while expanding macros"));
+            self.result.errors.push(Error::new(at, ErrorKind::RecursionLimit));
             out.push(n);
             return;
         }
@@ -760,7 +761,7 @@ impl<'x, 's> Expander<'x, 's> {
                         Ok(t) => keep_dollar_crate(t),
                         Err(msg) => {
                             let at = ast.token(path).0;
-                            self.result.errors.push(Error::new(at, format!("in `{name}!`: {msg}")));
+                            self.result.errors.push(Error::new(at, ErrorKind::InMacro { name: name.to_string(), message: msg.to_string() }));
                             return None;
                         }
                     }
@@ -769,7 +770,7 @@ impl<'x, 's> Expander<'x, 's> {
                 MacroKind::Proc(lib, kind) => {
                     if *kind != crate::proc_macro::ProcMacroKind::FuncLike {
                         let at = ast.token(path).0;
-                        self.result.errors.push(Error::new(at, format!("`{name}` is not a function-like macro")));
+                        self.result.errors.push(Error::new(at, ErrorKind::NotFunctionLike(name.to_string())));
                         return None;
                     }
                     let lib = lib.clone();
@@ -823,12 +824,12 @@ impl<'x, 's> Expander<'x, 's> {
             Ok(text) => match lex_text(self.session, &format!("<{name}!>"), text) {
                 Ok(t) => Some(t),
                 Err(e) => {
-                    self.result.errors.push(Error::new(site, format!("output of `{name}`: {}", e.message)));
+                    self.result.errors.push(Error::new(site, ErrorKind::ProcMacroOutput { name: name.to_string(), inner: Box::new(e.kind) }));
                     None
                 }
             },
             Err(e) => {
-                self.result.errors.push(Error::new(site, format!("proc macro `{name}`: {e}")));
+                self.result.errors.push(Error::new(site, ErrorKind::ProcMacro { name: name.to_string(), message: e.to_string() }));
                 None
             }
         }
@@ -1006,7 +1007,7 @@ impl<'x, 's> Expander<'x, 's> {
                 Some(s) => templates.push(s),
                 None => {
                     let at = file.ast.token(call).0;
-                    self.result.errors.push(Error::new(at, "an `asm!` template that is not a string"));
+                    self.result.errors.push(Error::new(at, ErrorKind::AsmTemplate));
                     return;
                 }
             }
@@ -1035,7 +1036,7 @@ impl<'x, 's> Expander<'x, 's> {
             }
             Err(e) => {
                 let at = file.ast.token(call).0;
-                self.result.errors.push(Error::new(at, format!("in `asm!`: {}", e.message)));
+                self.result.errors.push(Error::new(at, ErrorKind::InAsm(Box::new(e.kind))));
                 None
             }
         }
@@ -1211,7 +1212,7 @@ impl<'x, 's> Expander<'x, 's> {
             Ok(f) => f,
             Err(e) => {
                 let at = file.ast.token(call).0;
-                self.result.errors.push(Error::new(at, format!("expanding `{name}!`: {}", e.message)));
+                self.result.errors.push(Error::new(at, ErrorKind::Expanding { name: name.to_string(), inner: Box::new(e.kind) }));
                 return None;
             }
         };

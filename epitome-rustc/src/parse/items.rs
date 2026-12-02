@@ -7,6 +7,7 @@
 //! looks past the qualifiers to find it; each item's parser then reads the
 //! qualifiers as `Keyword` children.
 
+use crate::error::Expected;
 use super::types::PathMode;
 use super::{Mark, PResult, Parser};
 use crate::ast::Kind;
@@ -40,7 +41,7 @@ impl<'a> Parser<'a> {
             match close {
                 Some(c) if self.at(c) => return Ok(()),
                 None if self.at_eof() => return Ok(()),
-                _ if self.at_eof() => return self.error(&format!("expected `{}`", close.unwrap())),
+                _ if self.at_eof() => return self.error(Expected::Token(close.unwrap().to_string())),
                 _ => {}
             }
             if self.eat(";") {
@@ -73,7 +74,7 @@ impl<'a> Parser<'a> {
             self.expect(")")?;
             self.finish(rm, Kind::ImplRestriction);
         }
-        let Some(kind) = self.item_kind() else { return self.error("expected an item") };
+        let Some(kind) = self.item_kind() else { return self.error(Expected::Item) };
         match kind {
             ItemKind::Fn => self.fn_item(m),
             ItemKind::Struct => self.struct_item(m),
@@ -542,7 +543,7 @@ impl<'a> Parser<'a> {
             self.finish(tm, Kind::ImplTrait);
             self.ty()?;
         } else if negative {
-            return self.error("expected `for`");
+            return self.error(Expected::Token("for".into()));
         }
         self.where_clause()?;
         self.item_body()?;
@@ -677,7 +678,7 @@ impl<'a> Parser<'a> {
             self.expect("}")?;
             self.finish(gm, Kind::UseGroup);
         } else {
-            return self.error("expected a path, `*` or `{`");
+            return self.error(Expected::UseTree);
         }
         self.finish(m, Kind::UseTree);
         Ok(())
@@ -799,7 +800,7 @@ impl<'a> Parser<'a> {
             self.token_tree()?;
         }
         if !self.at("{") {
-            return self.error("expected `{`");
+            return self.error(Expected::Token("{".into()));
         }
         self.token_tree()?;
         self.finish(m, Kind::MacroDef);

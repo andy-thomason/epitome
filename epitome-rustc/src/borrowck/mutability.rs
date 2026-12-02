@@ -17,6 +17,7 @@
 //! What a closure has captured is not asked (the graph does not say whether
 //! it is changed through), so a closure body is not checked for it.
 
+use crate::error::ErrorKind;
 use super::cfg::*;
 use super::moves::Raw;
 use crate::ast::NodeId;
@@ -69,11 +70,11 @@ pub fn check(cfg: &Cfg, tcx: &TyCtxt, fn_mut: &FastSet<ClosureId>) -> Vec<Raw> {
             && an.fn_mut.contains(&c)
             && !an.can_change(p)
         {
-            an.err("E0596", p.at.unwrap_or(*node), "cannot borrow as mutable");
+            an.err(ErrorKind::BorrowAsMutable, p.at.unwrap_or(*node));
         }
     }
     let mut seen = std::collections::HashSet::new();
-    an.out.retain(|r| seen.insert((r.code, r.node)));
+    an.out.retain(|r| seen.insert((r.kind.code(), r.node)));
     an.out
 }
 
@@ -145,8 +146,8 @@ impl<'a, 's> An<'a, 's> {
         self.mutable(d.ty, var_mut, &p.proj, false)
     }
 
-    fn err(&mut self, code: &'static str, node: NodeId, message: &str) {
-        self.out.push(Raw { code, node, message: message.to_string(), local: None });
+    fn err(&mut self, kind: ErrorKind, node: NodeId) {
+        self.out.push(Raw { kind, node, local: None });
     }
 
     fn stmt(&mut self, dest: &Place, rv: &Rvalue, node: NodeId) {
@@ -154,13 +155,13 @@ impl<'a, 's> An<'a, 's> {
         if let Rvalue::Ref(Mutbl::Mut, p) | Rvalue::AddrOf(Mutbl::Mut, p) = rv
             && !self.can_change(p)
         {
-            self.err("E0596", p.at.unwrap_or(node), "cannot borrow as mutable");
+            self.err(ErrorKind::BorrowAsMutable, p.at.unwrap_or(node));
         }
         // `p.f = v`, `*r = v`, `a[i] = v`: p must be able to change. (A whole
         // variable is E0384, in `moves`; a whole static is here.)
         let whole_static = dest.proj.is_empty() && self.cfg.locals[dest.local.0 as usize].kind == LocalKind::Static;
         if (!dest.proj.is_empty() || whole_static) && !self.can_change(dest) {
-            self.err("E0594", dest.at.unwrap_or(node), "cannot assign");
+            self.err(ErrorKind::AssignImmutable, dest.at.unwrap_or(node));
         }
     }
 }

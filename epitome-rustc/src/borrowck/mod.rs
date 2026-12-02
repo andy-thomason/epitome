@@ -16,6 +16,7 @@ pub mod cfg;
 pub mod moves;
 pub mod mutability;
 
+use crate::error::{Code, ErrorKind};
 use crate::ast::{Ast, NodeId};
 use crate::resolve::DefId;
 use crate::resolve::Resolver;
@@ -33,22 +34,44 @@ pub struct Diagnostic {
     pub line: usize,
     pub col: usize,
     /// rustc's error code: `E0382`.
-    pub code: &'static str,
-    pub message: String,
+    pub code: Code,
+    pub kind: ErrorKind,
 }
 
 impl std::fmt::Display for Diagnostic {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}:{}:{}: error[{}]: {}", self.file, self.line, self.col, self.code, self.message)
+        write!(f, "{}:{}:{}: error[{}]: {}", self.file, self.line, self.col, self.code, self.kind)
     }
 }
 
 /// The error codes this checker is to give: those of rustc's borrow
 /// checker (and its mutability and move checks). A UI test is of it when
 /// all the errors it expects have one of these.
-pub const CODES: &[&str] = &[
-    "E0381", "E0382", "E0384", "E0499", "E0500", "E0501", "E0502", "E0503", "E0505", "E0506", "E0507", "E0508",
-    "E0509", "E0510", "E0515", "E0516", "E0521", "E0594", "E0596", "E0597", "E0712", "E0713", "E0716", "E0373",
+pub const CODES: &[Code] = &[
+    Code::E0381,
+    Code::E0382,
+    Code::E0384,
+    Code::E0499,
+    Code::E0500,
+    Code::E0501,
+    Code::E0502,
+    Code::E0503,
+    Code::E0505,
+    Code::E0506,
+    Code::E0507,
+    Code::E0508,
+    Code::E0509,
+    Code::E0510,
+    Code::E0515,
+    Code::E0516,
+    Code::E0521,
+    Code::E0594,
+    Code::E0596,
+    Code::E0597,
+    Code::E0712,
+    Code::E0713,
+    Code::E0716,
+    Code::E0373,
 ];
 
 impl Session {
@@ -90,7 +113,7 @@ impl Session {
                         }))
                         .unwrap_or_default();
                         for raw in found {
-                            out.push(self.diagnostic_at(ast, raw.node, cfg.krate, raw.code, raw.message));
+                            out.push(self.diagnostic_at(ast, raw.node, cfg.krate, raw.kind));
                         }
                     }
                     out
@@ -105,12 +128,14 @@ impl Session {
     }
 
     /// A diagnostic for `node` of `ast` (in crate `krate`).
-    pub fn diagnostic_at(&self, ast: &Ast<'_>, node: NodeId, krate: u32, code: &'static str, message: impl Into<String>) -> Diagnostic {
+    /// Every kind borrow checking reports has a code.
+    pub fn diagnostic_at(&self, ast: &Ast<'_>, node: NodeId, krate: u32, kind: ErrorKind) -> Diagnostic {
+        let code = kind.code().expect("a borrow-checking error has a code");
         // (A node a macro made is at the macro's call.)
         let tok = ast.token_origin(ast.node(node).first as usize).0;
         let at = self.sources.find(tok).map(|s| s.locate(tok));
         let (file, line, col) = at.map_or((String::new(), 0, 0), |l| (l.name, l.line, l.col));
-        Diagnostic { krate, file, line, col, code, message: message.into() }
+        Diagnostic { krate, file, line, col, code, kind }
     }
 }
 

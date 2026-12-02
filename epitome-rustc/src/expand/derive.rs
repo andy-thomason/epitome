@@ -455,7 +455,7 @@ mod tests {
     /// Every impl parses as an item.
     fn parses(text: &str) {
         if let Err(e) = parse_str(text, Edition::E2024) {
-            panic!("{text}\ndoes not parse: {} at {:?}", e.message, e.at);
+            panic!("{text}\ndoes not parse: {} at {:?}", e.message(), e.at);
         }
     }
 

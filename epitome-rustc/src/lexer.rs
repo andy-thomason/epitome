@@ -13,6 +13,7 @@
 //! Comments and white space are skipped, apart from doc comments, which
 //! are tokens because they are attributes.
 
+use crate::error::ErrorKind;
 use crate::source::Error;
 
 /// A token: a slice of the source. The end-of-file token is the empty slice
@@ -223,9 +224,9 @@ impl<'a> Lexer<'a> {
         &self.src[self.pos..]
     }
 
-    fn error<T>(&self, at: usize, len: usize, message: impl Into<String>) -> Result<T, Error<'a>> {
+    fn error<T>(&self, at: usize, len: usize, kind: ErrorKind) -> Result<T, Error<'a>> {
         let end = (at + len).min(self.src.len());
-        Err(Error::new(&self.src[at..end], message))
+        Err(Error::new(&self.src[at..end], kind))
     }
 
     /// `#!` on the first line is a shebang unless it starts an inner
@@ -310,7 +311,7 @@ impl<'a> Lexer<'a> {
                 i += 1;
             }
         }
-        self.error(self.pos, 2, "unterminated block comment")
+        self.error(self.pos, 2, ErrorKind::UnterminatedBlockComment)
     }
 
     /// The next token, or the end-of-file token.
@@ -360,7 +361,7 @@ impl<'a> Lexer<'a> {
         if c.is_ascii_punctuation() || c == '$' {
             return Ok(1);
         }
-        self.error(self.pos, c.len_utf8(), format!("unexpected character {c:?}"))
+        self.error(self.pos, c.len_utf8(), ErrorKind::UnexpectedCharacter(c))
     }
 
     /// Identifier characters from byte `at` of the rest.
@@ -432,7 +433,7 @@ impl<'a> Lexer<'a> {
                 if body[end..].starts_with('\'') {
                     return Ok(at + 1 + end + 1 + self.ident_len(at + 1 + end + 1));
                 }
-                self.error(self.pos, at + 1 + end, "unterminated character literal")
+                self.error(self.pos, at + 1 + end, ErrorKind::UnterminatedChar)
             }
             Some(c) if c != '\'' && c != '\n' => {
                 let after = c.len_utf8();
@@ -444,9 +445,9 @@ impl<'a> Lexer<'a> {
                     let raw = if body.starts_with("r#") { 2 } else { 0 };
                     return Ok(1 + raw + self.ident_len(1 + raw));
                 }
-                self.error(self.pos, at + 1 + after, "unterminated character literal")
+                self.error(self.pos, at + 1 + after, ErrorKind::UnterminatedChar)
             }
-            _ => self.error(self.pos, at + 1, "empty or unterminated character literal"),
+            _ => self.error(self.pos, at + 1, ErrorKind::EmptyOrUnterminatedChar),
         }
     }
 
@@ -463,7 +464,7 @@ impl<'a> Lexer<'a> {
             return Ok(at + 1 + c.len_utf8());
         }
         let off = body.as_ptr() as usize - self.src.as_ptr() as usize;
-        self.error(off + at, 1, "bad escape")
+        self.error(off + at, 1, ErrorKind::BadEscape)
     }
 
     /// `"..."` starting at byte `at` (after any `b` or `c`), with its
@@ -479,7 +480,7 @@ impl<'a> Lexer<'a> {
                 _ => i += 1,
             }
         }
-        self.error(self.pos, at + 1, "unterminated string")
+        self.error(self.pos, at + 1, ErrorKind::UnterminatedString)
     }
 
     /// `r"..."` or `r##"..."##`, where `at` is the offset of the `r`'s
@@ -488,7 +489,7 @@ impl<'a> Lexer<'a> {
         let rest = self.rest();
         let hashes = rest[at..].bytes().take_while(|&c| c == b'#').count();
         if rest.as_bytes().get(at + hashes) != Some(&b'"') {
-            return self.error(self.pos, at + hashes, "expected `\"` in raw string");
+            return self.error(self.pos, at + hashes, ErrorKind::RawStringQuote);
         }
         let body = at + hashes + 1;
         let close: String = std::iter::once('"').chain(std::iter::repeat_n('#', hashes)).collect();
@@ -497,7 +498,7 @@ impl<'a> Lexer<'a> {
                 let end = body + k + close.len();
                 Ok(end + self.ident_len(end))
             }
-            None => self.error(self.pos, body, "unterminated raw string"),
+            None => self.error(self.pos, body, ErrorKind::UnterminatedRawString),
         }
     }
 }

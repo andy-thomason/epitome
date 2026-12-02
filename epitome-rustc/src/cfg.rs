@@ -12,6 +12,7 @@
 //! Stripping works on one file and touches nothing else, so files are
 //! stripped in parallel, each as soon as it is parsed.
 
+use crate::error::ErrorKind;
 use crate::ast::{Ast, Kind, NodeId};
 use crate::lexer::{Edition, Token};
 use crate::parse::{Fragment, parse_fragment};
@@ -262,7 +263,7 @@ impl CfgSet {
         let mut p = Pred { toks: tokens, pos: 0, eof };
         let v = p.pred(self)?;
         if p.pos != tokens.len() {
-            return Err(Error::new(p.tok().0, "expected the end of the `cfg` predicate"));
+            return Err(Error::new(p.tok().0, ErrorKind::CfgEnd));
         }
         Ok(v)
     }
@@ -296,7 +297,7 @@ impl<'t, 'a> Pred<'t, 'a> {
     fn pred(&mut self, set: &CfgSet) -> Result<bool, Error<'a>> {
         let t = self.tok();
         if !t.is_ident() {
-            return Err(Error::new(t.0, "expected a `cfg` predicate"));
+            return Err(Error::new(t.0, ErrorKind::CfgPredicate));
         }
         self.pos += 1;
         let name = t.ident_name();
@@ -308,12 +309,12 @@ impl<'t, 'a> Pred<'t, 'a> {
                 let k = self.tok();
                 self.pos += 1;
                 if !self.eat("=") || !self.tok().is_string() {
-                    return Err(Error::new(self.tok().0, "expected `name = \"value\"`"));
+                    return Err(Error::new(self.tok().0, ErrorKind::CfgNameValue));
                 }
                 all &= set.has_value(&format!("target_{}", k.ident_name()), string_value(self.tok().0));
                 self.pos += 1;
                 if !self.eat(",") && !self.at(")") {
-                    return Err(Error::new(self.tok().0, "expected `,` or `)`"));
+                    return Err(Error::new(self.tok().0, ErrorKind::CfgCommaOrParen));
                 }
             }
             return Ok(all);
@@ -326,21 +327,21 @@ impl<'t, 'a> Pred<'t, 'a> {
                     if self.eat(")") {
                         break;
                     }
-                    return Err(Error::new(self.tok().0, "expected `,` or `)`"));
+                    return Err(Error::new(self.tok().0, ErrorKind::CfgCommaOrParen));
                 }
             }
             return match name {
                 "all" => Ok(values.iter().all(|&v| v)),
                 "any" => Ok(values.iter().any(|&v| v)),
                 "not" if values.len() == 1 => Ok(!values[0]),
-                "not" => Err(Error::new(t.0, "`not` takes one predicate")),
-                _ => Err(Error::new(t.0, format!("unknown `cfg` operator `{name}`"))),
+                "not" => Err(Error::new(t.0, ErrorKind::CfgNotArity)),
+                _ => Err(Error::new(t.0, ErrorKind::CfgOperator(name.to_string()))),
             };
         }
         if self.eat("=") {
             let v = self.tok();
             if !v.is_string() {
-                return Err(Error::new(v.0, "expected a string"));
+                return Err(Error::new(v.0, ErrorKind::CfgString));
             }
             self.pos += 1;
             return Ok(set.has_value(name, string_value(v.0)));
@@ -444,7 +445,7 @@ impl<'c, 'a> Stripper<'c, 'a> {
     /// Evaluates the predicate in a token tree, or records an error.
     fn eval(&mut self, ast: &Ast<'a>, tt: Option<NodeId>, at: NodeId) -> Option<bool> {
         let Some(tt) = tt else {
-            self.errors.push(Error::new(ast.token(at).0, "expected `cfg(predicate)`"));
+            self.errors.push(Error::new(ast.token(at).0, ErrorKind::CfgAttribute));
             return None;
         };
         match self.cfg.eval(inside(ast, tt), self.eof) {
@@ -477,7 +478,7 @@ impl<'c, 'a> Stripper<'c, 'a> {
             return;
         }
         let Some(tt) = self.attr_args(ast, attr) else {
-            self.errors.push(Error::new(ast.token(attr).0, "expected `cfg_attr(predicate, attributes)`"));
+            self.errors.push(Error::new(ast.token(attr).0, ErrorKind::CfgAttrAttribute));
             return;
         };
         // Split the contents at top-level commas: the predicate, then one
@@ -502,7 +503,7 @@ impl<'c, 'a> Stripper<'c, 'a> {
             pieces.push((start, end));
         }
         let Some(&(ps, pe)) = pieces.first() else {
-            self.errors.push(Error::new(ast.token(tt).0, "expected a predicate"));
+            self.errors.push(Error::new(ast.token(tt).0, ErrorKind::CfgMacroPredicate));
             return;
         };
         let value = match self.cfg.eval(&ast.tokens[ps..pe], self.eof) {
@@ -606,7 +607,7 @@ mod tests {
     fn stripped(src: &str, set: &CfgSet) -> String {
         let mut ast = parse_str(src, Edition::E2024).unwrap();
         let errors = strip(&mut ast, set, Edition::E2024, Token(&src[src.len()..]));
-        assert!(errors.is_empty(), "{:?}", errors.iter().map(|e| &e.message).collect::<Vec<_>>());
+        assert!(errors.is_empty(), "{:?}", errors.iter().map(|e| e.message()).collect::<Vec<_>>());
         pretty(&ast)
     }
 

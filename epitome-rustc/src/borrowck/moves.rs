@@ -13,6 +13,7 @@
 //! says "copy" unless it is known not to be, so an error that is not there is
 //! never made for want of knowing.
 
+use crate::error::{Code, ErrorKind};
 use super::cfg::*;
 use crate::ast::NodeId;
 use crate::hash::FastMap;
@@ -22,9 +23,8 @@ use crate::typeck::Solver;
 /// An error found, before it has a position.
 #[derive(Clone, Debug)]
 pub struct Raw {
-    pub code: &'static str,
+    pub kind: ErrorKind,
     pub node: NodeId,
-    pub message: String,
     /// The variable it is about: of those that a variable has not got a value
     /// or has moved, only the first use (in the source) is reported.
     pub local: Option<Local>,
@@ -119,20 +119,20 @@ pub fn check<'b, 's>(cfg: &Cfg, tcx: &TyCtxt<'s>, solver: &mut Solver<'b, 's>, o
     let mut an = An { cfg, tcx, solver, paths: Vec::new(), index: FastMap::default(), copy: FastMap::default(), out: Vec::new(), reporting: false };
     an.run();
     let mut seen = std::collections::HashSet::new();
-    an.out.retain(|r| seen.insert((r.code, r.node)));
+    an.out.retain(|r| seen.insert((r.kind.code(), r.node)));
     // One error for a variable that is not there (rustc does the same): the
     // first use in the source.
-    let mut first: FastMap<(&'static str, Local), NodeId> = FastMap::default();
+    let mut first: FastMap<(Option<Code>, Local), NodeId> = FastMap::default();
     for r in &an.out {
-        if let (Some(l), "E0381" | "E0382") = (r.local, r.code) {
-            let e = first.entry((r.code, l)).or_insert(r.node);
+        if let (Some(l), Some(Code::E0381 | Code::E0382)) = (r.local, r.kind.code()) {
+            let e = first.entry((r.kind.code(), l)).or_insert(r.node);
             if order(r.node) < order(*e) {
                 *e = r.node;
             }
         }
     }
-    an.out.retain(|r| match (r.local, r.code) {
-        (Some(l), "E0381" | "E0382") => first[&(r.code, l)] == r.node,
+    an.out.retain(|r| match (r.local, r.kind.code()) {
+        (Some(l), Some(Code::E0381 | Code::E0382)) => first[&(r.kind.code(), l)] == r.node,
         _ => true,
     });
     an.out
@@ -357,9 +357,9 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
         }
     }
 
-    fn err(&mut self, code: &'static str, node: NodeId, message: &str, local: Option<Local>) {
+    fn err(&mut self, kind: ErrorKind, node: NodeId, local: Option<Local>) {
         if self.reporting {
-            self.out.push(Raw { code, node, message: message.to_string(), local });
+            self.out.push(Raw { kind, node, local });
         }
     }
 
@@ -483,9 +483,9 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
             up = self.paths[a].parent;
         }
         if related.iter().any(|&r| st.moved.get(r)) {
-            self.err("E0382", node, "use of moved value", Some(local));
+            self.err(ErrorKind::UseOfMoved, node, Some(local));
         } else if related.iter().any(|&r| st.uninit.get(r)) {
-            self.err("E0381", node, "used binding isn't initialized", Some(local));
+            self.err(ErrorKind::Uninitialized, node, Some(local));
         }
     }
 
@@ -514,7 +514,7 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
         let Some((path, stop)) = self.locate(p) else { return };
         self.check_use(path, node, st);
         if self.cfg.locals[p.local.0 as usize].kind == LocalKind::Static {
-            self.err("E0507", node, "cannot move out of a static item", None);
+            self.err(ErrorKind::MoveOutOfStatic, node, None);
             return;
         }
         // What cannot be moved out of. (An element of an array or slice is
@@ -525,15 +525,15 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
             match pr {
                 Proj::Deref if !self.is_box(base) => behind = true,
                 Proj::Index(..) | Proj::Subslice(..) => {
-                    self.err("E0508", node, "cannot move out of an array or slice by an index", None);
+                    self.err(ErrorKind::MoveOutOfIndex, node, None);
                     return;
                 }
                 Proj::ConstIndex(..) if behind || matches!(self.tcx.kind(base), TyKind::Slice(_)) => {
-                    self.err("E0508", node, "cannot move out of a slice", None);
+                    self.err(ErrorKind::MoveOutOfSlice, node, None);
                     return;
                 }
                 Proj::Field(..) if self.solver.has_drop_impl(base) => {
-                    self.err("E0509", node, "cannot move out of a type that implements `Drop`", None);
+                    self.err(ErrorKind::MoveOutOfDrop, node, None);
                     return;
                 }
                 _ => {}
@@ -544,7 +544,7 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
             // not an error of the closure's: how it captured it is typeck's
             // guess.
             if !self.in_closure_env(p) {
-                self.err("E0507", node, "cannot move out of a borrow", None);
+                self.err(ErrorKind::MoveOutOfBorrow, node, None);
             }
             return;
         }
@@ -566,11 +566,11 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
         let mut up = self.paths[path].parent;
         while let Some(a) = up {
             if st.moved.get(a) {
-                self.err("E0382", node, "assign to part of moved value", Some(dest.local));
+                self.err(ErrorKind::AssignToPartOfMoved, node, Some(dest.local));
                 break;
             }
             if st.uninit.get(a) {
-                self.err("E0381", node, "partially assigned binding isn't fully initialized", Some(dest.local));
+                self.err(ErrorKind::PartlyInitialized, node, Some(dest.local));
                 break;
             }
             up = self.paths[a].parent;
@@ -579,7 +579,7 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
         if dest.proj.is_empty() {
             let d = &self.cfg.locals[dest.local.0 as usize];
             if matches!(d.kind, LocalKind::Var | LocalKind::Arg) && !d.mutable && st.init.get(path) {
-                self.err("E0384", node, "cannot assign twice to immutable variable", None);
+                self.err(ErrorKind::AssignTwice, node, None);
             }
         }
         for &q in &self.paths[path].below.clone() {

@@ -17,7 +17,7 @@ mod check;
 pub mod infer;
 mod traits;
 
-use crate::error::ErrorKind;
+use crate::error::{Code, ErrorKind};
 use crate::ast::NodeId;
 use crate::hash::{FastMap, FastSet};
 use crate::pool;
@@ -48,6 +48,8 @@ pub struct TypeckResults {
     /// The bodies checked (or found to have none), for checking more on
     /// demand (`Session::typeck_owners`).
     pub checked: FastSet<DefId>,
+    /// Every error found in a body: crate, file, node, and what.
+    pub errors: Vec<(u32, u32, NodeId, ErrorKind)>,
     /// The counts behind `stats.reasons` and each crate's.
     reasons: FastMap<ErrorKind, usize>,
     crate_reasons: Vec<FastMap<ErrorKind, usize>>,
@@ -175,6 +177,8 @@ struct BodyResult {
     closures: Vec<(crate::ty::ClosureId, DefId)>,
     captures: Vec<(crate::ty::ClosureId, Vec<Capture>)>,
     errors: FastMap<ErrorKind, usize>,
+    /// Each error, where it was found.
+    located: Vec<(NodeId, ErrorKind)>,
     error_nodes: usize,
     unknown_nodes: usize,
 }
@@ -352,7 +356,42 @@ impl<'a, 's> Solver<'a, 's> {
     }
 }
 
+/// The error codes of type checking that this checker gives, from its
+/// bodies (not yet from signatures, nor those of name resolution such as
+/// E0425). A UI test is of it when all the errors it expects have one of
+/// these.
+pub const CODES: &[Code] = &[
+    Code::E0026,
+    Code::E0061,
+    Code::E0220,
+    Code::E0277,
+    Code::E0282,
+    Code::E0308,
+    Code::E0369,
+    Code::E0599,
+    Code::E0600,
+    Code::E0608,
+    Code::E0609,
+    Code::E0614,
+    Code::E0618,
+];
+
 impl Session {
+    /// The errors type checking found in the bodies of crates `only` that
+    /// have a rustc code, each where it is. (Those with none are where
+    /// Epitome cannot check yet: `TypeckStats::reasons` counts them.)
+    pub fn typeck_diagnostics(&self, crates: &[ParsedCrate<'_>], res: &TypeckResults, only: &[u32]) -> Vec<crate::borrowck::Diagnostic> {
+        let mut out: Vec<crate::borrowck::Diagnostic> = res
+            .errors
+            .iter()
+            .filter(|(k, _, _, why)| only.contains(k) && why.code().is_some())
+            .map(|(k, f, n, why)| self.diagnostic_at(&crates[*k as usize].files[*f as usize].ast, *n, *k, why.clone()))
+            .collect();
+        out.sort_by(|a, b| (a.krate, &a.file, a.line, a.col, a.code).cmp(&(b.krate, &b.file, b.line, b.col, b.code)));
+        out.dedup();
+        out
+    }
+
     /// Type checks every body of `crates`.
     pub fn typeck<'s>(&'s self, crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt<'s>) -> TypeckResults {
         let index = check::Index::new(tcx, r);
@@ -433,6 +472,7 @@ impl TypeckResults {
             checked: FastSet::default(),
             reasons: FastMap::default(),
             crate_reasons: crates.iter().map(|_| FastMap::default()).collect(),
+            errors: Vec::new(),
         }
     }
 
@@ -467,6 +507,7 @@ impl TypeckResults {
         for (n, d, l) in res.implicit {
             t.implicit.entry(n).or_default().push((d, l));
         }
+        self.errors.extend(res.located.into_iter().map(|(n, why)| (res.k, res.file, n, why)));
         for (why, n) in res.errors {
             *self.crate_reasons[res.k as usize].entry(why.clone()).or_default() += n;
             *self.reasons.entry(why).or_default() += n;

@@ -4,8 +4,8 @@
 //!
 //! Every stage reports with these: `source::Error` (lexing, parsing, `cfg`,
 //! macro expansion) pairs one with the source text it is at, and
-//! `borrowck::Diagnostic` with a file, line and column. `Other` holds what is
-//! still made as text, until its stage is moved over.
+//! `borrowck::Diagnostic` (from borrow checking and type checking) with a
+//! file, line and column.
 
 use std::fmt;
 

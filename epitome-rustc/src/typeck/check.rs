@@ -290,6 +290,8 @@ pub(super) struct FnCtxt<'a, 's> {
     diverging: Vec<Ty>,
     loops: Vec<Loop<'s>>,
     errors: FastMap<ErrorKind, usize>,
+    /// Each error, where it was found.
+    located: Vec<(NodeId, ErrorKind)>,
     /// Nodes already counted as errors.
     reported: FastSet<NodeId>,
     /// What the body may assume (`traits.rs`).
@@ -358,6 +360,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             defined: FastMap::default(),
             loops: Vec::new(),
             errors: FastMap::default(),
+            located: Vec::new(),
             reported: FastSet::default(),
             env_preds: Vec::new(),
             params_strict: false,
@@ -572,6 +575,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             adjusted,
             implicit,
             errors: self.errors,
+            located: self.located,
             error_nodes,
             unknown_nodes,
         }
@@ -581,6 +585,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
     fn err(&mut self, n: NodeId, why: ErrorKind) -> Ty {
         if self.reported.insert(n) {
             let text = why.to_string();
+            self.located.push((n, why.clone()));
             *self.errors.entry(why).or_default() += 1;
             // `EPITOME_TYPECK_WHY=text`: print the errors whose reason
             // has `text` in it, with where they are.

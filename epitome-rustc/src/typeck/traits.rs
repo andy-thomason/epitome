@@ -542,7 +542,23 @@ impl<'a, 's> FnCtxt<'a, 's> {
         {
             // Impls for this kind of type say all there is: none of their
             // `where` clauses holding, it does not have the trait.
-            return !own.into_iter().any(|i| matches(self, i));
+            return !own.into_iter().any(|i| {
+                let s = self.probe();
+                let args = self.impl_matches(i, t, &[], 1);
+                // Selection takes every auto trait to hold: those the
+                // impl asks for are judged here.
+                let holds = args.is_some_and(|args| {
+                    let def = tcx.impls[i].def;
+                    let params = tcx.all_params(def);
+                    tcx.predicates[def.0 as usize].iter().all(|p| {
+                        let Pred::Trait(pt, ptr) = p else { return true };
+                        !tcx.traits.get(&ptr.def).is_some_and(|x| x.is_auto)
+                            || !self.auto_fails(subst(tcx, *pt, &params, &args), ptr.def, &mut seen.clone())
+                    })
+                });
+                self.rollback(s);
+                holds
+            });
         }
         let parts: Vec<Ty> = match tcx.kind(t) {
             TyKind::Tuple(l) => tcx.tys(l),

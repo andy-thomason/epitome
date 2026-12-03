@@ -323,6 +323,8 @@ pub(super) struct FnCtxt<'a, 's> {
     /// Comparisons an impl was chosen for, whose own bounds are still to
     /// be judged: the left side, the operator's trait, the right side.
     compared: Vec<(NodeId, Ty, DefId, Ty)>,
+    /// Numbers negated, which must not turn out unsigned.
+    negated: Vec<(NodeId, Ty)>,
     /// Projections waiting for their types to be known: `<args>::assoc`
     /// is the variable.
     pub(super) pending: Vec<(DefId, crate::ty::List, Ty)>,
@@ -391,6 +393,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             needed: Vec::new(),
             written: Vec::new(),
             compared: Vec::new(),
+            negated: Vec::new(),
             pending: Vec::new(),
             pending_traits: Vec::new(),
             scope_cache: FastMap::default(),
@@ -728,6 +731,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         self.needed.push((n, s(*pt), tr.def, self.tcx.tys(tr.args).into_iter().map(s).collect()));
                     }
                 }
+            }
+        }
+        for (n, t) in std::mem::take(&mut self.negated) {
+            let t = self.infer.resolve(t);
+            if matches!(self.tcx.kind(t), TyKind::Uint(_)) {
+                self.err(n, ErrorKind::UnaryOpNotImplemented);
             }
         }
         // `Vec<A> == Vec<A>` needs `A: PartialEq`.
@@ -2935,7 +2944,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     None => self.err(n, ErrorKind::DerefNotDeref),
                 },
             },
-            "-" if self.infer.is_numeric(s) => t,
+            "-" if self.infer.is_numeric(s) => {
+                self.negated.push((n, t));
+                t
+            }
             "!" if self.infer.is_integral(s) || tcx.kind(s) == TyKind::Bool => t,
             _ => {
                 let (lang, method) = if op == "-" { ("neg", "neg") } else { ("not", "not") };

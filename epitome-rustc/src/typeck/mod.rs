@@ -411,6 +411,7 @@ impl Session {
         let mut res = TypeckResults::empty(crates);
         self.typeck_owners(crates, r, tcx, index, &owners, &mut res);
         res.errors.extend(wf::check_items(tcx, &crate::ty::lower::Env { r, crates }, index));
+        wf::check_derives(tcx, &crate::ty::lower::Env { r, crates }, index, &mut res.errors);
         res
     }
 

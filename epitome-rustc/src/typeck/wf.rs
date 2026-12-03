@@ -2,7 +2,7 @@
 //! statics, constants, parameters, return types, and the arguments of
 //! type parameters not declared `?Sized`.
 
-use crate::hash::FastMap;
+use crate::hash::{FastMap, FastSet};
 use crate::ast::{Ast, Kind, NodeId};
 use crate::error::ErrorKind;
 use crate::resolve::{DefId, DefKind};
@@ -380,4 +380,74 @@ pub(super) fn check_items<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index
     }
     check_bounds(tcx, env, index, bounds, &mut out);
     out
+}
+
+/// What `#[derive]` needs of each field, reported at the field's type. The
+/// errors in a derived impl's own body, which would be at the attribute,
+/// are then dropped.
+pub(super) fn check_derives<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index<'s>, errors: &mut Vec<(u32, u32, NodeId, ErrorKind)>) {
+    let mut out = Vec::new();
+    let mut inside: FastSet<(u32, u32, NodeId)> = FastSet::default();
+    for i in &tcx.impls {
+        let Some(tr) = i.trait_ref.as_ref() else { continue };
+        let TyKind::Adt(d, l) = tcx.kind(i.self_ty) else { continue };
+        let (k, f, node) = env.at_of(i.def);
+        let ast = env.ast(k, f);
+        let derived = kids(ast, node, |k| k == Kind::Attribute)
+            .iter()
+            .any(|&a| ast.child(a, Kind::Path).is_some_and(|p| ast.text(p).trim() == "automatically_derived"));
+        let name = env.r.defs[tr.def.0 as usize].name;
+        if !derived || !["Clone", "Debug", "Default", "Eq", "Hash", "Ord", "PartialEq", "PartialOrd"].contains(&name) {
+            continue;
+        }
+        let Some(adt) = tcx.adts.get(&d).filter(|a| a.kind != AdtKind::Union) else { continue };
+        if name == "Default" && adt.kind != AdtKind::Struct {
+            continue;
+        }
+        let (params, args) = (tcx.all_params(d), tcx.tys(l));
+        if params.len() != args.len() {
+            continue;
+        }
+        let (ak, af, anode) = env.at_of(d);
+        let user = env.ast(ak, af);
+        let variants = if adt.kind == AdtKind::Enum { kids(user, anode, |k| k == Kind::Variant) } else { vec![anode] };
+        if variants.len() != adt.variants.len() {
+            continue;
+        }
+        let mut solver = Solver::for_owner(tcx, env.r, env.crates, index, i.def);
+        let mut failed = false;
+        for (&v, var) in variants.iter().zip(&adt.variants) {
+            let fields: Vec<NodeId> = kids(user, v, |k| matches!(k, Kind::NamedFields | Kind::TupleFields))
+                .into_iter()
+                .flat_map(|l| kids(user, l, |k| matches!(k, Kind::FieldDef | Kind::TupleField)))
+                .collect();
+            if fields.len() != var.fields.len() {
+                continue;
+            }
+            for (&n, field) in fields.iter().zip(&var.fields) {
+                let Some(written) = kids(user, n, is_type).pop() else { continue };
+                let t = solver.normalize(subst(tcx, field.ty, &params, &args));
+                if tcx.has_infer(t) || tcx.has_error(t) || !solver.cx.is_judged(t) {
+                    continue;
+                }
+                let targs = solver.cx.full_trait_args(tr.def, t, Vec::new());
+                if solver.cx.unmet(t, tr.def, &targs) {
+                    let why = if name == "PartialEq" { ErrorKind::BinaryOpNotImplemented } else { ErrorKind::TraitNotImplemented };
+                    out.push((ak, af, written, why));
+                    failed = true;
+                }
+            }
+        }
+        if failed {
+            let mut stack = vec![node];
+            while let Some(c) = stack.pop() {
+                inside.insert((k, f, c));
+                stack.extend(ast.children(c).iter().copied());
+            }
+        }
+    }
+    errors.retain(|e| {
+        !matches!(e.3, ErrorKind::TraitNotImplemented | ErrorKind::BinaryOpNotImplemented | ErrorKind::MismatchedTypes) || !inside.contains(&(e.0, e.1, e.2))
+    });
+    errors.extend(out);
 }

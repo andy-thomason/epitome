@@ -505,6 +505,12 @@ pub(super) fn check_derives<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Ind
             for (&n, field) in fields.iter().zip(&var.fields) {
                 let Some(written) = kids(user, n, is_type).pop() else { continue };
                 let t = solver.normalize(subst(tcx, field.ty, &params, &args));
+                // rustc's derive bounds an associated type's field itself,
+                // so its body has no error for one.
+                if matches!(tcx.kind(t), TyKind::Projection(..)) {
+                    failed = true;
+                    continue;
+                }
                 if tcx.has_infer(t) || tcx.has_error(t) || !solver.cx.is_judged(t) {
                     continue;
                 }

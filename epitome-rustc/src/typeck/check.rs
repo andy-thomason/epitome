@@ -318,6 +318,8 @@ pub(super) struct FnCtxt<'a, 's> {
     wanted: Vec<(NodeId, DefId, Vec<Ty>)>,
     /// Bounds `for` and `?` need, judged once the body's types are known.
     pub(super) needed: Vec<(NodeId, Ty, DefId, Vec<Ty>)>,
+    /// The types written in the body, to be judged well formed.
+    written: Vec<(NodeId, Ty)>,
     /// Projections waiting for their types to be known: `<args>::assoc`
     /// is the variable.
     pub(super) pending: Vec<(DefId, crate::ty::List, Ty)>,
@@ -384,6 +386,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             obligations: Vec::new(),
             wanted: Vec::new(),
             needed: Vec::new(),
+            written: Vec::new(),
             pending: Vec::new(),
             pending_traits: Vec::new(),
             scope_cache: FastMap::default(),
@@ -615,6 +618,37 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 for tr in def.bounds {
                     let tr = super::traits::subst_trait_ref(self.tcx, &tr, &params, &args);
                     self.needed.push((at, v, tr.def, self.tcx.tys(tr.args)));
+                }
+            }
+        }
+        // A written type must be well formed: its parts sized where they
+        // need be, and the bounds of the types it names met.
+        for (n, t) in std::mem::take(&mut self.written) {
+            let t = self.infer.resolve(t);
+            if self.tcx.has_infer(t) || self.tcx.has_error(t) {
+                continue;
+            }
+            // (A value of a type with no size is reported where it is.)
+            if super::wf::violations(self.tcx, &self.env, self.owner, t) > 0
+                && !super::wf::is_unsized(self.tcx, &self.env, self.owner, t, 0)
+            {
+                self.err(n, ErrorKind::TraitNotImplemented);
+            }
+            let mut types = Vec::new();
+            super::wf::named(self.tcx, t, &mut types);
+            for (d, args) in types {
+                let params = self.tcx.all_params(d);
+                if params.len() != args.len() {
+                    continue;
+                }
+                for p in &self.tcx.predicates[d.0 as usize] {
+                    if let Pred::Trait(pt, tr) = p
+                        // (Sizes are judged above.)
+                        && self.tcx.lang.get("sized") != Some(&tr.def)
+                    {
+                        let s = |t: Ty| subst(self.tcx, t, &params, &args);
+                        self.needed.push((n, s(*pt), tr.def, self.tcx.tys(tr.args).into_iter().map(s).collect()));
+                    }
                 }
             }
         }
@@ -885,6 +919,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let t = l.ty(n);
         let t = self.fill_holes(t);
         self.wf_projections(t);
+        self.written.push((n, t));
         self.reveal_defined(t)
     }
 

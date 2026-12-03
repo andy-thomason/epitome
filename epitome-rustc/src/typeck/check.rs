@@ -3396,22 +3396,6 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         return x;
                     }
                 }
-                TyKind::Ptr(_, x) => {
-                    // Not autoderef, but `(*p).f` is often written `p.f`
-                    // in macro output; follow it once.
-                    let x = self.norm(x);
-                    if let TyKind::Adt(d, l) = tcx.kind(x)
-                        && let Some(adt) = tcx.adts.get(&d)
-                        && adt.kind != crate::ty::AdtKind::Enum
-                        && let Some(f) = adt.variants[0].fields.iter().find(|f| f.name == name)
-                    {
-                        let ft = subst(tcx, f.ty, &tcx.all_params(d), &tcx.tys(l));
-                        let mut adj = Self::step_adjustments(&steps, k, None);
-                        adj.push(Adjust::Deref);
-                        self.adjust(base_node, adj, x);
-                        return self.normalize(ft, 0);
-                    }
-                }
                 TyKind::Infer(_) => return self.err(n, ErrorKind::FieldOfUnknown),
                 _ => {}
             }

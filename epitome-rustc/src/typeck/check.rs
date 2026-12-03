@@ -2736,7 +2736,22 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
         let a = self.expr(kids[0], None);
         let shift = matches!(op.as_str(), "<<" | ">>" | "<<=" | ">>=");
-        let b = self.expr(kids[2], if shift { None } else { Some(a) });
+        if !self.pending.is_empty() && self.tcx.has_infer(self.infer.resolve(a)) {
+            self.process_pending();
+        }
+        // A comparison with a type that several impls compare says nothing
+        // of its right side.
+        let free = shift || {
+            let lang = match op.as_str() {
+                "==" | "!=" => Some("eq"),
+                "<" | ">" | "<=" | ">=" => Some("partial_ord"),
+                _ => None,
+            };
+            let sa = self.norm(a);
+            let sa = self.infer.resolve(sa);
+            matches!(tcx.kind(sa), TyKind::Ref(..) | TyKind::Str) && lang.and_then(|l| self.lang(l)).is_some_and(|tr| self.several_impls(sa, tr))
+        };
+        let b = self.expr(kids[2], if free { None } else { Some(a) });
         // An operand waiting on a projection (a closure's parameter) may be
         // known by now; it must be before deciding the operator is built in.
         let (sa, sb) = (self.norm(a), self.norm(b));
@@ -2746,6 +2761,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let compare = matches!(op.as_str(), "==" | "!=" | "<" | ">" | "<=" | ">=");
         if compare {
             if both_prim || self.infer.var_kind(sa).is_some() {
+                // `0 == &x`: no number is compared with a reference.
+                let number = matches!(self.infer.var_kind(sa), Some(VarKind::Int | VarKind::Float));
+                if number && matches!(tcx.kind(sb), TyKind::Ref(..) | TyKind::Adt(..)) {
+                    return {
+                        self.err(n, ErrorKind::TraitNotImplemented);
+                        bool_
+                    };
+                }
                 self.coerce(kids[2], b, a);
                 return bool_;
             }
@@ -2772,7 +2795,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
                 _ => {
                     self.rollback(p);
-                    self.coerce(kids[2], b, a);
+                    self.compare_without_impl(n, kids[2], lang, sa, a, b);
                 }
             }
             return bool_;
@@ -2839,6 +2862,85 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
         let why = self.no_operator(sa, lang);
         self.err(n, why)
+    }
+
+    /// A comparison no impl takes as written: the right side is coerced
+    /// to the left's type. Where that fails, it is E0369 if the left type
+    /// has no impl of the operator's trait at all, E0277 if it has several
+    /// (none of them for this right side), and the mismatch if it has one,
+    /// which says what the right side should be.
+    fn compare_without_impl(&mut self, n: NodeId, rhs: NodeId, lang: &str, sa: Ty, a: Ty, b: Ty) {
+        let p = self.probe();
+        let before = self.located.len();
+        // `&x == &&y`: with several impls to choose from, a right side
+        // referenced more or less deeply is not dereferenced to fit.
+        let depth = |cx: &mut Self, mut t: Ty| {
+            let mut d = 0;
+            loop {
+                t = cx.norm(t);
+                let TyKind::Ref(_, x) = cx.tcx.kind(t) else { return d };
+                (t, d) = (x, d + 1);
+            }
+        };
+        let (da, db) = (depth(self, a), depth(self, b));
+        let uneven = da > 0 && db > 0 && da != db && self.lang(lang).is_some_and(|tr| self.several_impls(sa, tr));
+        if !uneven && self.coerce(rhs, b, a) && self.located.len() == before {
+            return;
+        }
+        self.rollback(p);
+        // The trial's errors go too.
+        for (n, why) in self.located.split_off(before) {
+            self.reported.remove(&n);
+            if let Some(count) = self.errors.get_mut(&why) {
+                *count -= 1;
+            }
+        }
+        let known = |cx: &mut Self, t: Ty| {
+            let t = cx.infer.resolve(t);
+            let t = cx.normalize(t, 1);
+            let t = cx.infer.resolve(t);
+            !cx.tcx.has_error(t) && cx.only_number_vars(t)
+        };
+        if let Some(tr) = self.lang(lang)
+            && known(self, sa)
+            && known(self, b)
+        {
+            let p = self.probe();
+            let v = self.infer.fresh();
+            let none = matches!(self.select(sa, tr, &[v], 0), super::traits::Select::No);
+            self.rollback(p);
+            let why = if none {
+                Some(ErrorKind::BinaryOpNotImplemented)
+            } else {
+                self.several_impls(sa, tr).then_some(ErrorKind::TraitNotImplemented)
+            };
+            if let Some(why) = why {
+                self.err(n, why);
+                return;
+            }
+        }
+        self.coerce(rhs, b, a);
+    }
+
+    /// Whether more than one impl or assumption makes `t: tr<_>`.
+    fn several_impls(&mut self, t: Ty, tr: DefId) -> bool {
+        let p = self.probe();
+        let v = self.infer.fresh();
+        let r = self.select(t, tr, &[v], 0);
+        self.rollback(p);
+        !matches!(r, super::traits::Select::Yes(_) | super::traits::Select::No)
+    }
+
+    /// Whether the only unknowns in `t` are which numbers its literals are.
+    fn only_number_vars(&self, t: Ty) -> bool {
+        let tcx = self.tcx;
+        !tcx.has_infer(t)
+            || match tcx.kind(t) {
+                TyKind::Infer(_) => matches!(self.infer.var_kind(t), Some(VarKind::Int | VarKind::Float)),
+                TyKind::Ref(_, x) | TyKind::Ptr(_, x) | TyKind::Slice(x) | TyKind::Array(x, _) => self.only_number_vars(x),
+                TyKind::Tuple(l) | TyKind::Adt(_, l) => tcx.tys(l).into_iter().all(|x| self.only_number_vars(x)),
+                _ => false,
+            }
     }
 
     /// `s += &string`, `s + &string`: the right operand, a reference,

@@ -52,6 +52,8 @@ pub fn head(tcx: &TyCtxt, t: Ty) -> Option<Head> {
 pub struct Index<'s> {
     pub inherent: FastMap<Head, Vec<usize>>,
     pub trait_impls: FastMap<DefId, TraitImpls>,
+    /// `impl !Tr for T`, by trait.
+    pub negative_impls: FastMap<DefId, Vec<usize>>,
     /// Traits' functions and constants by name: (trait, item).
     pub trait_items: FastMap<&'s str, Vec<(DefId, DefId)>>,
 }
@@ -60,6 +62,7 @@ impl<'s> Index<'s> {
     pub fn new(tcx: &TyCtxt, r: &Resolver<'s>) -> Self {
         let mut inherent: FastMap<Head, Vec<usize>> = FastMap::default();
         let mut trait_impls: FastMap<DefId, TraitImpls> = FastMap::default();
+        let mut negative_impls: FastMap<DefId, Vec<usize>> = FastMap::default();
         for (i, imp) in tcx.impls.iter().enumerate() {
             // An impl of something not found would match anything.
             if tcx.has_error(imp.self_ty) {
@@ -72,7 +75,11 @@ impl<'s> Index<'s> {
                     }
                 }
                 Some(t) => {
-                    if tcx.trait_ref_has_error(t) || imp.negative {
+                    if tcx.trait_ref_has_error(t) {
+                        continue;
+                    }
+                    if imp.negative {
+                        negative_impls.entry(t.def).or_default().push(i);
                         continue;
                     }
                     let e = trait_impls.entry(t.def).or_default();
@@ -95,7 +102,7 @@ impl<'s> Index<'s> {
                 trait_items.entry(d.name).or_default().push((t, DefId(i as u32)));
             }
         }
-        Index { inherent, trait_impls, trait_items }
+        Index { inherent, trait_impls, negative_impls, trait_items }
     }
 }
 
@@ -509,12 +516,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
             }
             for (t, tr, targs) in preds {
+                let auto = tcx.traits.get(&tr).is_some_and(|x| x.is_auto);
                 let known = |cx: &mut Self, t: Ty| {
                     let t = subst(tcx, t, &params, &args);
                     let t = cx.infer.resolve(t);
                     let t = cx.normalize(t, 1);
                     let t = cx.infer.resolve(t);
-                    (!tcx.has_infer(t) && !tcx.has_error(t) && cx.is_judged(t)).then_some(t)
+                    (!tcx.has_infer(t) && !tcx.has_error(t) && (auto || cx.is_judged(t))).then_some(t)
                 };
                 let Some(st) = known(self, t) else { continue };
                 let Some(targs) = targs.into_iter().map(|a| known(self, a)).collect::<Option<Vec<Ty>>>() else { continue };
@@ -532,12 +540,21 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // (A trait alias is not selected, and traits the compiler
         // implements itself are not judged.)
         if self.r.defs[tr.0 as usize].kind == DefKind::TraitAlias
-            || tcx.traits.get(&tr).is_some_and(|x| x.is_auto)
-            || ["sized", "meta_sized", "pointee_sized", "destruct", "freeze", "unsize", "tuple_trait", "discriminant_kind", "pointee_trait", "transmute_trait", "fn", "fn_mut", "fn_once", "async_fn", "async_fn_mut", "async_fn_once"]
+
+            || ["sized", "meta_sized", "pointee_sized", "destruct", "freeze", "unsize", "tuple_trait", "discriminant_kind", "pointee_trait", "transmute_trait", "async_fn", "async_fn_mut", "async_fn_once"]
                 .iter()
                 .any(|l| tcx.lang.get(l) == Some(&tr))
         {
             return false;
+        }
+        // Of what is callable, only types that could not be are judged.
+        if ["fn", "fn_mut", "fn_once"].iter().any(|l| tcx.lang.get(l) == Some(&tr))
+            && !matches!(tcx.kind(t), TyKind::Param(_) | TyKind::Adt(..) | TyKind::Bool | TyKind::Int(_) | TyKind::Uint(_) | TyKind::Str | TyKind::Tuple(_))
+        {
+            return false;
+        }
+        if tcx.traits.get(&tr).is_some_and(|x| x.is_auto) {
+            return self.auto_fails(t, tr, &mut Vec::new());
         }
         let s = self.probe();
         let no = matches!(self.select(t, tr, targs, 0), super::traits::Select::No);

@@ -2577,6 +2577,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     self.process_pending();
                 }
                 let r = self.infer.shallow(recv);
+                // Nothing is said of a method of what is already wrong.
+                if tcx.kind(r) == TyKind::Error {
+                    for &a in &args {
+                        self.expr(a, None);
+                    }
+                    return tcx.error();
+                }
                 if self.infer.var_kind(r) == Some(VarKind::General)
                     && self.diverging.iter().any(|&v| self.infer.shallow(v) == r)
                 {

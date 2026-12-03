@@ -575,8 +575,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
             TyKind::Bool | TyKind::Str | TyKind::Param(_) => true,
             TyKind::Tuple(l) | TyKind::Adt(_, l) => tcx.tys(l).into_iter().all(|x| self.is_judged(x)),
             TyKind::Ref(_, x) | TyKind::Slice(x) | TyKind::Array(x, _) => self.is_judged(x),
-            TyKind::Projection(..) | TyKind::Opaque(..) | TyKind::Dyn(_) | TyKind::Closure(..) | TyKind::FnDef(..) | TyKind::FnPtr(_) => false,
-            TyKind::Ptr(..) | TyKind::AsyncBlock(..) | TyKind::Coroutine(..) | TyKind::GenBlock(..) | TyKind::Infer(_) | TyKind::Error => false,
+            TyKind::Projection(..) | TyKind::Opaque(..) | TyKind::Closure(..) => false,
+            TyKind::Dyn(_) | TyKind::FnDef(..) | TyKind::FnPtr(_) => true,
+            TyKind::Ptr(_, x) => self.is_judged(x),
+            TyKind::AsyncBlock(..) | TyKind::Coroutine(..) | TyKind::GenBlock(..) | TyKind::Infer(_) | TyKind::Error => false,
             _ => true,
         }
     }

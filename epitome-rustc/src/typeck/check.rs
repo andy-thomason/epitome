@@ -673,6 +673,32 @@ impl<'a, 's> FnCtxt<'a, 's> {
             let t = defined.unwrap_or(self.ret);
             self.needed.push((at, t, tr, Vec::new()));
         }
+        // An inherent method is there only where its impl's bounds hold.
+        for (n, d, args) in self.methods.clone() {
+            let Some(imp) = self.tcx.generics[d.0 as usize].parent else { continue };
+            if self.tcx.impl_index.get(&imp).is_none_or(|&i| self.tcx.impls[i].trait_ref.is_some()) {
+                continue;
+            }
+            let params = self.tcx.all_params(d);
+            if params.len() != args.len() {
+                continue;
+            }
+            let args: Vec<Ty> = args.iter().map(|&a| self.infer.resolve(a)).collect();
+            for pred in &self.tcx.predicates[imp.0 as usize] {
+                let Pred::Trait(pt, tr) = pred else { continue };
+                if self.tcx.lang.get("sized") == Some(&tr.def) {
+                    continue;
+                }
+                let s = |t: Ty| subst(self.tcx, t, &params, &args);
+                let t = s(*pt);
+                let targs: Vec<Ty> = self.tcx.tys(tr.args).into_iter().map(s).collect();
+                let known = |t: Ty| !self.tcx.has_infer(t) && !self.tcx.has_error(t);
+                if known(t) && targs.iter().all(|&a| known(a)) && self.is_judged(t) && self.unmet(t, tr.def, &targs) {
+                    self.err(n, ErrorKind::MethodNotFound);
+                    break;
+                }
+            }
+        }
         // A written type must be well formed: its parts sized where they
         // need be, and the bounds of the types it names met.
         for (n, t) in std::mem::take(&mut self.written) {

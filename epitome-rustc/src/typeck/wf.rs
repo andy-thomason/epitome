@@ -143,7 +143,7 @@ fn kids(ast: &Ast, n: NodeId, of: impl Fn(Kind) -> bool) -> Vec<NodeId> {
 }
 
 /// The types naming a definition, with its arguments, anywhere in `t`.
-fn named(tcx: &TyCtxt, t: Ty, out: &mut Vec<(DefId, Vec<Ty>)>) {
+pub(super) fn named(tcx: &TyCtxt, t: Ty, out: &mut Vec<(DefId, Vec<Ty>)>) {
     match tcx.kind(t) {
         TyKind::Adt(d, l) => {
             let args = tcx.tys(l);
@@ -206,6 +206,12 @@ fn impl_bounds(tcx: &TyCtxt, env: &Env, out: &mut Vec<Bound>) {
         let params = tcx.all_params(tr.def);
         if params.len() != args.len() {
             continue;
+        }
+        // The types the header names must be well formed.
+        let mut types = Vec::new();
+        args.iter().for_each(|&a| named(tcx, a, &mut types));
+        for (d, a) in types {
+            bounds_of(tcx, (k, f, n), i.def, d, &a, out);
         }
         let s = |t: Ty| subst(tcx, t, &params, &args);
         // The type this impl gives each associated type, and where.

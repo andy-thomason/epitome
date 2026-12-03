@@ -715,7 +715,6 @@ pattern/type_mismatch.rs: no diagnostics (missing E0308@39 E0308@50 E0308@56 E03
 pattern/unit-type-struct-pattern-mismatch-16401.rs: no diagnostics (missing E0308@10)
 pin-ergonomics/pattern-matching-mix-deref-pattern.rs#normal: no diagnostics (missing E0308@33 E0308@37 E0308@45 E0308@55 E0308@59 E0308@67 E0308@121 E0308@125 E0308@131 E0308@139)
 pin-ergonomics/pattern-matching.rs#pin_ergonomics: wrong diagnostics (missing E0308@115; extra E0308@46 E0308@64)
-pin-ergonomics/pin-coercion-check.rs#normal: no diagnostics (missing E0277@9)
 pin-ergonomics/pin-coercion-check.rs#pin_ergonomics: wrong diagnostics (missing E0277@9 E0277@18 E0277@21 E0277@24 E0277@43 E0277@46 E0277@49; extra E0308@18 E0308@21 E0308@24 E0308@31 E0308@33 E0308@35 E0308@43 E0308@46 E0308@49 E0308@56 E0308@58 E0308@60)
 privacy/private-field-deref-confusion-issue-149546.rs: wrong diagnostics (missing E0277@50 E0277@54 E0277@59 E0277@64 E0277@68 E0369@42 E0369@46; extra E0308@42 E0308@46 E0308@50 E0308@54 E0308@59 E0308@64 E0369@68)
 proc-macro/attribute-spans-preserved.rs: before type check: import not resolved: : use foo::foo (as foo)

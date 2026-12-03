@@ -285,7 +285,6 @@ diagnostic_namespace/on_const/generic_parameters_handling.rs#current: no diagnos
 diagnostic_namespace/on_const/generic_parameters_handling.rs#next: no diagnostics (missing E0277@22)
 diagnostic_namespace/on_unimplemented/on_impl_trait.rs: no diagnostics (missing E0277@16)
 did_you_mean/casting-fn-item-to-fn-pointer.rs: no diagnostics (missing E0308@8)
-did_you_mean/collect-without-into-iter-call.rs: wrong diagnostics (missing ; extra E0614@31 E0614@37 E0614@44 E0614@50)
 did_you_mean/compatible-variants-in-pat.rs: no diagnostics (missing E0308@10 E0308@21 E0308@31)
 drop/dropck-normalize-errors.rs#nll: no diagnostics (missing E0277@20 E0277@20 E0277@28 E0277@32)
 drop/dropck-normalize-errors.rs#polonius: no diagnostics (missing E0277@20 E0277@20 E0277@28 E0277@32)

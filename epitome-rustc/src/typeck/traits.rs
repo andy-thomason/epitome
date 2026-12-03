@@ -511,6 +511,56 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
     }
 
+    /// Whether `t` certainly lacks the auto trait `tr`: an impl says so
+    /// (`impl<T> !Send for *const T`), or says nothing and some part of
+    /// `t` lacks it. What only a body or its bounds can see through is
+    /// taken to have it.
+    pub(super) fn auto_fails(&mut self, t: Ty, tr: DefId, seen: &mut Vec<Ty>) -> bool {
+        let tcx = self.tcx;
+        let t = self.infer.resolve(t);
+        let t = self.normalize(t, 1);
+        if seen.len() > 64 || seen.contains(&t) || tcx.has_infer(t) || tcx.has_error(t) {
+            return false;
+        }
+        seen.push(t);
+        if let TyKind::Param(p) = tcx.kind(t) {
+            return tcx.params[p.0 as usize].name != "Self" && !self.assumed(t, tr, &[]);
+        }
+        let matches = |cx: &mut Self, i: usize| {
+            let s = cx.probe();
+            let ok = cx.impl_matches(i, t, &[], 1).is_some();
+            cx.rollback(s);
+            ok
+        };
+        let negative = self.index.negative_impls.get(&tr).cloned().unwrap_or_default();
+        if negative.into_iter().any(|i| matches(self, i)) {
+            return true;
+        }
+        if let Some(h) = head(tcx, t)
+            && let Some(ti) = self.index.trait_impls.get(&tr)
+            && let Some(own) = ti.by_head.get(&h).cloned()
+        {
+            // Impls for this kind of type say all there is: none of their
+            // `where` clauses holding, it does not have the trait.
+            return !own.into_iter().any(|i| matches(self, i));
+        }
+        let parts: Vec<Ty> = match tcx.kind(t) {
+            TyKind::Tuple(l) => tcx.tys(l),
+            TyKind::Array(x, _) | TyKind::Slice(x) => vec![x],
+            TyKind::Adt(d, l) => {
+                let Some(adt) = tcx.adts.get(&d) else { return false };
+                let params = tcx.all_params(d);
+                let args = tcx.tys(l);
+                if params.len() != args.len() {
+                    return false;
+                }
+                adt.variants.iter().flat_map(|v| &v.fields).map(|f| crate::ty::collect::subst(tcx, f.ty, &params, &args)).collect()
+            }
+            _ => return false,
+        };
+        parts.into_iter().any(|x| self.auto_fails(x, tr, seen))
+    }
+
     /// `select` for the trait of a projection: a bound that could be any
     /// of several is not taken (see `select`).
     fn select_projecting(&mut self, t: Ty, tr: DefId, targs: &[Ty], depth: u32) -> Select {

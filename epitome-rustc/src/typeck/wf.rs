@@ -21,7 +21,11 @@ fn relaxed(tcx: &TyCtxt, env: &Env, p: ParamId) -> bool {
         return true;
     }
     let ast = env.ast(k, f);
-    if writes_maybe(ast, node) {
+    // `?Sized`, or one of the weaker bounds that stand in its place on a
+    // trait's parameter (`PartialEq<Rhs: PointeeSized>`).
+    if writes_maybe(ast, node)
+        || env.r.defs[def.owner.0 as usize].kind == crate::resolve::DefKind::Trait && ast.text(node).contains("PointeeSized")
+    {
         return true;
     }
     let (k, f, owner) = env.at_of(def.owner);

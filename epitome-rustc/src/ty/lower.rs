@@ -456,6 +456,11 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                             let args = self.tcx.tys(self.args(a, seg));
                             return super::collect::subst(self.tcx, t, &own, &args);
                         }
+                        // A supertrait's, from the impl of that trait for
+                        // the same type (`Self::Target` in `DerefMut`).
+                        if let Some(t) = self.super_impl_assoc(d, self_ty, name) {
+                            return t;
+                        }
                         match self.tcx.impl_index.get(&d).map(|&i| self.tcx.impls[i].trait_ref.clone()) {
                             Some(Some(t)) => self.projection(self_ty, &t, name),
                             _ => self.err(ErrorKind::InherentAssocType),
@@ -466,6 +471,24 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
             }
             _ => self.err(ErrorKind::AssocTypeOfConcrete),
         }
+    }
+
+    /// `name` of a supertrait of impl `d`'s trait, as the impl of that
+    /// supertrait for exactly the same self type defines it.
+    fn super_impl_assoc(&mut self, d: DefId, self_ty: Ty, name: &str) -> Option<Ty> {
+        let tcx = self.tcx;
+        let tr = tcx.impls[*tcx.impl_index.get(&d)?].trait_ref.as_ref()?.def;
+        let (_, owner) = super::collect::find_assoc(self.env, tr, name)?;
+        if owner == tr {
+            return None;
+        }
+        let other = tcx.impls.iter().find(|i| i.self_ty == self_ty && i.trait_ref.as_ref().is_some_and(|t| t.def == owner))?.def;
+        let m = self.env.r.defs[other.0 as usize].module.or_else(|| self.impl_module(other))?;
+        let Some(Res::Def(a)) = self.env.r.lookup(m, name, Ns::Type, m) else { return None };
+        if !tcx.generics[a.0 as usize].own.is_empty() || !tcx.all_params(other).is_empty() {
+            return None;
+        }
+        Some(super::collect::alias_ty(tcx, self.env, &mut self.expanding, a))
     }
 
     /// Associated type `name` of an inherent impl of ADT `d` that fits

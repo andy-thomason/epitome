@@ -676,6 +676,16 @@ impl<'a, 's> FnCtxt<'a, 's> {
             let t = defined.unwrap_or(self.ret);
             self.needed.push((at, t, tr, Vec::new()));
         }
+        // The arguments of a call through an `Fn` trait are a tuple.
+        for (n, d, args) in self.methods.clone() {
+            let Some(tr) = self.tcx.generics[d.0 as usize].parent else { continue };
+            if args.len() >= 2 && ["fn", "fn_mut", "fn_once"].iter().any(|l| self.tcx.lang.get(l) == Some(&tr)) {
+                let a = self.infer.resolve(args[1]);
+                if matches!(self.tcx.kind(a), TyKind::Ref(..) | TyKind::Bool | TyKind::Int(_) | TyKind::Uint(_)) {
+                    self.err(n, ErrorKind::TraitNotImplemented);
+                }
+            }
+        }
         // An inherent method is there only where its impl's bounds hold.
         for (n, d, args) in self.methods.clone() {
             let Some(imp) = self.tcx.generics[d.0 as usize].parent else { continue };

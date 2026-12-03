@@ -2,6 +2,7 @@
 //! statics, constants, parameters, return types, and the arguments of
 //! type parameters not declared `?Sized`.
 
+use crate::hash::FastMap;
 use crate::ast::{Ast, Kind, NodeId};
 use crate::error::ErrorKind;
 use crate::resolve::{DefId, DefKind};
@@ -172,8 +173,18 @@ fn bounds_of(tcx: &TyCtxt, at: (u32, u32, NodeId), owner: DefId, d: DefId, args:
 }
 
 /// What each impl of a trait must satisfy: the trait's `where` clauses
-/// and supertraits.
+/// and supertraits, and the bounds of its associated types. A bound on an
+/// associated type is reported at the type the impl gives it.
 fn impl_bounds(tcx: &TyCtxt, env: &Env, out: &mut Vec<Bound>) {
+    let mut assoc_types: FastMap<DefId, Vec<DefId>> = FastMap::default();
+    for (i, def) in env.r.defs.iter().enumerate() {
+        let d = DefId(i as u32);
+        if def.kind == DefKind::AssocType
+            && let Some(p) = tcx.generics[d.0 as usize].parent
+        {
+            assoc_types.entry(p).or_default().push(d);
+        }
+    }
     for i in &tcx.impls {
         let Some(tr) = i.trait_ref.as_ref().filter(|_| !i.negative) else { continue };
         let (k, f, node) = env.at_of(i.def);
@@ -181,14 +192,55 @@ fn impl_bounds(tcx: &TyCtxt, env: &Env, out: &mut Vec<Bound>) {
         let Some(n) = kids(ast, node, is_type).pop() else { continue };
         let mut args = vec![i.self_ty];
         args.extend(tcx.tys(tr.args));
-        bounds_of(tcx, (k, f, n), i.def, tr.def, &args, out);
         let params = tcx.all_params(tr.def);
         if params.len() != args.len() {
             continue;
         }
+        let s = |t: Ty| subst(tcx, t, &params, &args);
+        // The type this impl gives each associated type, and where.
+        let given: Vec<(DefId, Ty, (u32, u32, NodeId))> = assoc_types
+            .get(&tr.def)
+            .into_iter()
+            .flatten()
+            .filter_map(|&a| {
+                let name = env.r.defs[a.0 as usize].name;
+                let item = *assoc_types.get(&i.def)?.iter().find(|x| env.r.defs[x.0 as usize].name == name)?;
+                let (k, f, node) = env.at_of(item);
+                let n = kids(env.ast(k, f), node, is_type).pop()?;
+                Some((a, tcx.type_of(item)?, (k, f, n)))
+            })
+            .collect();
+        let anchor = |t: Ty| match tcx.kind(t) {
+            TyKind::Projection(a, _) => given.iter().find(|g| g.0 == a).map(|g| g.2),
+            _ => None,
+        };
+        for p in &tcx.predicates[tr.def.0 as usize] {
+            let Pred::Trait(t, b) = p else { continue };
+            let at = anchor(*t).unwrap_or((k, f, n));
+            let targs = tcx.tys(b.args).into_iter().map(s).collect();
+            out.push(Bound { at, owner: i.def, ty: s(*t), tr: b.def, args: targs });
+        }
         for sup in tcx.traits.get(&tr.def).into_iter().flat_map(|t| &t.supertraits) {
-            let targs = tcx.tys(sup.args).into_iter().map(|t| subst(tcx, t, &params, &args)).collect();
+            if tcx.predicates[tr.def.0 as usize].iter().any(|p| matches!(p, Pred::Trait(_, b) if b.def == sup.def)) {
+                continue;
+            }
+            let targs = tcx.tys(sup.args).into_iter().map(s).collect();
             out.push(Bound { at: (k, f, n), owner: i.def, ty: i.self_ty, tr: sup.def, args: targs });
+        }
+        // `type A: Bound;`, for the types given without parameters of
+        // their own.
+        for &(a, value, at) in &given {
+            if tcx.all_params(a).len() != params.len() {
+                continue;
+            }
+            for p in &tcx.predicates[a.0 as usize] {
+                let Pred::Trait(t, b) = p else { continue };
+                if !matches!(tcx.kind(*t), TyKind::Projection(x, _) if x == a) {
+                    continue;
+                }
+                let targs = tcx.tys(b.args).into_iter().map(s).collect();
+                out.push(Bound { at, owner: i.def, ty: value, tr: b.def, args: targs });
+            }
         }
     }
 }

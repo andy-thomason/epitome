@@ -491,6 +491,15 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 {
                     let own: Vec<Ty> = tparams.iter().map(|&p| self.mk(TyKind::Param(p))).collect();
                     preds.push((self.mk(TyKind::Param(first)), tr, own[1..].to_vec()));
+                    // The trait's `where` clauses on other than `Self`
+                    // are not implied by implementing it.
+                    for p in &tcx.predicates[tr.0 as usize] {
+                        if let Pred::Trait(t, b) = p
+                            && *t != own[0]
+                        {
+                            preds.push((*t, b.def, tcx.tys(b.args)));
+                        }
+                    }
                 }
             }
             for (&p, &a) in params.iter().zip(&args) {

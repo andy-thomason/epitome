@@ -3002,14 +3002,16 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
             return bool_;
         }
+        // `true * false`: of `bool` only the bit operators, of `char` none.
+        let bits = matches!(op.trim_end_matches('='), "&" | "|" | "^");
+        if matches!(tcx.kind(sa), TyKind::Char) && matches!(tcx.kind(sb), TyKind::Char) || !bits && matches!(tcx.kind(sa), TyKind::Bool) && matches!(tcx.kind(sb), TyKind::Bool) {
+            return self.err(n, ErrorKind::BinaryOpNotImplemented);
+        }
         if both_prim || self.infer.var_kind(sa).is_some() && self.infer.var_kind(sb).is_some() {
             if !shift {
                 self.coerce(kids[2], b, a);
             }
             return if assign { self.unit() } else { a };
-        }
-        if matches!(tcx.kind(sa), TyKind::Ptr(..)) && !assign {
-            return a;
         }
         // Types waiting on projections (a closure's parameter) may be
         // known by now.

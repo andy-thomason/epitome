@@ -316,6 +316,8 @@ pub(super) struct FnCtxt<'a, 's> {
     /// Generic functions used, each where, with its arguments: their
     /// bounds must hold once the body's types are known.
     wanted: Vec<(NodeId, DefId, Vec<Ty>)>,
+    /// Bounds `for` and `?` need, judged once the body's types are known.
+    pub(super) needed: Vec<(NodeId, Ty, DefId, Vec<Ty>)>,
     /// Projections waiting for their types to be known: `<args>::assoc`
     /// is the variable.
     pub(super) pending: Vec<(DefId, crate::ty::List, Ty)>,
@@ -381,6 +383,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             params_strict: false,
             obligations: Vec::new(),
             wanted: Vec::new(),
+            needed: Vec::new(),
             pending: Vec::new(),
             pending_traits: Vec::new(),
             scope_cache: FastMap::default(),
@@ -590,6 +593,24 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
     }
 
+    /// E0277: a `for` over what is no iterator, a `?` whose residual the
+    /// function's result cannot be made from.
+    fn check_needed(&mut self) {
+        for (n, t, tr, args) in std::mem::take(&mut self.needed) {
+            let known = |cx: &mut Self, t: Ty| {
+                let t = cx.infer.resolve(t);
+                let t = cx.normalize(t, 1);
+                let t = cx.infer.resolve(t);
+                (!cx.tcx.has_infer(t) && !cx.tcx.has_error(t)).then_some(t)
+            };
+            let Some(t) = known(self, t) else { continue };
+            let Some(args) = args.into_iter().map(|a| known(self, a)).collect::<Option<Vec<Ty>>>() else { continue };
+            if self.is_judged(t) && self.unmet(t, tr, &args) {
+                self.err(n, ErrorKind::TraitNotImplemented);
+            }
+        }
+    }
+
     /// E0277: a variable bound by value to a type with no size.
     fn check_sized_locals(&mut self) {
         if super::wf::unsized_locals_allowed(&self.env, self.k) {
@@ -660,6 +681,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         self.infer.fallback();
         self.process_pending();
         self.check_bounds(&fallen);
+        self.check_needed();
         self.check_sized_locals();
         let captures: Vec<(crate::ty::ClosureId, Vec<super::Capture>)> =
             self.closures.clone().into_iter().map(|c| (c, self.captures(c))).collect();
@@ -3515,6 +3537,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
     fn iter_item(&mut self, n: NodeId, t: Ty) -> Ty {
         let tcx = self.tcx;
         let s = self.norm(t);
+        if let Some(tr) = self.lang("into_iter").and_then(|m| self.trait_of(m)) {
+            self.needed.push((n, s, tr, Vec::new()));
+        }
         if let Some(item) = self.iterated_item(s) {
             return item;
         }

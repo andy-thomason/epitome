@@ -1896,6 +1896,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
             // `R: FromResidual<Result<Infallible, E>>`, where the one impl
             // that fits settles `E` (`Ok(())?` in a `Result<(), ()>`).
             self.pending_traits.push((ret, fr, tcx.list(vec![residual])));
+            // (A closure's result not yet known is not judged: what
+            // falls back to it says nothing.)
+            if self.infer.var_kind(self.infer.shallow(ret)).is_none() {
+                self.needed.push((n, ret, fr, vec![residual]));
+            }
         }
     }
 

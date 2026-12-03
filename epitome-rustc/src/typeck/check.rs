@@ -320,6 +320,9 @@ pub(super) struct FnCtxt<'a, 's> {
     pub(super) needed: Vec<(NodeId, Ty, DefId, Vec<Ty>)>,
     /// The types written in the body, to be judged well formed.
     written: Vec<(NodeId, Ty)>,
+    /// Comparisons an impl was chosen for, whose own bounds are still to
+    /// be judged: the left side, the operator's trait, the right side.
+    compared: Vec<(NodeId, Ty, DefId, Ty)>,
     /// Projections waiting for their types to be known: `<args>::assoc`
     /// is the variable.
     pub(super) pending: Vec<(DefId, crate::ty::List, Ty)>,
@@ -387,6 +390,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             wanted: Vec::new(),
             needed: Vec::new(),
             written: Vec::new(),
+            compared: Vec::new(),
             pending: Vec::new(),
             pending_traits: Vec::new(),
             scope_cache: FastMap::default(),
@@ -569,6 +573,42 @@ impl<'a, 's> FnCtxt<'a, 's> {
         no
     }
 
+    /// Whether the impl comparing `a` with `b` asks for a comparison that
+    /// nothing makes.
+    fn incomparable(&mut self, a: Ty, tr: DefId, b: Ty, depth: u32) -> bool {
+        let tcx = self.tcx;
+        if depth > 4 || !self.is_judged(a) || !self.is_judged(b) {
+            return false;
+        }
+        let p = self.probe();
+        let asked = match self.select(a, tr, &[b], 0) {
+            super::traits::Select::No => {
+                self.rollback(p);
+                return depth > 0;
+            }
+            super::traits::Select::Yes(super::traits::Source::Impl(i, args)) => {
+                let def = tcx.impls[i].def;
+                let params = tcx.all_params(def);
+                let mut asked = Vec::new();
+                for p in &tcx.predicates[def.0 as usize] {
+                    if let Pred::Trait(t, r) = p
+                        && r.def == tr
+                        && params.len() == args.len()
+                    {
+                        let s = |t: Ty| subst(tcx, t, &params, &args);
+                        if let [other] = tcx.tys(r.args)[..] {
+                            asked.push((self.infer.resolve(s(*t)), self.infer.resolve(s(other))));
+                        }
+                    }
+                }
+                asked
+            }
+            _ => Vec::new(),
+        };
+        self.rollback(p);
+        asked.into_iter().any(|(a, b)| !tcx.has_infer(a) && !tcx.has_infer(b) && self.incomparable(a, tr, b, depth + 1))
+    }
+
     /// Whether selection is relied on to say that `t` implements nothing:
     /// not for types made of what only this body or its bounds can see
     /// through.
@@ -650,6 +690,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         self.needed.push((n, s(*pt), tr.def, self.tcx.tys(tr.args).into_iter().map(s).collect()));
                     }
                 }
+            }
+        }
+        // `Vec<A> == Vec<A>` needs `A: PartialEq`.
+        for (n, a, tr, b) in std::mem::take(&mut self.compared) {
+            let (a, b) = (self.infer.resolve(a), self.infer.resolve(b));
+            let known = |t: Ty| !self.tcx.has_infer(t) && !self.tcx.has_error(t);
+            if known(a) && known(b) && self.incomparable(a, tr, b, 0) {
+                self.err(n, ErrorKind::BinaryOpNotImplemented);
             }
         }
         for (n, t, tr, args) in std::mem::take(&mut self.needed) {
@@ -2933,6 +2981,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             match self.lang(lang).map(|tr| (tr, self.select(sa, tr, &[sb], 0))) {
                 Some((tr, super::traits::Select::Yes(_))) => {
                     self.record_trait_method(n, tr, method, sa, &[sb]);
+                    self.compared.push((n, sa, tr, sb));
                     // Unknowns on the right (`v == []`): the impl's
                     // `where` clauses may settle them.
                     if tcx.has_infer(self.infer.resolve(sb)) {

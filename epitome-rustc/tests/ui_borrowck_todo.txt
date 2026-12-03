@@ -385,7 +385,7 @@ nll/user-annotations/pattern_substs_on_tuple_struct.rs: no diagnostics (missing 
 nll/user-annotations/promoted-annotation.rs: no diagnostics (missing E0597@6)
 nll/user-annotations/type_ascription_static_lifetime.rs: no diagnostics (missing E0597@6)
 pattern/bindings-after-at/borrowck-move-and-move.rs: wrong diagnostics (missing E0382@18 E0382@18 E0382@25 E0382@29; extra E0382@17)
-pattern/deref-patterns/cant_move_out_of_pattern.rs: no diagnostics (missing E0507@16 E0507@34 E0508@8 E0508@24)
+pattern/deref-patterns/cant_move_out_of_pattern.rs: before borrowck: type check: pattern of another type
 pattern/deref-patterns/fake_borrows.rs: no diagnostics (missing E0502@8 E0502@15 E0510@25 E0510@32)
 pattern/move-ref-patterns/borrowck-move-ref-pattern.rs: no diagnostics (missing E0382@30 E0505@14)
 pattern/move-ref-patterns/move-ref-patterns-closure-captures-inside.rs: wrong diagnostics (missing E0382@76 E0382@77 E0382@78 E0382@79 E0382@80 E0382@81 E0382@82 E0382@83 E0382@84 E0382@112 E0382@113 E0382@114 E0382@115 E0382@116 E0382@117 E0382@118 E0382@119 E0382@120; extra E0508@72 E0508@74 E0508@108 E0508@110)

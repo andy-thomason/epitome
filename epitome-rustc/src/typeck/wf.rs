@@ -276,11 +276,37 @@ pub(super) fn check_items<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index
     let allowed: Vec<bool> = (0..env.crates.len() as u32).map(|k| unsized_locals_allowed(env, k)).collect();
     for (i, def) in env.r.defs.iter().enumerate() {
         let d = DefId(i as u32);
-        if def.parent.is_none() || !matches!(def.kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Static | DefKind::Const | DefKind::Fn | DefKind::AssocFn) {
+        if def.parent.is_none() || !matches!(def.kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Static | DefKind::Const | DefKind::Fn | DefKind::AssocFn | DefKind::AssocType) {
             continue;
         }
         let (k, f, node) = env.at_of(d);
         let ast = env.ast(k, f);
+        // An associated type's value, in an impl or as a trait's default,
+        // and the bounds a default must meet.
+        let mut relaxed_item = false;
+        if def.kind == DefKind::AssocType {
+            let Some(parent) = tcx.generics[i].parent else { continue };
+            let maybe = |node: NodeId, ast: &Ast| ast.child(node, Kind::Bounds).is_some_and(|b| writes_maybe(ast, b));
+            relaxed_item = maybe(node, ast);
+            if let Some(tr) = tcx.impls.iter().find(|x| x.def == parent).and_then(|x| x.trait_ref.as_ref()) {
+                relaxed_item = env.r.defs.iter().enumerate().any(|(j, o)| {
+                    o.kind == DefKind::AssocType && o.name == def.name && tcx.generics[j].parent == Some(tr.def) && {
+                        let (k, f, n) = env.at_of(DefId(j as u32));
+                        maybe(n, env.ast(k, f))
+                    }
+                });
+            }
+            if tcx.traits.contains_key(&parent)
+                && let (Some(value), Some(n)) = (tcx.type_of(d), kids(ast, node, is_type).pop())
+            {
+                for p in &tcx.predicates[i] {
+                    let Pred::Trait(t, b) = p else { continue };
+                    if matches!(tcx.kind(*t), TyKind::Projection(x, _) if x == d) {
+                        bounds.push(Bound { at: (k, f, n), owner: d, ty: value, tr: b.def, args: tcx.tys(b.args) });
+                    }
+                }
+            }
+        }
         // `must`: the type itself needs a size, besides what is in it.
         let mut judge = |n: NodeId, t: Ty, must: bool| {
             let mut types = Vec::new();
@@ -294,6 +320,11 @@ pub(super) fn check_items<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index
             }
         };
         match def.kind {
+            DefKind::AssocType => {
+                if let (Some(t), Some(n)) = (tcx.type_of(d), kids(ast, node, is_type).pop()) {
+                    judge(n, t, !relaxed_item);
+                }
+            }
             DefKind::Struct | DefKind::Enum | DefKind::Union => {
                 let Some(adt) = tcx.adts.get(&d) else { continue };
                 let nodes = if def.kind == DefKind::Enum { kids(ast, node, |k| k == Kind::Variant) } else { vec![node] };

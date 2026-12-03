@@ -2274,6 +2274,15 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 self.coerce(kids[1], lt, usize_);
                 let mut l = Lower { tcx, env: &self.env, expanding: FastSet::default(), impl_self: None, holes: true, k: self.k, file: self.file, owner: self.owner, failed: false };
                 let c = l.konst(kids[1]);
+                let constant = ast.kind(kids[0]) == Kind::PathExpr
+                    && matches!(self.res(kids[0]), Some(Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Const | DefKind::AssocConst));
+                if !matches!(ast.text(kids[1]).trim(), "0" | "1")
+                    && !constant
+                    && ast.kind(kids[0]) != Kind::ConstBlock
+                    && let Some(copy) = self.lang("copy")
+                {
+                    self.needed.push((kids[0], elem, copy, Vec::new()));
+                }
                 // `[e; n]` copies `e` (unless it is a constant, or `n` is 0
                 // or 1): `T: Copy` may settle unknowns in it.
                 if !matches!(ast.text(kids[1]).trim(), "0" | "1")

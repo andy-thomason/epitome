@@ -302,12 +302,61 @@ fn impl_headers(tcx: &TyCtxt, env: &Env, out: &mut Vec<(u32, u32, NodeId, ErrorK
     }
 }
 
+/// The functions the compiler calls itself must have the signature it
+/// calls them with: `#[panic_handler]`, `#[alloc_error_handler]` and
+/// `#[lang = "start"]`.
+fn handler_signatures(env: &Env, out: &mut Vec<(u32, u32, NodeId, ErrorKind)>) {
+    for (i, def) in env.r.defs.iter().enumerate() {
+        if def.kind != DefKind::Fn || def.parent.is_none() {
+            continue;
+        }
+        let (k, f, node) = env.at_of(DefId(i as u32));
+        let ast = env.ast(k, f);
+        let squeeze = |n: NodeId| ast.text(n).chars().filter(|c| !c.is_whitespace()).collect::<String>();
+        let attrs: Vec<String> = kids(ast, node, |k| k == Kind::Attribute).into_iter().map(squeeze).collect();
+        let has = |a: &str| attrs.iter().any(|x| x == a);
+        let (panic, alloc, start) = (has("#[panic_handler]"), has("#[alloc_error_handler]"), has("#[lang=\"start\"]"));
+        if !(panic || alloc || start) {
+            continue;
+        }
+        let Some(name) = ast.child(node, Kind::Name) else { continue };
+        let params: Vec<NodeId> = ast.child(node, Kind::Params).map(|p| kids(ast, p, |k| k == Kind::Param)).unwrap_or_default();
+        let types: Vec<String> = params.iter().filter_map(|&p| kids(ast, p, is_type).pop()).map(squeeze).collect();
+        let result = ast.child(node, Kind::RetType).and_then(|r| kids(ast, r, is_type).pop());
+        let ret = result.map(squeeze).unwrap_or_default();
+        let mut wrong = |n: NodeId, why: ErrorKind| out.push((k, f, n, why));
+        if panic {
+            let info = |t: &String| t.starts_with('&') && !t.starts_with("&mut") && t.contains("PanicInfo") && !t.contains("'static");
+            if types.len() != 1 || !info(&types[0]) || ret != "!" {
+                wrong(name, ErrorKind::MismatchedTypes);
+            }
+        } else if alloc {
+            if types.len() != 1 {
+                wrong(name, ErrorKind::WrongArgCount);
+                continue;
+            }
+            if !types[0].ends_with("Layout") || types[0].starts_with('&') {
+                wrong(name, ErrorKind::MismatchedTypes);
+            }
+            if ret != "!" {
+                wrong(params[0], ErrorKind::MismatchedTypes);
+            }
+        } else {
+            let main = types.first().is_some_and(|t| t.starts_with("fn()->") && !t[6..].starts_with(['u', 'i']));
+            if types.len() != 4 || !main || types[1..] != ["isize", "*const*constu8", "u8"] || ret != "isize" {
+                wrong(name, ErrorKind::MismatchedTypes);
+            }
+        }
+    }
+}
+
 /// The errors in the items of every crate, by where they are.
 pub(super) fn check_items<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index<'s>) -> Vec<(u32, u32, NodeId, ErrorKind)> {
     let mut out = Vec::new();
     let mut bounds = Vec::new();
     impl_bounds(tcx, env, &mut bounds);
     impl_headers(tcx, env, &mut out);
+    handler_signatures(env, &mut out);
     let allowed: Vec<bool> = (0..env.crates.len() as u32).map(|k| unsized_locals_allowed(env, k)).collect();
     for (i, def) in env.r.defs.iter().enumerate() {
         let d = DefId(i as u32);

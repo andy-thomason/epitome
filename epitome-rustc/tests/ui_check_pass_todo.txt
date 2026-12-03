@@ -4,22 +4,22 @@ attributes/duplicated-attributes.rs: import not resolved: : use test::Bencher (a
 attributes/z-crate-attr/cfg-false.rs: left out: flags that change the crate
 check-cfg/values-target-json.rs: left out: a target rustc does not know
 compile-flags/invalid/crate-type-flag.rs#proc_dash_macro: left out: proc-macro crate
-const-generics/issues/issue-85031-2.rs: type check: a type left unknown
-const-generics/mgca/adt_expr_infers_from_value.rs: type check: a type left unknown
+const-generics/issues/issue-85031-2.rs: type check: type annotations needed
+const-generics/mgca/adt_expr_infers_from_value.rs: type check: type annotations needed
 const-generics/mgca/paren.rs: error: expanding `direct_const_arg!`: expected a type, found `{` (paren.rs:24:18)
 crate-loading/cross-compiled-proc-macro.rs: left out: proc-macro crates rustc cannot build
 derives/derive-compound-arities.rs: path not resolved: dyn
 editions/edition-imports-virtual-2015-ambiguity.rs: path not resolved: edition_imports_2015
 editions/nested-macro-rules-edition.rs#e2024: error: expanding `macro_inner_input!`: expected a name, found `gen` (nested-macro-rules-edition.rs:30:5)
-higher-ranked/leak-check/leak-check-in-selection-2.rs#next: type check: a type left unknown
-higher-ranked/leak-check/leak-check-in-selection-2.rs#old: type check: a type left unknown
-higher-ranked/leak-check/leak-check-in-selection-4-hr-nested.rs#next: type check: a type left unknown
-higher-ranked/leak-check/leak-check-in-selection-4-hr-nested.rs#old: type check: a type left unknown
-higher-ranked/leak-check/leak-check-in-selection-5-ambig.rs#next: type check: a type left unknown
-higher-ranked/leak-check/leak-check-in-selection-5-ambig.rs#old: type check: a type left unknown
+higher-ranked/leak-check/leak-check-in-selection-2.rs#next: type check: type annotations needed
+higher-ranked/leak-check/leak-check-in-selection-2.rs#old: type check: type annotations needed
+higher-ranked/leak-check/leak-check-in-selection-4-hr-nested.rs#next: type check: type annotations needed
+higher-ranked/leak-check/leak-check-in-selection-4-hr-nested.rs#old: type check: type annotations needed
+higher-ranked/leak-check/leak-check-in-selection-5-ambig.rs#next: type check: type annotations needed
+higher-ranked/leak-check/leak-check-in-selection-5-ambig.rs#old: type check: type annotations needed
 hygiene/cross-crate-define-and-use.rs: type check: struct literal of something that is not a struct or variant
 hygiene/issue-32922.rs: error: expanding `foo!`: expected the end of the input, found `;` (eager-from-opaque.rs:14:9)
-impl-trait/nested-hkl-lifetime.rs: type check: a type left unknown
+impl-trait/nested-hkl-lifetime.rs: type check: type annotations needed
 impl-trait/non-defining-uses/ambiguous-ops.rs#next: type check: dereference of something that does not implement `Deref`
 impl-trait/precise-capturing/external-macro.rs: path not resolved: element
 lexer/ident_normalization.rs: path not resolved: K
@@ -46,9 +46,9 @@ rfcs/rfc-2565-param-attrs/issue-64682-dropping-first-attrs-in-impl-fns.rs: error
 rfcs/rfc-2565-param-attrs/param-attrs-pretty.rs: error: proc macro `attr_extern`: assertion `left == right` failed (param-attrs-pretty.rs:15:1)
 rust-2018/suggestions-not-always-applicable.rs: import not resolved: __ui_test_42::test: use crate::foo::foo (as foo)
 specialization/source-impl-requires-constraining-predicates-ambig.rs#next: type check: mismatched types
-specialization/spec-influences-inference-issue-36262.rs#next: type check: a type left unknown
+specialization/spec-influences-inference-issue-36262.rs#next: type check: type annotations needed
 structs/default-field-values/const-trait-default-field-value.rs: path not resolved: dyn
-traits/next-solver/cycles/leak-check-coinductive-cycle.rs: type check: a type left unknown
-traits/next-solver/cycles/provisional-result-done.rs: type check: a type left unknown
-traits/next-solver/method/path_lookup_wf_constraints.rs: type check: a type left unknown
-traits/next-solver/overflow-discards-constraints.rs: type check: a type left unknown
+traits/next-solver/cycles/leak-check-coinductive-cycle.rs: type check: type annotations needed
+traits/next-solver/cycles/provisional-result-done.rs: type check: type annotations needed
+traits/next-solver/method/path_lookup_wf_constraints.rs: type check: type annotations needed
+traits/next-solver/overflow-discards-constraints.rs: type check: type annotations needed

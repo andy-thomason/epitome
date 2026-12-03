@@ -121,7 +121,7 @@ borrowck/many-mutable-borrows.rs: wrong diagnostics (missing E0596@2; extra E059
 borrowck/move-in-pattern-mut-in-loop.rs: no diagnostics (missing E0382@7)
 borrowck/moved-value-suggest-reborrow-issue-127285.rs: no diagnostics (missing E0382@10)
 borrowck/multiple-mutable-borrows-error-65131.rs: no diagnostics (missing E0499@15)
-borrowck/mut-borrow-conflict-in-closures-vec.rs: before borrowck: type check: a type left unknown
+borrowck/mut-borrow-conflict-in-closures-vec.rs: before borrowck: type check: type annotations needed
 borrowck/mut-borrow-in-loop-2.rs: no diagnostics (missing E0382@30)
 borrowck/mut-borrow-in-loop.rs: no diagnostics (missing E0499@10 E0499@16 E0499@23)
 borrowck/mut-borrow-of-mut-ref.rs: wrong diagnostics (missing E0596@5; extra E0596@10 E0596@13)
@@ -264,7 +264,7 @@ moves/issue-72649-uninit-in-loop.rs: wrong diagnostics (missing E0381@83; extra 
 moves/move-in-guard-2.rs: no diagnostics (missing E0382@8)
 moves/move-out-of-array-ref.rs: no diagnostics (missing E0508@13 E0508@23)
 moves/move-out-of-shared-ref-deref.rs: wrong diagnostics (missing E0507@17; extra E0507@14)
-moves/move-out-of-slice-1.rs: before borrowck: type check: a type left unknown
+moves/move-out-of-slice-1.rs: before borrowck: type check: type annotations needed
 moves/moves-based-on-type-block-bad.rs: no diagnostics (missing E0507@24)
 moves/moves-based-on-type-move-out-of-closure-env-issue-1965.rs: no diagnostics (missing E0507@9)
 moves/nested-loop-moved-value-wrong-continue.rs: wrong diagnostics (missing E0382@19 E0382@46; extra E0382@6 E0382@37)

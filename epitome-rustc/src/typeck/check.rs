@@ -478,7 +478,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// assumption satisfies. Only predicates wholly known are judged.
     fn check_bounds(&mut self, skip: &FastSet<NodeId>) {
         let tcx = self.tcx;
-        let mut wanted = std::mem::take(&mut self.wanted);
+        let mut wanted = self.wanted.clone();
         wanted.extend(self.methods.iter().cloned());
         for (n, d, args) in wanted {
             let params = tcx.all_params(d);
@@ -609,6 +609,25 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
     }
 
+    /// Whether `inner` is what initialises a `let` that binds `binding`, or
+    /// the function it calls.
+    fn same_let(&self, binding: NodeId, inner: NodeId) -> bool {
+        let ast = self.ast;
+        let holds = |n: NodeId, x: NodeId| {
+            let mut stack = vec![n];
+            while let Some(c) = stack.pop() {
+                if c == x {
+                    return true;
+                }
+                stack.extend(ast.children(c).iter().copied());
+            }
+            false
+        };
+        (0..ast.nodes.len() as u32).map(NodeId).any(|n| matches!(ast.kind(n), Kind::LetStmt | Kind::Let)
+            && holds(n, binding)
+            && ast.children(n).last().is_some_and(|&e| e == inner || ast.kind(e) == Kind::Call && ast.children(e).first() == Some(&inner)))
+    }
+
     fn finish(mut self) -> BodyResult {
         self.process_pending();
         // An opaque type this body could define but did not settle: a use
@@ -667,6 +686,28 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 unknown_nodes += 1;
             }
             types.push((n, t));
+        }
+        // E0282: a body with nothing else wrong, and a type still unknown:
+        // at the first variable bound to one, or else the first node.
+        if unknown_nodes > 0 && error_nodes == 0 && self.located.is_empty() {
+            let unknown = |&&(_, t): &&(NodeId, Ty)| self.tcx.has_infer(t);
+            // The generic item whose arguments are unknown, if any.
+            let uses: Vec<(NodeId, Vec<Ty>)> =
+                self.wanted.iter().chain(&self.methods).map(|w| (w.0, w.2.clone())).collect();
+            let used = uses
+                .into_iter()
+                .filter(|(_, args)| args.iter().any(|&a| self.tcx.has_infer(self.infer.resolve(a))))
+                .map(|w| w.0)
+                .min_by_key(|n| n.0);
+            let binding = types.iter().filter(unknown).find(|(n, _)| self.bindings.contains_key(n)).map(|x| x.0);
+            let at = match binding {
+                // The use that initialises it, if it is one.
+                Some(b) => Some(used.filter(|&u| self.same_let(b, u)).unwrap_or(b)),
+                None => used.or_else(|| types.iter().find(unknown).map(|x| x.0)),
+            };
+            if let Some(n) = at {
+                self.err(n, ErrorKind::TypeLeftUnknown);
+            }
         }
         let methods = std::mem::take(&mut self.methods);
         let methods = methods

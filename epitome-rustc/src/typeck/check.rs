@@ -775,9 +775,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 self.infer.unify(v, t);
             }
         }
-        let edition = self.env.crates[self.k as usize].edition;
-        // Uses whose arguments only a diverging value's fallback settles
-        // are not judged.
+        // Uses whose arguments only a diverging value's fallback settles.
         let diverging: Vec<Ty> = self.diverging.iter().map(|&v| self.infer.shallow(v)).collect();
         let diverging: Vec<Ty> = diverging.into_iter().filter(|&v| self.infer.var_kind(v) == Some(VarKind::General)).collect();
         let fallen: FastSet<NodeId> = self
@@ -790,13 +788,16 @@ impl<'a, 's> FnCtxt<'a, 's> {
             .collect();
         for v in std::mem::take(&mut self.diverging) {
             if self.infer.var_kind(self.infer.shallow(v)) == Some(VarKind::General) {
-                let t = if edition >= crate::lexer::Edition::E2024 { self.mk(TyKind::Never) } else { self.unit() };
+                // (In every edition, as the fallback now is.)
+                let t = self.mk(TyKind::Never);
                 self.infer.unify(v, t);
             }
         }
         self.infer.fallback();
         self.process_pending();
-        self.check_bounds(&fallen);
+        // With another error in the body, what the fallback leaves unmet
+        // is not reported.
+        self.check_bounds(&if self.located.is_empty() { Default::default() } else { fallen });
         self.check_needed();
         self.check_sized_locals();
         let captures: Vec<(crate::ty::ClosureId, Vec<super::Capture>)> =

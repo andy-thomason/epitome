@@ -94,9 +94,14 @@ pub(super) fn bad_argument(tcx: &TyCtxt, env: &Env, context: DefId, p: ParamId, 
     !tcx.params[p.0 as usize].is_const && is_unsized(tcx, env, context, t, 0) && !relaxed(tcx, env, p)
 }
 
+/// Whether `t` is a function pointer returning what has no size.
+pub(super) fn returns_unsized(tcx: &TyCtxt, env: &Env, context: DefId, t: Ty) -> bool {
+    matches!(tcx.kind(t), TyKind::FnPtr(s) if is_unsized(tcx, env, context, tcx.sig_of(s).output, 0))
+}
+
 /// How many places in the type `t` need a size and are given a type
 /// without one.
-fn violations(tcx: &TyCtxt, env: &Env, context: DefId, t: Ty) -> usize {
+pub(super) fn violations(tcx: &TyCtxt, env: &Env, context: DefId, t: Ty) -> usize {
     let inner = |x: Ty| violations(tcx, env, context, x);
     let needs = |x: Ty| usize::from(is_unsized(tcx, env, context, x, 0));
     match tcx.kind(t) {
@@ -274,11 +279,35 @@ fn check_bounds<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index<'s>, mut 
     }
 }
 
+/// What impl headers name: the arguments of the self type and the trait.
+fn impl_headers(tcx: &TyCtxt, env: &Env, out: &mut Vec<(u32, u32, NodeId, ErrorKind)>) {
+    for i in &tcx.impls {
+        let (k, f, node) = env.at_of(i.def);
+        let ast = env.ast(k, f);
+        if kids(ast, node, |k| k == Kind::Attribute).iter().any(|&a| ast.text(a).contains("automatically_derived")) {
+            continue;
+        }
+        let Some(n) = kids(ast, node, is_type).pop() else { continue };
+        let mut bad = violations(tcx, env, i.def, i.self_ty) > 0;
+        if let Some(tr) = &i.trait_ref {
+            let params = tcx.all_params(tr.def);
+            let args = tcx.tys(tr.args);
+            if params.len() == args.len() + 1 {
+                bad |= params[1..].iter().zip(&args).any(|(&p, &a)| bad_argument(tcx, env, i.def, p, a) || violations(tcx, env, i.def, a) > 0);
+            }
+        }
+        if bad {
+            out.push((k, f, n, ErrorKind::TraitNotImplemented));
+        }
+    }
+}
+
 /// The errors in the items of every crate, by where they are.
 pub(super) fn check_items<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index<'s>) -> Vec<(u32, u32, NodeId, ErrorKind)> {
     let mut out = Vec::new();
     let mut bounds = Vec::new();
     impl_bounds(tcx, env, &mut bounds);
+    impl_headers(tcx, env, &mut out);
     let allowed: Vec<bool> = (0..env.crates.len() as u32).map(|k| unsized_locals_allowed(env, k)).collect();
     for (i, def) in env.r.defs.iter().enumerate() {
         let d = DefId(i as u32);

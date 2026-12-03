@@ -515,7 +515,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
             for (&p, &a) in params.iter().zip(&args) {
                 let a = self.infer.resolve(a);
-                if super::wf::bad_argument(tcx, &self.env, self.owner, p, a) {
+                if super::wf::bad_argument(tcx, &self.env, self.owner, p, a) || super::wf::returns_unsized(tcx, &self.env, self.owner, a) {
                     self.err(n, ErrorKind::TraitNotImplemented);
                 }
             }

@@ -661,6 +661,18 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
             }
         }
+        // What `main` returns must be `Termination`.
+        let d = &self.r.defs[self.owner.0 as usize];
+        if let Some(at) = written
+            && d.kind == crate::resolve::DefKind::Fn
+            && d.parent.is_some_and(|m| self.r.modules[m.0 as usize].parent.is_none())
+            && self.ast.child(node, Kind::Name).is_some_and(|n| self.ast.text(n) == "main")
+            && let Some(tr) = self.lang("termination")
+        {
+            let defined = self.defined.values().next().map(|&(v, _)| v);
+            let t = defined.unwrap_or(self.ret);
+            self.needed.push((at, t, tr, Vec::new()));
+        }
         // A written type must be well formed: its parts sized where they
         // need be, and the bounds of the types it names met.
         for (n, t) in std::mem::take(&mut self.written) {

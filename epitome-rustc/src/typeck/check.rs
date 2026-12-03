@@ -2597,8 +2597,22 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         output
                     }
                     None => {
+                        let before = self.located.len();
                         for &a in &args {
                             self.expr(a, None);
+                        }
+                        // (A closure given to no method has no parameter
+                        // types: what it dereferences is not judged.)
+                        let after = self.located.split_off(before);
+                        for (at, why) in after {
+                            if why != ErrorKind::DerefNotDeref {
+                                self.located.push((at, why));
+                            } else {
+                                self.reported.remove(&at);
+                                if let Some(count) = self.errors.get_mut(&why) {
+                                    *count -= 1;
+                                }
+                            }
                         }
                         self.err(n, ErrorKind::MethodNotFound)
                     }

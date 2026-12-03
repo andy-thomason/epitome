@@ -584,7 +584,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let asked = match self.select(a, tr, &[b], 0) {
             super::traits::Select::No => {
                 self.rollback(p);
-                return depth > 0;
+                return depth > 0 || matches!(tcx.kind(self.infer.shallow(a)), TyKind::Adt(..));
             }
             super::traits::Select::Yes(super::traits::Source::Impl(i, args)) => {
                 let def = tcx.impls[i].def;
@@ -2990,7 +2990,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
                 _ => {
                     self.rollback(p);
+                    let before = self.located.len();
                     self.compare_without_impl(n, kids[2], lang, sa, a, b);
+                    // The sides made one type: it must still compare.
+                    if self.located.len() == before
+                        && let Some(tr) = self.lang(lang)
+                    {
+                        self.compared.push((n, sa, tr, sa));
+                    }
                 }
             }
             return bool_;

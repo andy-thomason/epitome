@@ -180,6 +180,27 @@ impl<'t, 's> Infer<'t, 's> {
         self.is_integral(t) || matches!(self.tcx.kind(t), TyKind::Float(_)) || self.var_kind(t) == Some(VarKind::Float)
     }
 
+    /// Whether the variable `n` is part of `t`.
+    fn occurs(&self, n: u32, t: Ty) -> bool {
+        let t = self.shallow(t);
+        let tcx = self.tcx;
+        let any = |l: List| tcx.tys(l).into_iter().any(|x| self.occurs(n, x));
+        let sig = |s| {
+            let s = tcx.sig_of(s);
+            any(s.inputs) || self.occurs(n, s.output)
+        };
+        match tcx.kind(t) {
+            TyKind::Infer(m) => m == n,
+            TyKind::Tuple(l) | TyKind::Adt(_, l) | TyKind::FnDef(_, l) | TyKind::Projection(_, l) | TyKind::Opaque(_, l) => any(l),
+            TyKind::Closure(_, s, l) => sig(s) || any(l),
+            TyKind::FnPtr(s) => sig(s),
+            TyKind::AsyncBlock(_, o, l) | TyKind::Coroutine(_, o, l) | TyKind::GenBlock(_, o, l, _) => self.occurs(n, o) || any(l),
+            TyKind::Ref(_, x) | TyKind::Ptr(_, x) | TyKind::Slice(x) | TyKind::Pat(x, ..) | TyKind::Array(x, _) => self.occurs(n, x),
+            TyKind::Dyn(d) => tcx.dyn_of(d).traits.iter().any(|tr| any(tr.args) || tr.bindings.iter().any(|b| self.occurs(n, b.1))),
+            _ => false,
+        }
+    }
+
     fn bind(&mut self, n: u32, t: Ty) -> bool {
         let kind = match self.vars[n as usize] {
             Var::Unknown(k) => k,
@@ -209,6 +230,10 @@ impl<'t, 's> Infer<'t, 's> {
             }
             _ => false,
         };
+        // No type holds itself: `?T = (?T,)` has no end.
+        if ok && !matches!(self.tcx.kind(t), TyKind::Infer(_)) && self.occurs(n, t) {
+            return false;
+        }
         if ok {
             self.log.push((n, self.vars[n as usize]));
             self.vars[n as usize] = Var::Known(t);

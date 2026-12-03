@@ -690,6 +690,18 @@ impl<'a, 's> FnCtxt<'a, 's> {
             None if var.is_some() => ti.all.clone(),
             None => ti.blanket.clone(),
         };
+        // One candidate is matched once: trying it first would double the
+        // work at each level of an impl that requires itself.
+        if let [i] = cands[..] {
+            let s = self.probe();
+            return match self.impl_matches(i, t, targs, depth) {
+                Some(args) => Select::Yes(Source::Impl(i, args)),
+                None => {
+                    self.rollback(s);
+                    Select::No
+                }
+            };
+        }
         let mut found: Option<usize> = None;
         for i in cands {
             let s = self.probe();
@@ -1402,7 +1414,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     let params = tcx.all_params(def);
                     for p in &tcx.predicates[def.0 as usize] {
                         let Pred::Trait(pt, ptr) = p else { continue };
-                        if Some(&ptr.def) == tcx.lang.get("sized") || self.pending_traits.len() > 64 {
+                        // (Nor one impl after another without end: `S: Set<&T>`
+                        // from `S: Set<T>`, each time with a new `T`.)
+                        if Some(&ptr.def) == tcx.lang.get("sized") || self.pending_traits.len() > 64 || seen.len() > 64 {
                             continue;
                         }
                         let pt = subst(tcx, *pt, &params, &iargs);

@@ -54,7 +54,8 @@ fn implies_sized(tcx: &TyCtxt, tr: DefId, depth: u32) -> bool {
 /// Whether `t`, in item `context`, certainly has no size known at compile
 /// time. (`Self` of a trait and projections are not judged.)
 pub(super) fn is_unsized(tcx: &TyCtxt, env: &Env, context: DefId, t: Ty, depth: u32) -> bool {
-    if depth > 8 {
+    // (`where Self: Sized` on an impl for `dyn Tr`: said, if not so.)
+    if depth > 8 || said_sized(tcx, context, t) {
         return false;
     }
     match tcx.kind(t) {
@@ -70,17 +71,22 @@ pub(super) fn is_unsized(tcx: &TyCtxt, env: &Env, context: DefId, t: Ty, depth: 
             if tcx.params[p.0 as usize].name == "Self" || !relaxed(tcx, env, p) {
                 return false;
             }
-            let mut o = Some(context);
-            while let Some(x) = o {
-                if tcx.predicates[x.0 as usize].iter().any(|q| matches!(q, Pred::Trait(s, tr) if *s == t && implies_sized(tcx, tr.def, 0))) {
-                    return false;
-                }
-                o = tcx.generics[x.0 as usize].parent;
-            }
             true
         }
         _ => false,
     }
+}
+
+/// Whether item `context`, or one around it, bounds `t` by `Sized`.
+fn said_sized(tcx: &TyCtxt, context: DefId, t: Ty) -> bool {
+    let mut o = Some(context);
+    while let Some(x) = o {
+        if tcx.predicates[x.0 as usize].iter().any(|q| matches!(q, Pred::Trait(s, tr) if *s == t && implies_sized(tcx, tr.def, 0))) {
+            return true;
+        }
+        o = tcx.generics[x.0 as usize].parent;
+    }
+    false
 }
 
 /// Whether argument `t` for parameter `p` lacks the size `p` asks for.
@@ -366,7 +372,7 @@ pub(super) fn check_items<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index
                         }
                     }
                 }
-                if let Some(n) = kids(ast, node, is_type).pop() {
+                if let Some(n) = ast.child(node, Kind::RetType).and_then(|r| kids(ast, r, is_type).pop()) {
                     judge(n, sig.output, ast.child(node, Kind::Block).is_some());
                 }
             }

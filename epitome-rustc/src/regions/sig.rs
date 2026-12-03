@@ -198,6 +198,8 @@ struct B<'c, 's> {
     self_by_ref: bool,
     /// Reading an impl's header: elided lifetimes are the impl's.
     header: Option<u32>,
+    /// The aliases being expanded.
+    expanding: Vec<DefId>,
 }
 
 impl<'c, 's> B<'c, 's> {
@@ -503,6 +505,17 @@ impl<'c, 's> B<'c, 's> {
     /// An alias, expanded: its aliased type with its parameters the
     /// arguments given.
     fn alias(&mut self, d: DefId, g: Option<NodeId>, default_region: Option<Region>) -> RTy {
+        // `type Foo = impl PartialEq<Foo>` names itself.
+        if self.expanding.contains(&d) {
+            return RTy::Plain;
+        }
+        self.expanding.push(d);
+        let t = self.expand_alias(d, g, default_region);
+        self.expanding.pop();
+        t
+    }
+
+    fn expand_alias(&mut self, d: DefId, g: Option<NodeId>, default_region: Option<Region>) -> RTy {
         let args = self.args(g, d);
         let def = &self.r.defs[d.0 as usize];
         let (k, f) = (def.krate as usize, def.file as usize);
@@ -878,6 +891,7 @@ pub fn fn_regions<'s>(crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt
         under_ref: 0,
         self_by_ref: false,
         header: None,
+        expanding: Vec::new(),
     };
     let mut out = FnRegions::default();
     // The impl's or trait's lifetimes (always parameters of the item), then its own.
@@ -1023,6 +1037,7 @@ pub fn adt_fields<'s>(crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt
         under_ref: 0,
         self_by_ref: false,
         header: None,
+        expanding: Vec::new(),
     };
     for (i, (name, _)) in lifetime_params(ast, def.node).into_iter().enumerate() {
         b.scope.push((name, Region::Param(i as u32)));

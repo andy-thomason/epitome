@@ -22,7 +22,6 @@ hygiene/issue-32922.rs: error: expanding `foo!`: expected the end of the input, 
 impl-trait/nested-hkl-lifetime.rs: type check: a type left unknown
 impl-trait/non-defining-uses/ambiguous-ops.rs#next: type check: dereference of something that does not implement `Deref`
 impl-trait/precise-capturing/external-macro.rs: path not resolved: element
-impl-trait/recursive-type-alias-impl-trait-declaration-too-subtle-2.rs: crash: stack overflow
 lexer/ident_normalization.rs: path not resolved: K
 macros/issue-34171.rs: error: in `null!`: no rule of the macro matches this input (issue-34171.rs:5:20)
 macros/parse-test.rs: error: expected a macro matcher in delimiters (parse-test.rs:8:5)

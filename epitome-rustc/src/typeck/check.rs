@@ -668,6 +668,20 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
             types.push((n, t));
         }
+        // E0282: a body with nothing else wrong, and a type still unknown:
+        // at the first variable bound to one, or else the first node.
+        if unknown_nodes > 0 && error_nodes == 0 && self.located.is_empty() {
+            let unknown = |&&(_, t): &&(NodeId, Ty)| self.tcx.has_infer(t);
+            let at = types
+                .iter()
+                .filter(unknown)
+                .find(|(n, _)| self.bindings.contains_key(n))
+                .or_else(|| types.iter().find(unknown))
+                .map(|x| x.0);
+            if let Some(n) = at {
+                self.err(n, ErrorKind::TypeLeftUnknown);
+            }
+        }
         let methods = std::mem::take(&mut self.methods);
         let methods = methods
             .into_iter()

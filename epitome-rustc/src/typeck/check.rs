@@ -596,6 +596,22 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// E0277: a `for` over what is no iterator, a `?` whose residual the
     /// function's result cannot be made from.
     fn check_needed(&mut self) {
+        // What `-> impl Trait` is must implement it: reported at the type
+        // written.
+        let (_, _, node) = self.env.at_of(self.owner);
+        let written = self.ast.child(node, Kind::RetType).and_then(|r| self.ast.children(r).last().copied());
+        if let Some(at) = written {
+            let defined: Vec<(Ty, Ty)> = self.defined.values().copied().collect();
+            for (v, t) in defined {
+                let TyKind::Opaque(o, l) = self.tcx.kind(t) else { continue };
+                let def = self.tcx.opaque(o);
+                let (params, args) = (self.tcx.all_params(def.owner), self.tcx.tys(l));
+                for tr in def.bounds {
+                    let tr = super::traits::subst_trait_ref(self.tcx, &tr, &params, &args);
+                    self.needed.push((at, v, tr.def, self.tcx.tys(tr.args)));
+                }
+            }
+        }
         for (n, t, tr, args) in std::mem::take(&mut self.needed) {
             let known = |cx: &mut Self, t: Ty| {
                 let t = cx.infer.resolve(t);

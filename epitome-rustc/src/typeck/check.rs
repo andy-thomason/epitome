@@ -148,6 +148,11 @@ pub(super) fn check_body<'s>(
             // `impl Trait`: a variable bound by its bounds, so that a
             // closure returned gets its signature from them.
             cx.ret = cx.opaque_vars(out, true);
+            // A return type with no size is reported at the signature:
+            // nothing is measured against it.
+            if super::wf::is_unsized(cx.tcx, &cx.env, cx.owner, cx.ret, 0) {
+                cx.ret = cx.tcx.error();
+            }
             // Parameters: their patterns, in order.
             let params = ast.child(item, Kind::Params)?;
             let mut i = 0;
@@ -3706,6 +3711,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
     fn iter_item(&mut self, n: NodeId, t: Ty) -> Ty {
         let tcx = self.tcx;
         let s = self.norm(t);
+        // What is already wrong is iterated to no known item.
+        if tcx.kind(s) == TyKind::Error {
+            return tcx.error();
+        }
         if let Some(tr) = self.lang("into_iter").and_then(|m| self.trait_of(m)) {
             self.needed.push((n, s, tr, Vec::new()));
         }
@@ -4419,6 +4428,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 Some((inputs, output)) => {
                     if !self.infer.unify(output, t) {
                         self.err(p, ErrorKind::PatternOfOtherType);
+                        return vec![self.tcx.error(); inputs.len()];
                     }
                     inputs
                 }

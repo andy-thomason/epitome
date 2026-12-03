@@ -488,6 +488,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             if params.len() != args.len() || skip.contains(&n) {
                 continue;
             }
+            self.check_const(n, d, &args);
             let mut preds: Vec<(Ty, DefId, Vec<Ty>)> = Vec::new();
             for p in &tcx.predicates[d.0 as usize] {
                 if let Pred::Trait(t, tr) = p {
@@ -827,7 +828,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
     }
 
     /// Counts why a type is an error (once per node), and gives `Error`.
-    fn err(&mut self, n: NodeId, why: ErrorKind) -> Ty {
+    pub(super) fn err(&mut self, n: NodeId, why: ErrorKind) -> Ty {
         if self.reported.insert(n) {
             let text = why.to_string();
             self.located.push((n, why.clone()));

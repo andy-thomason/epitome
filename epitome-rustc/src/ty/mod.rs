@@ -317,6 +317,8 @@ pub struct TyCtxt<'s> {
     opaques: std::sync::Mutex<Vec<OpaqueDef>>,
     /// Why types came out as errors, with counts.
     errors: std::sync::Mutex<FastMap<ErrorKind, usize>>,
+    /// Associated types named that no trait has, where they are written.
+    pub(crate) unfound: std::sync::Mutex<Vec<(u32, u32, crate::ast::NodeId, ErrorKind)>>,
     /// How many items have a signature, and how many contain an error.
     pub sig_count: usize,
     pub sig_errors: usize,
@@ -346,6 +348,7 @@ impl<'s> TyCtxt<'s> {
             impl_index: FastMap::default(),
             opaques: std::sync::Mutex::new(Vec::new()),
             errors: std::sync::Mutex::new(FastMap::default()),
+            unfound: Default::default(),
             sig_count: 0,
             sig_errors: 0,
         }

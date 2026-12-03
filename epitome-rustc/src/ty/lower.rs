@@ -18,6 +18,11 @@ use crate::session::ParsedCrate;
 /// Where a node is: crate, file, node.
 pub(crate) type At = (u32, u32, NodeId);
 
+thread_local!(
+    /// The type node being lowered, for where an error is.
+    static LAST: std::cell::Cell<Option<NodeId>> = const { std::cell::Cell::new(None) }
+);
+
 /// What lowering needs to know besides the tree.
 pub(crate) struct Env<'c, 's> {
     pub r: &'c Resolver<'s>,
@@ -62,6 +67,9 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
 
     fn err(&mut self, why: ErrorKind) -> Ty {
         self.failed = true;
+        if matches!(why, ErrorKind::AssocTypeNotInBounds | ErrorKind::AssocTypeNotInTrait) {
+            self.unfound(why.clone());
+        }
         self.tcx.note_error(why);
         self.tcx.error()
     }
@@ -72,7 +80,14 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
     }
 
     /// The type a type node stands for.
+    fn unfound(&mut self, why: ErrorKind) {
+        if let Some(n) = LAST.get() {
+            self.tcx.unfound.lock().unwrap().push((self.k, self.file, n, why));
+        }
+    }
+
     pub fn ty(&mut self, n: NodeId) -> Ty {
+        LAST.set(Some(n));
         let ast = self.ast();
         let kids: Vec<NodeId> = ast.children(n).to_vec();
         match ast.kind(n) {
@@ -648,6 +663,10 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                                 let name = ast.token(kids[0]).0;
                                 let value = kids.iter().rev().copied().find(|&v| is_type(ast.kind(v)));
                                 let found = super::collect::find_assoc(self.env, def, name);
+                                if found.is_none() && super::collect::find_assoc_const(self.env, def, name).is_none() {
+                                    LAST.set(Some(a));
+                                    self.unfound(ErrorKind::AssocTypeNotInTrait);
+                                }
                                 if let (Some(v), Some((assoc, _))) = (value, found) {
                                     let t = self.ty(v);
                                     bindings.push((assoc, t));

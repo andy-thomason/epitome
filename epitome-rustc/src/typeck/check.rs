@@ -815,6 +815,33 @@ impl<'a, 's> FnCtxt<'a, 's> {
             && ast.children(n).last().is_some_and(|&e| e == inner || ast.kind(e) == Kind::Call && ast.children(e).first() == Some(&inner)))
     }
 
+    /// A number a bound is wanted of, where just one integer type has an
+    /// impl of the trait and no blanket impl could: it is that type.
+    fn settle_numbers(&mut self) {
+        let tcx = self.tcx;
+        for (_, d, args) in self.wanted.clone() {
+            let params = tcx.all_params(d);
+            if params.len() != args.len() {
+                continue;
+            }
+            for pred in &tcx.predicates[d.0 as usize] {
+                let Pred::Trait(pt, tr) = pred else { continue };
+                let t = self.infer.shallow(subst(tcx, *pt, &params, &args));
+                if self.infer.var_kind(t) != Some(VarKind::Int) {
+                    continue;
+                }
+                let Some(impls) = self.index.trait_impls.get(&tr.def) else { continue };
+                if !impls.blanket.is_empty() {
+                    continue;
+                }
+                let ints: Vec<Ty> = impls.all.iter().map(|&i| tcx.impls[i].self_ty).filter(|&s| matches!(tcx.kind(s), TyKind::Int(_) | TyKind::Uint(_))).collect();
+                if let [only] = ints[..] {
+                    self.infer.unify(t, only);
+                }
+            }
+        }
+    }
+
     fn finish(mut self) -> BodyResult {
         self.process_pending();
         // An opaque type this body could define but did not settle: a use
@@ -843,6 +870,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 self.infer.unify(v, t);
             }
         }
+        self.settle_numbers();
         self.infer.fallback();
         self.process_pending();
         // With another error in the body, what the fallback leaves unmet

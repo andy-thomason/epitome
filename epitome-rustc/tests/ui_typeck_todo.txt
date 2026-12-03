@@ -860,7 +860,6 @@ traits/trait-upcasting/multiple-occurrence-ambiguousity.rs: no diagnostics (miss
 traits/trivial-unsized-projection-2.rs#bad: no diagnostics (missing E0277@22 E0277@22)
 traits/trivial-unsized-projection.rs#bad: no diagnostics (missing E0277@20 E0277@20)
 traits/unsize-goal-escaping-bounds.rs#current: no diagnostics (missing E0277@20)
-traits/vtable-res-trait-param.rs: wrong diagnostics (missing ; extra E0277@22)
 transmutability/alignment/align-fail.rs: no diagnostics (missing E0277@21)
 transmutability/arrays/huge-len.rs: no diagnostics (missing E0277@21 E0277@24)
 transmutability/arrays/issue-103783-array-length.rs: no diagnostics (missing E0308@19)

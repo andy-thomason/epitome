@@ -361,6 +361,14 @@ fn handler_signatures(env: &Env, out: &mut Vec<(u32, u32, NodeId, ErrorKind)>) {
 }
 
 /// The errors in the items of every crate, by where they are.
+/// `#[repr(packed)]` on `item`.
+fn is_packed(ast: &Ast, item: NodeId) -> bool {
+    kids(ast, item, |k| k == Kind::Attribute).into_iter().any(|a| {
+        let t = ast.text(a);
+        t.contains("repr") && t.contains("packed")
+    })
+}
+
 pub(super) fn check_items<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index<'s>) -> Vec<(u32, u32, NodeId, ErrorKind)> {
     let mut out = Vec::new();
     let mut bounds = Vec::new();
@@ -370,7 +378,7 @@ pub(super) fn check_items<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index
     let allowed: Vec<bool> = (0..env.crates.len() as u32).map(|k| unsized_locals_allowed(env, k)).collect();
     for (i, def) in env.r.defs.iter().enumerate() {
         let d = DefId(i as u32);
-        if def.parent.is_none() || !matches!(def.kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Static | DefKind::Const | DefKind::Fn | DefKind::AssocFn | DefKind::AssocType) {
+        if def.parent.is_none() || !matches!(def.kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Static | DefKind::ForeignStatic | DefKind::Const | DefKind::Fn | DefKind::AssocFn | DefKind::AssocType) {
             continue;
         }
         let (k, f, node) = env.at_of(d);
@@ -435,12 +443,15 @@ pub(super) fn check_items<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index
                     }
                     for (j, (&n, field)) in fields.iter().zip(&var.fields).enumerate() {
                         let Some(ty) = kids(ast, n, is_type).pop() else { continue };
+                        // (A packed struct moves its fields to drop
+                        // them, so even the last needs a size.)
                         let last = def.kind == DefKind::Struct && j + 1 == fields.len();
-                        judge(ty, field.ty, !last);
+                        let moved = matches!(tcx.kind(field.ty), TyKind::Param(_)) && is_packed(ast, node);
+                        judge(ty, field.ty, !last || moved);
                     }
                 }
             }
-            DefKind::Static | DefKind::Const => {
+            DefKind::Static | DefKind::ForeignStatic | DefKind::Const => {
                 if let (Some(t), Some(&n)) = (tcx.type_of(d), kids(ast, node, is_type).first()) {
                     judge(n, t, true);
                 }

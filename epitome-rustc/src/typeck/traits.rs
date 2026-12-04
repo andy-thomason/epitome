@@ -562,7 +562,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
         let parts: Vec<Ty> = match tcx.kind(t) {
             TyKind::Tuple(l) => tcx.tys(l),
-            TyKind::Array(x, _) | TyKind::Slice(x) => vec![x],
+            TyKind::Array(x, _) | TyKind::Slice(x) | TyKind::Ref(_, x) => vec![x],
             TyKind::Adt(d, l) => {
                 let Some(adt) = tcx.adts.get(&d) else { return false };
                 let params = tcx.all_params(d);

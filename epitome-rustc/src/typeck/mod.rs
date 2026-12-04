@@ -20,7 +20,7 @@ mod constness;
 mod wf;
 
 use crate::error::{Code, ErrorKind};
-use crate::ast::NodeId;
+use crate::ast::{Kind, NodeId};
 use crate::hash::{FastMap, FastSet};
 use crate::pool;
 use crate::resolve::{DefId, DefKind, Resolver};
@@ -383,10 +383,29 @@ impl Session {
     /// have a rustc code, each where it is. (Those with none are where
     /// Epitome cannot check yet: `TypeckStats::reasons` counts them.)
     pub fn typeck_diagnostics(&self, crates: &[ParsedCrate<'_>], res: &TypeckResults, only: &[u32]) -> Vec<crate::borrowck::Diagnostic> {
+        // A closure or array with an error inside it has no type of its
+        // own to be mismatched.
+        let located: FastSet<(u32, u32, crate::ast::NodeId)> =
+            res.errors.iter().filter(|(k, _, _, why)| only.contains(k) && why.code().is_some()).map(|&(k, f, n, _)| (k, f, n)).collect();
+        let spoilt = |k: u32, f: u32, n: crate::ast::NodeId| {
+            let ast = &crates[k as usize].files[f as usize].ast;
+            if !matches!(ast.kind(n), Kind::Closure | Kind::Array | Kind::ArrayRepeat) {
+                return false;
+            }
+            let mut stack = ast.children(n).to_vec();
+            while let Some(c) = stack.pop() {
+                if located.contains(&(k, f, c)) {
+                    return true;
+                }
+                stack.extend_from_slice(ast.children(c));
+            }
+            false
+        };
         let mut out: Vec<crate::borrowck::Diagnostic> = res
             .errors
             .iter()
             .filter(|(k, _, _, why)| only.contains(k) && why.code().is_some())
+            .filter(|&&(k, f, n, ref why)| why.code() != Some(Code::E0308) || !spoilt(k, f as u32, n))
             .map(|(k, f, n, why)| self.diagnostic_at(&crates[*k as usize].files[*f as usize].ast, *n, *k, why.clone()))
             .collect();
         out.sort_by(|a, b| (a.krate, &a.file, a.line, a.col, a.code).cmp(&(b.krate, &b.file, b.line, b.col, b.code)));
@@ -395,6 +414,10 @@ impl Session {
         let wrong: FastSet<(u32, String, usize)> =
             out.iter().filter(|d| d.kind == ErrorKind::MismatchedTypes).map(|d| (d.krate, d.file.clone(), d.line)).collect();
         out.retain(|d| d.kind != ErrorKind::TraitNotImplemented || !wrong.contains(&(d.krate, d.file.clone(), d.line)));
+        // Nor does one at an operator already refused.
+        let refused: FastSet<(u32, String, usize, usize)> =
+            out.iter().filter(|d| d.code == Code::E0369).map(|d| (d.krate, d.file.clone(), d.line, d.col as usize)).collect();
+        out.retain(|d| d.code != Code::E0277 || !refused.contains(&(d.krate, d.file.clone(), d.line, d.col as usize)));
         out
     }
 

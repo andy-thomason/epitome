@@ -576,7 +576,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
             return self.auto_fails(t, tr, &mut Vec::new());
         }
         let s = self.probe();
-        let no = matches!(self.select(t, tr, targs, 0), super::traits::Select::No);
+        // `T: PartialEq` is `T: PartialEq<T>`.
+        let targs: Vec<Ty> = self.full_trait_args(tr, t, targs.to_vec()).into_iter().map(|a| self.normalize(a, 1)).collect();
+        let no = matches!(self.select(t, tr, &targs, 0), super::traits::Select::No);
         self.rollback(s);
         no
     }
@@ -909,8 +911,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
         if unknown_nodes > 0 && error_nodes == 0 && self.located.is_empty() {
             let unknown = |&&(_, t): &&(NodeId, Ty)| self.tcx.has_infer(t);
             // The generic item whose arguments are unknown, if any.
-            let uses: Vec<(NodeId, Vec<Ty>)> =
-                self.wanted.iter().chain(&self.methods).map(|w| (w.0, w.2.clone())).collect();
+            // (Not an inherent function's path, whose written type says
+            // what it is of.)
+            let paths = self.wanted.iter().filter(|w| self.r.defs[w.1.0 as usize].kind != DefKind::AssocFn);
+            let uses: Vec<(NodeId, Vec<Ty>)> = paths.chain(&self.methods).map(|w| (w.0, w.2.clone())).collect();
             let used = uses
                 .into_iter()
                 .filter(|(_, args)| args.iter().any(|&a| self.tcx.has_infer(self.infer.resolve(a))))
@@ -1993,6 +1997,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     let mut args = impl_args;
                     let fresh = (0..own).map(|_| self.infer.fresh()).collect::<Vec<_>>();
                     args.extend(fresh);
+                    self.wanted.push((n, item, args.clone()));
                     let t = self.mk(TyKind::FnDef(item, tcx.list(args)));
                     return self.path_turbofish(path, t);
                 }
@@ -2195,7 +2200,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let fresh = (0..own).map(|_| self.infer.fresh()).collect::<Vec<_>>();
                 args.extend(fresh);
                 match self.r.defs[item.0 as usize].kind {
-                    DefKind::AssocFn => self.mk(TyKind::FnDef(item, tcx.list(args))),
+                    DefKind::AssocFn => {
+                        self.wanted.push((n, item, args.clone()));
+                        self.mk(TyKind::FnDef(item, tcx.list(args)))
+                    }
                     DefKind::AssocConst => match tcx.type_of(item) {
                         Some(t) => {
                             self.consts.push((n, item, args.clone()));
@@ -3121,6 +3129,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let bits = matches!(op.trim_end_matches('='), "&" | "|" | "^");
         if matches!(tcx.kind(sa), TyKind::Char) && matches!(tcx.kind(sb), TyKind::Char) || !bits && matches!(tcx.kind(sa), TyKind::Bool) && matches!(tcx.kind(sb), TyKind::Bool) {
             return self.err(n, ErrorKind::BinaryOpNotImplemented);
+        }
+        // A shift's amount is some integer.
+        let amount = matches!(tcx.kind(sb), TyKind::Bool | TyKind::Char | TyKind::Float(_)) || self.infer.var_kind(sb) == Some(VarKind::Float);
+        let integer = matches!(tcx.kind(sa), TyKind::Int(_) | TyKind::Uint(_)) || self.infer.var_kind(sa) == Some(VarKind::Int);
+        if shift && integer && amount {
+            return self.err(n, ErrorKind::TraitNotImplemented);
         }
         if both_prim || self.infer.var_kind(sa).is_some() && self.infer.var_kind(sb).is_some() {
             if !shift {

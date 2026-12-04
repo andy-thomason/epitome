@@ -11,8 +11,9 @@
 //! with no body, an instruction budget spent) gives up, and the function
 //! runs at start-up as before.
 
+use crate::hash::FastSet;
 use epitome_ir::layout::DataLayout;
-use epitome_ir::module::{BinOp, CastOp, ConstExpr, ConstId, ConstKind, Constant, Function, GlobalId, GlobalKind, ICmpPred, Module, Op, Value};
+use epitome_ir::module::{BinOp, CastOp, ConstExpr, ConstId, ConstKind, Constant, FCmpPred, Function, GlobalId, GlobalKind, ICmpPred, Linkage, Module, Op, Value};
 use epitome_ir::types::{Type, TypeId};
 use std::collections::BTreeMap;
 
@@ -31,6 +32,9 @@ enum V {
     /// An address: into `Base` at an offset, or (no base) a plain number
     /// (null is 0).
     Ptr(Option<Base>, i64),
+    /// What a `with.overflow` intrinsic gives: the result and whether it
+    /// overflowed.
+    Checked(u128, bool),
 }
 
 /// A block of memory: its bytes, and where it holds addresses.
@@ -42,11 +46,27 @@ struct Mem {
     writable: bool,
 }
 
-/// A static's initial bytes, with the addresses of globals in them: at
-/// each offset, the global and an addend.
+/// What a run leaves: the value, and the memory it points to that is not
+/// a global of its own.
 pub(crate) struct Image {
+    /// The value first.
+    pub allocs: Vec<Alloc>,
+}
+
+/// A block of an image: its bytes, and at each offset that holds an
+/// address, what it is the address of and an addend.
+pub(crate) struct Alloc {
     pub bytes: Vec<u8>,
-    pub ptrs: Vec<(u64, GlobalId, i64)>,
+    pub ptrs: Vec<(u64, Ref, i64)>,
+}
+
+#[derive(Clone)]
+pub(crate) enum Ref {
+    /// Another block of the image.
+    Alloc(usize),
+    Global(GlobalId),
+    /// A function or static, by name: in an image for another module.
+    Named(String),
 }
 
 struct Run<'m> {
@@ -55,41 +75,123 @@ struct Run<'m> {
     mems: Vec<Mem>,
     globals: BTreeMap<GlobalId, usize>,
     target: GlobalId,
+    /// Statics whose values are not worked out yet: they cannot be read.
+    pending: &'m FastSet<GlobalId>,
     steps: usize,
     depth: usize,
+    /// What the run panicked with, if it did.
+    panic: Option<String>,
 }
 
-const BUDGET: usize = 1_000_000;
-const DEPTH: usize = 64;
+/// Why a run gave no value.
+pub(crate) enum Stop {
+    /// It panicked (or overflowed): an error in a constant.
+    Panic(String),
+    /// It does something the evaluator cannot.
+    Unsupported,
+}
 
-/// Runs `init` (a `void()` function storing static `target`'s value) and
-/// gives what it leaves in `target` (of `size` bytes).
-pub(crate) fn run(m: &Module, init: GlobalId, target: GlobalId, size: u64) -> Option<Image> {
-    let dl = DataLayout::parse(&String::from_utf8_lossy(m.data_layout.as_deref().unwrap_or_default())).ok()?;
-    let mut r = Run { m, dl, mems: Vec::new(), globals: BTreeMap::new(), target, steps: 0, depth: 0 };
-    let t = r.mems.len();
-    r.mems.push(Mem { bytes: vec![0; size as usize], ptrs: BTreeMap::new(), global: Some(target), writable: true });
-    r.globals.insert(target, t);
-    r.call(init, Vec::new())?;
-    let mem = &r.mems[t];
-    let mut ptrs = Vec::new();
-    for (&off, &(b, add)) in &mem.ptrs {
-        let g = match b {
-            Base::Global(g) => g,
-            Base::Mem(i) => r.mems[i].global?,
-        };
-        ptrs.push((off, g, add));
+const BUDGET: usize = 20_000_000;
+/// The largest value or block of memory a run makes.
+pub(crate) const LARGEST: u64 = 1 << 26;
+const DEPTH: usize = 256;
+
+/// What a run is of.
+pub(crate) struct Job<'a> {
+    /// A `void()` function storing a value in `target`, of `size` bytes.
+    pub init: GlobalId,
+    pub target: GlobalId,
+    pub size: u64,
+    pub pending: &'a FastSet<GlobalId>,
+    /// For an image to be used in another module: the statics, which are
+    /// referred to by name, as functions are; other memory is copied.
+    pub portable: Option<&'a FastSet<GlobalId>>,
+}
+
+/// Runs `job.init` and gives what it leaves in its target.
+pub(crate) fn run(m: &Module, job: Job) -> Result<Image, Stop> {
+    if job.size > LARGEST {
+        return Err(Stop::Unsupported);
     }
-    Some(Image { bytes: mem.bytes.clone(), ptrs })
+    let dl = DataLayout::parse(&String::from_utf8_lossy(m.data_layout.as_deref().unwrap_or_default())).map_err(|_| Stop::Unsupported)?;
+    let mut r = Run { m, dl, mems: Vec::new(), globals: BTreeMap::new(), target: job.target, pending: job.pending, steps: 0, depth: 0, panic: None };
+    let t = r.mems.len();
+    r.mems.push(Mem { bytes: vec![0; job.size as usize], ptrs: BTreeMap::new(), global: Some(job.target), writable: true });
+    r.globals.insert(job.target, t);
+    if r.call(job.init, Vec::new()).is_none() {
+        return Err(r.panic.take().map_or(Stop::Unsupported, Stop::Panic));
+    }
+    r.export(t, job.portable).ok_or(Stop::Unsupported)
 }
 
-/// The image as a constant: a packed struct of its bytes and addresses
-/// (or just its bytes), long runs of zeros as `zeroinitializer` (all
-/// zeros, the static goes in `.bss`).
-pub(crate) fn constant(m: &mut Module, img: &Image) -> ConstId {
+impl Run<'_> {
+    /// The image of block `t` and all it points to.
+    fn export(&self, t: usize, portable: Option<&FastSet<GlobalId>>) -> Option<Image> {
+        let mut blocks = vec![t];
+        let mut allocs = Vec::new();
+        let name = |g: GlobalId| self.m.global(g).name.clone().map(Ref::Named);
+        while allocs.len() < blocks.len() {
+            let mem = &self.mems[blocks[allocs.len()]];
+            let mut ptrs = Vec::new();
+            for (&off, &(b, add)) in &mem.ptrs {
+                let to = match b {
+                    Base::Global(g) if g == self.target => Ref::Alloc(0),
+                    Base::Global(g) => match portable {
+                        Some(_) => name(g)?,
+                        None => Ref::Global(g),
+                    },
+                    Base::Mem(i) => match (self.mems[i].global, portable) {
+                        (Some(g), None) if g != self.target => Ref::Global(g),
+                        (Some(g), Some(statics)) if g != self.target && statics.contains(&g) => name(g)?,
+                        _ => Ref::Alloc(blocks.iter().position(|&x| x == i).unwrap_or_else(|| {
+                            blocks.push(i);
+                            blocks.len() - 1
+                        })),
+                    },
+                };
+                ptrs.push((off, to, add));
+            }
+            allocs.push(Alloc { bytes: mem.bytes.clone(), ptrs });
+        }
+        Some(Image { allocs })
+    }
+}
+
+/// The image's value as a constant, making a global named after `name` for
+/// each other block of it: `None` if it names something `m` lacks.
+pub(crate) fn constant(m: &mut Module, img: &Image, name: &str) -> Option<ConstId> {
+    let i8t = m.types.int(8);
+    let mut globals = Vec::new();
+    for (i, a) in img.allocs.iter().enumerate().skip(1) {
+        let ty = m.types.array(a.bytes.len() as u64, i8t);
+        let zero = m.const_zero(ty);
+        globals.push(epitome_ir::module::Global::builder(&format!("{name}.alloc{i}")).init(zero).align(16).linkage(Linkage::Internal).build(m));
+    }
+    // (The value itself has no global: one pointing at itself gives up.)
+    for (i, a) in img.allocs.iter().enumerate().skip(1) {
+        let c = block(m, a, &globals)?;
+        let ty = m.consts.get(c).ty;
+        if let GlobalKind::Variable(v) = &mut m.globals[globals[i - 1].index()].kind {
+            v.ty = ty;
+            v.init = Some(c);
+        }
+    }
+    block(m, img.allocs.first()?, &globals)
+}
+
+/// A block as a constant: a packed struct of its bytes and addresses (or
+/// just its bytes), long runs of zeros as `zeroinitializer` (all zeros, a
+/// static goes in `.bss`).
+fn block(m: &mut Module, img: &Alloc, globals: &[GlobalId]) -> Option<ConstId> {
     let mut fields = Vec::new();
     let mut at = 0u64;
-    for &(off, g, add) in &img.ptrs {
+    for (off, to, add) in &img.ptrs {
+        let (off, add) = (*off, *add);
+        let g = match to {
+            Ref::Alloc(i) => *globals.get(i.checked_sub(1)?)?,
+            Ref::Global(g) => *g,
+            Ref::Named(n) => m.find_global(n)?,
+        };
         bytes(m, &img.bytes[at as usize..off as usize], &mut fields);
         let ptr = m.types.ptr(0);
         let i8t = m.types.int(8);
@@ -111,14 +213,14 @@ pub(crate) fn constant(m: &mut Module, img: &Image) -> ConstId {
     if fields.is_empty() {
         let i8t = m.types.int(8);
         let ty = m.types.array(0, i8t);
-        return m.consts.intern(Constant { ty, kind: ConstKind::Bytes(Vec::new()) });
+        return Some(m.consts.intern(Constant { ty, kind: ConstKind::Bytes(Vec::new()) }));
     }
     if fields.len() == 1 {
-        return fields[0];
+        return Some(fields[0]);
     }
     let tys: Vec<TypeId> = fields.iter().map(|&c| m.consts.get(c).ty).collect();
     let ty = m.types.intern(Type::Struct { packed: true, fields: tys.into() });
-    m.consts.intern(Constant { ty, kind: ConstKind::Struct(fields) })
+    Some(m.consts.intern(Constant { ty, kind: ConstKind::Struct(fields) }))
 }
 
 /// Runs of zeros at least this long are `zeroinitializer`.
@@ -195,8 +297,11 @@ impl<'m> Run<'m> {
         if let Some(&i) = self.globals.get(&g) {
             return Some(Base::Mem(i));
         }
+        if self.pending.contains(&g) && g != self.target {
+            return None;
+        }
         let GlobalKind::Variable(v) = &self.m.global(g).kind else { return Some(Base::Global(g)) };
-        let size = self.size(v.ty)? as usize;
+        let size = self.size(v.ty).filter(|&s| s <= LARGEST)? as usize;
         let mut mem = Mem { bytes: vec![0; size], ptrs: BTreeMap::new(), global: Some(g), writable: false };
         if let Some(c) = v.init {
             self.serialize(c, &mut mem, 0)?;
@@ -263,7 +368,7 @@ impl<'m> Run<'m> {
                     }
                     Some(())
                 }
-                V::Int(_) => None,
+                V::Int(_) | V::Checked(..) => None,
             },
             _ => None,
         }
@@ -384,6 +489,7 @@ impl<'m> Run<'m> {
             mem.ptrs.remove(&s);
         }
         match v {
+            V::Checked(..) => return None,
             V::Ptr(Some(b), a) => {
                 mem.ptrs.insert(off, (b, a));
                 for k in 0..n {
@@ -436,6 +542,151 @@ impl<'m> Run<'m> {
             mem.ptrs.insert(doff + o, p);
         }
         Some(())
+    }
+
+    fn type_of(&self, f: &Function, v: Value) -> Option<TypeId> {
+        Some(match v {
+            Value::Local(l) => f.locals[l.index()].ty,
+            Value::Const(c) => self.m.consts.get(c).ty,
+            Value::Metadata(_) => return None,
+        })
+    }
+
+    /// The value of `f32` or `f64` bits.
+    fn float(&self, t: TypeId, bits: u128) -> Option<f64> {
+        Some(match self.ty(t) {
+            Type::Float => f32::from_bits(bits as u32) as f64,
+            Type::Double => f64::from_bits(bits as u64),
+            _ => return None,
+        })
+    }
+
+    fn float_bits(&self, t: TypeId, v: f64) -> Option<u128> {
+        Some(match self.ty(t) {
+            Type::Float => (v as f32).to_bits() as u128,
+            Type::Double => v.to_bits() as u128,
+            _ => return None,
+        })
+    }
+
+    /// The LLVM intrinsic `name` of `args` (the first of type `t`), giving
+    /// a value of type `rt`.
+    fn intrinsic(&mut self, name: &str, t: TypeId, rt: TypeId, args: &[V]) -> Option<V> {
+        let int = |i: usize| match args.get(i) {
+            Some(&V::Int(x)) => Some(x),
+            _ => None,
+        };
+        let op = name.strip_prefix("llvm.")?;
+        if matches!(self.ty(t), Type::Float | Type::Double) {
+            let x = self.float(t, int(0)?)?;
+            let kind = op.split('.').next()?;
+            if kind == "fptosi" || kind == "fptoui" {
+                return Some(V::Int(saturate(x, kind == "fptosi", self.bits(rt)?)));
+            }
+            let y = int(1).and_then(|b| self.float(t, b));
+            let r = match kind {
+                "fabs" => x.abs(),
+                "sqrt" => x.sqrt(),
+                "floor" => x.floor(),
+                "ceil" => x.ceil(),
+                "trunc" => x.trunc(),
+                "round" => x.round(),
+                "roundeven" | "rint" => x.round_ties_even(),
+                "copysign" => x.copysign(y?),
+                "fma" | "fmuladd" if matches!(self.ty(t), Type::Double) => x.mul_add(y?, self.float(t, int(2)?)?),
+                "fma" | "fmuladd" => (x as f32).mul_add(y? as f32, self.float(t, int(2)?)? as f32) as f64,
+                "minnum" | "minimumnum" => x.min(y?),
+                "maxnum" | "maximumnum" => x.max(y?),
+                _ => return None,
+            };
+            return Some(V::Int(self.float_bits(t, r)?));
+        }
+        let bits = self.bits(t)?;
+        let a = mask(int(0)?, bits);
+        let sa = sext(a, bits);
+        let kind = op.rsplit_once('.')?.0;
+        if let Some(kind) = kind.strip_suffix(".with.overflow") {
+            let b = mask(int(1)?, bits);
+            let (signed, kind) = kind.split_at(1);
+            let over = overflows(&format!("{signed}{kind}"), bits, a, b).is_some();
+            let r = match kind {
+                "add" => a.wrapping_add(b),
+                "sub" => a.wrapping_sub(b),
+                _ => a.wrapping_mul(b),
+            };
+            return Some(V::Checked(mask(r, bits), over));
+        }
+        let top = if bits >= 128 { u128::MAX } else { (1 << bits) - 1 };
+        let (min, max) = (sext(1 << (bits - 1), bits), (top >> 1) as i128);
+        let r = match kind {
+            "ctpop" => a.count_ones() as u128,
+            "ctlz" => (a.leading_zeros() - (128 - bits)) as u128,
+            "cttz" => a.trailing_zeros().min(bits) as u128,
+            "bswap" => a.swap_bytes() >> (128 - bits),
+            "bitreverse" => a.reverse_bits() >> (128 - bits),
+            "abs" => sa.wrapping_abs() as u128,
+            "umin" => a.min(mask(int(1)?, bits)),
+            "umax" => a.max(mask(int(1)?, bits)),
+            "smin" => sa.min(sext(int(1)?, bits)) as u128,
+            "smax" => sa.max(sext(int(1)?, bits)) as u128,
+            "uadd.sat" => a.saturating_add(mask(int(1)?, bits)).min(top),
+            "usub.sat" => a.saturating_sub(mask(int(1)?, bits)),
+            "sadd.sat" => sa.saturating_add(sext(int(1)?, bits)).clamp(min, max) as u128,
+            "ssub.sat" => sa.saturating_sub(sext(int(1)?, bits)).clamp(min, max) as u128,
+            "fshl" | "fshr" => {
+                let b = mask(int(1)?, bits);
+                let s = (mask(int(2)?, bits) % bits as u128) as u32;
+                match (kind, s) {
+                    ("fshl", 0) => a,
+                    ("fshr", 0) => b,
+                    ("fshl", s) => a << s | b >> (bits - s),
+                    (_, s) => a << (bits - s) | b >> s,
+                }
+            }
+            _ => return None,
+        };
+        Some(V::Int(mask(r, bits)))
+    }
+
+    /// What a call of the panic function `name` says.
+    fn panic_message(&mut self, name: &str, args: &[V]) -> String {
+        if name == UNREACHABLE {
+            return "entering unreachable code".to_string();
+        }
+        let consts = [
+            ("add_overflow", "attempt to add with overflow"),
+            ("div_by_zero", "attempt to divide by zero"),
+            ("rem_by_zero", "attempt to calculate the remainder with a divisor of zero"),
+            ("div_overflow", "attempt to divide with overflow"),
+            ("rem_overflow", "attempt to calculate the remainder with overflow"),
+        ];
+        if let Some(c) = consts.iter().find(|c| name.contains(c.0)) {
+            return c.1.to_string();
+        }
+        if name.contains("panic_bounds_check")
+            && let (Some(V::Int(i)), Some(V::Int(n))) = (args.first(), args.get(1))
+        {
+            return format!("index out of bounds: the length is {n} but the index is {i}");
+        }
+        // `panic(msg: &str)`, `expect_failed(msg)`: the text, if it is one.
+        // `panic_fmt` of a plain string has it as its pointer, then its
+        // length times two, plus one.
+        if let (Some(&p), Some(&V::Int(n))) = (args.first(), args.get(1))
+            && let Some(n) = if name.contains("panic_fmt") { (n & 1 == 1).then_some(n >> 1) } else { Some(n) }
+            && n < 4096
+            && let Some(text) = self.read(p, n as usize)
+            && let Ok(text) = String::from_utf8(text)
+        {
+            return format!("evaluation panicked: {text}");
+        }
+        "evaluation panicked".to_string()
+    }
+
+    /// `n` bytes at `p`.
+    fn read(&mut self, p: V, n: usize) -> Option<Vec<u8>> {
+        let V::Ptr(Some(Base::Mem(i)), o) = p else { return None };
+        let o = usize::try_from(o).ok()?;
+        Some(self.mems[i].bytes.get(o..o.checked_add(n)?)?.to_vec())
     }
 
     /// Calls function `g` with `args`: its result, if it gives one.
@@ -510,7 +761,7 @@ impl<'m> Run<'m> {
                             },
                             None => 1,
                         };
-                        let size = self.size(*ty)? * n;
+                        let size = self.size(*ty)?.checked_mul(n).filter(|&s| s <= LARGEST)?;
                         let i = self.mems.len();
                         self.mems.push(Mem { bytes: vec![0; size as usize], ptrs: BTreeMap::new(), global: None, writable: true });
                         Some(V::Ptr(Some(Base::Mem(i)), 0))
@@ -534,6 +785,21 @@ impl<'m> Run<'m> {
                         let p = val(self, &locals, *ptr)?;
                         let idx: Vec<V> = indices.iter().map(|&i| val(self, &locals, i)).collect::<Option<_>>()?;
                         Some(self.gep(p, *source_ty, &idx)?)
+                    }
+                    Op::Binary { op, lhs, rhs, .. } if matches!(op, BinOp::FAdd | BinOp::FSub | BinOp::FMul | BinOp::FDiv | BinOp::FRem) => {
+                        let (V::Int(a), V::Int(b)) = (val(self, &locals, *lhs)?, val(self, &locals, *rhs)?) else { return None };
+                        let t = rty?;
+                        let (a, b) = (self.float(t, a)?, self.float(t, b)?);
+                        // (Rounding once more from `f64` gives `f32`'s
+                        // results for these.)
+                        let r = match op {
+                            BinOp::FAdd => a + b,
+                            BinOp::FSub => a - b,
+                            BinOp::FMul => a * b,
+                            BinOp::FDiv => a / b,
+                            _ => a % b,
+                        };
+                        Some(V::Int(self.float_bits(t, r)?))
                     }
                     Op::Binary { op, lhs, rhs, .. } => {
                         let bits = self.bits(rty?)?;
@@ -606,6 +872,41 @@ impl<'m> Run<'m> {
                         Some(val(self, &locals, v)?)
                     }
                     Op::Freeze(v) => Some(val(self, &locals, *v)?),
+                    Op::ExtractValue { aggregate, indices } => {
+                        let V::Checked(r, o) = val(self, &locals, *aggregate)? else { return None };
+                        Some(V::Int(if indices.first() == Some(&0) { r } else { o as u128 }))
+                    }
+                    Op::FNeg { value, .. } => {
+                        let V::Int(x) = val(self, &locals, *value)? else { return None };
+                        let t = rty?;
+                        Some(V::Int(self.float_bits(t, -self.float(t, x)?)?))
+                    }
+                    Op::FCmp { pred, lhs, rhs, .. } => {
+                        let (V::Int(a), V::Int(b)) = (val(self, &locals, *lhs)?, val(self, &locals, *rhs)?) else { return None };
+                        let t = self.type_of(f, *lhs)?;
+                        let (a, b) = (self.float(t, a)?, self.float(t, b)?);
+                        let un = a.is_nan() || b.is_nan();
+                        use FCmpPred::*;
+                        let r = match pred {
+                            False => false,
+                            True => true,
+                            Ord => !un,
+                            Uno => un,
+                            Oeq => a == b,
+                            Ogt => a > b,
+                            Oge => a >= b,
+                            Olt => a < b,
+                            Ole => a <= b,
+                            One => !un && a != b,
+                            Ueq => un || a == b,
+                            Ugt => un || a > b,
+                            Uge => un || a >= b,
+                            Ult => un || a < b,
+                            Ule => un || a <= b,
+                            Une => a != b,
+                        };
+                        Some(V::Int(r as u128))
+                    }
                     Op::Cast { op, value, .. } => {
                         let v = val(self, &locals, *value)?;
                         let from = match *value {
@@ -618,6 +919,25 @@ impl<'m> Run<'m> {
                             (CastOp::ZExt | CastOp::Trunc, V::Int(x)) => V::Int(mask(mask(x, self.bits(from)?), self.bits(to)?)),
                             (CastOp::SExt, V::Int(x)) => V::Int(mask(sext(x, self.bits(from)?) as u128, self.bits(to)?)),
                             (CastOp::BitCast | CastOp::AddrSpaceCast, v) => v,
+                            (CastOp::FPExt | CastOp::FPTrunc, V::Int(x)) => V::Int(self.float_bits(to, self.float(from, x)?)?),
+                            // (To `f32` directly: through `f64` would round twice.)
+                            (CastOp::SIToFP, V::Int(x)) => {
+                                let x = sext(x, self.bits(from)?);
+                                V::Int(match self.ty(to) {
+                                    Type::Float => (x as f32).to_bits() as u128,
+                                    Type::Double => (x as f64).to_bits() as u128,
+                                    _ => return None,
+                                })
+                            }
+                            (CastOp::UIToFP, V::Int(x)) => {
+                                let x = mask(x, self.bits(from)?);
+                                V::Int(match self.ty(to) {
+                                    Type::Float => (x as f32).to_bits() as u128,
+                                    Type::Double => (x as f64).to_bits() as u128,
+                                    _ => return None,
+                                })
+                            }
+                            (CastOp::FPToSI | CastOp::FPToUI, V::Int(x)) => V::Int(saturate(self.float(from, x)?, matches!(op, CastOp::FPToSI), self.bits(to)?)),
                             (CastOp::PtrToInt | CastOp::PtrToAddr, V::Ptr(None, a)) => V::Int(mask(a as u128, self.bits(to)?)),
                             (CastOp::IntToPtr, V::Int(x)) => V::Ptr(None, x as i64),
                             _ => return None,
@@ -628,7 +948,23 @@ impl<'m> Run<'m> {
                         let ConstKind::Global(g) = self.m.consts.get(c).kind else { return None };
                         let name = self.m.global(g).name.clone().unwrap_or_default();
                         let args: Vec<V> = call.args.iter().map(|a| val(self, &locals, a.value)).collect::<Option<_>>()?;
-                        if name.starts_with("llvm.memcpy") || name.starts_with("llvm.memmove") {
+                        if let Some(op) = name.strip_prefix(super::body::OVERFLOW) {
+                            let (V::Int(a), V::Int(b)) = (*args.first()?, *args.get(1)?) else { return None };
+                            let t = match call.args[0].value {
+                                Value::Local(l) => f.locals[l.index()].ty,
+                                Value::Const(c) => self.m.consts.get(c).ty,
+                                Value::Metadata(_) => return None,
+                            };
+                            let bits = self.bits(t)?;
+                            if let Some(why) = overflows(op, bits, a, b) {
+                                self.panic = Some(why);
+                                return None;
+                            }
+                            None
+                        } else if is_panic(name.as_ref()) {
+                            self.panic = Some(self.panic_message(&name, &args));
+                            return None;
+                        } else if name.starts_with("llvm.memcpy") || name.starts_with("llvm.memmove") {
                             let V::Int(n) = *args.get(2)? else { return None };
                             self.copy(args[0], args[1], n as u64)?;
                             None
@@ -640,6 +976,9 @@ impl<'m> Run<'m> {
                             Some(args[0])
                         } else if name.starts_with("llvm.lifetime") || name.starts_with("llvm.assume") || name.starts_with("llvm.dbg") {
                             None
+                        } else if name.starts_with("llvm.") {
+                            let t = self.type_of(f, call.args.first()?.value)?;
+                            Some(self.intrinsic(&name, t, rty?, &args)?)
                         } else {
                             self.call(g, args)?
                         }
@@ -657,5 +996,62 @@ impl<'m> Run<'m> {
             prev = block;
             block = n;
         }
+    }
+}
+
+/// What `intrinsics::unreachable` calls, for the evaluator to see.
+pub(crate) const UNREACHABLE: &str = "epitome.const.unreachable";
+
+/// Whether `name` is a function that only panics.
+fn is_panic(name: &str) -> bool {
+    name == UNREACHABLE || ["_Rcore.panicking.", "_Rcore.option.unwrap_failed", "_Rcore.option.expect_failed", "_Rcore.result.unwrap_failed", "_Rstd.panicking.begin_panic"]
+        .iter()
+        .any(|p| name.starts_with(p))
+        && !name.starts_with("_Rcore.panicking.panic_cannot")
+}
+
+/// Why `op` (`sadd`, `ushift`) of `a` and `b`, `bits` wide, overflows, if
+/// it does.
+fn overflows(op: &str, bits: u32, a: u128, b: u128) -> Option<String> {
+    let signed = op.starts_with('s');
+    let kind = op[1..].split('.').next()?;
+    if kind == "shift" {
+        return (mask(b, bits) >= bits as u128).then(|| "attempt to shift with overflow".to_string());
+    }
+    let over = if signed {
+        let (a, b) = (sext(a, bits), sext(b, bits));
+        let r = match kind {
+            "add" => a.checked_add(b),
+            "sub" => a.checked_sub(b),
+            _ => a.checked_mul(b),
+        };
+        r.is_none_or(|r| sext(r as u128, bits) != r)
+    } else {
+        let (a, b) = (mask(a, bits), mask(b, bits));
+        let r = match kind {
+            "add" => a.checked_add(b),
+            "sub" => a.checked_sub(b),
+            _ => a.checked_mul(b),
+        };
+        r.is_none_or(|r| mask(r, bits) != r)
+    };
+    let verb = match kind {
+        "add" => "add",
+        "sub" => "subtract",
+        _ => "multiply",
+    };
+    over.then(|| format!("attempt to {verb} with overflow"))
+}
+
+/// `x` as an integer of `bits` bits, as Rust's `as` has it: saturating,
+/// NaN being 0.
+fn saturate(x: f64, signed: bool, bits: u32) -> u128 {
+    if signed {
+        let v = x as i128;
+        let top = if bits >= 128 { i128::MAX } else { (1i128 << (bits - 1)) - 1 };
+        mask(v.clamp(-top - 1, top) as u128, bits)
+    } else {
+        let v = x as u128;
+        mask(v.min(if bits >= 128 { u128::MAX } else { (1 << bits) - 1 }), bits)
     }
 }

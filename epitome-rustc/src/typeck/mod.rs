@@ -367,6 +367,7 @@ impl<'a, 's> Solver<'a, 's> {
 pub const CODES: &[Code] = &[
     Code::E0026,
     Code::E0061,
+    Code::E0080,
     Code::E0220,
     Code::E0277,
     Code::E0282,
@@ -440,6 +441,43 @@ impl Session {
         res.errors.extend(tcx.unfound.lock().unwrap().iter().cloned());
         wf::check_derives(tcx, &crate::ty::lower::Env { r, crates }, index, &mut res.errors);
         res
+    }
+
+    /// Types the constant expressions `exprs` (crate, file, node and
+    /// expected type) that no body checked has.
+    pub fn typeck_exprs<'s>(
+        &'s self,
+        crates: &[ParsedCrate<'s>],
+        r: &Resolver<'s>,
+        tcx: &TyCtxt<'s>,
+        index: &Index<'s>,
+        exprs: &[(u32, u32, NodeId, Ty)],
+        res: &mut TypeckResults,
+    ) {
+        for &(k, f, e, t) in exprs {
+            if res.types[k as usize][f as usize][e.0 as usize].is_some() {
+                continue;
+            }
+            // The innermost item it is written in.
+            let ast = &crates[k as usize].files[f as usize].ast;
+            let within = |d: DefId| {
+                let mut nodes = Vec::new();
+                collect_nodes(ast, r.defs[d.0 as usize].node, &mut nodes);
+                nodes.contains(&e)
+            };
+            let owner = (0..r.defs.len() as u32).rev().map(DefId).find(|&d| {
+                let def = &r.defs[d.0 as usize];
+                def.krate == k && def.file == f && def.parent.is_some() && matches!(def.kind, DefKind::Fn | DefKind::AssocFn | DefKind::Struct | DefKind::Static | DefKind::Const | DefKind::AssocConst) && within(d)
+            });
+            if let Some(owner) = owner {
+                // (Only for evaluating: what is wrong with it is for
+                // `check_item_consts` to say, and it is then not run.)
+                let b = check::check_const_expr(tcx, r, crates, index, owner, k, f, e, t);
+                if b.located.is_empty() && b.errors.is_empty() {
+                    res.add(b);
+                }
+            }
+        }
     }
 
     /// Type checks the bodies of `owners` not checked yet, in parallel,

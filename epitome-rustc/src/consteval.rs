@@ -88,7 +88,13 @@ impl<'a, 's> LayoutCx<'a, 's> {
         match self.tcx.const_of(c) {
             Const::Value(v) => Some(v as i128),
             Const::Param(p) => env.get(&p).copied(),
-            Const::Expr(k, f, n) => self.eval(k, f, n, env)?.int(),
+            Const::Expr(k, f, n) => {
+                let run = self.tcx.evaluated.lock().unwrap().get(&(k, f, n)).copied();
+                match run {
+                    Some(v) => Some(v as i128),
+                    None => self.eval(k, f, n, env)?.int(),
+                }
+            }
             Const::SizeOf(t) => self.layout_of(t).ok().map(|l| l.size as i128),
             Const::Infer(_) | Const::Error => None,
         }

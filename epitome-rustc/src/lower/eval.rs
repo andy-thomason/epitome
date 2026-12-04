@@ -1,0 +1,318 @@
+//! Compile-time evaluation by running lowered code (`image.rs`): the
+//! lengths and const arguments the syntax-tree evaluator (`consteval.rs`)
+//! cannot work out, and each constant, to report those that panic or
+//! overflow.
+
+use super::{Cx, body, image};
+use crate::ast::{Kind, NodeId};
+use crate::borrowck::Diagnostic;
+use crate::hash::FastSet;
+use crate::mono::{Item, MonoItems};
+use crate::resolve::{DefId, DefKind, Resolver};
+use crate::session::{ParsedCrate, Session};
+use crate::ty::{Const, IntTy, List, Ty, TyCtxt, TyKind, UintTy};
+use crate::error::ErrorKind;
+use crate::typeck::{Index, TypeckResults};
+use epitome_ir::module::{GlobalId, Module};
+
+/// An expression to evaluate.
+#[derive(Clone, Copy)]
+pub(crate) struct Target {
+    pub k: u32,
+    pub f: u32,
+    pub init: NodeId,
+    pub ty: Ty,
+    /// The generic constant it is of, at its arguments.
+    pub of: Option<(DefId, List)>,
+}
+
+/// Lowers target `e` (the `i`th) and runs it.
+pub(super) fn run(cx: &Cx, m: &mut Module, i: usize, e: &Target, pending: &FastSet<GlobalId>, statics: &FastSet<GlobalId>) -> Result<image::Image, image::Stop> {
+    let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let size = cx.layout(e.ty).ok()?.size;
+        if size > image::LARGEST {
+            return None;
+        }
+        let i8t = m.types.int(8);
+        let array = m.types.array(size, i8t);
+        let zero = m.const_zero(array);
+        let g = epitome_ir::module::Global::builder(&format!("epitome.const.{i}")).init(zero).build(m);
+        let (params, args) = match e.of {
+            Some((d, l)) => (cx.tcx.all_params(d), cx.tcx.tys(l)),
+            None => (Vec::new(), Vec::new()),
+        };
+        let f = body::lower_value_init(cx, m, (e.k, e.f, e.init), (params, args), e.ty, g, &format!("epitome.const.{i}.init")).ok()?;
+        Some(image::run(m, image::Job { init: f, target: g, size, pending, portable: Some(statics) }))
+    }));
+    got.ok().flatten().unwrap_or(Err(image::Stop::Unsupported))
+}
+
+/// Whether node `n` is written in something generic.
+fn in_generic(r: &Resolver, tcx: &TyCtxt, crates: &[ParsedCrate], k: u32, f: u32, n: NodeId) -> bool {
+    let ast = &crates[k as usize].files[f as usize].ast;
+    r.defs.iter().enumerate().any(|(i, def)| {
+        if def.krate != k || def.file != f || def.parent.is_none() || !matches!(def.kind, DefKind::Fn | DefKind::AssocFn | DefKind::AssocConst | DefKind::Const) {
+            return false;
+        }
+        if tcx.all_params(DefId(i as u32)).is_empty() {
+            return false;
+        }
+        let mut nodes = Vec::new();
+        crate::typeck::collect_nodes(ast, def.node, &mut nodes);
+        nodes.contains(&n)
+    })
+}
+
+/// Whether type checking found something wrong in node `n`.
+fn spoilt(crates: &[ParsedCrate], res: &TypeckResults, k: u32, f: u32, n: NodeId) -> bool {
+    let ast = &crates[k as usize].files[f as usize].ast;
+    let mut nodes = vec![n];
+    crate::typeck::collect_nodes(ast, n, &mut nodes);
+    let nodes: FastSet<NodeId> = nodes.into_iter().collect();
+    res.errors.iter().any(|e| e.0 == k && e.1 == f && e.3.code().is_some() && nodes.contains(&e.2))
+}
+
+/// The discriminants written as expressions in the enums of the crates
+/// `only`.
+fn discriminants(r: &Resolver, tcx: &TyCtxt, crates: &[ParsedCrate], only: &[u32]) -> Vec<Target> {
+    let mut out = Vec::new();
+    for (i, def) in r.defs.iter().enumerate() {
+        if !only.contains(&def.krate) || def.kind != DefKind::Enum || !tcx.all_params(DefId(i as u32)).is_empty() {
+            continue;
+        }
+        let ast = &crates[def.krate as usize].files[def.file as usize].ast;
+        let repr = ast
+            .children(def.node)
+            .iter()
+            .filter(|&&c| ast.kind(c) == Kind::Attribute && ast.text(c).contains("repr"))
+            .find_map(|&c| ast.text(c).split(|x: char| !x.is_alphanumeric()).find_map(crate::consteval::prim_named));
+        let ty = tcx.mk(repr.unwrap_or(TyKind::Int(IntTy::Isize)));
+        let mut nodes = Vec::new();
+        collect_variants(ast, def.node, &mut nodes);
+        for v in nodes {
+            if let Some(init) = ast.children(v).iter().copied().find(|&c| super::pat::is_expr(ast.kind(c)))
+                && ast.kind(init) != Kind::Literal
+            {
+                out.push(Target { k: def.krate, f: def.file, init, ty, of: None });
+            }
+        }
+    }
+    out
+}
+
+fn collect_variants(ast: &crate::ast::Ast, n: NodeId, out: &mut Vec<NodeId>) {
+    for &c in ast.children(n) {
+        if ast.kind(c) == Kind::Variant {
+            out.push(c);
+        } else {
+            collect_variants(ast, c, out);
+        }
+    }
+}
+
+/// What evaluating constant (or static) `d` at `args`, of type `ty`, takes:
+/// nothing for a literal.
+fn target_of(r: &Resolver, tcx: &TyCtxt, crates: &[ParsedCrate], d: DefId, args: List, ty: Option<Ty>) -> Option<Target> {
+    let def = &r.defs[d.0 as usize];
+    let ast = &crates[def.krate as usize].files[def.file as usize].ast;
+    let init = ast.children(def.node).iter().rev().copied().find(|&x| super::pat::is_expr(ast.kind(x)))?;
+    let ty = ty.filter(|&t| !tcx.has_error(t))?;
+    (ast.kind(init) != Kind::Literal).then_some(Target { k: def.krate, f: def.file, init, ty, of: Some((d, args)) })
+}
+
+impl Session {
+    /// Evaluates at compile time what needs running to be known: first the
+    /// array lengths and const arguments the syntax-tree evaluator cannot,
+    /// leaving their values in `tcx`, then each constant of the last crate,
+    /// giving an error for each that panics. `res` need only be what has
+    /// been checked so far: the bodies needed are checked here.
+    #[allow(clippy::too_many_arguments)]
+    pub fn const_eval<'s>(
+        &'s self,
+        crates: &[ParsedCrate<'s>],
+        r: &Resolver<'s>,
+        tcx: &TyCtxt<'s>,
+        index: &Index<'s>,
+        res: &mut TypeckResults,
+        mono: &MonoItems,
+        target: super::Target,
+    ) -> Vec<Diagnostic> {
+        self.evaluate_constants(crates, r, tcx, index, res, mono, target, &[crates.len() as u32 - 1])
+    }
+
+    /// The errors evaluating the constants of the crates `only` gives, for
+    /// those that type checking found nothing wrong with.
+    pub fn constant_diagnostics<'s>(&'s self, crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt<'s>, res: &mut TypeckResults, only: &[u32]) -> Vec<Diagnostic> {
+        let only: Vec<u32> = only.iter().copied().filter(|&k| crates[k as usize].errors.is_empty()).collect();
+        if only.is_empty() {
+            return Vec::new();
+        }
+        let index = Index::new(tcx, r);
+        // What the program uses, if it has generic constants, whose values
+        // depend on how they are used.
+        let generic = |k: u32| {
+            r.defs.iter().enumerate().any(|(i, d)| d.krate == k && matches!(d.kind, DefKind::Const | DefKind::AssocConst) && !tcx.all_params(DefId(i as u32)).is_empty())
+        };
+        let roots: Vec<Item> = only.iter().copied().filter(|&k| generic(k)).flat_map(|k| crate::mono::roots(r, tcx, crates, k, false)).collect();
+        let mono = if roots.is_empty() {
+            MonoItems { items: Vec::new(), uses: 0, unresolved: Vec::new() }
+        } else {
+            let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.collect_mono_items_lazily(crates, r, tcx, &index, res, roots)));
+            got.unwrap_or(MonoItems { items: Vec::new(), uses: 0, unresolved: Vec::new() })
+        };
+        self.evaluate_constants(crates, r, tcx, &index, res, &mono, super::Target::host(), &only)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn evaluate_constants<'s>(
+        &'s self,
+        crates: &[ParsedCrate<'s>],
+        r: &Resolver<'s>,
+        tcx: &TyCtxt<'s>,
+        index: &Index<'s>,
+        res: &mut TypeckResults,
+        mono: &MonoItems,
+        target: super::Target,
+        only: &[u32],
+    ) -> Vec<Diagnostic> {
+        let usize_ty = tcx.mk(TyKind::Uint(UintTy::Usize));
+        let mut diags = Vec::new();
+        // Lengths first, in rounds: one may need another.
+        let lcx = crate::layout::LayoutCx::new(tcx, r, crates, index, crate::layout::TargetData { ptr_size: target.ptr_size });
+        let mut lengths: Vec<Target> = tcx
+            .const_exprs()
+            .into_iter()
+            .filter(|&c| lcx.eval_const(c, &Default::default()).is_none())
+            .filter_map(|c| match tcx.const_of(c) {
+                Const::Expr(k, f, init) if only.contains(&k) => Some(Target { k, f, init, ty: usize_ty, of: None }),
+                _ => None,
+            })
+            .collect();
+        lengths.sort_by_key(|t| (t.k, t.f, t.init.0));
+        if !lengths.is_empty() {
+            self.typeck_exprs(crates, r, tcx, index, &lengths.iter().map(|t| (t.k, t.f, t.init, t.ty)).collect::<Vec<_>>(), res);
+        }
+        while !lengths.is_empty() {
+            let roots = lengths.iter().map(|t| Item::ConstExpr(t.k, t.f, t.init)).collect();
+            let outcomes = self.evaluate(crates, r, tcx, index, res, target, roots, &lengths);
+            let before = lengths.len();
+            let mut rest = Vec::new();
+            for (t, o) in lengths.into_iter().zip(outcomes) {
+                match o {
+                    Ok(img) => {
+                        let v = img.allocs[0].bytes.iter().rev().fold(0u128, |v, &b| v << 8 | b as u128);
+                        tcx.evaluated.lock().unwrap().insert((t.k, t.f, t.init), v);
+                    }
+                    Err(image::Stop::Panic(why)) if !res.errors.iter().any(|e| e.0 == t.k && e.3.code().is_some()) => diags.push(self.const_error(crates, &t, why)),
+                    Err(image::Stop::Panic(_)) => {}
+                    Err(image::Stop::Unsupported) => rest.push(t),
+                }
+            }
+            lengths = rest;
+            if lengths.len() == before {
+                break;
+            }
+        }
+        // Each constant and static of the program that is not generic.
+        let mut items: Vec<(Item, DefId, Target)> = Vec::new();
+        let empty = tcx.list(Vec::new());
+        for i in 0..r.defs.len() as u32 {
+            let d = DefId(i);
+            let def = &r.defs[d.0 as usize];
+            if !only.contains(&def.krate) || !matches!(def.kind, DefKind::Const | DefKind::AssocConst | DefKind::Static) || !tcx.all_params(d).is_empty() {
+                continue;
+            }
+            let item = if def.kind == DefKind::Static { Item::Static(d) } else { Item::Const(d, empty) };
+            items.extend(target_of(r, tcx, crates, d, empty, tcx.type_of(d)).map(|t| (item, d, t)));
+        }
+        // And each generic constant the program uses, at its arguments.
+        let mut solver = crate::typeck::Solver::new(tcx, r, crates, index);
+        for &it in &mono.items {
+            let Item::Const(d, l) = it else { continue };
+            if tcx.all_params(d).is_empty() && only.contains(&r.defs[d.0 as usize].krate) {
+                continue;
+            }
+            let ty = tcx.type_of(d).map(|t| crate::mono::sub(tcx, &res.hidden, &mut solver, t, &tcx.all_params(d), &tcx.tys(l)));
+            items.extend(target_of(r, tcx, crates, d, l, ty).map(|t| (it, d, t)));
+        }
+        if !items.is_empty() {
+            self.typeck_owners(crates, r, tcx, index, &items.iter().map(|c| c.1).collect::<Vec<_>>(), res);
+            // Not those with something wrong in them.
+            items.retain(|(_, d, t)| !spoilt(crates, res, t.k, t.f, r.defs[d.0 as usize].node));
+            let roots = items.iter().map(|c| c.0).collect();
+            let targets: Vec<Target> = items.iter().map(|c| c.2).collect();
+            let outcomes = self.evaluate(crates, r, tcx, index, res, target, roots, &targets);
+            for ((item, d, t), o) in items.into_iter().zip(outcomes) {
+                match o {
+                    Ok(img) => {
+                        if let Item::Const(d, l) = item {
+                            tcx.const_images.lock().unwrap().insert((d, l), std::sync::Arc::new(img));
+                        }
+                    }
+                    Err(image::Stop::Panic(why)) if only.contains(&r.defs[d.0 as usize].krate) => diags.push(self.const_error(crates, &t, why)),
+                    Err(_) => {}
+                }
+            }
+        }
+        // Enum discriminants and `const { .. }` blocks.
+        let mut exprs = discriminants(r, tcx, crates, only);
+        self.typeck_exprs(crates, r, tcx, index, &exprs.iter().map(|t| (t.k, t.f, t.init, t.ty)).collect::<Vec<_>>(), res);
+        for &k in only {
+            for (f, file) in crates[k as usize].files.iter().enumerate() {
+                for (n, t) in res.types[k as usize][f].iter().enumerate() {
+                    let n = NodeId(n as u32);
+                    if let Some(ty) = *t
+                        && file.ast.kind(n) == Kind::ConstBlock
+                        && !tcx.has_error(ty)
+                        // (In generic code, one is evaluated only for the
+                        // arguments the code is used at.)
+                        && !in_generic(r, tcx, crates, k, f as u32, n)
+                    {
+                        exprs.push(Target { k, f: f as u32, init: n, ty, of: None });
+                    }
+                }
+            }
+        }
+        exprs.retain(|t| !spoilt(crates, res, t.k, t.f, t.init));
+        if !exprs.is_empty() {
+            let roots = exprs.iter().map(|t| Item::ConstExpr(t.k, t.f, t.init)).collect();
+            let outcomes = self.evaluate(crates, r, tcx, index, res, target, roots, &exprs);
+            for (t, o) in exprs.iter().zip(outcomes) {
+                if let Err(image::Stop::Panic(why)) = o {
+                    diags.push(self.const_error(crates, t, why));
+                }
+            }
+        }
+        diags.sort_by(|a, b| (a.krate, &a.file, a.line, a.col).cmp(&(b.krate, &b.file, b.line, b.col)));
+        diags.dedup();
+        diags
+    }
+
+    /// Lowers what `roots` reach and runs each of `targets`.
+    #[allow(clippy::too_many_arguments)]
+    fn evaluate<'s>(
+        &'s self,
+        crates: &[ParsedCrate<'s>],
+        r: &Resolver<'s>,
+        tcx: &TyCtxt<'s>,
+        index: &Index<'s>,
+        res: &mut TypeckResults,
+        target: super::Target,
+        mut roots: Vec<Item>,
+        targets: &[Target],
+    ) -> Vec<Result<image::Image, image::Stop>> {
+        roots.extend(crate::mono::check_roots(r, tcx));
+        let mono = self.collect_mono_items_lazily(crates, r, tcx, index, res, roots);
+        self.lower_with(crates, r, tcx, index, res, &mono, target, targets).1
+    }
+
+    fn const_error(&self, crates: &[ParsedCrate], t: &Target, why: String) -> Diagnostic {
+        let ast = &crates[t.k as usize].files[t.f as usize].ast;
+        // (Within parentheses, the value itself: `(i8::MIN - 1,)`.)
+        let mut at = t.init;
+        while matches!(ast.kind(at), Kind::Paren | Kind::Tuple) && ast.children(at).len() == 1 {
+            at = ast.children(at)[0];
+        }
+        self.diagnostic_at(ast, at, t.k, ErrorKind::ConstPanic(why))
+    }
+}

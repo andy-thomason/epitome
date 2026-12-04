@@ -48,7 +48,9 @@
 mod asm;
 mod body;
 mod drop;
+mod eval;
 mod image;
+pub(crate) use image::Image;
 pub(crate) use body::parse_str;
 mod intrinsic;
 mod pat;
@@ -311,6 +313,10 @@ pub(crate) struct Cx<'a, 's> {
     /// Whether `core` and `std` are built with `panic = "immediate-abort"`,
     /// where each of their panic functions aborts before anything else.
     pub immediate_abort: bool,
+    /// Lowering for the compile-time evaluator.
+    pub(crate) const_eval: bool,
+    /// ... and the crates whose arithmetic is then checked.
+    pub(crate) checked: FastSet<u32>,
 }
 
 impl<'a, 's> Cx<'a, 's> {
@@ -909,6 +915,23 @@ impl Session {
         mono: &MonoItems,
         target: Target,
     ) -> Lowered {
+        self.lower_with(crates, r, tcx, index, typeck, mono, target, &[]).0
+    }
+
+    /// `lower`; with `evals`, lowering for compile-time evaluation (with
+    /// overflow checked), and what each of them evaluates to.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn lower_with<'s>(
+        &'s self,
+        crates: &[ParsedCrate<'s>],
+        r: &Resolver<'s>,
+        tcx: &TyCtxt<'s>,
+        index: &Index<'s>,
+        typeck: &TypeckResults,
+        mono: &MonoItems,
+        target: Target,
+        evals: &[eval::Target],
+    ) -> (Lowered, Vec<Result<image::Image, image::Stop>>) {
         let mut lcx = LayoutCx::new(tcx, r, crates, index, TargetData { ptr_size: target.ptr_size });
         lcx.typeck = Some(typeck);
         let mut m = Module {
@@ -918,7 +941,7 @@ impl Session {
         };
         let drops = crate::drops::DropInfo::new(tcx);
         let mut cx =
-            Cx { tcx, r, crates, typeck, index, lcx, fns: FastMap::default(), statics: FastMap::default(), drops, owning: Default::default(), fnptr: FastMap::default(), once: FastMap::default(), immediate_abort: false, target };
+            Cx { tcx, r, crates, typeck, index, lcx, fns: FastMap::default(), statics: FastMap::default(), drops, owning: Default::default(), fnptr: FastMap::default(), once: FastMap::default(), immediate_abort: false, target, const_eval: !evals.is_empty(), checked: evals.iter().map(|e| e.k).collect() };
         cx.immediate_abort = self.cfg_of(0).is_some_and(|c| c.has_value("panic", "immediate-abort"));
         let mut failures = Vec::new();
         let mut solver = cx.solver();
@@ -1162,6 +1185,7 @@ impl Session {
         // each that computes the value, run here (`image.rs`) for the
         // static's initialiser, or if that cannot be, before `main`.
         let mut ctors = Vec::new();
+        let mut inits = Vec::new();
         for (it, d, g, name) in static_inits {
             let fname = format!("{name}.init");
             let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body::lower_static_init(&cx, &mut m, d, g, &fname)));
@@ -1170,23 +1194,42 @@ impl Session {
                     functions += 1;
                     titles.insert(f, format!("the value of static {}", r.def_path(d)));
                     let size = tcx.type_of(d).and_then(|t| cx.layout(t).ok()).map(|l| l.size);
-                    let img = size.and_then(|n| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| image::run(&m, f, g, n))).ok().flatten());
-                    match img {
-                        Some(img) => {
-                            let c = image::constant(&mut m, &img);
-                            let ty = m.consts.get(c).ty;
-                            if let epitome_ir::module::GlobalKind::Variable(v) = &mut m.globals[g.index()].kind {
-                                v.ty = ty;
-                                v.init = Some(c);
-                            }
-                        }
-                        None => ctors.push(f),
-                    }
+                    inits.push((g, f, size, name));
                 }
                 Ok(Err(e)) => failures.push(Failure { item: it, name: fname, why: e }),
                 Err(_) => failures.push(Failure { item: it, name: fname, why: "internal error".into() }),
             }
         }
+        // In rounds, as one may read another.
+        let mut pending: FastSet<GlobalId> = inits.iter().map(|x| x.0).collect();
+        loop {
+            let before = inits.len();
+            let mut rest = Vec::new();
+            for (g, f, size, name) in inits {
+                let img = size.and_then(|n| {
+                    let job = image::Job { init: f, target: g, size: n, pending: &pending, portable: None };
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| image::run(&m, job))).ok().and_then(Result::ok)
+                });
+                match img.and_then(|img| image::constant(&mut m, &img, &name)) {
+                    Some(c) => {
+                        pending.remove(&g);
+                        let ty = m.consts.get(c).ty;
+                        if let epitome_ir::module::GlobalKind::Variable(v) = &mut m.globals[g.index()].kind {
+                            v.ty = ty;
+                            v.init = Some(c);
+                        }
+                    }
+                    None => rest.push((g, f, size, name)),
+                }
+            }
+            inits = rest;
+            if inits.len() == before {
+                break;
+            }
+        }
+        ctors.extend(inits.into_iter().map(|x| x.1));
+        let statics: FastSet<GlobalId> = cx.statics.values().copied().collect();
+        let outcomes = evals.iter().enumerate().map(|(i, e)| eval::run(&cx, &mut m, i, e, &pending, &statics)).collect();
         if !ctors.is_empty() {
             global_ctors(&mut m, &ctors);
         }
@@ -1234,7 +1277,7 @@ impl Session {
         }
         mark_unnamed_addr(&mut m);
         let decls = cx.fns.iter().map(|(&it, d)| (it, d.g)).collect();
-        Lowered { module: m, functions, failures, partial, notes, titles, decls }
+        (Lowered { module: m, functions, failures, partial, notes, titles, decls }, outcomes)
     }
 }
 
@@ -1700,7 +1743,7 @@ mod tests {
                 .filter(|f| {
                     let d = match f.item {
                         Item::Fn(d, _) | Item::Closure(_, d, _) | Item::Static(d) | Item::Foreign(d) | Item::Intrinsic(d, _) | Item::Const(d, _) => d,
-                        Item::VTable(..) => return false,
+                        Item::VTable(..) | Item::ConstExpr(..) => return false,
                         // Drop glue the program needs, of whatever type.
                         Item::DropGlue(_) => return true,
                     };

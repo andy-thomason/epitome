@@ -790,14 +790,23 @@ fn run(library: &Path, tests: &[&Test], want: Want) -> Vec<Option<String>> {
     let expanded = session.expand(&mut crates);
     let r = session.resolve(&crates);
     let tcx = session.collect_types(&crates, &r);
-    let res = session.typeck(&crates, &r, &tcx);
+    let mut res = session.typeck(&crates, &r, &tcx);
     // The borrow checker, over the tests' crates.
     // (Also for a `check-pass` test, where it must find nothing.)
     let only: Vec<u32> = (first as u32..crates.len() as u32).collect();
     let diagnostics = match want {
         Want::Variance => Vec::new(),
-        Want::Typeck => session.typeck_diagnostics(&crates, &res, &only),
-        Want::Pass | Want::Borrowck => session.borrowck(&crates, &r, &tcx, &res, &only),
+        Want::Typeck => {
+            let mut v = session.typeck_diagnostics(&crates, &res, &only);
+            v.extend(session.constant_diagnostics(&crates, &r, &tcx, &mut res, &only));
+            v
+        }
+        Want::Borrowck => session.borrowck(&crates, &r, &tcx, &res, &only),
+        Want::Pass => {
+            let mut v = session.borrowck(&crates, &r, &tcx, &res, &only);
+            v.extend(session.constant_diagnostics(&crates, &r, &tcx, &mut res, &only));
+            v
+        }
     };
     let dumped = if want == Want::Variance { session.dump_variances(&crates, &r, &tcx, &only) } else { Vec::new() };
     // How far rustc goes: `-Zunpretty=expanded` stops after expansion,

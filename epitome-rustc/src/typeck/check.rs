@@ -226,7 +226,6 @@ pub(super) fn check_item_consts<'s>(tcx: &TyCtxt<'s>, r: &Resolver<'s>, crates: 
                     text.contains("repr") && ["i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize"].iter().any(|t| text.contains(t))
                 }
             });
-            && ast.children(def.node).iter().any(|&c| ast.kind(c) == Kind::Attribute && ast.text(c).contains("repr") && (ast.text(c).contains('i') && ast.text(c).chars().any(|x| x.is_ascii_digit()) || ast.text(c).contains("u8") || ast.text(c).contains("u16") || ast.text(c).contains("u32") || ast.text(c).contains("u64") || ast.text(c).contains("usize") || ast.text(c).contains("isize")));
         let mut stack: Vec<NodeId> = ast.children(def.node).to_vec();
         while let Some(n) = stack.pop() {
             match ast.kind(n) {
@@ -258,6 +257,16 @@ pub(super) fn check_item_consts<'s>(tcx: &TyCtxt<'s>, r: &Resolver<'s>, crates: 
             out.extend(cx.finish().located.into_iter().map(|(n, why)| (k, file, n, why)));
         }
     }
+}
+
+/// Checks a constant expression written outside any body (an array
+/// length), in `owner`, against type `t`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn check_const_expr<'s>(tcx: &TyCtxt<'s>, r: &Resolver<'s>, crates: &[ParsedCrate<'s>], index: &Index<'s>, owner: DefId, k: u32, file: u32, e: NodeId, t: Ty) -> super::BodyResult {
+    let mut cx = FnCtxt::new(tcx, r, crates, index, owner, k, file);
+    let got = cx.expr(e, Some(t));
+    cx.coerce(e, got, t);
+    cx.finish()
 }
 
 /// Whether a node kind is an expression.

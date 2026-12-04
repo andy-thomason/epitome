@@ -1656,7 +1656,9 @@ mod tests {
         let mut programs: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "rs")).collect();
         programs.sort();
         assert!(programs.len() >= 5, "programs: {programs:?}");
-        for file in programs {
+        // The programs side by side, each on a compiler's stack.
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let check = |file: &std::path::PathBuf| {
             let mut cfg = crate::cfg::CfgSet::x86_64_linux();
             let mut options = Options { threads: 4, ..Default::default() };
             if !std::fs::read_to_string(&file).unwrap().contains("#![no_std]") {
@@ -1714,6 +1716,27 @@ mod tests {
             }
             // The dump quotes the source.
             assert!(lowered.dump().contains("; fn "), "{}: no headings in the dump", file.display());
-        }
+        };
+        let jobs = std::thread::available_parallelism().map_or(1, |n| n.get() / 4).max(1);
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..jobs)
+                .map(|_| {
+                    std::thread::Builder::new()
+                        .stack_size(256 << 20)
+                        .spawn_scoped(scope, || {
+                            while let Some(file) = programs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                                check(file);
+                            }
+                        })
+                        .unwrap()
+                })
+                .collect();
+            // (A program's failure is the test's, with its message.)
+            for w in workers {
+                if let Err(e) = w.join() {
+                    std::panic::resume_unwind(e);
+                }
+            }
+        });
     }
 }

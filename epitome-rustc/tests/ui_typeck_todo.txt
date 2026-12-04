@@ -614,7 +614,6 @@ proc-macro/quote/does-not-have-iter.rs: wrong diagnostics (missing E0308@8; extr
 proc-macro/quote/not-quotable.rs: wrong diagnostics (missing E0277@11; extra E0282@11)
 proc-macro/quote/not-repeatable.rs: wrong diagnostics (missing E0599@11; extra E0282@11)
 range/range-negative-literal-unsigned-type.rs: no diagnostics (missing E0277@6 E0277@8 E0277@10 E0277@12 E0277@14 E0277@16 E0277@16)
-range/range_traits-1.rs: before type check: path not resolved: dyn
 reborrow/coerce-shared-field-region-obligation.rs: wrong diagnostics (missing E0308@29; extra E0277@16)
 reborrow/pin_mut_coerce_shared.rs: no diagnostics (missing E0308@13)
 reborrow/reborrow_multi_field_validation.rs: no diagnostics (missing E0277@12)

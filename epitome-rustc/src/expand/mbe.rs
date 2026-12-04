@@ -151,8 +151,14 @@ impl<'a> Rules<'a> {
                 i += 1;
                 continue;
             }
-            if !is_open(toks[i].0) || close[i] == usize::MAX {
-                return Err(Error::new(toks[i].0, ErrorKind::MatcherDelimiters));
+            // An `attr(..)` or `derive()` rule is for the macro used as an
+            // attribute or a derive: read, but never matched by a call.
+            let for_call = !matches!(toks[i].0, "attr" | "derive");
+            if !for_call && i + 1 < toks.len() && is_open(toks[i + 1].0) && close[i + 1] != usize::MAX {
+                i = close[i + 1] + 1;
+            }
+            if i >= toks.len() || !is_open(toks[i].0) || close[i] == usize::MAX {
+                return Err(Error::new(toks.get(i).map_or("", |t| t.0), ErrorKind::MatcherDelimiters));
             }
             let m_end = close[i];
             let matcher = compile_matcher(toks, &close, i + 1, m_end, edition)?;
@@ -168,7 +174,9 @@ impl<'a> Rules<'a> {
             }
             let t_end = close[i];
             let transcriber = compile_transcriber(toks, &close, i + 1, t_end)?;
-            rules.push((matcher, transcriber));
+            if for_call {
+                rules.push((matcher, transcriber));
+            }
             i = t_end + 1;
         }
         Ok(Rules { rules, edition })

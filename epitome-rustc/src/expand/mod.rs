@@ -820,7 +820,10 @@ impl<'x, 's> Expander<'x, 's> {
     ) -> Option<Vec<Token<'s>>> {
         let server = self.session.proc_macro_server.as_ref()?;
         let site = file.ast.token(at).0;
-        match server.expand(lib, name, body, attr, self.dir) {
+        // A macro sees a doc comment as the attribute it stands for.
+        let body = self.desugar_docs(body);
+        let attr = attr.map(|a| self.desugar_docs(a));
+        match server.expand(lib, name, &body, attr.as_deref(), self.dir) {
             Ok(text) => match lex_text(self.session, &format!("<{name}!>"), text) {
                 Ok(t) => Some(t),
                 Err(e) => {
@@ -936,13 +939,20 @@ impl<'x, 's> Expander<'x, 's> {
             let tokens = match lib {
                 Some(lib) => self.run_proc_macro(file, a, &lib, name, &body, None),
                 None => match if name == "global_allocator" { allocator::shim(&file.ast, item) } else { derive::derive(&file.ast, item, name) } {
-                    Ok(text) => match lex_builtin_text(self.session, &format!("<derive({name})>"), text) {
+                    Ok(mut text) => {
+                        // In 2015 `dyn ::core` is a path starting at `dyn`:
+                        // a bare trait object says the same.
+                        if self.edition == Edition::E2015 {
+                            text = text.replace("dyn ::core::fmt::Debug", "::core::fmt::Debug");
+                        }
+                        match lex_builtin_text(self.session, &format!("<derive({name})>"), text) {
                         Ok(t) => Some(t),
                         Err(e) => {
                             self.result.errors.push(e);
                             None
                         }
-                    },
+                    }
+                    }
                     Err(msg) => {
                         let at = file.ast.token(a).0;
                         self.result.errors.push(Error::new(at, msg));

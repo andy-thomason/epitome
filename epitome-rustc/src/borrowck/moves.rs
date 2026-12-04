@@ -112,6 +112,12 @@ struct An<'a, 'b, 's> {
     reporting: bool,
     /// The closures that can be called once only (see `calls_once`).
     once: &'a FastSet<ClosureId>,
+    /// The closures that change what they captured: not copies of one another,
+    /// as what they hold of it is a `&mut`.
+    fn_mut: &'a FastSet<ClosureId>,
+    /// The body of a closure asked to be `Fn` or `FnMut`: it moves nothing
+    /// out of what it captured.
+    repeats: bool,
 }
 
 /// The errors of moves and initialisation in a body.
@@ -123,7 +129,7 @@ pub fn calls_once<'b, 's>(cfg: &Cfg, tcx: &TyCtxt<'s>, solver: &mut Solver<'b, '
     if cfg.closure.is_none() {
         return false;
     }
-    let mut an = An { cfg, tcx, solver, paths: Vec::new(), index: FastMap::default(), copy: FastMap::default(), out: Vec::new(), reporting: false, once: &Default::default() };
+    let mut an = An { cfg, tcx, solver, paths: Vec::new(), index: FastMap::default(), copy: FastMap::default(), out: Vec::new(), reporting: false, once: &Default::default(), fn_mut: &Default::default(), repeats: false };
     let mut types = Vec::new();
     let mut take = |o: &Operand| {
         if let Operand::Use(p) = o
@@ -156,8 +162,8 @@ pub fn calls_once<'b, 's>(cfg: &Cfg, tcx: &TyCtxt<'s>, solver: &mut Solver<'b, '
     types.into_iter().any(|t| !matches!(tcx.kind(t), TyKind::Never) && !an.is_copy(t))
 }
 
-pub fn check<'b, 's>(cfg: &Cfg, tcx: &TyCtxt<'s>, solver: &mut Solver<'b, 's>, once: &FastSet<ClosureId>, order: &dyn Fn(NodeId) -> u32) -> Vec<Raw> {
-    let mut an = An { cfg, tcx, solver, paths: Vec::new(), index: FastMap::default(), copy: FastMap::default(), out: Vec::new(), reporting: false, once };
+pub fn check<'b, 's>(cfg: &Cfg, tcx: &TyCtxt<'s>, solver: &mut Solver<'b, 's>, once: &FastSet<ClosureId>, fn_mut: &FastSet<ClosureId>, asked: &FastMap<ClosureId, u8>, order: &dyn Fn(NodeId) -> u32) -> Vec<Raw> {
+    let mut an = An { cfg, tcx, solver, paths: Vec::new(), index: FastMap::default(), copy: FastMap::default(), out: Vec::new(), reporting: false, once, fn_mut, repeats: cfg.closure.is_some_and(|c| asked.get(&c).is_some_and(|&k| k < 2)) };
     an.run();
     let mut seen = std::collections::HashSet::new();
     an.out.retain(|r| seen.insert((r.kind.code(), r.node)));
@@ -470,6 +476,9 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
                 if let Callee::Value(o) = func {
                     match o {
                         Operand::Use(p) if !p.proj.contains(&Proj::Deref) && matches!(self.tcx.kind(p.ty), TyKind::Closure(c, _, _) if self.once.contains(&c)) => self.mov(p, node, st),
+                        // (Calling a closure that changes what it captured
+                        // borrows it.)
+                        Operand::Use(p) if matches!(self.tcx.kind(p.ty), TyKind::Closure(c, _, _) if self.fn_mut.contains(&c)) => self.read(p, node, st),
                         _ => self.operand(o, node, st),
                     }
                 }
@@ -488,7 +497,7 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
             if matches!(self.tcx.kind(p.ty), TyKind::Never) {
                 return;
             }
-            if self.is_copy(p.ty) {
+            if self.is_copy(p.ty) && !matches!(self.tcx.kind(p.ty), TyKind::Closure(c, _, _) if self.fn_mut.contains(&c)) {
                 self.read(p, node, st);
             } else {
                 self.mov(p, node, st);
@@ -587,9 +596,13 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
             // What a closure moves out of a variable it has by reference is
             // not an error of the closure's: how it captured it is typeck's
             // guess.
-            if !self.in_closure_env(p) {
+            if !self.in_closure_env(p) || self.repeats {
                 self.err(ErrorKind::MoveOutOfBorrow, node, None);
             }
+            return;
+        }
+        if self.repeats && p.local == Local(1) && matches!(p.proj.first(), Some(Proj::Field(..))) {
+            self.err(ErrorKind::MoveOutOfBorrow, node, None);
             return;
         }
         if stop == Stop::No {

@@ -21,41 +21,83 @@ use crate::error::ErrorKind;
 use super::cfg::*;
 use super::moves::Raw;
 use crate::ast::NodeId;
-use crate::hash::FastSet;
-use crate::ty::{ClosureId, Mutbl, Ty, TyCtxt, TyKind};
+use crate::hash::{FastMap, FastSet};
+use crate::ty::{ClosureId, Mutbl, Pred, Ty, TyCtxt, TyKind};
 
 struct An<'a, 's> {
     cfg: &'a Cfg,
     tcx: &'a TyCtxt<'s>,
     fn_mut: &'a FastSet<ClosureId>,
+    /// The body of a closure asked to be `Fn`: it changes nothing it captured.
+    shared: bool,
     out: Vec<Raw>,
 }
 
 /// The closures whose bodies change what they captured: `FnMut` (or `FnOnce`),
 /// so that calling one needs it to be mutable.
-pub fn mutating_closures(cfgs: &[Cfg]) -> FastSet<ClosureId> {
+pub fn mutating_closures(cfgs: &[Cfg], tcx: &TyCtxt) -> FastSet<ClosureId> {
     let mut out = FastSet::default();
+    // (Again for what calls what has just been found.)
+    loop {
+        let before = out.len();
+        for cfg in cfgs {
+            let Some(c) = cfg.closure else { continue };
+            let in_env = |p: &Place| p.local == Local(1) && matches!(p.proj.first(), Some(Proj::Field(..)));
+            let changes = cfg.reachable().into_iter().any(|b| {
+                let data = &cfg.blocks[b.0 as usize];
+                let calls = matches!(&data.term, Some((Term::Call { func: Callee::Value(Operand::Use(p)), .. }, _))
+                    if in_env(p) && matches!(tcx.kind(p.ty), TyKind::Closure(c, _, _) if out.contains(&c)));
+                calls
+                    || data.stmts.iter().any(|s| match &s.kind {
+                        StmtKind::Assign(dest, rv) => {
+                            (!dest.proj.is_empty() && in_env(dest)) || matches!(rv, Rvalue::Ref(Mutbl::Mut, p) | Rvalue::AddrOf(Mutbl::Mut, p) if in_env(p))
+                        }
+                        _ => false,
+                    })
+            });
+            if changes {
+                out.insert(c);
+            }
+        }
+        if out.len() == before {
+            return out;
+        }
+    }
+}
+
+/// The closure trait each closure is passed where it is asked for, the one
+/// that allows least: 0 `Fn`, 1 `FnMut`, 2 `FnOnce` (and no more).
+pub fn asked_kinds(cfgs: &[Cfg], tcx: &TyCtxt) -> FastMap<ClosureId, u8> {
+    let mut out: FastMap<ClosureId, u8> = FastMap::default();
     for cfg in cfgs {
-        let Some(c) = cfg.closure else { continue };
-        let in_env = |p: &Place| p.local == Local(1) && matches!(p.proj.first(), Some(Proj::Field(..)));
-        let changes = cfg.reachable().into_iter().any(|b| {
-            cfg.blocks[b.0 as usize].stmts.iter().any(|s| match &s.kind {
-                StmtKind::Assign(dest, rv) => {
-                    (!dest.proj.is_empty() && in_env(dest)) || matches!(rv, Rvalue::Ref(Mutbl::Mut, p) | Rvalue::AddrOf(Mutbl::Mut, p) if in_env(p))
+        for b in cfg.reachable() {
+            let Some((Term::Call { func: Callee::Fn(d, targs), .. }, _)) = &cfg.blocks[b.0 as usize].term else { continue };
+            let params = tcx.all_params(*d);
+            for (&p, t) in params.iter().zip(tcx.tys(*targs)) {
+                let TyKind::Closure(c, _, _) = tcx.kind(t) else { continue };
+                let mut owner = Some(*d);
+                while let Some(o) = owner {
+                    for pred in &tcx.predicates[o.0 as usize] {
+                        let Pred::Trait(s, tr) = pred else { continue };
+                        if !matches!(tcx.kind(*s), TyKind::Param(q) if q == p) {
+                            continue;
+                        }
+                        let Some(k) = ["fn", "fn_mut", "fn_once"].iter().position(|l| tcx.lang.get(l) == Some(&tr.def)) else { continue };
+                        let e = out.entry(c).or_insert(k as u8);
+                        *e = (*e).min(k as u8);
+                    }
+                    owner = tcx.generics[o.0 as usize].parent;
                 }
-                _ => false,
-            })
-        });
-        if changes {
-            out.insert(c);
+            }
         }
     }
     out
 }
 
 /// The mutability errors of a body.
-pub fn check(cfg: &Cfg, tcx: &TyCtxt, fn_mut: &FastSet<ClosureId>) -> Vec<Raw> {
-    let mut an = An { cfg, tcx, fn_mut, out: Vec::new() };
+pub fn check(cfg: &Cfg, tcx: &TyCtxt, fn_mut: &FastSet<ClosureId>, asked: &FastMap<ClosureId, u8>) -> Vec<Raw> {
+    let shared = cfg.closure.is_some_and(|c| asked.get(&c) == Some(&0));
+    let mut an = An { cfg, tcx, fn_mut, shared, out: Vec::new() };
     for b in cfg.reachable() {
         let data = &cfg.blocks[b.0 as usize];
         for s in &data.stmts {
@@ -136,6 +178,10 @@ impl<'a, 's> An<'a, 's> {
             && let Some(&(var_mut, by_value, ty)) = self.cfg.upvars.get(*i as usize)
         {
             let rest = if by_value { &p.proj[1..] } else { p.proj.get(2..).unwrap_or(&[]) };
+            // (Only what a raw pointer reaches can be changed by an `Fn`.)
+            if self.shared {
+                return rest.iter().enumerate().any(|(i, x)| *x == Proj::Deref && matches!(self.tcx.kind(self.type_after(ty, &rest[..i])), TyKind::Ptr(Mutbl::Mut, _)));
+            }
             return self.mutable(ty, var_mut, rest, false);
         }
         let d = &self.cfg.locals[p.local.0 as usize];

@@ -87,7 +87,8 @@ impl Session {
         only: &[u32],
     ) -> Vec<Diagnostic> {
         let built = self.cfgs(crates, r, tcx, res, only);
-        let fn_mut = mutability::mutating_closures(&built.cfgs);
+        let fn_mut = mutability::mutating_closures(&built.cfgs, tcx);
+        let asked = mutability::asked_kinds(&built.cfgs, tcx);
         let index = crate::typeck::Index::new(tcx, r);
         let var = self.variances(crates, r, tcx);
         let uses = loans::closure_uses(&built.cfgs, tcx);
@@ -99,7 +100,8 @@ impl Session {
                 .spawn_scoped(sc, || {
                     let mut out = Vec::new();
                     let lcx = loans::Cx::new(tcx, r, crates, &var, &uses, &hr);
-                    let mut once = crate::hash::FastSet::default();
+                    // (What is only asked to be `FnOnce` is no more than that.)
+                    let mut once: crate::hash::FastSet<_> = asked.iter().filter(|x| *x.1 == 2).map(|x| *x.0).collect();
                     for cfg in &built.cfgs {
                         if let Some(c) = cfg.closure {
                             let mut solver = crate::typeck::Solver::for_owner(tcx, r, crates, &index, cfg.owner);
@@ -113,8 +115,8 @@ impl Session {
                         let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             let mut solver = crate::typeck::Solver::for_owner(tcx, r, crates, &index, cfg.owner);
                             let order = |n: NodeId| ast.origin_of(ast.node(n).first as usize);
-                            let mut v = moves::check(cfg, tcx, &mut solver, &once, &order);
-                            v.extend(mutability::check(cfg, tcx, &fn_mut));
+                            let mut v = moves::check(cfg, tcx, &mut solver, &once, &fn_mut, &asked, &order);
+                            v.extend(mutability::check(cfg, tcx, &fn_mut, &asked));
                             if std::env::var_os("EPITOME_NO_LOANS").is_none() {
                                 v.extend(loans::check(&lcx, cfg, &mut solver, &|n| ast.is_original(n)));
                             }

@@ -1963,7 +1963,8 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     self.conflict(&st, &live[n + 1], &w, None, (b.0, ti), &returns);
                     if let Callee::Fn(d, targs) = func {
                         let user = self.user_args(*term_node, *d, *targs);
-                        self.static_requirements(*d, args, &st, *term_node, &user);
+                        let regions = self.user_regions(*term_node, *d);
+                        self.static_requirements(*d, args, &st, *term_node, &user, &regions);
                     }
                 }
                 Term::Switch { discr: Operand::Use(p), .. } => {
@@ -2148,6 +2149,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         let StmtKind::Assign(_, Rvalue::Aggregate(AggKind::Adt(d, v, targs), ops)) = &s.kind else { return };
         let cx = self.cx;
         let user = self.user_args(s.node, *d, *targs);
+        let regions = self.user_adt_regions(s.node);
         let Some(fields) = cx.adt_fields(*d) else { return };
         let Some(fs) = fields.get(*v as usize) else { return };
         for (i, o) in ops.iter().enumerate() {
@@ -2160,7 +2162,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 continue;
             }
             for (k, syms) in ds.iter().enumerate() {
-                if syms.iter().any(|x| matches!(x, Sym::Reg(Region::Static)) || user_wants(&user, x)) {
+                if syms.iter().any(|x| matches!(x, Sym::Reg(Region::Static)) || user_wants(&user, x) || matches!(x, Sym::Reg(r) if regions.contains(r))) {
                     let ids = vals[k].clone();
                     self.flag_static(&ids, s.node);
                 }
@@ -2208,7 +2210,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
 
     /// A call whose signature wants `'static` (`&'static T`, `F: 'static`) of
     /// an argument that holds a borrow of the function's own data.
-    fn static_requirements(&mut self, d: DefId, args: &[Operand], st: &State, at: NodeId, user: &[(ParamId, Vec<bool>)]) {
+    fn static_requirements(&mut self, d: DefId, args: &[Operand], st: &State, at: NodeId, user: &[(ParamId, Vec<bool>)], regions: &[Region]) {
         let cx = self.cx;
         let Some(sig) = cx.sig(d) else { return };
         if sig.inputs.len() != args.len() {
@@ -2235,7 +2237,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 });
                 // (What the source's own type arguments name: a parameter's
                 // borrow may be the very lifetime it names.)
-                let user_only = !needs && syms.iter().any(|s| user_wants(user, s));
+                let user_only = !needs && syms.iter().any(|s| user_wants(user, s) || matches!(s, Sym::Reg(r) if regions.contains(r)));
                 if !needs && !user_only {
                     continue;
                 }
@@ -2310,6 +2312,85 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             self.user_slots(ast, n, t, &mut v);
             if v.iter().any(|&x| x) {
                 out.push((pid, v));
+            }
+        }
+        out
+    }
+
+    /// The segments of the path a call or struct expression at `at` names.
+    fn path_segments(&self, at: NodeId) -> Vec<NodeId> {
+        use crate::ast::Kind;
+        let ast = &self.cx.crates[self.cfg.krate as usize].files[self.cfg.file as usize].ast;
+        let path = match ast.kind(at) {
+            Kind::Call => ast.children(at).first().filter(|&&c| ast.kind(c) == Kind::PathExpr).and_then(|&c| ast.child(c, Kind::Path)),
+            Kind::StructExpr => ast.child(at, Kind::Path),
+            _ => None,
+        };
+        path.map_or_else(Vec::new, |p| ast.children(p).to_vec())
+    }
+
+    /// The generic arguments of segment `s` of this body's file that are
+    /// lifetimes: for each, whether it is one the body does not choose.
+    fn lifetime_args(&self, s: NodeId) -> Vec<bool> {
+        use crate::ast::Kind;
+        let ast = &self.cx.crates[self.cfg.krate as usize].files[self.cfg.file as usize].ast;
+        let Some(g) = ast.child(s, Kind::GenericArgs) else { return Vec::new() };
+        ast.children(g).iter().filter(|&&c| ast.kind(c) == Kind::Lifetime).map(|&c| ast.token(c).0 != "'_").collect()
+    }
+
+    /// The lifetimes of a struct (or its variant's enum) that a struct
+    /// expression or constructor at `at` names: `S::<'a>(..)`.
+    fn user_adt_regions(&self, at: NodeId) -> Vec<Region> {
+        let Some(&last) = self.path_segments(at).last() else { return Vec::new() };
+        self.lifetime_args(last).iter().enumerate().filter(|x| *x.1).map(|x| Region::Param(x.0 as u32)).collect()
+    }
+
+    /// The regions of `d`'s signature that the call at `at` names: its own
+    /// (`f::<'a>(..)`), and those of its impl's type (`S::<'a>::new(..)`,
+    /// `<S<'a>>::new(..)`).
+    fn user_regions(&self, at: NodeId, d: DefId) -> Vec<Region> {
+        use crate::ast::Kind;
+        let cx = self.cx;
+        let segs = self.path_segments(at);
+        let Some((&last, init)) = segs.split_last() else { return Vec::new() };
+        let own = self.lifetime_args(last);
+        let ast = &cx.crates[self.cfg.krate as usize].files[self.cfg.file as usize].ast;
+        let of_type = init.last().and_then(|&s| match ast.kind(s) {
+            Kind::QSelf => ast.child(s, Kind::PathType).and_then(|t| ast.child(t, Kind::Path)).and_then(|p| last_segment(ast, p)),
+            _ => Some(s),
+        });
+        let of_type = of_type.map(|s| self.lifetime_args(s)).unwrap_or_default();
+        if !own.contains(&true) && !of_type.contains(&true) {
+            return Vec::new();
+        }
+        let Some(sig) = cx.sig(d) else { return Vec::new() };
+        let mut out = Vec::new();
+        for (i, _) in sig.lifetimes.iter().enumerate().filter(|x| !x.1.parent).zip(&own).filter(|x| *x.1).map(|x| x.0) {
+            out.push(Region::Param(i as u32));
+        }
+        // The impl's type, as written: its lifetimes by position.
+        let Some(parent) = cx.tcx.generics[d.0 as usize].parent else { return out };
+        let def = &cx.r.defs[parent.0 as usize];
+        if def.kind != crate::resolve::DefKind::Impl {
+            return out;
+        }
+        let iast = &cx.crates[def.krate as usize].files[def.file as usize].ast;
+        let Some(written) = iast
+            .children(def.node)
+            .iter()
+            .rev()
+            .copied()
+            .find(|&c| iast.kind(c) == Kind::PathType)
+            .and_then(|t| iast.child(t, Kind::Path))
+            .and_then(|p| last_segment(iast, p))
+            .and_then(|s| iast.child(s, Kind::GenericArgs))
+        else {
+            return out;
+        };
+        let names = iast.children(written).iter().filter(|&&c| iast.kind(c) == Kind::Lifetime).map(|&c| iast.token(c).0);
+        for (name, _) in names.zip(&of_type).filter(|x| *x.1) {
+            if let Some(i) = sig.lifetimes.iter().position(|l| l.parent && l.name == name) {
+                out.push(Region::Param(i as u32));
             }
         }
         out

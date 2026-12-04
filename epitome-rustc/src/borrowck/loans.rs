@@ -2286,6 +2286,11 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             Kind::MethodCall => ast.child(at, Kind::Segment),
             _ => None,
         };
+        // `Self(..)`: the arguments the impl's type is written with.
+        let seg = match seg {
+            Some(s) if ast.children(s).first().is_some_and(|&n| ast.token(n).0 == "Self") => self.impl_self_segment().or(Some(s)),
+            s => s,
+        };
         let Some(g) = seg.and_then(|s| ast.child(s, Kind::GenericArgs)) else { return Vec::new() };
         let given: Vec<NodeId> = ast.children(g).iter().copied().filter(|&c| !matches!(ast.kind(c), Kind::Lifetime | Kind::AssocConstraint)).collect();
         let Some(gs) = cx.tcx.generics.get(d.0 as usize) else { return Vec::new() };
@@ -2304,6 +2309,20 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             }
         }
         out
+    }
+
+    /// The last segment of the type of the impl this body is in, if
+    /// written in the body's file.
+    fn impl_self_segment(&self) -> Option<NodeId> {
+        let cx = self.cx;
+        let parent = cx.tcx.generics[self.cfg.owner.0 as usize].parent?;
+        let def = &cx.r.defs[parent.0 as usize];
+        if def.kind != crate::resolve::DefKind::Impl || def.krate != self.cfg.krate || def.file != self.cfg.file {
+            return None;
+        }
+        let ast = &cx.crates[def.krate as usize].files[def.file as usize].ast;
+        let self_ty = ast.children(def.node).iter().rev().copied().find(|&c| ast.kind(c) == crate::ast::Kind::PathType)?;
+        last_segment(ast, ast.child(self_ty, crate::ast::Kind::Path)?)
     }
 
     /// For each slot of `t`, which the written type `n` describes: whether

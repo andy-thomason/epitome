@@ -572,9 +572,26 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
                 adt.variants.iter().flat_map(|v| &v.fields).map(|f| crate::ty::collect::subst(tcx, f.ty, &params, &args)).collect()
             }
+            // A closure of this body is what it captured.
+            TyKind::Closure(c, _, _) | TyKind::AsyncBlock(c, _, _) if self.closures.contains(&c) => self.captured_types(c),
             _ => return false,
         };
         parts.into_iter().any(|x| self.auto_fails(x, tr, seen))
+    }
+
+    /// What the closure `c`, written in this body, holds: of each variable
+    /// it uses whole, the value, or a reference to it.
+    fn captured_types(&mut self, c: crate::ty::ClosureId) -> Vec<Ty> {
+        let captures = self.captures(c);
+        captures
+            .into_iter()
+            // (Of one used by its fields, only those are held.)
+            .filter(|x| x.whole)
+            .filter_map(|x| {
+                let t = *self.types.get(&x.local)?;
+                Some(if x.by_value { t } else { self.mk(TyKind::Ref(Mutbl::Not, t)) })
+            })
+            .collect()
     }
 
     /// `select` for the trait of a projection: a bound that could be any

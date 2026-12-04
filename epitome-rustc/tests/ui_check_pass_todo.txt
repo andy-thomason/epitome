@@ -24,7 +24,7 @@ nll/issue-46589.rs#legacy: borrowck rejects it (E0499@29)
 nll/issue-48179.rs: borrowck rejects it (E0515@32)
 pattern/deref-patterns/const-pats-do-not-mislead-inference.rs#deref_patterns: type check: a trait bound is not satisfied
 pin-ergonomics/pattern-matching-deref-pattern.rs#pin_ergonomics: type check: pattern of another type
-proc-macro/edition-imports-2018.rs: import not resolved: __ui_test_72::check: use import::Path (as Path)
+proc-macro/edition-imports-2018.rs: import not resolved: __ui_test_130::check: use import::Path (as Path)
 proc-macro/hygiene_example.rs: macro not found: hello!
 proc-macro/invalid-punct-ident-4.rs: error: proc macro `lexer_failure`: assertion `left == right` failed (invalid-punct-ident-4.rs:7:1)
 proc-macro/issue-79825.rs: error: proc macro `assert_input`: assertion `left == right` failed (issue-79825.rs:7:1)

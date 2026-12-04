@@ -31,7 +31,8 @@ pub(super) fn resolve_imports(r: &mut Resolver) {
     // macros, which expansion finds by name: nothing to bind here.
     pending.retain(|&i| {
         let imp = &r.imports[i];
-        !imp.path.first().is_some_and(|first| r.crate_proc_macros[imp.krate as usize].iter().any(|p| p == first))
+        let first = imp.path.iter().find(|&&s| !matches!(s, "crate" | "self" | "" | "::"));
+        !first.is_some_and(|first| r.crate_proc_macros[imp.krate as usize].iter().any(|p| p == first))
     });
     r.failed_imports = pending;
     find_preludes(r);

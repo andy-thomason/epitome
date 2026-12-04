@@ -378,6 +378,12 @@ impl<'c, 'r, 's> Collector<'c, 'r, 's> {
                     let root = self.r.roots[t];
                     let def = self.r.modules[root.0 as usize].def.unwrap();
                     self.r.bind(m, bound, Ns::Type, Res::Def(def), vis);
+                } else if bound != name {
+                    // A proc-macro library renamed.
+                    let libs = &mut self.r.crate_proc_macros[self.krate as usize];
+                    if libs.iter().any(|p| p == name) {
+                        libs.push(bound.to_string());
+                    }
                 }
             }
             Kind::ExternBlock => {

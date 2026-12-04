@@ -17,7 +17,6 @@ higher-ranked/leak-check/leak-check-in-selection-4-hr-nested.rs#old: type check:
 higher-ranked/leak-check/leak-check-in-selection-5-ambig.rs#next: type check: type annotations needed
 higher-ranked/leak-check/leak-check-in-selection-5-ambig.rs#old: type check: type annotations needed
 hygiene/cross-crate-define-and-use.rs: type check: struct literal of something that is not a struct or variant
-hygiene/issue-32922.rs: error: expanding `foo!`: expected the end of the input, found `;` (eager-from-opaque.rs:14:9)
 impl-trait/nested-hkl-lifetime.rs: type check: type annotations needed
 impl-trait/non-defining-uses/ambiguous-ops.rs#next: type check: dereference of something that does not implement `Deref`
 impl-trait/precise-capturing/external-macro.rs: path not resolved: element
@@ -27,7 +26,6 @@ nll/issue-46589.rs#legacy: borrowck rejects it (E0499@29)
 nll/issue-48179.rs: borrowck rejects it (E0515@32)
 pattern/deref-patterns/const-pats-do-not-mislead-inference.rs#deref_patterns: type check: a trait bound is not satisfied
 pin-ergonomics/pattern-matching-deref-pattern.rs#pin_ergonomics: type check: pattern of another type
-proc-macro/attributes-included.rs: error: proc macro `bar`: assertion `left == right` failed (attributes-included.rs:11:1)
 proc-macro/edition-imports-2018.rs: import not resolved: __ui_test_72::check: use import::Path (as Path)
 proc-macro/hygiene_example.rs: macro not found: hello!
 proc-macro/invalid-punct-ident-4.rs: error: proc macro `lexer_failure`: assertion `left == right` failed (invalid-punct-ident-4.rs:7:1)
@@ -35,7 +33,6 @@ proc-macro/issue-79825.rs: error: proc macro `assert_input`: assertion `left == 
 proc-macro/meta-macro-hygiene.rs: left out: proc-macro crates rustc cannot build
 proc-macro/modules-in-input.rs: error: proc macro `expect_mod_item`: assertion `left == right` failed (modules-in-input.rs:10:1)
 proc-macro/panic-abort.rs: left out: proc-macro crate
-proc-macro/test-count-attributes.rs: error: proc macro `assert_no_attributes`: assertion `left == right` failed (test-count-attributes.rs:8:1)
 proc-macro/test.rs: error: proc macro `run`: assertion `left == right` failed (test.rs:14:1)
 rfcs/rfc-2457-non-ascii-idents/idents-normalized.rs: error: unexpected character '\u{301}' (idents-normalized.rs:6:15)
 rfcs/rfc-2565-param-attrs/issue-64682-dropping-first-attrs-in-impl-fns.rs: error: proc macro `rename_params`: assertion `left == right` failed (issue-64682-dropping-first-attrs-in-impl-fns.rs:9:1)

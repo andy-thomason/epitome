@@ -527,7 +527,8 @@ fn main() -> ExitCode {
                 }
             }
             if dump_ir || output.is_some() {
-                let diags = session.const_eval(&crates, &r, &tcx, &index, &mut res, &mono, epitome_rustc::lower::Target::host());
+                let mut diags = session.const_eval(&crates, &r, &tcx, &index, &mut res, &mono, epitome_rustc::lower::Target::host());
+                diags.extend(session.length_mismatches(&crates, &r, &tcx, &index, &res, &[crates.len() as u32 - 1]));
                 for d in &diags {
                     println!("{d}");
                 }

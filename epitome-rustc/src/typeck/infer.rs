@@ -319,8 +319,14 @@ impl<'t, 's> Infer<'t, 's> {
     /// Two constants that are not known to differ (an expression not yet
     /// evaluated agrees with anything).
     fn consts_agree(&self, c: crate::ty::ConstId, d: crate::ty::ConstId) -> bool {
-        match (self.tcx.const_of(c), self.tcx.const_of(d)) {
-            (Const::Value(a), Const::Value(b)) => a == b,
+        // (An expression's value, once it has been evaluated.)
+        let value = |c| match self.tcx.const_of(c) {
+            Const::Value(v) => Some(v),
+            Const::Expr(k, f, n) => self.tcx.evaluated.lock().unwrap().get(&(k, f, n)).copied(),
+            _ => None,
+        };
+        match (value(c), value(d)) {
+            (Some(a), Some(b)) => a == b,
             // A const parameter's value is not inferred yet: two of them
             // (an impl's `N` and the body's) may well be the same.
             _ => true,

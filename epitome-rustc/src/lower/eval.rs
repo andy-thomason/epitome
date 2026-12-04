@@ -11,7 +11,7 @@ use crate::mono::{Item, MonoItems};
 use crate::resolve::{DefId, DefKind, Resolver};
 use crate::session::{ParsedCrate, Session};
 use crate::ty::{Const, IntTy, List, Ty, TyCtxt, TyKind, UintTy};
-use crate::error::ErrorKind;
+use crate::error::{Code, ErrorKind};
 use crate::typeck::{Index, TypeckResults};
 use epitome_ir::module::{GlobalId, Module};
 
@@ -160,7 +160,9 @@ impl Session {
             let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.collect_mono_items_lazily(crates, r, tcx, &index, res, roots)));
             got.unwrap_or(MonoItems { items: Vec::new(), uses: 0, unresolved: Vec::new() })
         };
-        self.evaluate_constants(crates, r, tcx, &index, res, &mono, super::Target::host(), &only)
+        let mut diags = self.evaluate_constants(crates, r, tcx, &index, res, &mono, super::Target::host(), &only);
+        diags.extend(self.length_mismatches(crates, r, tcx, &index, res, &only));
+        diags
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -177,6 +179,7 @@ impl Session {
     ) -> Vec<Diagnostic> {
         let usize_ty = tcx.mk(TyKind::Uint(UintTy::Usize));
         let mut diags = Vec::new();
+        self.record_lengths(crates, r, tcx, index, target, only);
         // Lengths first, in rounds: one may need another.
         let lcx = crate::layout::LayoutCx::new(tcx, r, crates, index, crate::layout::TargetData { ptr_size: target.ptr_size });
         let mut lengths: Vec<Target> = tcx
@@ -286,6 +289,49 @@ impl Session {
         diags.sort_by(|a, b| (a.krate, &a.file, a.line, a.col).cmp(&(b.krate, &b.file, b.line, b.col)));
         diags.dedup();
         diags
+    }
+
+    /// Leaves in `tcx` the values of the constant expressions of the crates
+    /// `only` that the syntax-tree evaluator works out, for type checking
+    /// to compare. (Not of those in generic code.)
+    fn record_lengths<'s>(&'s self, crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt<'s>, index: &Index<'s>, target: super::Target, only: &[u32]) {
+        let lcx = crate::layout::LayoutCx::new(tcx, r, crates, index, crate::layout::TargetData { ptr_size: target.ptr_size });
+        for c in tcx.const_exprs() {
+            if let Const::Expr(k, f, n) = tcx.const_of(c)
+                && only.contains(&k)
+                && !in_generic(r, tcx, crates, k, f, n)
+                && let Some(v) = lcx.eval_const(c, &Default::default())
+                && v >= 0
+            {
+                tcx.evaluated.lock().unwrap().insert((k, f, n), v as u128);
+            }
+        }
+    }
+
+    /// The mismatched types that only knowing the constants' values shows:
+    /// the bodies of the crates `only` that `res` has are checked again.
+    pub fn length_mismatches<'s>(&'s self, crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt<'s>, index: &Index<'s>, res: &TypeckResults, only: &[u32]) -> Vec<Diagnostic> {
+        // (With something wrong in a constant, a length's value may be
+        // too.)
+        let broken: FastSet<u32> = r
+            .defs
+            .iter()
+            .filter(|d| only.contains(&d.krate) && matches!(d.kind, DefKind::Const | DefKind::AssocConst) && spoilt(crates, res, d.krate, d.file, d.node))
+            .map(|d| d.krate)
+            .collect();
+        let known: FastSet<u32> = tcx.evaluated.lock().unwrap().keys().map(|x| x.0).collect();
+        let only: Vec<u32> = only.iter().copied().filter(|k| known.contains(k) && !broken.contains(k)).collect();
+        let only = &only[..];
+        if only.is_empty() {
+            return Vec::new();
+        }
+        let owners: Vec<DefId> = res.checked.iter().copied().filter(|d| only.contains(&r.defs[d.0 as usize].krate)).collect();
+        let mut again = TypeckResults::empty(crates);
+        self.typeck_owners(crates, r, tcx, index, &owners, &mut again);
+        let before = self.typeck_diagnostics(crates, res, only);
+        let mut found = self.typeck_diagnostics(crates, &again, only);
+        found.retain(|d| d.code == Code::E0308 && !before.contains(d));
+        found
     }
 
     /// Lowers what `roots` reach and runs each of `targets`.

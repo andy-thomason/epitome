@@ -453,7 +453,12 @@ impl<'s> Resolver<'s> {
             }
             found
                 .or_else(|| self.preludes[krate as usize].and_then(|p| self.lookup(p, name, Ns::Macro, m)))
-                .or_else(|| self.roots.iter().find_map(|&root| self.lookup(root, name, Ns::Macro, root)))?
+                // (A helper of a `local_inner_macros` macro: at the
+                // root of a crate this one can name.)
+                .or_else(|| {
+                    self.crate_names.iter().find_map(|c| self.lookup(self.extern_prelude(krate, c)?, name, Ns::Macro, m))
+                })
+                .or_else(|| self.lookup(self.roots[krate as usize], name, Ns::Macro, m))?
         } else {
             let edition = self.path_edition(krate, root);
             let by_path = |start: ModId, used: usize| {

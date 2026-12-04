@@ -363,7 +363,8 @@ fn to_flat(tokens: &[Token]) -> Json {
                 f.ident.extend([span, text, raw]);
                 f.token_tree.push(x << 2 | 3);
             } else {
-                let joint = tokens.get(i + 1).is_some_and(|n| i + 1 < end && n.is_punct() && t.touches(*n));
+                // (A delimiter is not punctuation to a macro.)
+                let joint = tokens.get(i + 1).is_some_and(|n| i + 1 < end && n.is_punct() && !matches!(n.0, "(" | "[" | "{") && t.touches(*n));
                 let p = (f.punct.len() / 3) as u32;
                 f.punct.extend([span, t.0.chars().next().unwrap() as u32, joint as u32]);
                 f.token_tree.push(p << 2 | 2);

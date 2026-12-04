@@ -885,7 +885,12 @@ impl<'x, 's> Expander<'x, 's> {
             let lib = lib.clone();
             let args: Vec<Token<'s>> =
                 file.ast.child(a, Kind::TokenTree).map_or(Vec::new(), |tt| inner(&file.ast, tt).to_vec());
-            let body = self.item_tokens(file, item, &[a])?;
+            // A `#[test]` before it has been expanded: the macro does
+            // not see it.
+            let mut skip: Vec<NodeId> =
+                attrs.iter().copied().take_while(|&x| x != a).filter(|&x| matches!(names(x).as_slice(), ["test"])).collect();
+            skip.push(a);
+            let body = self.item_tokens(file, item, &skip)?;
             let tokens = self.run_proc_macro(file, a, &lib, name, &body, Some(&args))?;
             let call_tok = file.ast.node(item).first as usize;
             let nodes = self.splice(file, item, call_tok, &tokens, place, name, self.edition)?;

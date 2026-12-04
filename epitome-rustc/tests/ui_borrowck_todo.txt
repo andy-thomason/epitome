@@ -270,7 +270,7 @@ moves/moves-based-on-type-move-out-of-closure-env-issue-1965.rs: no diagnostics 
 moves/nested-loop-moved-value-wrong-continue.rs: wrong diagnostics (missing E0382@19 E0382@46; extra E0382@6 E0382@37)
 moves/pin-mut-reborrow-infer-var-issue-107419.rs: no diagnostics (missing E0382@10)
 moves/pin-mut-reborrow.rs: no diagnostics (missing E0382@14)
-moves/suggest-borrow-for-generic-arg.rs: before borrowck: type check: a trait bound is not satisfied
+moves/suggest-borrow-for-generic-arg.rs: before borrowck: type check: type annotations needed
 nll/capture-ref-in-struct.rs: no diagnostics (missing E0597@18)
 nll/check-normalized-sig-for-wf.rs#current: no diagnostics (missing E0521@19 E0521@27 E0597@11)
 nll/check-normalized-sig-for-wf.rs#next: no diagnostics (missing E0521@19 E0521@27 E0597@11)

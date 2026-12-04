@@ -99,12 +99,21 @@ impl Session {
                 .spawn_scoped(sc, || {
                     let mut out = Vec::new();
                     let lcx = loans::Cx::new(tcx, r, crates, &var, &uses, &hr);
+                    let mut once = crate::hash::FastSet::default();
+                    for cfg in &built.cfgs {
+                        if let Some(c) = cfg.closure {
+                            let mut solver = crate::typeck::Solver::for_owner(tcx, r, crates, &index, cfg.owner);
+                            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| moves::calls_once(cfg, tcx, &mut solver))).unwrap_or(false) {
+                                once.insert(c);
+                            }
+                        }
+                    }
                     for cfg in &built.cfgs {
                         let ast = &crates[cfg.krate as usize].files[cfg.file as usize].ast;
                         let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             let mut solver = crate::typeck::Solver::for_owner(tcx, r, crates, &index, cfg.owner);
                             let order = |n: NodeId| ast.origin_of(ast.node(n).first as usize);
-                            let mut v = moves::check(cfg, tcx, &mut solver, &order);
+                            let mut v = moves::check(cfg, tcx, &mut solver, &once, &order);
                             v.extend(mutability::check(cfg, tcx, &fn_mut));
                             if std::env::var_os("EPITOME_NO_LOANS").is_none() {
                                 v.extend(loans::check(&lcx, cfg, &mut solver, &|n| ast.is_original(n)));

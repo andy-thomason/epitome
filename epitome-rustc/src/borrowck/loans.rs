@@ -1529,7 +1529,9 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 for (j, ds) in ins.iter().enumerate() {
                     let Some(ds) = ds else { continue };
                     for (k, d2) in ds.iter().enumerate() {
-                        if syms.iter().any(|a| d2.iter().any(|b| a.ties(b))) {
+                        // (`where T: 'a`: what a `T` holds may be in a `'a` result.)
+                        let outlived = |a: &Sym, b: &Sym| matches!((a, b), (Sym::Reg(r), Sym::Par(p, _) | Sym::ParAny(p)) if sig.ty_outlives.iter().any(|(t, x)| x == r && matches!(t, RTy::Param(q) if q == p)));
+                        if syms.iter().any(|a| d2.iter().any(|b| a.ties(b) || outlived(a, b))) {
                             union_into(&mut result[o], &argv[j][k]);
                         }
                     }

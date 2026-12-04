@@ -1311,6 +1311,16 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         }
     }
 
+    /// Ends the loans of what an assignment to the part `d` of a variable
+    /// overwrites: the part itself, and what is in it.
+    fn kill_overwritten(&self, st: &mut State, d: &Place) {
+        if d.proj.iter().any(|p| !matches!(p, Proj::Field(..) | Proj::Deref | Proj::Downcast(_))) {
+            return;
+        }
+        let ids: Vec<u32> = self.rooted_ids(d.local).iter().copied().filter(|&l| self.loans[l as usize].place.proj.starts_with(&d.proj)).collect();
+        st.kill(&ids);
+    }
+
     fn rooted_ids(&self, l: Local) -> &[u32] {
         &self.rooted[l.0 as usize]
     }
@@ -1328,6 +1338,8 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             StmtKind::Assign(d, rv) => {
                 if d.proj.is_empty() {
                     st.kill(self.rooted_ids(d.local));
+                } else {
+                    self.kill_overwritten(st, d);
                 }
                 let n = self.cx.slots(d.ty) as usize;
                 let mut vals = match rv {
@@ -1923,13 +1935,25 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     v
                 });
                 let returns = returns.unwrap_or_default();
+                let before = self.out.len();
                 for a in &reads {
                     self.conflict(&st, &live[i], a, own, (b.0, i as u32), &returns);
                 }
+                let used = self.out[before..].iter().any(|r| r.kind.code() == Some(Code::E0503));
+                let read = self.out.len();
                 for a in &writes {
                     // (A whole-variable assignment ends the loans of what it
                     // pointed to: they are not in its way unless it is.)
                     self.conflict(&st, &live[i + 1], a, own, (b.0, i as u32), &returns);
+                }
+                // (`x += 1` of what is mutably borrowed is one error, that of
+                // its use; through a reference, it is both.)
+                if used && writes.iter().all(|a| !a.place.proj.contains(&Proj::Deref)) {
+                    let mut k = 0;
+                    self.out.retain(|r| {
+                        k += 1;
+                        k <= read || r.kind.code() != Some(Code::E0506)
+                    });
                 }
                 self.static_fields(s, &st);
                 let env_before = self.env_holds(&st);
@@ -2713,9 +2737,25 @@ pub fn closure_hr<'s>(cfgs: &[Cfg], crates: &[ParsedCrate<'s>], r: &Resolver<'s>
 pub fn closure_uses(cfgs: &[Cfg], tcx: &TyCtxt) -> FastMap<ClosureId, Vec<UpvarUse>> {
     let is_mut_ref = |t: Ty| matches!(tcx.kind(t), TyKind::Ref(Mutbl::Mut, _));
     let mut out: FastMap<ClosureId, Vec<UpvarUse>> = FastMap::default();
-    for cfg in cfgs {
+    // (A closure's own closures come after it: theirs are known first.)
+    for cfg in cfgs.iter().rev() {
         let Some(c) = cfg.closure else { continue };
         let mut uses = vec![UpvarUse::default(); cfg.upvars.len()];
+        // The temporaries that a closure in this body changes what it
+        // captured through.
+        let mut changed: Vec<Local> = Vec::new();
+        for b in cfg.reachable() {
+            for s in &cfg.blocks[b.0 as usize].stmts {
+                let StmtKind::Assign(_, Rvalue::Aggregate(AggKind::Closure(inner), ops)) = &s.kind else { continue };
+                for (k, o) in ops.iter().enumerate() {
+                    if let Operand::Use(t) = o
+                        && out.get(inner).and_then(|u| u.get(k)).is_some_and(|u| u.mutated)
+                    {
+                        changed.push(t.local);
+                    }
+                }
+            }
+        }
         let mut visit = |p: &Place, mutating: bool| {
             if p.local != Local(1) {
                 return;
@@ -2741,6 +2781,7 @@ pub fn closure_uses(cfgs: &[Cfg], tcx: &TyCtxt) -> FastMap<ClosureId, Vec<UpvarU
                 if let StmtKind::Assign(d, rv) = &s.kind {
                     visit(d, true);
                     match rv {
+                        Rvalue::CaptureRef(p) => visit(p, changed.contains(&d.local)),
                         Rvalue::Ref(m, p) | Rvalue::AddrOf(m, p) => visit(p, *m == Mutbl::Mut),
                         _ => {
                             for p in rvalue_places(rv) {

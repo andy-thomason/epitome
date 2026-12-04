@@ -191,6 +191,67 @@ pub(super) fn check_body<'s>(
     Some(cx.finish())
 }
 
+/// Checks the constant expressions that items write outside any body (an
+/// enum's discriminants, the lengths of the array types in a signature, a
+/// field or an impl's header), keeping only the errors.
+pub(super) fn check_item_consts<'s>(tcx: &TyCtxt<'s>, r: &Resolver<'s>, crates: &[ParsedCrate<'s>], index: &Index<'s>, out: &mut Vec<(u32, u32, NodeId, ErrorKind)>) {
+    let mut seen: FastSet<(u32, u32, NodeId)> = FastSet::default();
+    // (The innermost items first: theirs are the generics in scope.)
+    for i in (0..r.defs.len() as u32).rev() {
+        let owner = DefId(i);
+        let def = &r.defs[owner.0 as usize];
+        let (k, file) = (def.krate, def.file);
+        if def.parent.is_none() || !matches!(def.kind, DefKind::Fn | DefKind::AssocFn | DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Impl | DefKind::Static | DefKind::Const) {
+            continue;
+        }
+        let ast = &crates[k as usize].files[file as usize].ast;
+        if matches!(ast.kind(def.node), Kind::Delegation | Kind::UseTree) {
+            continue;
+        }
+        // (Each expression, and the type it is to have, if one is.)
+        let mut wanted: Vec<(NodeId, Option<Ty>)> = Vec::new();
+        // (With an integer `repr`, the discriminants are of that type.)
+        let repr_int = def.kind == DefKind::Enum
+            && ast.children(def.node).iter().any(|&c| {
+                ast.kind(c) == Kind::Attribute && {
+                    let text = ast.text(c);
+                    text.contains("repr") && ["i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize"].iter().any(|t| text.contains(t))
+                }
+            });
+            && ast.children(def.node).iter().any(|&c| ast.kind(c) == Kind::Attribute && ast.text(c).contains("repr") && (ast.text(c).contains('i') && ast.text(c).chars().any(|x| x.is_ascii_digit()) || ast.text(c).contains("u8") || ast.text(c).contains("u16") || ast.text(c).contains("u32") || ast.text(c).contains("u64") || ast.text(c).contains("usize") || ast.text(c).contains("isize")));
+        let mut stack: Vec<NodeId> = ast.children(def.node).to_vec();
+        while let Some(n) = stack.pop() {
+            match ast.kind(n) {
+                // Bodies, and items of their own.
+                Kind::Block | Kind::Fn | Kind::Impl | Kind::Struct | Kind::Enum | Kind::Union | Kind::Trait | Kind::Mod | Kind::MacroCall | Kind::Attribute => continue,
+                Kind::ArrayType => {
+                    if let Some(&len) = ast.children(n).iter().rev().find(|&&c| is_expr(ast.kind(c))) {
+                        wanted.push((len, Some(tcx.mk(TyKind::Uint(UintTy::Usize)))));
+                    }
+                }
+                Kind::Variant if def.kind == DefKind::Enum && !repr_int => {
+                    if let Some(&v) = ast.children(n).iter().find(|&&c| is_expr(ast.kind(c))) {
+                        wanted.push((v, Some(tcx.mk(TyKind::Int(IntTy::Isize)))));
+                    }
+                }
+                _ => {}
+            }
+            stack.extend(ast.children(n).iter().copied());
+        }
+        for (e, expected) in wanted {
+            if !seen.insert((k, file, e)) || matches!(ast.kind(e), Kind::Underscore) {
+                continue;
+            }
+            let mut cx = FnCtxt::new(tcx, r, crates, index, owner, k, file);
+            let got = cx.expr(e, expected);
+            if let Some(t) = expected {
+                cx.coerce(e, got, t);
+            }
+            out.extend(cx.finish().located.into_iter().map(|(n, why)| (k, file, n, why)));
+        }
+    }
+}
+
 /// Whether a node kind is an expression.
 fn is_expr(k: Kind) -> bool {
     use Kind::*;

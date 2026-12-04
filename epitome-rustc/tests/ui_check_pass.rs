@@ -25,6 +25,9 @@
 //! a child process, so that a test that crashes or hangs the compiler is
 //! found (by halving) and fails on its own.
 //!
+//! Batches run side by side, a quarter as many at once as there are
+//! hardware threads (`EPITOME_UI_JOBS` says otherwise).
+//!
 //! A test's auxiliary crates (`//@ aux-build`, `//@ aux-crate`,
 //! `//@ add-minicore`) are crates of the session too, by their names; a
 //! batch never has two different crates of one name. Lang items are the
@@ -66,6 +69,8 @@ use epitome_rustc::session::{CrateRoot, Options, Session};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex};
 
 /// A test to run: its path under `tests/ui` (with `#revision` for one
 /// revision of a test with several), the edition it asks for, the
@@ -932,7 +937,10 @@ fn run(library: &Path, tests: &[&Test], want: Want) -> Vec<Option<String>> {
 /// the test that fails is found.
 fn run_isolated(library: &Path, tests: &[&Test], out: &mut Vec<Option<String>>, want: Want) {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
-    let (batch, results) = (dir.join(format!("ui_{}.batch", want.name())), dir.join(format!("ui_{}.results", want.name())));
+    // (Names of this child's own: others run beside it.)
+    static CHILDREN: AtomicUsize = AtomicUsize::new(0);
+    let n = CHILDREN.fetch_add(1, Ordering::Relaxed);
+    let (batch, results) = (dir.join(format!("ui_{}_{n}.batch", want.name())), dir.join(format!("ui_{}_{n}.results", want.name())));
     let mut list = String::new();
     for t in tests {
         let line = |kind: &str, name: &str, e: Edition, path: &Path, cfg: &[String], deps: &[String]| {
@@ -949,6 +957,7 @@ fn run_isolated(library: &Path, tests: &[&Test], out: &mut Vec<Option<String>>, 
         }
     }
     std::fs::write(&batch, list).unwrap();
+    let slot = Slot::take();
     let _ = std::fs::remove_file(&results);
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["check_pass_tests_are_accepted", "--exact", "--nocapture"])
@@ -982,6 +991,8 @@ fn run_isolated(library: &Path, tests: &[&Test], out: &mut Vec<Option<String>>, 
     };
     let stderr = reader.join().unwrap();
     let lines = std::fs::read_to_string(&results).unwrap_or_default();
+    drop(slot);
+    let _ = (std::fs::remove_file(&batch), std::fs::remove_file(&results));
     if status.is_some_and(|s| s.success()) && lines.lines().count() == tests.len() {
         out.extend(lines.lines().map(|l| l.strip_prefix("fail\t").map(str::to_string)));
         return;
@@ -1007,6 +1018,62 @@ fn run_isolated(library: &Path, tests: &[&Test], out: &mut Vec<Option<String>>, 
     let (a, b) = tests.split_at(tests.len() / 2);
     run_isolated(library, a, out, want);
     run_isolated(library, b, out, want);
+}
+
+/// How many children run at once (`EPITOME_UI_JOBS`): each is a session
+/// that holds the standard library, and uses several threads itself.
+fn jobs() -> usize {
+    let set = std::env::var("EPITOME_UI_JOBS").ok().and_then(|n| n.parse().ok());
+    set.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get() / 4)).max(1)
+}
+
+/// One of the `jobs()` places for a running child, shared by the tests of
+/// this process.
+struct Slot;
+
+static RUNNING: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+impl Slot {
+    fn take() -> Slot {
+        let mut n = RUNNING.0.lock().unwrap();
+        while *n >= jobs() {
+            n = RUNNING.1.wait(n).unwrap();
+        }
+        *n += 1;
+        Slot
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        *RUNNING.0.lock().unwrap() -= 1;
+        RUNNING.1.notify_one();
+    }
+}
+
+/// The tests (by index) in batches whose auxiliary crates do not clash: one
+/// name, one crate. Each goes in the first batch that has room for it.
+fn batches(tests: &[Test]) -> Vec<Vec<usize>> {
+    let mut batches: Vec<(Vec<usize>, BTreeMap<&str, &Aux>)> = Vec::new();
+    let mut alone = Vec::new();
+    for (i, t) in tests.iter().enumerate() {
+        if t.alone {
+            alone.push(vec![i]);
+            continue;
+        }
+        let fits = |(b, names): &(Vec<usize>, BTreeMap<&str, &Aux>)| {
+            b.len() < BATCH && !t.aux.iter().any(|a| names.get(a.name.as_str()).is_some_and(|b| *b != a))
+        };
+        let k = batches.iter().position(fits).unwrap_or_else(|| {
+            batches.push(Default::default());
+            batches.len() - 1
+        });
+        batches[k].0.push(i);
+        batches[k].1.extend(t.aux.iter().map(|a| (a.name.as_str(), a)));
+    }
+    let batches: Vec<Vec<usize>> = batches.into_iter().map(|b| b.0).chain(alone).collect();
+    eprintln!("{} tests in {} sessions ({} alone)", tests.len(), batches.len(), tests.iter().filter(|t| t.alone).count());
+    batches
 }
 
 /// In a child process: runs the tests `EPITOME_UI_BATCH` lists and writes
@@ -1150,29 +1217,26 @@ fn drive(want: Want) {
         }
     }
     let t = std::time::Instant::now();
-    // Batches of tests whose auxiliary crates do not clash: one name, one
-    // crate.
-    let mut batches: Vec<Vec<&Test>> = vec![Vec::new()];
-    let mut names: BTreeMap<&str, &Aux> = BTreeMap::new();
-    for t in &tests {
-        if t.alone {
-            batches.push(vec![t]);
-            batches.push(Vec::new());
-            names.clear();
-            continue;
+    let batches = batches(&tests);
+    // The batches side by side: each in a child of its own (see `Slot`).
+    let next = AtomicUsize::new(0);
+    let found = Mutex::new(vec![None; tests.len()]);
+    std::thread::scope(|scope| {
+        for _ in 0..jobs().min(batches.len()) {
+            scope.spawn(|| {
+                while let Some(batch) = batches.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let of: Vec<&Test> = batch.iter().map(|&i| &tests[i]).collect();
+                    let mut out = Vec::new();
+                    run_isolated(&library, &of, &mut out, want);
+                    let mut found = found.lock().unwrap();
+                    for (&i, v) in batch.iter().zip(out) {
+                        found[i] = v;
+                    }
+                }
+            });
         }
-        let clash = t.aux.iter().any(|a| names.get(a.name.as_str()).is_some_and(|b| *b != a));
-        if clash || batches.last().unwrap().len() == BATCH {
-            batches.push(Vec::new());
-            names.clear();
-        }
-        names.extend(t.aux.iter().map(|a| (a.name.as_str(), a)));
-        batches.last_mut().unwrap().push(t);
-    }
-    let mut verdicts = Vec::new();
-    for b in batches.iter().filter(|b| !b.is_empty()) {
-        run_isolated(&library, b, &mut verdicts, want);
-    }
+    });
+    let verdicts = found.into_inner().unwrap();
     let elapsed = t.elapsed();
 
     let mut by_reason: BTreeMap<String, usize> = BTreeMap::new();

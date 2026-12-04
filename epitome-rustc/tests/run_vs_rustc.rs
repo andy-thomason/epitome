@@ -15,6 +15,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 fn sysroot() -> Option<PathBuf> {
     let out = Command::new("rustc").args(["--print", "sysroot"]).output().ok()?;
@@ -76,8 +78,11 @@ fn programs_match_rustc() {
         std::fs::read_dir(&programs_dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "rs")).collect();
     programs.sort();
     assert!(programs.len() >= 5, "programs: {programs:?}");
-    let mut failed = Vec::new();
-    for p in &programs {
+    // The programs side by side: each is built three times and run.
+    let next = AtomicUsize::new(0);
+    let failures = Mutex::new(Vec::new());
+    let check = |p: &Path| {
+        let mut failed = Vec::new();
         let name = p.file_stem().unwrap().to_string_lossy().into_owned();
         let rc = dir.join(format!("{name}.rustc"));
         let text = std::fs::read_to_string(p).unwrap();
@@ -120,7 +125,21 @@ fn programs_match_rustc() {
                 failed.push(format!("{name} (optimised: {opt}): got {got:?}\nrustc's gives {want:?}"));
             }
         }
-    }
+        failed
+    };
+    let jobs = std::thread::available_parallelism().map_or(1, |n| n.get() / 4).max(1);
+    std::thread::scope(|scope| {
+        for _ in 0..jobs {
+            scope.spawn(|| {
+                while let Some(p) = programs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let found = check(p);
+                    failures.lock().unwrap().extend(found);
+                }
+            });
+        }
+    });
+    let mut failed = failures.into_inner().unwrap();
+    failed.sort();
     let _ = std::fs::remove_dir_all(&dir);
     assert!(failed.is_empty(), "{}", failed.join("\n\n"));
 }

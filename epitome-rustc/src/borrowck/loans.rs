@@ -2232,7 +2232,6 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     // (`'a: 'static`.)
                     Sym::Reg(r) => sig.outlives.iter().any(|(x, y)| x == r && *y == Region::Static),
                     Sym::Par(p, _) | Sym::ParAny(p) => statics.contains(p),
-                    _ => false,
                 });
                 // (What the source's own type arguments name: a parameter's
                 // borrow may be the very lifetime it names.)

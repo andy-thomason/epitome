@@ -616,7 +616,13 @@ impl<'a, 's> LayoutCx<'a, 's> {
         match adt.kind {
             AdtKind::Struct => {
                 let fields = field_layouts(&adt.variants[0])?;
-                self.univariant(&fields, repr, 0, false)
+                let mut l = self.univariant(&fields, repr, 0, false)?;
+                // What may be changed or aliased inside these hides no
+                // value from them.
+                if ["unsafe_cell", "unsafe_pinned"].iter().any(|n| tcx.lang.get(n) == Some(&d)) {
+                    l.niche = None;
+                }
+                Ok(l)
             }
             AdtKind::Union => {
                 let fields = field_layouts(&adt.variants[0])?;
@@ -713,12 +719,38 @@ impl<'a, 's> LayoutCx<'a, 's> {
         };
         let tag_bits = tag_size as u32 * 8;
         let as_tag = |v: i128| wrap(v, tag_bits, false) as u128;
-        let tag = Scalar { prim: Prim::Int { size: tag_size, signed }, start: as_tag(min), end: as_tag(max) };
+        // The values the tag takes: the shortest range, wrapping round,
+        // holding every discriminant, which leaves the most for niches.
+        let (mut start, mut end) = (as_tag(min), as_tag(max));
+        let mask = u128::MAX >> (128 - tag_bits);
+        let mut tags: Vec<u128> = discrs.iter().map(|&v| as_tag(v)).collect();
+        tags.sort_unstable();
+        tags.dedup();
+        let mut gap = start.wrapping_sub(end).wrapping_sub(1) & mask;
+        // Each pair of neighbours, and the last with the first.
+        let round = (tags[0], tags[tags.len() - 1]);
+        for (from, to) in tags.windows(2).map(|w| (w[1], w[0])).chain([round]) {
+            let room = from.wrapping_sub(to).wrapping_sub(1) & mask;
+            if room > gap {
+                gap = room;
+                (start, end) = (from, to);
+            }
+        }
+        let tag = Scalar { prim: Prim::Int { size: tag_size, signed }, start, end };
         let tag_align = tag_size as u64;
         // Each variant after the tag.
         let mut variants = Vec::new();
+        // With a `repr`, a variant is the tag and then its fields as
+        // written; with `repr(C)`, the fields of all start at the same
+        // place, as a union of them would.
+        let prefix = if repr.c {
+            let align = variant_fields.iter().flatten().map(|f| repr.pack.map_or(f.align, |p| f.align.min(p))).max().unwrap_or(1);
+            round_up(tag_align, align)
+        } else {
+            tag_align
+        };
         for f in &variant_fields {
-            let mut v = self.univariant(f, repr, tag_align, false)?;
+            let mut v = self.univariant(f, repr, prefix, explicit)?;
             v.variants = Variants::Single { index: variants.len() as u32 };
             variants.push(v);
         }

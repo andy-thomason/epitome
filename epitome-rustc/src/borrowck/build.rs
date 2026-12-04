@@ -289,6 +289,24 @@ impl<'a, 's> Builder<'a, 's> {
     /// variants each have such a field), a struct or tuple with such a field.
     /// (Whether it can be seen to be is not asked: a call past which the code
     /// is taken as not reached only loses errors.)
+    /// Whether field `i` of struct `d` can be seen from this body.
+    fn field_seen(&self, d: DefId, i: usize) -> bool {
+        let r = self.cx.r;
+        let def = &r.defs[d.0 as usize];
+        let ast = &self.cx.crates[def.krate as usize].files[def.file as usize].ast;
+        let public = ast
+            .children(def.node)
+            .iter()
+            .filter(|&&c| matches!(ast.kind(c), Kind::NamedFields | Kind::TupleFields))
+            .flat_map(|&l| ast.children(l).iter().filter(|&&f| matches!(ast.kind(f), Kind::FieldDef | Kind::TupleField)))
+            .nth(i)
+            .is_some_and(|&f| ast.child(f, Kind::Visibility).is_some());
+        match (def.parent, r.defs[self.cfg.owner.0 as usize].parent) {
+            (Some(home), Some(here)) => public || r.visible(crate::resolve::Vis::Restricted(home), here),
+            _ => true,
+        }
+    }
+
     fn uninhabited(&self, t: Ty, depth: u32) -> bool {
         let tcx = self.tcx();
         if depth > 4 {
@@ -305,7 +323,11 @@ impl<'a, 's> Builder<'a, 's> {
                 };
                 match adt.kind {
                     AdtKind::Enum => adt.variants.iter().all(field_void),
-                    AdtKind::Struct => adt.variants.first().is_some_and(field_void),
+                    // (Only fields this body can see say so: a private
+                    // one may change.)
+                    AdtKind::Struct => adt.variants.first().is_some_and(|v| {
+                        v.fields.iter().enumerate().any(|(i, f)| self.uninhabited(subst(tcx, f.ty, &tcx.all_params(d), &args), depth + 1) && self.field_seen(d, i))
+                    }),
                     AdtKind::Union => false,
                 }
             }

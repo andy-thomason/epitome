@@ -725,8 +725,14 @@ impl<'a, 's> Builder<'a, 's> {
                 match self.res(kids[0]) {
                     Some(Res::Local(_)) => None,
                     _ if self.tables.consts.contains_key(&n) => Some(Operand::Const(self.text(n), t)),
-                    Some(Res::Def(d)) if matches!(self.cx.r.defs[d.0 as usize].kind, DefKind::Fn | DefKind::AssocFn | DefKind::Const | DefKind::Static | DefKind::AssocConst) => {
+                    Some(Res::Def(d)) if matches!(self.cx.r.defs[d.0 as usize].kind, DefKind::Fn | DefKind::AssocFn | DefKind::Const | DefKind::AssocConst) => {
                         Some(Operand::Const(self.text(n), t))
+                    }
+                    // (A static that cannot be copied is a place, which cannot
+                    // be moved out of.)
+                    Some(Res::Def(d)) if self.cx.r.defs[d.0 as usize].kind == DefKind::Static => {
+                        let opaque = self.tcx().has_error(t) || self.tcx().has_infer(t) || matches!(self.tcx().kind(t), TyKind::Ref(..));
+                        (opaque || self.solver.may_be_copy(t)).then(|| Operand::Const(self.text(n), t))
                     }
                     Some(Res::Generic(_)) => Some(Operand::Const(self.text(n), t)),
                     _ if matches!(self.tcx().kind(t), TyKind::FnDef(..)) => Some(Operand::Const(self.text(n), t)),
@@ -1587,6 +1593,19 @@ impl<'a, 's> Builder<'a, 's> {
                 }
                 self.at(ok);
                 return Ok(());
+            }
+            // (`let _: &'a T = &..` asks the same of what no one holds. Of a
+            // place, `_` takes nothing.)
+            if static_ann && self.ast.kind(pat) == Kind::WildPat && self.ast.kind(init) == Kind::Borrow {
+                let t = self.ty(init)?;
+                let tmp = self.temp(t, s);
+                self.cfg.static_vars.push(tmp.local);
+                self.extend = Some(block_scope);
+                self.extending = true;
+                let r = self.expr_into_extending(init, &tmp);
+                self.extend = None;
+                self.extending = false;
+                return r;
             }
             if self.is_simple_binding(pat) {
                 let l = self.declare_var(pat)?;

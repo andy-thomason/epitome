@@ -1927,7 +1927,8 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 self.static_params(s, &st);
                 if let StmtKind::Assign(d, _) = &s.kind
                     && d.proj.is_empty()
-                    && self.cfg.static_vars.contains(&d.local)
+                    // (A static holds only what lives forever.)
+                    && (self.cfg.static_vars.contains(&d.local) || self.cfg.locals[d.local.0 as usize].kind == LocalKind::Static)
                 {
                     self.static_annotation(d.local, &st, s.node);
                 }
@@ -2228,6 +2229,8 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             for (k, syms) in ds.iter().enumerate() {
                 let needs = syms.iter().any(|s| match s {
                     Sym::Reg(Region::Static) => true,
+                    // (`'a: 'static`.)
+                    Sym::Reg(r) => sig.outlives.iter().any(|(x, y)| x == r && *y == Region::Static),
                     Sym::Par(p, _) | Sym::ParAny(p) => statics.contains(p),
                     _ => false,
                 });

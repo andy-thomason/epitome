@@ -117,6 +117,21 @@ pub fn check(cfg: &Cfg, tcx: &TyCtxt, fn_mut: &FastSet<ClosureId>, asked: &FastM
     }
     let mut seen = std::collections::HashSet::new();
     an.out.retain(|r| seen.insert((r.kind.code(), r.node)));
+    // A variable that should have been `mut`, borrowed so more than once, is
+    // one error, where it is declared.
+    let mut times: FastMap<u32, u32> = FastMap::default();
+    for r in &an.out {
+        if let Some(l) = r.local {
+            *times.entry(l.0).or_default() += 1;
+        }
+    }
+    let mut told = FastSet::default();
+    an.out.retain_mut(|r| {
+        let Some(l) = r.local.take() else { return true };
+        let Some(at) = cfg.locals[l.0 as usize].node.filter(|_| times[&l.0] > 1) else { return true };
+        r.node = at;
+        told.insert(l.0)
+    });
     an.out
 }
 
@@ -192,6 +207,16 @@ impl<'a, 's> An<'a, 's> {
         self.mutable(d.ty, var_mut, &p.proj, false)
     }
 
+    fn never_whole(&self, p: &Place) -> bool {
+        self.cfg.locals[p.local.0 as usize].kind == LocalKind::Var
+            && !p.proj.is_empty()
+            && !p.proj.contains(&Proj::Deref)
+            && !self.cfg.blocks.iter().any(|b| {
+                b.stmts.iter().any(|s| matches!(&s.kind, StmtKind::Assign(d, _) if d.local == p.local && d.proj.is_empty()))
+                    || matches!(&b.term, Some((Term::Call { dest, .. }, _)) if dest.local == p.local && dest.proj.is_empty())
+            })
+    }
+
     fn err(&mut self, kind: ErrorKind, node: NodeId) {
         self.out.push(Raw { kind, node, local: None });
     }
@@ -202,11 +227,23 @@ impl<'a, 's> An<'a, 's> {
             && !self.can_change(p)
         {
             self.err(ErrorKind::BorrowAsMutable, p.at.unwrap_or(node));
+            // (The variable's own fault: not what a reference lets through.)
+            let d = &self.cfg.locals[p.local.0 as usize];
+            if matches!(d.kind, LocalKind::Var | LocalKind::Arg)
+                && !d.mutable
+                && !p.proj.contains(&Proj::Deref)
+                && !(self.cfg.closure.is_some() && p.local == Local(1))
+                && let Some(last) = self.out.last_mut()
+            {
+                last.local = Some(p.local);
+            }
         }
         // `p.f = v`, `*r = v`, `a[i] = v`: p must be able to change. (A whole
         // variable is E0384, in `moves`; a whole static is here.)
         let whole_static = dest.proj.is_empty() && self.cfg.locals[dest.local.0 as usize].kind == LocalKind::Static;
-        if (!dest.proj.is_empty() || whole_static) && !self.can_change(dest) {
+        // (Giving a part of a variable that never has a whole value is the
+        // error of that, in `moves`.)
+        if (!dest.proj.is_empty() || whole_static) && !self.can_change(dest) && !self.never_whole(dest) {
             self.err(ErrorKind::AssignImmutable, dest.at.unwrap_or(node));
         }
     }

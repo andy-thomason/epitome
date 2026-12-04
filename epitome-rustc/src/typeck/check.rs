@@ -2062,7 +2062,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
         args.truncate(params.len());
         match self.r.defs[item.0 as usize].kind {
-            DefKind::AssocFn => self.mk(TyKind::FnDef(item, tcx.list(args))),
+            DefKind::AssocFn => {
+                self.wanted.push((n, item, args.clone()));
+                self.mk(TyKind::FnDef(item, tcx.list(args)))
+            }
             DefKind::AssocConst => match tcx.type_of(item) {
                 Some(t) => {
                     self.consts.push((n, item, args.clone()));
@@ -2889,7 +2892,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
             Kind::Become if kids.len() == 1 && is_expr(ast.kind(kids[0])) => {
                 let ret = self.ret;
                 let t = self.expr(kids[0], Some(ret));
-                self.coerce(kids[0], t, ret);
+                // (Nothing is done after the call to coerce what it
+                // returns: the types must be the same.)
+                let t = self.norm(t);
+                if !self.infer.unify(t, ret) {
+                    self.err(kids[0], ErrorKind::MismatchedTypes);
+                }
                 self.mk(TyKind::Never)
             }
             // `x.use`: a clone (or copy) of `x`.
@@ -4214,6 +4222,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     }
                     if self.tcx.kind(self.infer.shallow(t)) == TyKind::Never {
                         diverges = true;
+                    } else if !is_tail && matches!(k, Kind::Block | Kind::ConstBlock | Kind::If | Kind::Match | Kind::Loop | Kind::While | Kind::For) {
+                        // A block-like statement without `;` is `()`.
+                        let unit = self.unit();
+                        self.coerce(s, t, unit);
                     }
                 }
                 _ => {}
@@ -4347,6 +4359,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         return;
                     }
                 };
+                // Without `..`, one pattern for each element.
+                if rest.is_none() && kids.len() != elems.len() {
+                    self.err(p, ErrorKind::MismatchedTypes);
+                }
                 self.positional(&kids, &elems, rest, bm, by_ref);
             }
             Kind::TupleStructPat => {
@@ -4376,7 +4392,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
             Kind::PathPat => {
                 let vt = self.path_value(p, kids[0]);
-                self.infer.unify(vt, t);
+                // (A unit struct's, its arguments written or not.)
+                let unit = matches!(self.res(kids[0]), Some(Res::Def(d)) if self.r.defs[d.0 as usize].kind == DefKind::Struct);
+                if !self.infer.unify(vt, t) && unit {
+                    self.err(p, ErrorKind::MismatchedTypes);
+                }
             }
             Kind::LitPat | Kind::RangePat => {
                 for &k in &kids {
@@ -4389,6 +4409,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                             let e = self.ast.children(k)[1];
                             let lt = self.literal(e, Some(t));
                             self.infer.unify(lt, t);
+                            // No unsigned type has `-`.
+                            if matches!(tcx.kind(self.infer.shallow(t)), TyKind::Uint(_)) {
+                                self.err(k, ErrorKind::TraitNotImplemented);
+                            }
                         }
                         Kind::LitPat | Kind::PathPat => self.pat(k, t, bm, by_ref),
                         _ => {}

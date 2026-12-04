@@ -186,6 +186,14 @@ pub(super) fn check_body<'s>(
             let t = cx.fill_holes(t);
             let got = cx.expr(value, Some(t));
             cx.coerce(value, got, t);
+            // A static is shared by every thread.
+            if kind == DefKind::Static
+                && !ast.children(item).iter().any(|&c| ast.kind(c) == Kind::Attribute && ast.text(c).contains("thread_local"))
+                && let Some(sync) = cx.lang("sync")
+                && let Some(&written) = ast.children(item).iter().find(|&&c| crate::ty::lower::is_type(ast.kind(c)))
+            {
+                cx.needed.push((written, t, sync, Vec::new()));
+            }
         }
     }
     Some(cx.finish())
@@ -327,7 +335,7 @@ pub(super) struct FnCtxt<'a, 's> {
     /// The next `select` leaves out the bounds the body assumes.
     pub(super) skip_assumed: bool,
     /// Types of expressions and patterns, unresolved until the end.
-    types: FastMap<NodeId, Ty>,
+    pub(super) types: FastMap<NodeId, Ty>,
     /// What each method call (or overloaded operator) calls, and the
     /// arguments, unresolved until the end.
     pub(super) methods: Vec<(NodeId, DefId, Vec<Ty>)>,
@@ -347,7 +355,7 @@ pub(super) struct FnCtxt<'a, 's> {
     /// stand for them.
     hidden: Vec<(crate::ty::OpaqueId, Ty)>,
     /// The closures written in this body.
-    closures: Vec<crate::ty::ClosureId>,
+    pub(super) closures: Vec<crate::ty::ClosureId>,
     pub(super) ret: Ty,
     /// In a coroutine: its resume and yield types, for `yield`.
     coroutine: Option<(Ty, Ty)>,
@@ -474,7 +482,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// `Copy` out of it (directly, or into a `move` closure inside it);
     /// otherwise by reference. Whole variables are captured, not the
     /// fields used, which behaves the same while nothing is dropped.
-    fn captures(&mut self, c: crate::ty::ClosureId) -> Vec<super::Capture> {
+    pub(super) fn captures(&mut self, c: crate::ty::ClosureId) -> Vec<super::Capture> {
         let ast = self.ast;
         let (_, _, node) = self.tcx.closure_at(c);
         let is_move = |n: NodeId| ast.children(n).iter().any(|&k| ast.kind(k) == Kind::Keyword && ast.token(k).0 == "move");
@@ -544,9 +552,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         _ => false,
                     }
                 };
+            let whole = !(ast.kind(up) == Kind::Field && first);
             match out.iter_mut().find(|x| x.local == p) {
-                Some(x) => x.by_value |= by_value,
-                None => out.push(super::Capture { local: p, by_value }),
+                Some(x) => {
+                    x.by_value |= by_value;
+                    x.whole |= whole;
+                }
+                None => out.push(super::Capture { local: p, by_value, whole }),
             }
         }
         out

@@ -116,6 +116,8 @@ impl std::fmt::Display for Adjust {
 pub struct Capture {
     pub local: NodeId,
     pub by_value: bool,
+    /// Some use is of the variable itself, not only of a field of it.
+    pub whole: bool,
 }
 
 /// How a binding binds the value it matches.

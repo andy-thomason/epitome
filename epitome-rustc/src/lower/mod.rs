@@ -48,6 +48,7 @@
 mod asm;
 mod body;
 mod drop;
+mod eval;
 mod image;
 pub(crate) use body::parse_str;
 mod intrinsic;
@@ -311,6 +312,8 @@ pub(crate) struct Cx<'a, 's> {
     /// Whether `core` and `std` are built with `panic = "immediate-abort"`,
     /// where each of their panic functions aborts before anything else.
     pub immediate_abort: bool,
+    /// Lowering for the compile-time evaluator.
+    pub(crate) const_eval: bool,
 }
 
 impl<'a, 's> Cx<'a, 's> {
@@ -909,6 +912,23 @@ impl Session {
         mono: &MonoItems,
         target: Target,
     ) -> Lowered {
+        self.lower_with(crates, r, tcx, index, typeck, mono, target, &[]).0
+    }
+
+    /// `lower`; with `evals`, lowering for compile-time evaluation (with
+    /// overflow checked), and what each of them evaluates to.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn lower_with<'s>(
+        &'s self,
+        crates: &[ParsedCrate<'s>],
+        r: &Resolver<'s>,
+        tcx: &TyCtxt<'s>,
+        index: &Index<'s>,
+        typeck: &TypeckResults,
+        mono: &MonoItems,
+        target: Target,
+        evals: &[eval::Target],
+    ) -> (Lowered, Vec<Result<image::Image, image::Stop>>) {
         let mut lcx = LayoutCx::new(tcx, r, crates, index, TargetData { ptr_size: target.ptr_size });
         lcx.typeck = Some(typeck);
         let mut m = Module {
@@ -918,7 +938,7 @@ impl Session {
         };
         let drops = crate::drops::DropInfo::new(tcx);
         let mut cx =
-            Cx { tcx, r, crates, typeck, index, lcx, fns: FastMap::default(), statics: FastMap::default(), drops, owning: Default::default(), fnptr: FastMap::default(), once: FastMap::default(), immediate_abort: false, target };
+            Cx { tcx, r, crates, typeck, index, lcx, fns: FastMap::default(), statics: FastMap::default(), drops, owning: Default::default(), fnptr: FastMap::default(), once: FastMap::default(), immediate_abort: false, target, const_eval: !evals.is_empty() };
         cx.immediate_abort = self.cfg_of(0).is_some_and(|c| c.has_value("panic", "immediate-abort"));
         let mut failures = Vec::new();
         let mut solver = cx.solver();
@@ -1170,7 +1190,7 @@ impl Session {
                     functions += 1;
                     titles.insert(f, format!("the value of static {}", r.def_path(d)));
                     let size = tcx.type_of(d).and_then(|t| cx.layout(t).ok()).map(|l| l.size);
-                    let img = size.and_then(|n| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| image::run(&m, f, g, n))).ok().flatten());
+                    let img = size.and_then(|n| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| image::run(&m, f, g, n))).ok().and_then(Result::ok));
                     match img {
                         Some(img) => {
                             let c = image::constant(&mut m, &img);
@@ -1187,6 +1207,7 @@ impl Session {
                 Err(_) => failures.push(Failure { item: it, name: fname, why: "internal error".into() }),
             }
         }
+        let outcomes = evals.iter().enumerate().map(|(i, e)| eval::run(&cx, &mut m, i, e)).collect();
         if !ctors.is_empty() {
             global_ctors(&mut m, &ctors);
         }
@@ -1234,7 +1255,7 @@ impl Session {
         }
         mark_unnamed_addr(&mut m);
         let decls = cx.fns.iter().map(|(&it, d)| (it, d.g)).collect();
-        Lowered { module: m, functions, failures, partial, notes, titles, decls }
+        (Lowered { module: m, functions, failures, partial, notes, titles, decls }, outcomes)
     }
 }
 

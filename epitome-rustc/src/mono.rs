@@ -45,6 +45,9 @@ pub enum Item {
     Foreign(DefId),
     /// A `static`.
     Static(DefId),
+    /// A constant expression written in a type (an array length), by
+    /// crate, file and node: only for evaluating it (`eval.rs`).
+    ConstExpr(u32, u32, NodeId),
     /// A `const` (or associated constant) at its arguments, computed where
     /// it is used.
     Const(DefId, List),
@@ -219,18 +222,7 @@ pub fn roots(r: &Resolver, tcx: &TyCtxt, crates: &[ParsedCrate], k: u32, lib: bo
         let ast = &crates[def.krate as usize].files[def.file as usize].ast;
         crate::session::has_attribute(ast, def.node, "no_mangle") || crate::session::attribute_value(ast, def.node, "export_name").is_some()
     };
-    // What lowering's own checks call: `core`'s `panic_bounds_check`
-    // (an index out of bounds) and the `panic_const_*` of division.
-    let checks: Vec<Item> = (0..r.defs.len() as u32)
-        .map(DefId)
-        .filter(|&d| {
-            let def = &r.defs[d.0 as usize];
-            def.kind == DefKind::Fn
-                && (def.name == "panic_bounds_check" && tcx.lang.get("panic_bounds_check") == Some(&d)
-                    || PANIC_CONSTS.contains(&def.name) && r.def_path(d).starts_with("core::panicking::panic_const::"))
-        })
-        .map(|d| Item::Fn(d, empty))
-        .collect();
+    let checks = check_roots(r, tcx);
     match fns.iter().find(|&&d| !lib && is_main(d)) {
         Some(&m) => {
             let mut v = vec![Item::Fn(m, empty)];
@@ -277,6 +269,22 @@ pub fn roots(r: &Resolver, tcx: &TyCtxt, crates: &[ParsedCrate], k: u32, lib: bo
         }
         None => fns.into_iter().map(|d| Item::Fn(d, empty)).collect(),
     }
+}
+
+/// What lowering's own checks call: `core`'s `panic_bounds_check` (an
+/// index out of bounds) and the `panic_const_*` of division.
+pub(crate) fn check_roots(r: &Resolver, tcx: &TyCtxt) -> Vec<Item> {
+    let empty = tcx.list(Vec::new());
+    (0..r.defs.len() as u32)
+        .map(DefId)
+        .filter(|&d| {
+            let def = &r.defs[d.0 as usize];
+            def.kind == DefKind::Fn
+                && (def.name == "panic_bounds_check" && tcx.lang.get("panic_bounds_check") == Some(&d)
+                    || PANIC_CONSTS.contains(&def.name) && r.def_path(d).starts_with("core::panicking::panic_const::"))
+        })
+        .map(|d| Item::Fn(d, empty))
+        .collect()
 }
 
 struct Walk<'a, 's> {
@@ -363,6 +371,11 @@ impl<'a, 's> Walk<'a, 's> {
             }
             Item::VTable(t, tr, l) => self.vtable(t, tr, l),
             Item::DropGlue(t) => self.drop_glue(t),
+            Item::ConstExpr(k, f, n) => {
+                let mut nodes = vec![n];
+                crate::typeck::collect_nodes(&self.crates[k as usize].files[f as usize].ast, n, &mut nodes);
+                self.nodes(k as usize, f as usize, nodes, None, &[], &[]);
+            }
             Item::Closure(..) | Item::Intrinsic(..) | Item::Foreign(_) => {}
         }
     }
@@ -394,12 +407,19 @@ impl<'a, 's> Walk<'a, 's> {
         let def = &self.r.defs[d.0 as usize];
         let (k, f) = (def.krate as usize, def.file as usize);
         let ast = &self.crates[k].files[f].ast;
-        let types = &self.typeck.types[k][f];
-        let tables = &self.typeck.tables[k][f];
         let params = tcx.all_params(d);
         let args = tcx.tys(args);
         let mut nodes = Vec::new();
         crate::typeck::collect_nodes(ast, def.node, &mut nodes);
+        self.nodes(k, f, nodes, Some(d), &params, &args);
+    }
+
+    /// Walks `nodes`, of crate `k`'s file `f`, written in `owner`.
+    fn nodes(&mut self, k: usize, f: usize, nodes: Vec<NodeId>, owner: Option<DefId>, params: &[crate::ty::ParamId], args: &[Ty]) {
+        let tcx = self.tcx;
+        let ast = &self.crates[k].files[f].ast;
+        let types = &self.typeck.types[k][f];
+        let tables = &self.typeck.tables[k][f];
         // Every value a body makes may be dropped in it: the drop glue of
         // each type its expressions and patterns have that needs it.
         let mut typed: FastSet<Ty> = FastSet::default();
@@ -407,7 +427,7 @@ impl<'a, 's> Walk<'a, 's> {
             if let Some(Some(t)) = types.get(n.0 as usize)
                 && typed.insert(*t)
             {
-                let t = self.sub(*t, &params, &args);
+                let t = self.sub(*t, params, args);
                 if self.needs_drop(t) {
                     self.found.push(Item::DropGlue(t));
                 }
@@ -415,7 +435,7 @@ impl<'a, 's> Walk<'a, 's> {
         }
         for n in nodes {
             match ast.kind(n) {
-                Kind::PathExpr | Kind::IdentPat | Kind::PathPat => self.path_use(k, f, n, &params, &args),
+                Kind::PathExpr | Kind::IdentPat | Kind::PathPat => self.path_use(k, f, n, params, args),
                 // `try { .. }` ends in `Try::from_output`.
                 Kind::Block
                     if ast.children(n).iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == "try")
@@ -426,30 +446,32 @@ impl<'a, 's> Walk<'a, 's> {
                             .and_then(|m| self.r.modules[m.0 as usize].names.get(&("from_output", Ns::Value)))
                             .map(|b| &b.res) =>
                 {
-                    let (m, t) = (*m, self.sub(*t, &params, &args));
+                    let (m, t) = (*m, self.sub(*t, params, args));
                     self.call(m, vec![t]);
                 }
                 Kind::Closure => {
                     if let Some(Some(t)) = types.get(n.0 as usize)
                         && let TyKind::Closure(c, _, _) = tcx.kind(*t)
                     {
-                        let l = tcx.list(args.clone());
-                        self.found.push(Item::Closure(c, d, l));
+                        let l = tcx.list(args.to_vec());
+                        if let Some(d) = owner.or_else(|| self.typeck.closure_owners.get(&c).copied()) {
+                            self.found.push(Item::Closure(c, d, l));
+                        }
                     }
                 }
                 _ => {}
             }
             if let Some(&(m, margs)) = tables.methods.get(&n) {
-                let margs = self.sub_list(margs, &params, &args);
+                let margs = self.sub_list(margs, params, args);
                 self.call(m, margs);
             }
             if let Some(&(c, cargs)) = tables.consts.get(&n) {
-                let cargs = self.sub_list(cargs, &params, &args);
+                let cargs = self.sub_list(cargs, params, args);
                 self.call(c, cargs);
             }
             if let Some(calls) = tables.implicit.get(&n) {
                 for &(m, margs) in calls {
-                    let margs = self.sub_list(margs, &params, &args);
+                    let margs = self.sub_list(margs, params, args);
                     self.call(m, margs);
                 }
             }
@@ -457,8 +479,8 @@ impl<'a, 's> Walk<'a, 's> {
                 && let Some(Some(t)) = types.get(n.0 as usize)
             {
                 let adj = adj.clone();
-                let start = self.sub(*t, &params, &args);
-                let end = tables.adjusted.get(&n).map(|&t| self.sub(t, &params, &args));
+                let start = self.sub(*t, params, args);
+                let end = tables.adjusted.get(&n).map(|&t| self.sub(t, params, args));
                 self.adjustments(start, &adj, end);
             }
         }
@@ -956,6 +978,7 @@ impl MonoItems {
             .items
             .iter()
             .map(|it| match *it {
+                Item::ConstExpr(k, f, n) => format!("constant expression {k}:{f}:{}", n.0),
                 Item::Fn(d, l) => format!("fn {}{}", item_path(r, tcx, d), args(l)),
                 Item::Closure(c, d, l) => format!("closure @{} in {}{}", tcx.closure_at(c).2.0, r.def_path(d), args(l)),
                 Item::Intrinsic(d, l) => format!("intrinsic {}{}", r.def_path(d), args(l)),

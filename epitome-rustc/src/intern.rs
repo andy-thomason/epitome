@@ -55,6 +55,12 @@ impl<T: Clone + Eq + Hash> Interner<T> {
         shard.values.read().unwrap()[(id >> SHARD_BITS) as usize].clone()
     }
 
+    /// The id of every value stored.
+    pub fn ids(&self) -> Vec<u32> {
+        let shards = self.shards.iter().enumerate();
+        shards.flat_map(|(s, x)| (0..x.values.read().unwrap().len() as u32).map(move |i| i << SHARD_BITS | s as u32)).collect()
+    }
+
     /// How many values are stored.
     pub fn len(&self) -> usize {
         self.shards.iter().map(|s| s.values.read().unwrap().len()).sum()

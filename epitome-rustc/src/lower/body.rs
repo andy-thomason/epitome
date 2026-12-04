@@ -324,6 +324,9 @@ pub(crate) fn trap_body(m: &mut Module, decl: &Decl) {
     let _ = b.finish();
 }
 
+/// The functions `overflow_check` calls, which only the evaluator knows.
+pub(crate) const OVERFLOW: &str = "epitome.const.overflow.";
+
 /// Defines a `static`: a global holding its value. A value the evaluator
 /// can work out (an integer, `bool` or `char`) is the global's
 /// initialiser, as is one that is plainly all zeros (`zero_init`). Any
@@ -431,6 +434,13 @@ pub(crate) fn lower_static_init(cx: &Cx, m: &mut Module, d: DefId, g: GlobalId, 
     let (k, f, ast, node) = cx.def_ast(d);
     let t = cx.tcx.type_of(d).ok_or("static without a type")?;
     let init = ast.children(node).iter().rev().copied().find(|&x| super::pat::is_expr(ast.kind(x))).ok_or("static without a value")?;
+    lower_value_init(cx, m, (k, f, init), t, g, name)
+}
+
+/// The function `name` storing the value of the expression `init` (in
+/// crate `k`'s file `f`), of type `t`, in global `g`.
+pub(crate) fn lower_value_init(cx: &Cx, m: &mut Module, (k, f, init): (u32, u32, NodeId), t: Ty, g: GlobalId, name: &str) -> R<GlobalId> {
+    let ast = &cx.crates[k as usize].files[f as usize].ast;
     let b = IrFunction::builder(name).linkage(Linkage::Internal).begin(m);
     let body = Body {
         k,
@@ -811,6 +821,24 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
         }
         self.b.at(good);
         Ok(())
+    }
+
+    /// While evaluating constants: has the evaluator (`image.rs`) check
+    /// that the arithmetic about to be done does not overflow.
+    fn overflow_check(&mut self, kind: &str, signed: bool, x: Value, y: Value) {
+        if !self.cx.const_eval || self.body.k as usize + 1 != self.cx.crates.len() {
+            return;
+        }
+        let (tx, ty) = (self.b.type_of(x), self.b.type_of(y));
+        let void = self.b.module().types.void();
+        let width = |b: &mut FunctionBuilder, t: TypeId| match b.module().types.get(t) {
+            epitome_ir::types::Type::Int(n) => *n,
+            _ => 64,
+        };
+        let (wx, wy) = (width(&mut self.b, tx), width(&mut self.b, ty));
+        let name = format!("{OVERFLOW}{}{kind}.i{wx}.i{wy}", if signed { 's' } else { 'u' });
+        let f = self.b.module().declare(&name, void, &[tx, ty], false);
+        self.b.call(f, &[x, y]);
     }
 
     /// `core`'s lang item function `lang`. The `panic_const_*` ones are
@@ -2319,6 +2347,7 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             ("-", _) => {
                 let t = self.b.type_of(v);
                 let z = self.b.const_int(t, 0);
+                self.overflow_check("sub", true, z, v);
                 self.b.sub(z, v)
             }
             ("!", TyKind::Bool) => {
@@ -2500,6 +2529,18 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
         let mut y = self.imm(b)?;
         let float = matches!(tcx.kind(a.ty), TyKind::Float(_));
         let signed = self.signed(a.ty);
+        if !float && matches!(tcx.kind(a.ty), TyKind::Int(_) | TyKind::Uint(_)) {
+            let kind = match op {
+                "+" => Some("add"),
+                "-" => Some("sub"),
+                "*" => Some("mul"),
+                "<<" | ">>" => Some("shift"),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                self.overflow_check(kind, signed, x, y);
+            }
+        }
         if matches!(op, "<<" | ">>") {
             // The shift amount, at the left's width, masked as a release
             // build does.

@@ -260,6 +260,16 @@ pub(super) fn check_item_consts<'s>(tcx: &TyCtxt<'s>, r: &Resolver<'s>, crates: 
     }
 }
 
+/// Checks a constant expression written outside any body (an array
+/// length), in `owner`, against type `t`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn check_const_expr<'s>(tcx: &TyCtxt<'s>, r: &Resolver<'s>, crates: &[ParsedCrate<'s>], index: &Index<'s>, owner: DefId, k: u32, file: u32, e: NodeId, t: Ty) -> super::BodyResult {
+    let mut cx = FnCtxt::new(tcx, r, crates, index, owner, k, file);
+    let got = cx.expr(e, Some(t));
+    cx.coerce(e, got, t);
+    cx.finish()
+}
+
 /// Whether a node kind is an expression.
 fn is_expr(k: Kind) -> bool {
     use Kind::*;

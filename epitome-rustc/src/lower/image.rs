@@ -57,30 +57,42 @@ struct Run<'m> {
     target: GlobalId,
     steps: usize,
     depth: usize,
+    /// What the run panicked with, if it did.
+    panic: Option<String>,
 }
 
-const BUDGET: usize = 1_000_000;
-const DEPTH: usize = 64;
+/// Why a run gave no value.
+pub(crate) enum Stop {
+    /// It panicked (or overflowed): an error in a constant.
+    Panic(String),
+    /// It does something the evaluator cannot.
+    Unsupported,
+}
+
+const BUDGET: usize = 100_000_000;
+const DEPTH: usize = 256;
 
 /// Runs `init` (a `void()` function storing static `target`'s value) and
 /// gives what it leaves in `target` (of `size` bytes).
-pub(crate) fn run(m: &Module, init: GlobalId, target: GlobalId, size: u64) -> Option<Image> {
-    let dl = DataLayout::parse(&String::from_utf8_lossy(m.data_layout.as_deref().unwrap_or_default())).ok()?;
-    let mut r = Run { m, dl, mems: Vec::new(), globals: BTreeMap::new(), target, steps: 0, depth: 0 };
+pub(crate) fn run(m: &Module, init: GlobalId, target: GlobalId, size: u64) -> Result<Image, Stop> {
+    let dl = DataLayout::parse(&String::from_utf8_lossy(m.data_layout.as_deref().unwrap_or_default())).map_err(|_| Stop::Unsupported)?;
+    let mut r = Run { m, dl, mems: Vec::new(), globals: BTreeMap::new(), target, steps: 0, depth: 0, panic: None };
     let t = r.mems.len();
     r.mems.push(Mem { bytes: vec![0; size as usize], ptrs: BTreeMap::new(), global: Some(target), writable: true });
     r.globals.insert(target, t);
-    r.call(init, Vec::new())?;
+    if r.call(init, Vec::new()).is_none() {
+        return Err(r.panic.take().map_or(Stop::Unsupported, Stop::Panic));
+    }
     let mem = &r.mems[t];
     let mut ptrs = Vec::new();
     for (&off, &(b, add)) in &mem.ptrs {
         let g = match b {
             Base::Global(g) => g,
-            Base::Mem(i) => r.mems[i].global?,
+            Base::Mem(i) => r.mems[i].global.ok_or(Stop::Unsupported)?,
         };
         ptrs.push((off, g, add));
     }
-    Some(Image { bytes: mem.bytes.clone(), ptrs })
+    Ok(Image { bytes: mem.bytes.clone(), ptrs })
 }
 
 /// The image as a constant: a packed struct of its bytes and addresses
@@ -438,6 +450,41 @@ impl<'m> Run<'m> {
         Some(())
     }
 
+    /// What a call of the panic function `name` says.
+    fn panic_message(&mut self, name: &str, args: &[V]) -> String {
+        let consts = [
+            ("add_overflow", "attempt to add with overflow"),
+            ("div_by_zero", "attempt to divide by zero"),
+            ("rem_by_zero", "attempt to calculate the remainder with a divisor of zero"),
+            ("div_overflow", "attempt to divide with overflow"),
+            ("rem_overflow", "attempt to calculate the remainder with overflow"),
+        ];
+        if let Some(c) = consts.iter().find(|c| name.contains(c.0)) {
+            return c.1.to_string();
+        }
+        if name.contains("panic_bounds_check")
+            && let (Some(V::Int(i)), Some(V::Int(n))) = (args.first(), args.get(1))
+        {
+            return format!("index out of bounds: the length is {n} but the index is {i}");
+        }
+        // `panic(msg: &str)`, `expect_failed(msg)`: the text, if it is one.
+        if let (Some(&p), Some(&V::Int(n))) = (args.first(), args.get(1))
+            && n < 4096
+            && let Some(text) = self.read(p, n as usize)
+            && let Ok(text) = String::from_utf8(text)
+        {
+            return format!("evaluation panicked: {text}");
+        }
+        "evaluation panicked".to_string()
+    }
+
+    /// `n` bytes at `p`.
+    fn read(&mut self, p: V, n: usize) -> Option<Vec<u8>> {
+        let V::Ptr(Some(Base::Mem(i)), o) = p else { return None };
+        let o = usize::try_from(o).ok()?;
+        Some(self.mems[i].bytes.get(o..o.checked_add(n)?)?.to_vec())
+    }
+
     /// Calls function `g` with `args`: its result, if it gives one.
     fn call(&mut self, g: GlobalId, args: Vec<V>) -> Option<Option<V>> {
         let GlobalKind::Function(f) = &self.m.global(g).kind else { return None };
@@ -628,7 +675,23 @@ impl<'m> Run<'m> {
                         let ConstKind::Global(g) = self.m.consts.get(c).kind else { return None };
                         let name = self.m.global(g).name.clone().unwrap_or_default();
                         let args: Vec<V> = call.args.iter().map(|a| val(self, &locals, a.value)).collect::<Option<_>>()?;
-                        if name.starts_with("llvm.memcpy") || name.starts_with("llvm.memmove") {
+                        if let Some(op) = name.strip_prefix(super::body::OVERFLOW) {
+                            let (V::Int(a), V::Int(b)) = (*args.first()?, *args.get(1)?) else { return None };
+                            let t = match call.args[0].value {
+                                Value::Local(l) => f.locals[l.index()].ty,
+                                Value::Const(c) => self.m.consts.get(c).ty,
+                                Value::Metadata(_) => return None,
+                            };
+                            let bits = self.bits(t)?;
+                            if let Some(why) = overflows(op, bits, a, b) {
+                                self.panic = Some(why);
+                                return None;
+                            }
+                            None
+                        } else if is_panic(name.as_ref()) {
+                            self.panic = Some(self.panic_message(&name, &args));
+                            return None;
+                        } else if name.starts_with("llvm.memcpy") || name.starts_with("llvm.memmove") {
                             let V::Int(n) = *args.get(2)? else { return None };
                             self.copy(args[0], args[1], n as u64)?;
                             None
@@ -658,4 +721,45 @@ impl<'m> Run<'m> {
             block = n;
         }
     }
+}
+
+/// Whether `name` is a function that only panics.
+fn is_panic(name: &str) -> bool {
+    ["_Rcore.panicking.", "_Rcore.option.unwrap_failed", "_Rcore.option.expect_failed", "_Rcore.result.unwrap_failed", "_Rstd.panicking.begin_panic"]
+        .iter()
+        .any(|p| name.starts_with(p))
+        && !name.starts_with("_Rcore.panicking.panic_cannot")
+}
+
+/// Why `op` (`sadd`, `ushift`) of `a` and `b`, `bits` wide, overflows, if
+/// it does.
+fn overflows(op: &str, bits: u32, a: u128, b: u128) -> Option<String> {
+    let signed = op.starts_with('s');
+    let kind = op[1..].split('.').next()?;
+    if kind == "shift" {
+        return (mask(b, bits) >= bits as u128).then(|| "attempt to shift with overflow".to_string());
+    }
+    let over = if signed {
+        let (a, b) = (sext(a, bits), sext(b, bits));
+        let r = match kind {
+            "add" => a.checked_add(b),
+            "sub" => a.checked_sub(b),
+            _ => a.checked_mul(b),
+        };
+        r.is_none_or(|r| sext(r as u128, bits) != r)
+    } else {
+        let (a, b) = (mask(a, bits), mask(b, bits));
+        let r = match kind {
+            "add" => a.checked_add(b),
+            "sub" => a.checked_sub(b),
+            _ => a.checked_mul(b),
+        };
+        r.is_none_or(|r| mask(r, bits) != r)
+    };
+    let verb = match kind {
+        "add" => "add",
+        "sub" => "subtract",
+        _ => "multiply",
+    };
+    over.then(|| format!("attempt to {verb} with overflow"))
 }

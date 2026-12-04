@@ -526,6 +526,15 @@ fn main() -> ExitCode {
                     eprintln!("  {n:6} {why}");
                 }
             }
+            if dump_ir || output.is_some() {
+                let diags = session.const_eval(&crates, &r, &tcx, &index, &mut res, epitome_rustc::lower::Target::host());
+                for d in &diags {
+                    println!("{d}");
+                }
+                if !diags.is_empty() {
+                    return ExitCode::FAILURE;
+                }
+            }
             if dump_ir || lower_stats || output.is_some() {
                 let t = std::time::Instant::now();
                 let target = epitome_rustc::lower::Target::host();
@@ -763,6 +772,7 @@ fn item_crate(r: &epitome_rustc::resolve::Resolver, it: epitome_rustc::mono::Ite
     let d = match it {
         Item::Fn(d, _) | Item::Closure(_, d, _) | Item::Static(d) | Item::Foreign(d) | Item::Intrinsic(d, _) | Item::Const(d, _) => d,
         Item::VTable(..) | Item::DropGlue(_) => return None,
+        Item::ConstExpr(k, ..) => return Some(k),
     };
     Some(r.defs[d.0 as usize].krate)
 }

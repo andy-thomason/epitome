@@ -74,6 +74,8 @@ impl fmt::Display for Expected {
 /// What went wrong.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum ErrorKind {
+    /// Evaluating a constant panicked (or overflowed).
+    ConstPanic(String),
     // ---- lexing ----
     UnterminatedBlockComment,
     UnexpectedCharacter(char),
@@ -311,6 +313,7 @@ impl ErrorKind {
         Some(match self {
             NoSuchPatternField => Code::E0026,
             WrongArgCount => Code::E0061,
+            ConstPanic(_) => Code::E0080,
             MissingGenericArg => Code::E0107,
             InferInSignature => Code::E0121,
             AssocTypeNotInBounds | AssocTypeNotInTrait | AssocTypeNotFound => Code::E0220,
@@ -362,6 +365,7 @@ impl fmt::Display for ErrorKind {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         use ErrorKind::*;
         let s = match self {
+            ConstPanic(why) => return f.write_str(why),
             UnterminatedBlockComment => "unterminated block comment",
             UnexpectedCharacter(c) => return write!(f, "unexpected character {c:?}"),
             UnterminatedChar => "unterminated character literal",

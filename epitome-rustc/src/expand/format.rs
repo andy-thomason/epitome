@@ -381,8 +381,21 @@ pub fn format_args<'s>(
         if let Some(k) = named.iter().position(|(n, _)| n == name) {
             return Ok(k);
         }
-        // (Written where the call is: it resolves there.)
-        let toks = cx.text("<format_args! capture>", name.to_string())?;
+        // The name where the string writes it, so that it has the
+        // string's hygiene (a macro's body sees the macro's locals);
+        // else (written with escapes) new text, resolved at the call.
+        let written = match first {
+            [t] => t.0.match_indices(name).find_map(|(i, m)| {
+                let before = t.0[..i].ends_with(['{', ':', '.', '<', '>', '^', '+', '-', '#', '0']);
+                let after = t.0[i + m.len()..].starts_with(['}', ':', '$']);
+                (before && after).then(|| vec![Token(&t.0[i..i + m.len()])])
+            }),
+            _ => None,
+        };
+        let toks = match written {
+            Some(t) => t,
+            None => cx.text("<format_args! capture>", name.to_string())?,
+        };
         named.push((name.to_string(), toks));
         Ok(named.len() - 1)
     };

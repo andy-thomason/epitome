@@ -342,7 +342,7 @@ impl Session {
                 return done;
             }
         };
-        let source = self.sources.add(Source::new(job.path.display().to_string(), text));
+        let source = self.sources.add(Source::new(job.path.display().to_string(), crate::lexer::normalize_names(text)));
         let mut ast = match parse_str(&source.text, job.edition) {
             Ok(ast) => ast,
             Err(e) => {

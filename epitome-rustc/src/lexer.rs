@@ -72,7 +72,35 @@ fn is_ident_start(c: char) -> bool {
 }
 
 fn is_ident_continue(c: char) -> bool {
-    c == '_' || c.is_alphanumeric()
+    c == '_' || c.is_alphanumeric() || !c.is_ascii() && crate::unicode::combining_class(c) != 0
+}
+
+/// `src` with its names in Normalization Form C, which is what makes two
+/// of them the same; strings and comments are left as they are.
+pub fn normalize_names(src: String) -> String {
+    if src.is_ascii() {
+        return src;
+    }
+    let Ok(tokens) = lex(&src) else { return src };
+    let mut out = String::with_capacity(src.len());
+    let mut done = 0;
+    for t in tokens {
+        if t.0.is_ascii() || !(t.is_ident() || t.is_lifetime()) {
+            continue;
+        }
+        let name = crate::unicode::nfc(t.0);
+        if name != t.0 {
+            let at = t.0.as_ptr() as usize - src.as_ptr() as usize;
+            out.push_str(&src[done..at]);
+            out.push_str(&name);
+            done = at + t.0.len();
+        }
+    }
+    if done == 0 {
+        return src;
+    }
+    out.push_str(&src[done..]);
+    out
 }
 
 impl<'a> Token<'a> {

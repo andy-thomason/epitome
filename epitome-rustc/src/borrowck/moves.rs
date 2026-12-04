@@ -16,8 +16,8 @@
 use crate::error::{Code, ErrorKind};
 use super::cfg::*;
 use crate::ast::NodeId;
-use crate::hash::FastMap;
-use crate::ty::{Ty, TyCtxt, TyKind};
+use crate::hash::{FastMap, FastSet};
+use crate::ty::{ClosureId, Ty, TyCtxt, TyKind};
 use crate::typeck::Solver;
 
 /// An error found, before it has a position.
@@ -110,13 +110,54 @@ struct An<'a, 'b, 's> {
     copy: FastMap<Ty, bool>,
     out: Vec<Raw>,
     reporting: bool,
+    /// The closures that can be called once only (see `calls_once`).
+    once: &'a FastSet<ClosureId>,
 }
 
 /// The errors of moves and initialisation in a body.
 /// `order` is where a node is in the file: of several errors about one variable,
 /// the first is the one.
-pub fn check<'b, 's>(cfg: &Cfg, tcx: &TyCtxt<'s>, solver: &mut Solver<'b, 's>, order: &dyn Fn(NodeId) -> u32) -> Vec<Raw> {
-    let mut an = An { cfg, tcx, solver, paths: Vec::new(), index: FastMap::default(), copy: FastMap::default(), out: Vec::new(), reporting: false };
+/// Whether `cfg` is the body of a closure that moves out of what it captured:
+/// it is only `FnOnce`, so calling it takes it.
+pub fn calls_once<'b, 's>(cfg: &Cfg, tcx: &TyCtxt<'s>, solver: &mut Solver<'b, 's>) -> bool {
+    if cfg.closure.is_none() {
+        return false;
+    }
+    let mut an = An { cfg, tcx, solver, paths: Vec::new(), index: FastMap::default(), copy: FastMap::default(), out: Vec::new(), reporting: false, once: &Default::default() };
+    let mut types = Vec::new();
+    let mut take = |o: &Operand| {
+        if let Operand::Use(p) = o
+            && p.local == Local(1)
+            && let Some((Proj::Field(i, _), rest)) = p.proj.split_first()
+            && cfg.upvars.get(*i as usize).is_some_and(|u| u.1)
+            && !rest.contains(&Proj::Deref)
+        {
+            types.push(p.ty);
+        }
+    };
+    for b in cfg.reachable() {
+        let data = &cfg.blocks[b.0 as usize];
+        for s in &data.stmts {
+            let StmtKind::Assign(_, rv) = &s.kind else { continue };
+            match rv {
+                Rvalue::Use(o) | Rvalue::Unary(_, o) | Rvalue::Cast(o, _) | Rvalue::Repeat(o, _) => take(o),
+                Rvalue::Binary(op, a, b) if !matches!(op.as_str(), "==" | "!=" | "<" | "<=" | ">" | ">=") => {
+                    take(a);
+                    take(b);
+                }
+                Rvalue::Aggregate(_, os) => os.iter().for_each(&mut take),
+                _ => {}
+            }
+        }
+        if let Some((Term::Call { args, .. }, _)) = &data.term {
+            args.iter().for_each(&mut take);
+        }
+    }
+    types.into_iter().any(|t| !matches!(tcx.kind(t), TyKind::Never) && !an.is_copy(t))
+}
+
+pub fn check<'b, 's>(cfg: &Cfg, tcx: &TyCtxt<'s>, solver: &mut Solver<'b, 's>, once: &FastSet<ClosureId>, order: &dyn Fn(NodeId) -> u32) -> Vec<Raw> {
+    let mut an = An { cfg, tcx, solver, paths: Vec::new(), index: FastMap::default(), copy: FastMap::default(), out: Vec::new(), reporting: false, once };
     an.run();
     let mut seen = std::collections::HashSet::new();
     an.out.retain(|r| seen.insert((r.kind.code(), r.node)));
@@ -427,7 +468,10 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
             Term::Switch { discr, .. } => self.operand(discr, node, st),
             Term::Call { func, args, dest, .. } => {
                 if let Callee::Value(o) = func {
-                    self.operand(o, node, st);
+                    match o {
+                        Operand::Use(p) if !p.proj.contains(&Proj::Deref) && matches!(self.tcx.kind(p.ty), TyKind::Closure(c, _, _) if self.once.contains(&c)) => self.mov(p, node, st),
+                        _ => self.operand(o, node, st),
+                    }
                 }
                 for a in args {
                     self.operand(a, node, st);

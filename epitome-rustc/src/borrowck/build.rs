@@ -1551,7 +1551,8 @@ impl<'a, 's> Builder<'a, 's> {
         if rest.first().is_some_and(|&t| crate::ty::lower::is_type(self.ast.kind(t))) {
             let t = rest[0];
             static_ann = self.ast.kind(t) == Kind::RefType
-                && self.ast.children(t).iter().any(|&c| self.ast.kind(c) == Kind::Lifetime && self.ast.token(c).0 == "'static");
+                // (A named lifetime parameter outlives the body too.)
+                && self.ast.children(t).iter().any(|&c| self.ast.kind(c) == Kind::Lifetime && self.ast.token(c).0 != "'_");
             rest = &rest[1..];
         }
         let Some(&init) = rest.first() else {

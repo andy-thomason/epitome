@@ -112,6 +112,12 @@ impl Fx<'_, '_, '_, '_> {
                 Ok(Pv::Val(Operand { ty: output, v: Val::Zst }))
             }
             "unreachable" => {
+                if self.cx.const_eval {
+                    // (A call the evaluator takes as a panic.)
+                    let void = self.b.module().types.void();
+                    let f = self.b.module().declare(super::image::UNREACHABLE, void, &[], false);
+                    self.b.call(f, &[]);
+                }
                 self.b.unreachable();
                 self.dead();
                 Ok(Pv::Val(Operand { ty: output, v: Val::Zst }))
@@ -530,6 +536,11 @@ impl Fx<'_, '_, '_, '_> {
                 imm(r)
             }
             "ptr_guaranteed_cmp" => {
+                // At compile time the answer may be "unknown", which
+                // the evaluator does not work out: it gives up.
+                if self.cx.const_eval {
+                    self.trap();
+                }
                 let c = self.compare("==", args[0], args[1])?;
                 let r = self.bool_of(c);
                 imm(r)

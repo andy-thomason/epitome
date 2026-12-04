@@ -136,6 +136,8 @@ pub(crate) struct Fx<'c, 'a, 's, 'm> {
     /// slot. A static's initialiser is (its value may not fit on the
     /// stack), and so in turn are the literals in it.
     pub dest: Option<(NodeId, Place)>,
+    /// How many constants' initialisers are being inlined.
+    const_depth: u32,
 }
 
 /// Source comments for `--dump-ir`: block, position in the block, text.
@@ -434,12 +436,20 @@ pub(crate) fn lower_static_init(cx: &Cx, m: &mut Module, d: DefId, g: GlobalId, 
     let (k, f, ast, node) = cx.def_ast(d);
     let t = cx.tcx.type_of(d).ok_or("static without a type")?;
     let init = ast.children(node).iter().rev().copied().find(|&x| super::pat::is_expr(ast.kind(x))).ok_or("static without a value")?;
-    lower_value_init(cx, m, (k, f, init), t, g, name)
+    lower_value_init(cx, m, (k, f, init), (Vec::new(), Vec::new()), t, g, name)
 }
 
 /// The function `name` storing the value of the expression `init` (in
 /// crate `k`'s file `f`), of type `t`, in global `g`.
-pub(crate) fn lower_value_init(cx: &Cx, m: &mut Module, (k, f, init): (u32, u32, NodeId), t: Ty, g: GlobalId, name: &str) -> R<GlobalId> {
+pub(crate) fn lower_value_init(
+    cx: &Cx,
+    m: &mut Module,
+    (k, f, init): (u32, u32, NodeId),
+    (params, args): (Vec<ParamId>, Vec<Ty>),
+    t: Ty,
+    g: GlobalId,
+    name: &str,
+) -> R<GlobalId> {
     let ast = &cx.crates[k as usize].files[f as usize].ast;
     let b = IrFunction::builder(name).linkage(Linkage::Internal).begin(m);
     let body = Body {
@@ -448,8 +458,8 @@ pub(crate) fn lower_value_init(cx: &Cx, m: &mut Module, (k, f, init): (u32, u32,
         ast,
         types: &cx.typeck.types[k as usize][f as usize],
         tables: &cx.typeck.tables[k as usize][f as usize],
-        params: Vec::new(),
-        args: Vec::new(),
+        params,
+        args,
     };
     let unit = cx.tcx.unit();
     let mut fx = Fx::new(cx, b, body, unit, name);
@@ -503,6 +513,7 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             caller: None,
             site: None,
             dest: None,
+            const_depth: 0,
         };
         fx.entry = fx.b.block("start");
         let first = fx.b.new_block("body");
@@ -826,7 +837,7 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
     /// While evaluating constants: has the evaluator (`image.rs`) check
     /// that the arithmetic about to be done does not overflow.
     fn overflow_check(&mut self, kind: &str, signed: bool, x: Value, y: Value) {
-        if !self.cx.const_eval || self.body.k as usize + 1 != self.cx.crates.len() {
+        if !self.cx.const_eval || !self.cx.checked.contains(&self.body.k) {
             return;
         }
         let (tx, ty) = (self.b.type_of(x), self.b.type_of(y));
@@ -2284,6 +2295,23 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             let v = self.int_const(it, v as u128);
             return Ok(Pv::Val(Operand { ty: t, v: Val::Imm(v) }));
         }
+        // The value evaluated at compile time: a copy of it.
+        let image = tcx.evaluated_const(item.0, item.1);
+        if let Some(img) = image
+            && !self.cx.const_eval
+            && self.layout(t)?.size > 0
+            && let Some(g) = self.image_global(&format!("epitome.value.{}.{:?}", item.0.0, item.1), &img, t)?
+        {
+            let addr = self.b.module().global_value(g);
+            let p = self.temp(t)?;
+            let from = self.load(Place { addr, meta: None, ty: t })?;
+            self.store(from, p)?;
+            return Ok(Pv::Val(Operand { ty: t, v: self.load(p)?.v }));
+        }
+        // (One defined in terms of itself would be inlined for ever.)
+        if self.const_depth >= 64 {
+            return Err(format!("constant `{}` is defined in terms of itself", self.text(n)));
+        }
         // Its initialiser, lowered in its own body.
         let (k, f, ast, node) = self.cx.def_ast(item.0);
         let init = ast.children(node).iter().rev().copied().find(|&x| super::pat::is_expr(ast.kind(x))).ok_or("constant without a value")?;
@@ -2297,10 +2325,24 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             params: tcx.all_params(item.0),
             args: tcx.tys(item.1),
         };
+        self.const_depth += 1;
         let got = self.operand(init);
+        self.const_depth -= 1;
         self.body = saved;
         let o = got?;
         Ok(Pv::Val(Operand { ty: t, v: o.v }))
+    }
+
+    /// The global holding the value `img` of type `t`, named `name`: made
+    /// the first time.
+    fn image_global(&mut self, name: &str, img: &super::image::Image, t: Ty) -> R<Option<GlobalId>> {
+        let align = self.layout(t)?.align.max(1);
+        let m = self.b.module();
+        if let Some(g) = m.find_global(name) {
+            return Ok(Some(g));
+        }
+        let Some(c) = super::image::constant(m, img, name) else { return Ok(None) };
+        Ok(Some(epitome_ir::module::Global::builder(name).init(epitome_ir::module::Value::Const(c)).align(align).linkage(Linkage::Internal).constant().build(m)))
     }
 
     // ---- operators ----
@@ -2424,6 +2466,7 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
                 return Ok(Pv::Val(self.unit()));
             }
             let a = self.load(p)?;
+            self.check_arith(base, a, rhs)?;
             let r = self.arith(base, a, rhs)?;
             self.store(r, p)?;
             return Ok(Pv::Val(self.unit()));
@@ -2468,6 +2511,7 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             let v = self.bool_of(c);
             return Ok(Pv::Val(Operand { ty: bool_t, v: Val::Imm(v) }));
         }
+        self.check_arith(base, a, b)?;
         Ok(Pv::Val(self.arith(base, a, b)?))
     }
 
@@ -2522,6 +2566,24 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
         matches!(self.cx.tcx.kind(t), TyKind::Int(_))
     }
 
+    /// The overflow check of an operator written as such (not of a
+    /// wrapping intrinsic), while evaluating constants.
+    fn check_arith(&mut self, op: &str, a: Operand, b: Operand) -> R<()> {
+        let kind = match op {
+            "+" => "add",
+            "-" => "sub",
+            "*" => "mul",
+            "<<" | ">>" => "shift",
+            _ => return Ok(()),
+        };
+        if self.cx.const_eval && matches!(self.cx.tcx.kind(a.ty), TyKind::Int(_) | TyKind::Uint(_)) {
+            let signed = self.signed(a.ty);
+            let (x, y) = (self.imm(a)?, self.imm(b)?);
+            self.overflow_check(kind, signed, x, y);
+        }
+        Ok(())
+    }
+
     /// `a op b` on numbers (or `bool`s), wrapping.
     pub fn arith(&mut self, op: &str, a: Operand, b: Operand) -> R<Operand> {
         let tcx = self.cx.tcx;
@@ -2529,18 +2591,6 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
         let mut y = self.imm(b)?;
         let float = matches!(tcx.kind(a.ty), TyKind::Float(_));
         let signed = self.signed(a.ty);
-        if !float && matches!(tcx.kind(a.ty), TyKind::Int(_) | TyKind::Uint(_)) {
-            let kind = match op {
-                "+" => Some("add"),
-                "-" => Some("sub"),
-                "*" => Some("mul"),
-                "<<" | ">>" => Some("shift"),
-                _ => None,
-            };
-            if let Some(kind) = kind {
-                self.overflow_check(kind, signed, x, y);
-            }
-        }
         if matches!(op, "<<" | ">>") {
             // The shift amount, at the left's width, masked as a release
             // build does.

@@ -11,8 +11,9 @@
 //! with no body, an instruction budget spent) gives up, and the function
 //! runs at start-up as before.
 
+use crate::hash::FastSet;
 use epitome_ir::layout::DataLayout;
-use epitome_ir::module::{BinOp, CastOp, ConstExpr, ConstId, ConstKind, Constant, FCmpPred, Function, GlobalId, GlobalKind, ICmpPred, Module, Op, Value};
+use epitome_ir::module::{BinOp, CastOp, ConstExpr, ConstId, ConstKind, Constant, FCmpPred, Function, GlobalId, GlobalKind, ICmpPred, Linkage, Module, Op, Value};
 use epitome_ir::types::{Type, TypeId};
 use std::collections::BTreeMap;
 
@@ -45,11 +46,27 @@ struct Mem {
     writable: bool,
 }
 
-/// A static's initial bytes, with the addresses of globals in them: at
-/// each offset, the global and an addend.
+/// What a run leaves: the value, and the memory it points to that is not
+/// a global of its own.
 pub(crate) struct Image {
+    /// The value first.
+    pub allocs: Vec<Alloc>,
+}
+
+/// A block of an image: its bytes, and at each offset that holds an
+/// address, what it is the address of and an addend.
+pub(crate) struct Alloc {
     pub bytes: Vec<u8>,
-    pub ptrs: Vec<(u64, GlobalId, i64)>,
+    pub ptrs: Vec<(u64, Ref, i64)>,
+}
+
+#[derive(Clone)]
+pub(crate) enum Ref {
+    /// Another block of the image.
+    Alloc(usize),
+    Global(GlobalId),
+    /// A function or static, by name: in an image for another module.
+    Named(String),
 }
 
 struct Run<'m> {
@@ -58,6 +75,8 @@ struct Run<'m> {
     mems: Vec<Mem>,
     globals: BTreeMap<GlobalId, usize>,
     target: GlobalId,
+    /// Statics whose values are not worked out yet: they cannot be read.
+    pending: &'m FastSet<GlobalId>,
     steps: usize,
     depth: usize,
     /// What the run panicked with, if it did.
@@ -72,39 +91,107 @@ pub(crate) enum Stop {
     Unsupported,
 }
 
-const BUDGET: usize = 100_000_000;
+const BUDGET: usize = 20_000_000;
+/// The largest value or block of memory a run makes.
+pub(crate) const LARGEST: u64 = 1 << 26;
 const DEPTH: usize = 256;
 
-/// Runs `init` (a `void()` function storing static `target`'s value) and
-/// gives what it leaves in `target` (of `size` bytes).
-pub(crate) fn run(m: &Module, init: GlobalId, target: GlobalId, size: u64) -> Result<Image, Stop> {
-    let dl = DataLayout::parse(&String::from_utf8_lossy(m.data_layout.as_deref().unwrap_or_default())).map_err(|_| Stop::Unsupported)?;
-    let mut r = Run { m, dl, mems: Vec::new(), globals: BTreeMap::new(), target, steps: 0, depth: 0, panic: None };
-    let t = r.mems.len();
-    r.mems.push(Mem { bytes: vec![0; size as usize], ptrs: BTreeMap::new(), global: Some(target), writable: true });
-    r.globals.insert(target, t);
-    if r.call(init, Vec::new()).is_none() {
-        return Err(r.panic.take().map_or(Stop::Unsupported, Stop::Panic));
-    }
-    let mem = &r.mems[t];
-    let mut ptrs = Vec::new();
-    for (&off, &(b, add)) in &mem.ptrs {
-        let g = match b {
-            Base::Global(g) => g,
-            Base::Mem(i) => r.mems[i].global.ok_or(Stop::Unsupported)?,
-        };
-        ptrs.push((off, g, add));
-    }
-    Ok(Image { bytes: mem.bytes.clone(), ptrs })
+/// What a run is of.
+pub(crate) struct Job<'a> {
+    /// A `void()` function storing a value in `target`, of `size` bytes.
+    pub init: GlobalId,
+    pub target: GlobalId,
+    pub size: u64,
+    pub pending: &'a FastSet<GlobalId>,
+    /// For an image to be used in another module: the statics, which are
+    /// referred to by name, as functions are; other memory is copied.
+    pub portable: Option<&'a FastSet<GlobalId>>,
 }
 
-/// The image as a constant: a packed struct of its bytes and addresses
-/// (or just its bytes), long runs of zeros as `zeroinitializer` (all
-/// zeros, the static goes in `.bss`).
-pub(crate) fn constant(m: &mut Module, img: &Image) -> ConstId {
+/// Runs `job.init` and gives what it leaves in its target.
+pub(crate) fn run(m: &Module, job: Job) -> Result<Image, Stop> {
+    if job.size > LARGEST {
+        return Err(Stop::Unsupported);
+    }
+    let dl = DataLayout::parse(&String::from_utf8_lossy(m.data_layout.as_deref().unwrap_or_default())).map_err(|_| Stop::Unsupported)?;
+    let mut r = Run { m, dl, mems: Vec::new(), globals: BTreeMap::new(), target: job.target, pending: job.pending, steps: 0, depth: 0, panic: None };
+    let t = r.mems.len();
+    r.mems.push(Mem { bytes: vec![0; job.size as usize], ptrs: BTreeMap::new(), global: Some(job.target), writable: true });
+    r.globals.insert(job.target, t);
+    if r.call(job.init, Vec::new()).is_none() {
+        return Err(r.panic.take().map_or(Stop::Unsupported, Stop::Panic));
+    }
+    r.export(t, job.portable).ok_or(Stop::Unsupported)
+}
+
+impl Run<'_> {
+    /// The image of block `t` and all it points to.
+    fn export(&self, t: usize, portable: Option<&FastSet<GlobalId>>) -> Option<Image> {
+        let mut blocks = vec![t];
+        let mut allocs = Vec::new();
+        let name = |g: GlobalId| self.m.global(g).name.clone().map(Ref::Named);
+        while allocs.len() < blocks.len() {
+            let mem = &self.mems[blocks[allocs.len()]];
+            let mut ptrs = Vec::new();
+            for (&off, &(b, add)) in &mem.ptrs {
+                let to = match b {
+                    Base::Global(g) if g == self.target => Ref::Alloc(0),
+                    Base::Global(g) => match portable {
+                        Some(_) => name(g)?,
+                        None => Ref::Global(g),
+                    },
+                    Base::Mem(i) => match (self.mems[i].global, portable) {
+                        (Some(g), None) if g != self.target => Ref::Global(g),
+                        (Some(g), Some(statics)) if g != self.target && statics.contains(&g) => name(g)?,
+                        _ => Ref::Alloc(blocks.iter().position(|&x| x == i).unwrap_or_else(|| {
+                            blocks.push(i);
+                            blocks.len() - 1
+                        })),
+                    },
+                };
+                ptrs.push((off, to, add));
+            }
+            allocs.push(Alloc { bytes: mem.bytes.clone(), ptrs });
+        }
+        Some(Image { allocs })
+    }
+}
+
+/// The image's value as a constant, making a global named after `name` for
+/// each other block of it: `None` if it names something `m` lacks.
+pub(crate) fn constant(m: &mut Module, img: &Image, name: &str) -> Option<ConstId> {
+    let i8t = m.types.int(8);
+    let mut globals = Vec::new();
+    for (i, a) in img.allocs.iter().enumerate().skip(1) {
+        let ty = m.types.array(a.bytes.len() as u64, i8t);
+        let zero = m.const_zero(ty);
+        globals.push(epitome_ir::module::Global::builder(&format!("{name}.alloc{i}")).init(zero).align(16).linkage(Linkage::Internal).build(m));
+    }
+    // (The value itself has no global: one pointing at itself gives up.)
+    for (i, a) in img.allocs.iter().enumerate().skip(1) {
+        let c = block(m, a, &globals)?;
+        let ty = m.consts.get(c).ty;
+        if let GlobalKind::Variable(v) = &mut m.globals[globals[i - 1].index()].kind {
+            v.ty = ty;
+            v.init = Some(c);
+        }
+    }
+    block(m, img.allocs.first()?, &globals)
+}
+
+/// A block as a constant: a packed struct of its bytes and addresses (or
+/// just its bytes), long runs of zeros as `zeroinitializer` (all zeros, a
+/// static goes in `.bss`).
+fn block(m: &mut Module, img: &Alloc, globals: &[GlobalId]) -> Option<ConstId> {
     let mut fields = Vec::new();
     let mut at = 0u64;
-    for &(off, g, add) in &img.ptrs {
+    for (off, to, add) in &img.ptrs {
+        let (off, add) = (*off, *add);
+        let g = match to {
+            Ref::Alloc(i) => *globals.get(i.checked_sub(1)?)?,
+            Ref::Global(g) => *g,
+            Ref::Named(n) => m.find_global(n)?,
+        };
         bytes(m, &img.bytes[at as usize..off as usize], &mut fields);
         let ptr = m.types.ptr(0);
         let i8t = m.types.int(8);
@@ -126,14 +213,14 @@ pub(crate) fn constant(m: &mut Module, img: &Image) -> ConstId {
     if fields.is_empty() {
         let i8t = m.types.int(8);
         let ty = m.types.array(0, i8t);
-        return m.consts.intern(Constant { ty, kind: ConstKind::Bytes(Vec::new()) });
+        return Some(m.consts.intern(Constant { ty, kind: ConstKind::Bytes(Vec::new()) }));
     }
     if fields.len() == 1 {
-        return fields[0];
+        return Some(fields[0]);
     }
     let tys: Vec<TypeId> = fields.iter().map(|&c| m.consts.get(c).ty).collect();
     let ty = m.types.intern(Type::Struct { packed: true, fields: tys.into() });
-    m.consts.intern(Constant { ty, kind: ConstKind::Struct(fields) })
+    Some(m.consts.intern(Constant { ty, kind: ConstKind::Struct(fields) }))
 }
 
 /// Runs of zeros at least this long are `zeroinitializer`.
@@ -210,8 +297,11 @@ impl<'m> Run<'m> {
         if let Some(&i) = self.globals.get(&g) {
             return Some(Base::Mem(i));
         }
+        if self.pending.contains(&g) && g != self.target {
+            return None;
+        }
         let GlobalKind::Variable(v) = &self.m.global(g).kind else { return Some(Base::Global(g)) };
-        let size = self.size(v.ty)? as usize;
+        let size = self.size(v.ty).filter(|&s| s <= LARGEST)? as usize;
         let mut mem = Mem { bytes: vec![0; size], ptrs: BTreeMap::new(), global: Some(g), writable: false };
         if let Some(c) = v.init {
             self.serialize(c, &mut mem, 0)?;
@@ -503,6 +593,8 @@ impl<'m> Run<'m> {
                 "round" => x.round(),
                 "roundeven" | "rint" => x.round_ties_even(),
                 "copysign" => x.copysign(y?),
+                "fma" | "fmuladd" if matches!(self.ty(t), Type::Double) => x.mul_add(y?, self.float(t, int(2)?)?),
+                "fma" | "fmuladd" => (x as f32).mul_add(y? as f32, self.float(t, int(2)?)? as f32) as f64,
                 "minnum" | "minimumnum" => x.min(y?),
                 "maxnum" | "maximumnum" => x.max(y?),
                 _ => return None,
@@ -558,6 +650,9 @@ impl<'m> Run<'m> {
 
     /// What a call of the panic function `name` says.
     fn panic_message(&mut self, name: &str, args: &[V]) -> String {
+        if name == UNREACHABLE {
+            return "entering unreachable code".to_string();
+        }
         let consts = [
             ("add_overflow", "attempt to add with overflow"),
             ("div_by_zero", "attempt to divide by zero"),
@@ -666,7 +761,7 @@ impl<'m> Run<'m> {
                             },
                             None => 1,
                         };
-                        let size = self.size(*ty)? * n;
+                        let size = self.size(*ty)?.checked_mul(n).filter(|&s| s <= LARGEST)?;
                         let i = self.mems.len();
                         self.mems.push(Mem { bytes: vec![0; size as usize], ptrs: BTreeMap::new(), global: None, writable: true });
                         Some(V::Ptr(Some(Base::Mem(i)), 0))
@@ -904,9 +999,12 @@ impl<'m> Run<'m> {
     }
 }
 
+/// What `intrinsics::unreachable` calls, for the evaluator to see.
+pub(crate) const UNREACHABLE: &str = "epitome.const.unreachable";
+
 /// Whether `name` is a function that only panics.
 fn is_panic(name: &str) -> bool {
-    ["_Rcore.panicking.", "_Rcore.option.unwrap_failed", "_Rcore.option.expect_failed", "_Rcore.result.unwrap_failed", "_Rstd.panicking.begin_panic"]
+    name == UNREACHABLE || ["_Rcore.panicking.", "_Rcore.option.unwrap_failed", "_Rcore.option.expect_failed", "_Rcore.result.unwrap_failed", "_Rstd.panicking.begin_panic"]
         .iter()
         .any(|p| name.starts_with(p))
         && !name.starts_with("_Rcore.panicking.panic_cannot")

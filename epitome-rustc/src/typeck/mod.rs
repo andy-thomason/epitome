@@ -367,6 +367,7 @@ impl<'a, 's> Solver<'a, 's> {
 pub const CODES: &[Code] = &[
     Code::E0026,
     Code::E0061,
+    Code::E0080,
     Code::E0220,
     Code::E0277,
     Code::E0282,
@@ -469,7 +470,12 @@ impl Session {
                 def.krate == k && def.file == f && def.parent.is_some() && matches!(def.kind, DefKind::Fn | DefKind::AssocFn | DefKind::Struct | DefKind::Static | DefKind::Const | DefKind::AssocConst) && within(d)
             });
             if let Some(owner) = owner {
-                res.add(check::check_const_expr(tcx, r, crates, index, owner, k, f, e, t));
+                // (Only for evaluating: what is wrong with it is for
+                // `check_item_consts` to say, and it is then not run.)
+                let b = check::check_const_expr(tcx, r, crates, index, owner, k, f, e, t);
+                if b.located.is_empty() && b.errors.is_empty() {
+                    res.add(b);
+                }
             }
         }
     }

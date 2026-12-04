@@ -322,6 +322,8 @@ pub struct TyCtxt<'s> {
     /// The values of constant expressions evaluated by running them
     /// (`lower/eval.rs`), by crate, file and node.
     pub(crate) evaluated: std::sync::Mutex<crate::hash::FastMap<(u32, u32, NodeId), u128>>,
+    /// The values of constants at their arguments, likewise.
+    pub(crate) const_images: std::sync::Mutex<crate::hash::FastMap<(crate::resolve::DefId, List), std::sync::Arc<crate::lower::Image>>>,
     /// How many items have a signature, and how many contain an error.
     pub sig_count: usize,
     pub sig_errors: usize,
@@ -353,6 +355,7 @@ impl<'s> TyCtxt<'s> {
             errors: std::sync::Mutex::new(FastMap::default()),
             unfound: Default::default(),
             evaluated: Default::default(),
+            const_images: Default::default(),
             sig_count: 0,
             sig_errors: 0,
         }
@@ -396,6 +399,10 @@ impl<'s> TyCtxt<'s> {
 
     pub fn tys(&self, l: List) -> Vec<Ty> {
         self.lists.get(l.0)
+    }
+
+    pub(crate) fn evaluated_const(&self, d: crate::resolve::DefId, args: List) -> Option<std::sync::Arc<crate::lower::Image>> {
+        self.const_images.lock().unwrap().get(&(d, args)).cloned()
     }
 
     /// Every constant written as an expression, so far.

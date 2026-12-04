@@ -10,6 +10,7 @@ const-generics/mgca/paren.rs: error: expanding `direct_const_arg!`: expected a t
 crate-loading/cross-compiled-proc-macro.rs: left out: proc-macro crates rustc cannot build
 editions/edition-imports-virtual-2015-ambiguity.rs: path not resolved: edition_imports_2015
 editions/nested-macro-rules-edition.rs#e2024: error: expanding `macro_inner_input!`: expected a name, found `gen` (nested-macro-rules-edition.rs:30:5)
+frontmatter/location-include-in-expr-ctxt.rs: borrowck rejects it (E0080@8)
 higher-ranked/leak-check/leak-check-in-selection-2.rs#next: type check: type annotations needed
 higher-ranked/leak-check/leak-check-in-selection-2.rs#old: type check: type annotations needed
 higher-ranked/leak-check/leak-check-in-selection-4-hr-nested.rs#next: type check: type annotations needed
@@ -27,15 +28,20 @@ proc-macro/edition-imports-2018.rs: import not resolved: __ui_test_130::check: u
 proc-macro/hygiene_example.rs: macro not found: hello!
 proc-macro/invalid-punct-ident-4.rs: error: proc macro `lexer_failure`: assertion `left == right` failed (invalid-punct-ident-4.rs:7:1)
 proc-macro/issue-79825.rs: error: proc macro `assert_input`: assertion `left == right` failed (issue-79825.rs:7:1)
+proc-macro/macro_rules_edition_from_pm.rs#edition2024: borrowck rejects it (E0080@15 E0080@23)
 proc-macro/meta-macro-hygiene.rs: left out: proc-macro crates rustc cannot build
 proc-macro/modules-in-input.rs: error: proc macro `expect_mod_item`: assertion `left == right` failed (modules-in-input.rs:10:1)
 proc-macro/panic-abort.rs: left out: proc-macro crate
 proc-macro/test.rs: error: proc macro `run`: assertion `left == right` failed (test.rs:14:1)
 rfcs/rfc-2565-param-attrs/issue-64682-dropping-first-attrs-in-impl-fns.rs: error: proc macro `rename_params`: assertion `left == right` failed (issue-64682-dropping-first-attrs-in-impl-fns.rs:9:1)
 rfcs/rfc-2565-param-attrs/param-attrs-pretty.rs: error: proc macro `attr_extern`: assertion `left == right` failed (param-attrs-pretty.rs:15:1)
+rfcs/rfc-3348-c-string-literals/edition-spans.rs: borrowck rejects it (E0080@13)
+rfcs/rfc-3467-unsafe-pinned/unsafe-pinned-hides-niche.rs: borrowck rejects it (E0080@23 E0080@28)
 specialization/source-impl-requires-constraining-predicates-ambig.rs#next: type check: mismatched types
 specialization/spec-influences-inference-issue-36262.rs#next: type check: type annotations needed
 traits/next-solver/cycles/leak-check-coinductive-cycle.rs: type check: type annotations needed
 traits/next-solver/cycles/provisional-result-done.rs: type check: type annotations needed
 traits/next-solver/method/path_lookup_wf_constraints.rs: type check: type annotations needed
 traits/next-solver/overflow-discards-constraints.rs: type check: type annotations needed
+transmutability/enums/niche_optimization.rs: borrowck rejects it (E0080@144)
+transmutability/enums/repr/padding_differences.rs: borrowck rejects it (E0080@47 E0080@68)

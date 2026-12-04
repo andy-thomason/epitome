@@ -59,6 +59,8 @@ struct Bind {
 }
 
 pub struct Builder<'a, 's> {
+    /// Bindings still to be declared that are to be `static_vars`.
+    static_pats: Vec<NodeId>,
     cx: &'a Cx<'a, 's>,
     solver: Solver<'a, 's>,
     ast: &'a Ast<'s>,
@@ -198,6 +200,7 @@ impl<'a, 's> Builder<'a, 's> {
             k,
             file,
             cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new() },
+            static_pats: Vec::new(),
             cur: None,
             scopes: Vec::new(),
             loops: Vec::new(),
@@ -1654,6 +1657,14 @@ impl<'a, 's> Builder<'a, 's> {
 
     /// The variable a binding pattern declares: made (and live) at first.
     fn declare_var(&mut self, pat: NodeId) -> R<Local> {
+        let l = self.declare_local(pat)?;
+        if self.static_pats.contains(&self.canon(pat)) && !self.cfg.static_vars.contains(&l) {
+            self.cfg.static_vars.push(l);
+        }
+        Ok(l)
+    }
+
+    fn declare_local(&mut self, pat: NodeId) -> R<Local> {
         let key = self.canon(pat);
         if let Some(&l) = self.locals.get(&key) {
             return Ok(l);
@@ -2046,6 +2057,28 @@ impl<'a, 's> Builder<'a, 's> {
     /// Matches `pat` against `place`: control goes to `fail` if it does not
     /// match; what it binds is noted (in `binds`) for `flush_binds` to do once
     /// the whole pattern has.
+    /// `S::<'static>(x)`: what the pattern's bindings hold must outlive the
+    /// body, where its path names a lifetime.
+    fn named_lifetime_pat(&mut self, pat: NodeId, path: NodeId) {
+        let named = self.ast.children(path).iter().any(|&seg| {
+            self.ast
+                .child(seg, Kind::GenericArgs)
+                .is_some_and(|g| self.ast.children(g).iter().any(|&c| self.ast.kind(c) == Kind::Lifetime && self.ast.token(c).0 != "'_"))
+        });
+        if !named {
+            return;
+        }
+        let mut names = Vec::new();
+        self.binding_names(pat, &mut names);
+        for (_, n) in names {
+            let key = self.canon(n);
+            match self.locals.get(&key) {
+                Some(&l) => self.cfg.static_vars.push(l),
+                None => self.static_pats.push(key),
+            }
+        }
+    }
+
     fn match_pat(&mut self, pat: NodeId, place: Place, fail: Option<Block>) -> R<()> {
         let tcx = self.tcx();
         let kids = self.kids(pat);
@@ -2091,11 +2124,13 @@ impl<'a, 's> Builder<'a, 's> {
                 self.positional(&kids, &p, 0, n, fail)
             }
             Kind::TupleStructPat => {
+                self.named_lifetime_pat(pat, kids[0]);
                 let v = self.pat_variant(kids[0], &p, fail, pat)?;
                 let n = self.variant_fields(&p, v)?;
                 self.positional(&kids[1..], &p, v, n, fail)
             }
             Kind::StructPat => {
+                self.named_lifetime_pat(pat, kids[0]);
                 let v = self.pat_variant(kids[0], &p, fail, pat)?;
                 let TyKind::Adt(d, _) = tcx.kind(p.ty) else { return Err("struct pattern on something not a struct".into()) };
                 let names: Vec<&str> = tcx.adts[&d].variants[v as usize].fields.iter().map(|f| f.name).collect();

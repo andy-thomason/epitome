@@ -4289,7 +4289,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let is_mut = words.windows(2).any(|w| w == ["ref", "mut"]) || !has_ref && words.contains(&"mut");
                 let mode = if has_ref {
                     BindingMode::Ref(if is_mut { Mutbl::Mut } else { Mutbl::Not })
-                } else if by_ref {
+                } else if by_ref
+                    // (Before 2024, `mut x` binds by value however the
+                    // pattern was reached.)
+                    && !(is_mut && matches!(self.env.crates[self.k as usize].edition, crate::lexer::Edition::E2015 | crate::lexer::Edition::E2018 | crate::lexer::Edition::E2021))
+                {
                     BindingMode::Ref(bm)
                 } else {
                     BindingMode::Value

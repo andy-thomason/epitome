@@ -1781,6 +1781,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     let decl = if self.cfg.locals[local.0 as usize].kind == LocalKind::Temp { self.def_node.get(&local.0).copied() } else { self.cfg.locals[local.0 as usize].node };
                     if let (Some(n), Some(orig)) = (decl, self.original)
                         && !orig(n)
+                        && !self.is_vec_macro(local)
                     {
                         continue;
                     }
@@ -1830,6 +1831,16 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 break;
             }
         }
+    }
+
+    /// Whether `l` is the temporary that a `vec![..]` makes, which is the
+    /// program's own as much as a call's result is.
+    fn is_vec_macro(&self, l: Local) -> bool {
+        self.cfg.locals[l.0 as usize].kind == LocalKind::Temp
+            && self.cfg.blocks.iter().any(|b| {
+                matches!(&b.term, Some((Term::Call { func: Callee::Fn(d, _), dest, .. }, _))
+                    if dest.local == l && dest.proj.is_empty() && self.cx.r.defs[d.0 as usize].name == "box_assume_init_into_vec_unsafe")
+            })
     }
 
     /// Whether `h` is given a value by a call, or a block tail (a temporary

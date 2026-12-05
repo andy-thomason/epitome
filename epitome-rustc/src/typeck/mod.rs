@@ -18,6 +18,7 @@ pub mod infer;
 mod traits;
 mod constness;
 mod exhaustive;
+mod gates;
 mod items;
 mod privacy;
 mod unsafety;
@@ -383,6 +384,7 @@ pub const CODES: &[Code] = &[
     Code::E0004,
     Code::E0005,
     Code::E0133,
+    Code::E0658,
     Code::E0046,
     Code::E0072,
     Code::E0107,

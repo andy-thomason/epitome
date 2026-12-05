@@ -74,6 +74,8 @@ impl fmt::Display for Expected {
 /// What went wrong.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum ErrorKind {
+    /// An unstable thing without its feature.
+    Unstable,
     PrivateField,
     PrivateFieldNamed,
     PrivateItem,
@@ -369,6 +371,7 @@ impl ErrorKind {
             PrivateFieldNamed => Code::E0451,
             PrivateItem => Code::E0624,
             PrivateName => Code::E0603,
+            Unstable => Code::E0658,
             UnresolvedImport => Code::E0432,
             UnresolvedPrefix => Code::E0433,
             MissingGenericArg => Code::E0107,
@@ -447,6 +450,7 @@ impl fmt::Display for ErrorKind {
             PrivateFieldNamed => "a private field named",
             PrivateItem => "a private associated item",
             PrivateName => "a private item",
+            Unstable => "use of an unstable feature",
             UnresolvedImport => "unresolved import",
             UnresolvedPrefix => "cannot find a module or type of the path",
             UnterminatedBlockComment => "unterminated block comment",

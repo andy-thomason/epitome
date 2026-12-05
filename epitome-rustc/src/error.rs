@@ -74,6 +74,10 @@ impl fmt::Display for Expected {
 /// What went wrong.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum ErrorKind {
+    /// A `match` that leaves values out.
+    NonExhaustive,
+    /// A pattern that may fail where none may.
+    Refutable,
     /// An import of a name there is not.
     UnresolvedImport,
     /// A path through a module or type there is not.
@@ -318,6 +322,8 @@ impl ErrorKind {
             NoSuchPatternField => Code::E0026,
             WrongArgCount => Code::E0061,
             ConstPanic(_) => Code::E0080,
+            NonExhaustive => Code::E0004,
+            Refutable => Code::E0005,
             UnresolvedImport => Code::E0432,
             UnresolvedPrefix => Code::E0433,
             MissingGenericArg => Code::E0107,
@@ -372,6 +378,8 @@ impl fmt::Display for ErrorKind {
         use ErrorKind::*;
         let s = match self {
             ConstPanic(why) => return f.write_str(why),
+            NonExhaustive => "non-exhaustive patterns",
+            Refutable => "refutable pattern",
             UnresolvedImport => "unresolved import",
             UnresolvedPrefix => "cannot find a module or type of the path",
             UnterminatedBlockComment => "unterminated block comment",

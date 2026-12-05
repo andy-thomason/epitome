@@ -806,6 +806,9 @@ fn run(library: &Path, tests: &[&Test], want: Want) -> Vec<Option<String>> {
             v.extend(session.gate_diagnostics(&crates, &r, &tcx, &res, &only));
             v.extend(session.privacy_diagnostics(&crates, &r, &tcx, &res, &only));
             v.extend(session.constant_diagnostics(&crates, &r, &tcx, &mut res, &only));
+            // (A binding that may not be one says nothing of coverage.)
+            let shadowing: std::collections::HashSet<_> = v.iter().filter(|d| d.code == epitome_rustc::error::Code::E0530).map(|d| (d.file.clone(), d.line)).collect();
+            v.retain(|d| d.code != epitome_rustc::error::Code::E0005 || !shadowing.contains(&(d.file.clone(), d.line)));
             v
         }
         Want::Borrowck => session.borrowck(&crates, &r, &tcx, &res, &only),

@@ -74,6 +74,8 @@ impl fmt::Display for Expected {
 /// What went wrong.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum ErrorKind {
+    PatternFieldCount,
+    BindingShadows,
     NotAssignable,
     MethodAsField,
     FieldOfPrimitive,
@@ -480,6 +482,8 @@ impl ErrorKind {
             ParamCountDiffers => Code::E0050,
             MethodTypeDiffers => Code::E0053,
             AssocGenericsDiffer => Code::E0049,
+            BindingShadows => Code::E0530,
+            PatternFieldCount => Code::E0023,
             UnresolvedImport => Code::E0432,
             UnresolvedPrefix => Code::E0433,
             MissingGenericArg => Code::E0107,
@@ -613,6 +617,8 @@ impl fmt::Display for ErrorKind {
             ParamCountDiffers => "a method with a different number of parameters than its trait",
             MethodTypeDiffers => "a method with a type unlike its trait",
             AssocGenericsDiffer => "an item with a different number of generic parameters than its trait",
+            BindingShadows => "a binding cannot shadow this",
+            PatternFieldCount => "a pattern with the wrong number of fields",
             UnresolvedImport => "unresolved import",
             UnresolvedPrefix => "cannot find a module or type of the path",
             UnterminatedBlockComment => "unterminated block comment",

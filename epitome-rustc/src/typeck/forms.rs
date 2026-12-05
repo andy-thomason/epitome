@@ -233,6 +233,17 @@ impl<'s> Walk<'_, 's> {
             (Float(_), Ptr(..)) => Some(ErrorKind::InvalidCast),
             (f, Ptr(..)) if compound(f) => Some(ErrorKind::NonPrimitiveCast),
             (f, Adt(..) | Tuple(_)) if plain(f) => Some(ErrorKind::NonPrimitiveCast),
+            (Adt(..), Float(_) | Ptr(..)) => Some(ErrorKind::InvalidCast),
+            (f, Bool | Char) if compound(f) => Some(ErrorKind::NonPrimitiveCast),
+            (Int(_) | Uint(_) | Ptr(..) | Adt(..), Ref(..)) => Some(ErrorKind::NonPrimitiveCast),
+            (f, FnPtr(_)) if plain(f) || compound(f) || matches!(f, Ref(..) | Ptr(..)) => Some(ErrorKind::NonPrimitiveCast),
+            (_, Never) => Some(ErrorKind::NonPrimitiveCast),
+            // A reference casts to a pointer to what it refers to, or to an
+            // array's elements.
+            (Ref(_, x), Ptr(_, y)) if x != y && written(tcx, x) && written(tcx, y) => {
+                let element = matches!(tcx.kind(x), Array(e, _) if e == y);
+                (!element && !matches!(tcx.kind(y), Slice(_) | Dyn(_) | Adt(..) | Param(_))).then_some(ErrorKind::InvalidCast)
+            }
             _ => None,
         };
         if let Some(why) = why {
@@ -462,10 +473,37 @@ impl<'s> Walk<'_, 's> {
             Kind::RefType if in_generics && !kids.iter().any(|&c| ast.kind(c) == Kind::Lifetime) => self.report(n, ErrorKind::AnonymousHere),
             Kind::Lifetime if in_generics && ast.token(n).0 == "'_" => self.report(n, ErrorKind::AnonymousHere),
             Kind::ImplTraitType => self.impl_trait(n),
-            Kind::Path => self.arguments(n),
+            Kind::Path => {
+                self.arguments(n);
+                if matches!(self.parent(1), Some(Kind::TraitBound | Kind::ImplTrait))
+                    && let Some(&Res::Def(d)) = self.r.res_of(self.k as usize, self.f as usize, n)
+                    && matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::TypeAlias)
+                {
+                    self.report(n, ErrorKind::NotATrait);
+                }
+            }
             Kind::PathType => self.path_type(n),
             Kind::Cast => self.cast(n),
             Kind::StructExpr => self.fields(n),
+            Kind::PathPat => {
+                if let Some(&p) = kids.first()
+                    && ast.children(p).len() == 1
+                    && let Some(&Res::Def(d)) = self.r.res_of(self.k as usize, self.f as usize, p)
+                    && matches!(self.r.defs[d.0 as usize].kind, DefKind::Static | DefKind::ForeignStatic)
+                {
+                    self.report(n, ErrorKind::BindingShadows);
+                }
+            }
+            Kind::IdentPat if matches!(self.r.res_of(self.k as usize, self.f as usize, n), None | Some(Res::Def(_))) => {
+                let module = self.above.iter().rev().find_map(|&a| self.r.module_of.get(&(self.k, self.f, a)).copied()).or_else(|| Some(self.r.file_modules[self.k as usize][self.f as usize]));
+                if let (Some(m), Some(name)) = (module, ast.child(n, Kind::Name))
+                    && let Some(Res::Def(d)) = self.r.lookup(m, ast.token(name).ident_name(), Ns::Value, m)
+                    && (matches!(self.r.defs[d.0 as usize].kind, DefKind::Static | DefKind::ForeignStatic)
+                        || self.r.res_of(self.k as usize, self.f as usize, n).is_none() && matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Variant))
+                {
+                    self.report(n, ErrorKind::BindingShadows);
+                }
+            }
             Kind::StructPat => self.pattern_fields(n),
             Kind::RangePat => self.range(n),
             Kind::Return => {
@@ -560,6 +598,11 @@ fn plain(tcx: &TyCtxt, t: Ty, depth: u32) -> bool {
             TyKind::Ref(_, x) | TyKind::Ptr(_, x) | TyKind::Slice(x) => plain(tcx, x, depth + 1),
             _ => false,
         }
+}
+
+/// A type with nothing left to find out about it.
+fn written(tcx: &TyCtxt, t: Ty) -> bool {
+    !tcx.has_infer(t) && plain(tcx, t, 0)
 }
 
 impl Session {

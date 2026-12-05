@@ -391,6 +391,34 @@ impl Session {
                     }
                 }
             }
+            // Two inherent impls with a method of one name, for types that
+            // may be one. (Impls of the very same type are found elsewhere.)
+            let mut solver = Solver::new(tcx, r, crates, &index);
+            let mut before: FastMap<&str, Vec<(usize, NodeId)>> = FastMap::default();
+            for &j in &mine {
+                let imp = &tcx.impls[j];
+                if imp.trait_ref.is_some() || tcx.has_error(imp.self_ty) {
+                    continue;
+                }
+                let (ast, item) = cx.ast(imp.def);
+                for &m in ast.children(item) {
+                    if ast.kind(m) != Kind::Fn {
+                        continue;
+                    }
+                    let Some(name) = ast.child(m, Kind::Name) else { continue };
+                    let text = ast.token(name).ident_name();
+                    let others = before.entry(text).or_default();
+                    if let Some(&(i, first)) = others.iter().find(|&&(i, _)| {
+                        i != j && tcx.impls[i].self_ty != imp.self_ty && super::check::head(tcx, tcx.impls[i].self_ty) == super::check::head(tcx, imp.self_ty) && solver.self_types_overlap(i, j)
+                    }) {
+                        let (other, _) = cx.ast(tcx.impls[i].def);
+                        if r.defs[tcx.impls[i].def.0 as usize].file == r.defs[imp.def.0 as usize].file {
+                            cx.out.push(self.diagnostic_at(other, first, k, ErrorKind::TwoImplsDefine));
+                        }
+                    }
+                    others.push((j, name));
+                }
+            }
             for f in 0..crates[k as usize].files.len() {
                 cx.trait_objects(k, f as u32, crates[k as usize].files[f].ast.root);
             }

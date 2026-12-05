@@ -285,7 +285,9 @@ impl<'s> Check<'_, 's> {
                         && let Some((at, name)) = self.name(m)
                         && name.0 != "_"
                     {
-                        self.once(&mut seen, (name, ast.kind(m) == Kind::TypeAlias), at, again.clone());
+                        let inherent = kind == Kind::Impl && ast.child(n, Kind::ImplTrait).is_none();
+                        let why = if inherent && ast.kind(m) == Kind::Fn { ErrorKind::TwoImplsDefine } else { again.clone() };
+                        self.once(&mut seen, (name, ast.kind(m) == Kind::TypeAlias), at, why);
                     }
                 }
             }

@@ -37,6 +37,8 @@ const ATTRIBUTES: &[(&str, &str)] = &[
     ("loop_match", "loop_match"),
     ("const_continue", "loop_match"),
     ("pin_v2", "pin_ergonomics"),
+    ("default_lib_allocator", "allocator_internals"),
+    ("export_stable", "export_stable"),
 ];
 
 const ABIS: &[(&str, &str)] = &[
@@ -49,6 +51,37 @@ const ABIS: &[(&str, &str)] = &[
     ("unadjusted", "abi_unadjusted"),
     ("custom", "abi_custom"),
 ];
+
+/// `cfg` names only a feature allows.
+const CFGS: &[(&str, &str)] = &[
+    ("contract_checks", "cfg_contract_checks"),
+    ("relocation_model", "cfg_relocation_model"),
+    ("sanitize", "cfg_sanitize"),
+    ("sanitizer_cfi_generalize_pointers", "cfg_sanitizer_cfi"),
+    ("sanitizer_cfi_normalize_integers", "cfg_sanitizer_cfi"),
+    ("target", "cfg_target_compact"),
+    ("target_has_atomic_load_store", "cfg_target_has_atomic"),
+    ("target_has_reliable_f16", "cfg_target_has_reliable_f16_f128"),
+    ("target_has_reliable_f16_math", "cfg_target_has_reliable_f16_f128"),
+    ("target_has_reliable_f128", "cfg_target_has_reliable_f16_f128"),
+    ("target_has_reliable_f128_math", "cfg_target_has_reliable_f16_f128"),
+    ("target_has_threads", "cfg_target_has_threads"),
+    ("target_thread_local", "cfg_target_thread_local"),
+    ("version", "cfg_version"),
+];
+
+const TARGET_FEATURES: &[(&str, &str)] = &[
+    ("apxf", "apx_target_feature"),
+    ("avx10.1", "avx10_target_feature"),
+    ("avx10.2", "avx10_target_feature"),
+    ("clflushopt", "clflushopt_target_feature"),
+    ("fma4", "fma4_target_feature"),
+    ("movrs", "movrs_target_feature"),
+    ("x87", "x87_target_feature"),
+    ("xop", "xop_target_feature"),
+];
+
+const DOC: &[(&str, &str)] = &[("cfg", "doc_cfg"), ("auto_cfg", "doc_cfg"), ("masked", "doc_masked"), ("notable_trait", "doc_notable_trait")];
 
 fn words<'s>(ast: &Ast<'s>, n: NodeId) -> impl Iterator<Item = &'s str> {
     ast.tokens_of(n).iter().map(|t| t.0)
@@ -123,6 +156,19 @@ impl Walk<'_, '_> {
                     if let Some(&(_, f)) = ATTRIBUTES.iter().find(|a| a.0 == name) {
                         want(f);
                     }
+                    if name == "target_feature" {
+                        for w in words(ast, n) {
+                            if let Some(&(_, f)) = TARGET_FEATURES.iter().find(|x| x.0 == w.trim_matches('"')) {
+                                want(f);
+                            }
+                        }
+                    }
+                    if name == "doc" {
+                        let inside: Vec<&str> = words(ast, n).skip_while(|&w| w != "(").skip(1).take(1).collect();
+                        if let Some(&(_, f)) = inside.first().and_then(|w| DOC.iter().find(|x| x.0 == *w)) {
+                            want(f);
+                        }
+                    }
                     if name == "repr" && words(ast, n).any(|w| w == "simd") {
                         want("repr_simd");
                     }
@@ -148,6 +194,18 @@ impl Walk<'_, '_> {
             Kind::TypeAlias if parent == Kind::Impl => {}
             Kind::Const if has(Kind::Generics) => want("generic_const_items"),
             Kind::AssocConstraint if !self.enabled.contains("min_generic_const_args") && kids.iter().any(|&c| matches!(ast.kind(c), Kind::Literal | Kind::Block)) => want("associated_const_equality"),
+            Kind::Literal => {
+                if let Some(w) = words(ast, n).next()
+                    && w.starts_with(|c: char| c.is_ascii_digit())
+                    && !w.starts_with("0x")
+                {
+                    if w.ends_with("f16") {
+                        want("f16");
+                    } else if w.ends_with("f128") {
+                        want("f128");
+                    }
+                }
+            }
             Kind::Abi => {
                 if let Some(w) = words(ast, n).last()
                     && let Some(&(_, f)) = ABIS.iter().find(|a| a.0 == w.trim_matches('"'))
@@ -242,6 +300,46 @@ impl Session {
                 let mut w = Walk { session: self, tcx, r, crates, res: types, enabled: &enabled, unstable: &mut unstable, k, f: f as u32, out: Vec::new() };
                 w.walk(file.ast.root, Kind::Mod);
                 out.append(&mut w.out);
+            }
+            // Conditions on names only a feature allows: `cfg!(x)`, `#[cfg(x)]`
+            // and the condition of `cfg_attr`, as written.
+            for file in &crates[k as usize].files {
+                let ast = &file.ast;
+                let all = ast.tokens_of(ast.root);
+                for (i, t) in all.iter().enumerate() {
+                    if !matches!(t.0, "cfg" | "cfg_attr") {
+                        continue;
+                    }
+                    let attribute = i > 0 && all[i - 1].0 == "[";
+                    let open = if all.get(i + 1).is_some_and(|x| x.0 == "!") { i + 2 } else if attribute { i + 1 } else { continue };
+                    if all.get(open).is_none_or(|x| x.0 != "(") {
+                        continue;
+                    }
+                    let mut depth = 0;
+                    for (j, w) in all.iter().enumerate().skip(open) {
+                        match w.0 {
+                            "(" => depth += 1,
+                            ")" => depth -= 1,
+                            "," if depth == 1 && t.0 == "cfg_attr" => break,
+                            name => {
+                                if matches!(all[j - 1].0, "(" | ",")
+                                    && let Some(&(_, f)) = CFGS.iter().find(|x| x.0 == name)
+                                    && (name != "target" || all.get(j + 1).is_some_and(|x| x.0 == "("))
+                                    && !enabled.contains(f)
+                                {
+                                    let tok = ast.token_origin(ast.node(ast.root).first as usize + j).0;
+                                    if let Some(at) = self.sources.find(tok).map(|s| s.locate(tok)) {
+                                        let kind = ErrorKind::Unstable;
+                                        out.push(Diagnostic { krate: k, file: at.name, line: at.line, col: at.col, code: kind.code().expect("a diagnostic has a code"), kind });
+                                    }
+                                }
+                            }
+                        }
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                }
             }
             // (`waits` is asked from each crate.)
             // The names imports go through.

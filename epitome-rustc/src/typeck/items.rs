@@ -378,6 +378,22 @@ impl<'s> Check<'_, 's> {
             let Some(at) = name_of(ast, m) else { continue };
             let name = ast.token(at).ident_name();
             mine.insert((name, kind));
+            // The same numbers of parameters as the trait's.
+            if let Some(t) = other
+                .children(def.node)
+                .iter()
+                .copied()
+                .find(|&t| other.kind(t) == kind && name_of(other, t).is_some_and(|x| other.token(x).ident_name() == name))
+            {
+                let parameters = |a: &Ast, n: NodeId| a.child(n, Kind::Params).map(|p| a.children(p).iter().filter(|&&c| matches!(a.kind(c), Kind::Param | Kind::SelfParam)).count());
+                let types = |a: &Ast, n: NodeId| a.child(n, Kind::Generics).map_or(0, |g| a.children(g).iter().filter(|&&c| a.kind(c) != Kind::LifetimeParam).count());
+                let receiver = |a: &Ast, n: NodeId| a.child(n, Kind::Params).is_some_and(|p| a.child(p, Kind::SelfParam).is_some());
+                if kind == Kind::Fn && receiver(ast, m) == receiver(other, t) && parameters(ast, m) != parameters(other, t) {
+                    self.report(m, ErrorKind::ParamCountDiffers);
+                } else if kind != Kind::Fn && types(ast, m) != types(other, t) {
+                    self.report(m, ErrorKind::AssocGenericsDiffer);
+                }
+            }
             if theirs.iter().any(|t| t.0 == name && t.1 == kind) {
                 continue;
             }

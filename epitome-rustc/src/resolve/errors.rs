@@ -96,7 +96,7 @@ impl Session {
                     let names: Vec<&str> = segs.iter().map(|s| s.0).collect();
                     let Some(&first) = names.first() else { continue };
                     // (A failed glob might have brought in anything.)
-                    if glob || names.iter().any(|n| unbound.contains(n)) || first == "Self" {
+                    if glob && first != "self" || names.iter().any(|n| unbound.contains(n)) || first == "Self" {
                         continue;
                     }
                     let value = ast.kind(parents[&n]) == Kind::PathExpr;
@@ -109,6 +109,8 @@ impl Session {
                     let parent = ast.kind(parents[&n]);
                     let kind = match kind {
                         ErrorKind::UnresolvedPath if names.len() == 1 && outer(ast, &parents, n, names[0]).is_some() => outer(ast, &parents, n, names[0]).unwrap(),
+                        ErrorKind::UnresolvedPath if names == ["self"] => ErrorKind::SelfOutside,
+                        ErrorKind::TypeAsValue | ErrorKind::UnresolvedPath if parent == Kind::TupleStructPat && r.lookup(module, names[names.len() - 1], Ns::Type, module).is_some() => ErrorKind::NotAPatternCtor,
                         ErrorKind::UnresolvedPath if matches!(parent, Kind::StructExpr | Kind::StructPat) => ErrorKind::NoSuchStruct,
                         ErrorKind::UnresolvedPath if parent == Kind::PathType && names.len() == 1 && r.lookup(module, names[0], Ns::Value, module).is_some() => ErrorKind::NotAType,
                         ErrorKind::UnresolvedPath if bound => ErrorKind::NoSuchTrait,

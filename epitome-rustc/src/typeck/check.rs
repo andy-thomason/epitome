@@ -734,6 +734,20 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
     }
 
+    /// Whether `e` is something `=` may write to: a place, or a pattern of
+    /// them.
+    fn assignable(&self, e: NodeId) -> bool {
+        match self.ast.kind(e) {
+            Kind::Literal | Kind::MethodCall | Kind::Binary | Kind::Borrow | Kind::Cast | Kind::Block | Kind::If | Kind::Match => false,
+            Kind::Paren => self.ast.children(e).first().is_none_or(|&c| self.assignable(c)),
+            Kind::PathExpr => {
+                let named = self.ast.children(e).first().and_then(|&p| self.res(p));
+                !matches!(named, Some(&Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Const | DefKind::AssocConst | DefKind::Fn))
+            }
+            _ => true,
+        }
+    }
+
     /// E0277: a `for` over what is no iterator, a `?` whose residual the
     /// function's result cannot be made from.
     fn check_needed(&mut self) {
@@ -3135,6 +3149,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
             "=" => {
                 let a = self.expr(kids[0], None);
+                if !self.assignable(kids[0]) {
+                    self.expr(kids[2], None);
+                    self.err(kids[1], ErrorKind::NotAssignable);
+                    return self.unit();
+                }
                 let b = self.expr(kids[2], Some(a));
                 self.coerce(kids[2], b, a);
                 return self.unit();
@@ -3423,7 +3442,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let before = self.located.len();
         let wrong_count = args.len() != inputs.len();
         if wrong_count {
-            self.err(n, ErrorKind::WrongArgCount);
+            // (A local called is a closure or `fn` pointer.)
+            let local = self.ast.kind(n) == Kind::Call
+                && self.ast.children(n).first().is_some_and(|&c| self.ast.kind(c) == Kind::PathExpr && matches!(self.ast.children(c).first().and_then(|&p| self.res(p)), Some(Res::Local(_))));
+            self.err(n, if local { ErrorKind::ClosureArgCount } else { ErrorKind::WrongArgCount });
         }
         self.check_each_arg(args, inputs, hints);
         // As rustc reports them: with the wrong number of arguments, only
@@ -3626,6 +3648,20 @@ impl<'a, 's> FnCtxt<'a, 's> {
             let ft = subst(tcx, f.ty, &tcx.all_params(d), &tcx.tys(l));
             self.adjust(base_node, Self::step_adjustments(&steps, k, None), steps[k].0);
             return self.normalize(ft, 0);
+        }
+        let last = steps.last().map(|s| s.0);
+        if let Some(t) = last {
+            let method = head(tcx, t).and_then(|h| self.index.inherent.get(&h)).into_iter().flatten().any(|&i| {
+                let def = &self.r.defs[tcx.impls[i].def.0 as usize];
+                let ast = &self.env.crates[def.krate as usize].files[def.file as usize].ast;
+                ast.children(def.node).iter().any(|&m| ast.kind(m) == Kind::Fn && ast.child(m, Kind::Name).is_some_and(|x| ast.token(x).ident_name() == name))
+            });
+            if method {
+                return self.err(n, ErrorKind::MethodAsField);
+            }
+            if matches!(tcx.kind(t), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char) {
+                return self.err(n, ErrorKind::FieldOfPrimitive);
+            }
         }
         self.err(n, ErrorKind::FieldNotFound)
     }

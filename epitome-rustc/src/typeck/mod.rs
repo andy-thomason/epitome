@@ -390,6 +390,7 @@ pub const CODES: &[Code] = &[
     Code::E0004,
     Code::E0005,
     Code::E0133,
+
     Code::E0023,
     Code::E0027,
     Code::E0029,
@@ -529,7 +530,22 @@ impl Session {
             .iter()
             .filter(|(k, _, _, why)| only.contains(k) && why.code().is_some())
             .filter(|&&(k, f, n, ref why)| why.code() != Some(Code::E0308) || !spoilt(k, f as u32, n))
-            .map(|(k, f, n, why)| self.diagnostic_at(&crates[*k as usize].files[*f as usize].ast, *n, *k, why.clone()))
+            .map(|(k, f, n, why)| {
+                let ast = &crates[*k as usize].files[*f as usize].ast;
+                let mut why = why.clone();
+                // The same fault by another name: `a += b` of types with no
+                // such operator, and a closure given the wrong arguments.
+                if why == ErrorKind::BinaryOpNotImplemented
+                    && ast.kind(*n) == Kind::Binary
+                    && ast.children(*n).get(1).is_some_and(|&op| {
+                        let op = ast.text(op);
+                        op.ends_with('=') && !matches!(op.as_str(), "==" | "!=" | "<=" | ">=")
+                    })
+                {
+                    why = ErrorKind::AssignOpNotImplemented;
+                }
+                self.diagnostic_at(ast, *n, *k, why)
+            })
             .collect();
         out.sort_by(|a, b| (a.krate, &a.file, a.line, a.col, a.code).cmp(&(b.krate, &b.file, b.line, b.col, b.code)));
         out.dedup();

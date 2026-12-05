@@ -218,6 +218,85 @@ impl<'s> Walk<'_, 's> {
         }
     }
 
+    /// A struct pattern without `..` names every field.
+    fn pattern_fields(&mut self, n: NodeId) {
+        let ast = self.ast;
+        let Some(t) = self.res.types[self.k as usize][self.f as usize][n.0 as usize] else { return };
+        let TyKind::Adt(d, _) = self.tcx.kind(t) else { return };
+        let Some(adt) = self.tcx.adts.get(&d) else { return };
+        let kids = ast.children(n);
+        if kids.iter().any(|&c| ast.kind(c) == Kind::RestPat) || adt.kind == AdtKind::Union {
+            return;
+        }
+        let variant = if adt.kind == AdtKind::Enum {
+            let Some(&Res::Def(v)) = kids.first().and_then(|&p| self.r.res_of(self.k as usize, self.f as usize, p)) else { return };
+            adt.variants.iter().find(|x| x.def == Some(v))
+        } else {
+            adt.variants.first()
+        };
+        let Some(variant) = variant else { return };
+        let named: Vec<&str> = kids[1..].iter().filter(|&&c| ast.kind(c) == Kind::FieldPat).filter_map(|&c| ast.tokens_of(c).iter().map(|t| t.0).find(|&w| !matches!(w, "ref" | "mut" | "box"))).collect();
+        if variant.fields.iter().any(|f| !named.contains(&f.name)) {
+            self.report(n, ErrorKind::PatternMissesField);
+        }
+    }
+
+    fn range(&mut self, n: NodeId) {
+        let ast = self.ast;
+        let Some(t) = self.res.types[self.k as usize][self.f as usize][n.0 as usize] else { return };
+        let numbers = ast.tokens_of(n).iter().any(|t| t.0.starts_with(|c: char| c.is_ascii_digit()));
+        if !numbers && !matches!(self.tcx.kind(t), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Char | TyKind::Float(_) | TyKind::Error | TyKind::Infer(_) | TyKind::Param(_)) {
+            self.report(n, ErrorKind::RangeNotOrdered);
+            return;
+        }
+        // Both ends written as numbers.
+        let kids = ast.children(n);
+        let Some(at) = kids.iter().position(|&c| ast.kind(c) == Kind::Op) else { return };
+        let end = |c: Option<&NodeId>| {
+            let text: String = ast.tokens_of(*c?).iter().map(|t| t.0).collect();
+            let (sign, digits) = match text.strip_prefix('-') {
+                Some(d) => (-1, d),
+                None => (1, text.as_str()),
+            };
+            if digits.starts_with('\'') {
+                return crate::lower::parse_char(digits).map(i128::from);
+            }
+            digits.starts_with(|c: char| c.is_ascii_digit()).then(|| crate::lower::parse_int(digits)).flatten().and_then(|v| i128::try_from(v).ok()).map(|v| sign * v)
+        };
+        if let (Some(lo), Some(hi)) = (end(kids[..at].first()), end(kids.get(at + 1)))
+            && !matches!(self.tcx.kind(t), TyKind::Float(_))
+            && (lo > hi || lo == hi && ast.text(kids[at]) == "..")
+        {
+            self.report(n, ErrorKind::EmptyRange);
+        }
+    }
+
+    /// A field's references and lifetimes are all written.
+    fn field_lifetimes(&mut self, fields: NodeId) {
+        let ast = self.ast;
+        let mut stack = ast.children(fields).to_vec();
+        while let Some(c) = stack.pop() {
+            match ast.kind(c) {
+                Kind::FnPtrType | Kind::FnSugar | Kind::Attribute => continue,
+                k if crate::lower::is_expr(k) => continue,
+                Kind::RefType if !ast.children(c).iter().any(|&x| ast.kind(x) == Kind::Lifetime) => self.report(c, ErrorKind::MissingLifetime),
+                Kind::Path => {
+                    if let Some(&Res::Def(d)) = self.r.res_of(self.k as usize, self.f as usize, c)
+                        && matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Enum | DefKind::Union)
+                    {
+                        let (other, item) = self.def_ast(d);
+                        let wants = other.child(item, Kind::Generics).is_some_and(|g| other.children(g).iter().any(|&p| other.kind(p) == Kind::LifetimeParam));
+                        if wants && !ast.tokens_of(c).iter().any(|t| t.0.starts_with('\'')) {
+                            self.report(c, ErrorKind::MissingLifetime);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            stack.extend_from_slice(ast.children(c));
+        }
+    }
+
     fn unused_parameters(&mut self, n: NodeId) {
         let ast = self.ast;
         let Some(g) = ast.child(n, Kind::Generics) else { return };
@@ -325,6 +404,33 @@ impl<'s> Walk<'_, 's> {
             Kind::PathType => self.path_type(n),
             Kind::Cast => self.cast(n),
             Kind::StructExpr => self.fields(n),
+            Kind::StructPat => self.pattern_fields(n),
+            Kind::RangePat => self.range(n),
+            Kind::Return => {
+                let inside = self.above.iter().rev().find_map(|&a| match ast.kind(a) {
+                    Kind::Fn | Kind::Closure => Some(true),
+                    Kind::Const | Kind::Static | Kind::ConstBlock => Some(false),
+                    Kind::ArrayRepeat | Kind::ArrayType => Some(false),
+                    _ => None,
+                });
+                if inside != Some(true) {
+                    self.report(n, ErrorKind::ReturnOutside);
+                }
+            }
+            Kind::Generics => {
+                let name = |p: NodeId| ast.child(p, Kind::Name).map(|x| ast.token(x).0);
+                for (i, &p) in kids.iter().enumerate() {
+                    if ast.kind(p) != Kind::TypeParam {
+                        continue;
+                    }
+                    let Some(&default) = ast.children(p).iter().find(|&&c| crate::lower::is_type(ast.kind(c))) else { continue };
+                    let later: Vec<&str> = kids[i..].iter().filter_map(|&q| name(q)).collect();
+                    if ast.tokens_of(default).iter().any(|t| later.contains(&t.0)) {
+                        self.report(default, ErrorKind::DefaultNamesLater);
+                    }
+                }
+            }
+            Kind::NamedFields | Kind::TupleFields => self.field_lifetimes(n),
             Kind::Struct | Kind::Enum | Kind::Union => self.unused_parameters(n),
             Kind::Fn if keyword(ast, n, "const") && matches!(self.parent(1), Some(Kind::Trait | Kind::Impl)) && !self.features.contains("const_trait_impl") => {
                 let of_trait = self.above.last().is_some_and(|&a| ast.kind(a) == Kind::Trait || ast.child(a, Kind::ImplTrait).is_some());

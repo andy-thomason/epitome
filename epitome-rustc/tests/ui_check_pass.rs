@@ -800,6 +800,7 @@ fn run(library: &Path, tests: &[&Test], want: Want) -> Vec<Option<String>> {
             let mut v = session.with_name_diagnostics(session.typeck_diagnostics(&crates, &res, &only), &crates, &r, &only);
             v.extend(session.pattern_diagnostics(&crates, &r, &tcx, &res, &only));
             v.extend(session.unsafety_diagnostics(&crates, &r, &tcx, &res, &only));
+            v.extend(session.item_diagnostics(&crates, &r, &tcx, &only));
             v.extend(session.constant_diagnostics(&crates, &r, &tcx, &mut res, &only));
             v
         }

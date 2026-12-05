@@ -100,10 +100,16 @@ impl Session {
                         continue;
                     }
                     let value = ast.kind(parents[&n]) == Kind::PathExpr;
+                    let bound = matches!(ast.kind(parents[&n]), Kind::TraitBound | Kind::ImplTrait);
                     let kind = if private(r, k, module, rooted, &names, crates[k as usize].edition) {
                         ErrorKind::PrivateName
                     } else {
                         classify(r, k, module, rooted, &names, value)
+                    };
+                    let kind = match kind {
+                        ErrorKind::UnresolvedPath if bound => ErrorKind::NoSuchTrait,
+                        ErrorKind::TypeAsValue if bound => ErrorKind::NotATrait,
+                        _ => kind,
                     };
                     out.push(self.diagnostic_at(ast, n, k, kind));
                 }

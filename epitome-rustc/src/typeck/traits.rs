@@ -900,6 +900,39 @@ impl<'a, 's> FnCtxt<'a, 's> {
         args
     }
 
+    /// Whether some type and arguments are matched by both impl `i` and
+    /// impl `j` of a trait, as far as their bounds can be judged.
+    pub(super) fn overlaps(&mut self, i: usize, j: usize) -> bool {
+        let tcx = self.tcx;
+        let imp = &tcx.impls[j];
+        let Some(tr) = imp.trait_ref.as_ref() else { return false };
+        let s = self.probe();
+        let params = tcx.all_params(imp.def);
+        let args = self.infer.instantiate(&params);
+        let st = subst(tcx, imp.self_ty, &params, &args);
+        let targs: Vec<Ty> = tcx.tys(tr.args).into_iter().map(|x| subst(tcx, x, &params, &args)).collect();
+        let targs = self.full_trait_args(tr.def, st, targs);
+        let mut both = self.impl_matches(i, st, &targs, 0).is_some();
+        if both {
+            for p in &expand_assoc_bounds(tcx, &tcx.predicates[imp.def.0 as usize]) {
+                if let Pred::Trait(pt, ptr) = p {
+                    let pt = subst(tcx, *pt, &params, &args);
+                    let pt = self.infer.resolve(pt);
+                    if tcx.has_infer(pt) {
+                        continue;
+                    }
+                    let pa: Vec<Ty> = tcx.tys(ptr.args).into_iter().map(|x| subst(tcx, x, &params, &args)).collect();
+                    if !self.select(pt, ptr.def, &pa, 1).holds() {
+                        both = false;
+                        break;
+                    }
+                }
+            }
+        }
+        self.rollback(s);
+        both
+    }
+
     /// Whether impl `i` makes `t: tr<targs>`: its arguments if so. Binds
     /// variables; the caller probes.
     fn impl_matches(&mut self, i: usize, t: Ty, targs: &[Ty], depth: u32) -> Option<Vec<Ty>> {

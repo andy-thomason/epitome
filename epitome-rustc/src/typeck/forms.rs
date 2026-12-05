@@ -549,7 +549,81 @@ impl<'s> Walk<'_, 's> {
     }
 }
 
+/// Whether `t` is written out: nothing in it has yet to be worked out.
+fn plain(tcx: &TyCtxt, t: Ty, depth: u32) -> bool {
+    let all = |l| tcx.tys(l).into_iter().all(|x| plain(tcx, x, depth + 1));
+    depth < 8
+        && !tcx.has_error(t)
+        && match tcx.kind(t) {
+            TyKind::Bool | TyKind::Char | TyKind::Str | TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Never | TyKind::Param(_) | TyKind::Foreign(_) => true,
+            TyKind::Tuple(l) | TyKind::Adt(_, l) => all(l),
+            TyKind::Ref(_, x) | TyKind::Ptr(_, x) | TyKind::Slice(x) => plain(tcx, x, depth + 1),
+            _ => false,
+        }
+}
+
 impl Session {
+    /// Trait methods implemented with other parameter or result types.
+    fn method_signatures<'s>(&self, crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt<'s>, only: &[u32], out: &mut Vec<Diagnostic>) {
+        let defs: FastMap<(u32, u32, NodeId), DefId> = r.defs.iter().enumerate().filter(|(_, d)| only.contains(&d.krate) && d.parent.is_some()).map(|(i, d)| ((d.krate, d.file, d.node), DefId(i as u32))).collect();
+        for i in &tcx.impls {
+            let def = &r.defs[i.def.0 as usize];
+            let Some(tr) = &i.trait_ref else { continue };
+            if !only.contains(&def.krate) || i.negative || tcx.has_error(i.self_ty) {
+                continue;
+            }
+            let t = &r.defs[tr.def.0 as usize];
+            let ast = &crates[def.krate as usize].files[def.file as usize].ast;
+            let other = &crates[t.krate as usize].files[t.file as usize].ast;
+            let outer = tcx.all_params(tr.def);
+            let mut given = vec![i.self_ty];
+            given.extend(tcx.tys(tr.args));
+            if outer.len() != given.len() {
+                continue;
+            }
+            let theirs: FastMap<&str, DefId> = r
+                .defs
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| d.krate == t.krate && d.file == t.file && other.children(t.node).contains(&d.node))
+                .map(|(i, d)| (d.name, DefId(i as u32)))
+                .collect();
+            for &m in ast.children(def.node) {
+                if ast.kind(m) != Kind::Fn {
+                    continue;
+                }
+                let Some(&mine) = defs.get(&(def.krate, def.file, m)) else { continue };
+                let Some(&their) = theirs.get(r.defs[mine.0 as usize].name) else { continue };
+                let (Some(a), Some(b)) = (tcx.fn_sig[mine.0 as usize], tcx.fn_sig[their.0 as usize]) else { continue };
+                let (a, b) = (tcx.sig_of(a), tcx.sig_of(b));
+                let (own_a, own_b) = (tcx.generics[mine.0 as usize].own.len(), tcx.generics[their.0 as usize].own.len());
+                let (ia, ib) = (tcx.tys(a.inputs), tcx.tys(b.inputs));
+                let receiver = |a: &Ast, n: NodeId| a.child(n, Kind::Params).is_some_and(|p| a.child(p, Kind::SelfParam).is_some());
+                if own_a != own_b || ia.len() != ib.len() || receiver(ast, m) != receiver(other, r.defs[their.0 as usize].node) {
+                    continue;
+                }
+                let mut params = outer.clone();
+                params.extend(&tcx.generics[their.0 as usize].own);
+                let mut args = given.clone();
+                let identity = tcx.tys(tcx.identity_args(mine));
+                args.extend(&identity[identity.len() - own_a..]);
+                if params.len() != args.len() {
+                    continue;
+                }
+                let differs = |x: Ty, y: Ty| {
+                    let y = crate::ty::collect::subst(tcx, y, &params, &args);
+                    x != y && plain(tcx, x, 0) && plain(tcx, y, 0)
+                };
+                let written: Vec<NodeId> = ast.child(m, Kind::Params).map(|p| ast.children(p).iter().copied().filter(|&c| matches!(ast.kind(c), Kind::Param | Kind::SelfParam)).collect()).unwrap_or_default();
+                let at = ia.iter().zip(&ib).position(|(&x, &y)| differs(x, y)).and_then(|n| written.get(n).copied()).or_else(|| differs(a.output, b.output).then(|| ast.child(m, Kind::RetType).unwrap_or(m)));
+                let at = at.or_else(|| (a.unsafety && !b.unsafety || a.abi != b.abi).then_some(m));
+                if let Some(at) = at {
+                    out.push(self.diagnostic_at(ast, at, def.krate, ErrorKind::MethodTypeDiffers));
+                }
+            }
+        }
+    }
+
     /// What the crates `only` write where, or as, they may not.
     pub fn form_diagnostics<'s>(&self, crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt<'s>, res: &TypeckResults, only: &[u32]) -> Vec<Diagnostic> {
         let mut out = Vec::new();
@@ -570,6 +644,7 @@ impl Session {
                 out.append(&mut w.out);
             }
         }
+        self.method_signatures(crates, r, tcx, only, &mut out);
         // Methods two inherent impls of one type both have.
         let mut seen: FastMap<(Ty, &str), (u32, u32, NodeId)> = FastMap::default();
         for i in &tcx.impls {

@@ -251,6 +251,10 @@ impl<'a, 's> Solver<'a, 's> {
         self.cx.overlaps(i, j)
     }
 
+    pub(super) fn self_types_overlap(&mut self, i: usize, j: usize) -> bool {
+        self.cx.self_types_overlap(i, j)
+    }
+
     pub fn may_be_copy(&mut self, t: Ty) -> bool {
         let tcx = self.cx.tcx;
         let Some(&copy) = tcx.lang.get("copy") else { return true };

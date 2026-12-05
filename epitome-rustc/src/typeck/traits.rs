@@ -933,6 +933,35 @@ impl<'a, 's> FnCtxt<'a, 's> {
         both
     }
 
+    /// Whether some type is that of both inherent impls `i` and `j`, as far
+    /// as their bounds can be judged.
+    pub(super) fn self_types_overlap(&mut self, i: usize, j: usize) -> bool {
+        let tcx = self.tcx;
+        let s = self.probe();
+        let mut made = Vec::new();
+        for x in [i, j] {
+            let imp = &tcx.impls[x];
+            let params = tcx.all_params(imp.def);
+            let args = self.infer.instantiate(&params);
+            made.push((subst(tcx, imp.self_ty, &params, &args), params, args, imp.def));
+        }
+        let mut both = !has_projection(tcx, made[0].0) && !has_projection(tcx, made[1].0) && self.infer.unify(made[0].0, made[1].0);
+        for (_, params, args, def) in &made {
+            for p in &expand_assoc_bounds(tcx, &tcx.predicates[def.0 as usize]) {
+                if both && let Pred::Trait(pt, ptr) = p {
+                    let pt = subst(tcx, *pt, params, args);
+                    let pt = self.infer.resolve(pt);
+                    if !tcx.has_infer(pt) {
+                        let pa: Vec<Ty> = tcx.tys(ptr.args).into_iter().map(|x| subst(tcx, x, params, args)).collect();
+                        both = self.select(pt, ptr.def, &pa, 1).holds();
+                    }
+                }
+            }
+        }
+        self.rollback(s);
+        both
+    }
+
     /// Whether impl `i` makes `t: tr<targs>`: its arguments if so. Binds
     /// variables; the caller probes.
     fn impl_matches(&mut self, i: usize, t: Ty, targs: &[Ty], depth: u32) -> Option<Vec<Ty>> {

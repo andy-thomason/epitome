@@ -54,6 +54,8 @@ pub(crate) use image::Image;
 pub(crate) use body::parse_str;
 mod intrinsic;
 mod pat;
+pub(crate) use body::{parse_char, parse_int};
+pub(crate) use pat::{is_expr, is_pattern};
 mod quad;
 
 use crate::hash::{FastMap, FastSet};

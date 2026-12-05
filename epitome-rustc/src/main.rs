@@ -671,6 +671,7 @@ fn main() -> ExitCode {
             let mut res = session.typeck(&crates, &r, &tcx);
             let only = [crates.len() as u32 - 1];
             let mut diags = session.with_name_diagnostics(session.typeck_diagnostics(&crates, &res, &only), &crates, &r, &only);
+            diags.extend(session.pattern_diagnostics(&crates, &r, &tcx, &res, &only));
             if diags.is_empty() {
                 diags = session.constant_diagnostics(&crates, &r, &tcx, &mut res, &only);
             }

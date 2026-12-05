@@ -17,6 +17,7 @@ mod check;
 pub mod infer;
 mod traits;
 mod constness;
+mod exhaustive;
 mod wf;
 
 use crate::error::{Code, ErrorKind};

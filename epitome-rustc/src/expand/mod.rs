@@ -234,7 +234,10 @@ impl Session {
             stats.per_round.push(expanded);
             let loaded = self.load_new_modules(crates);
             stats.files_loaded += loaded;
-            if expanded == 0 && loaded == 0 {
+            // The same number again and again: calls whose expansions
+            // bring the same calls back, which more rounds will not end.
+            let stuck = stats.per_round.len() > 12 && stats.per_round.iter().rev().take(8).all(|&n| n == expanded);
+            if expanded == 0 && loaded == 0 || stuck && loaded == 0 {
                 break;
             }
             // Calls left over are counted again next round; keep only the

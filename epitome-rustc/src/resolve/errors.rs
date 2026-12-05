@@ -1,0 +1,171 @@
+//! The errors of names that do not resolve: a path (E0425, E0423, E0433)
+//! or an import (E0432).
+
+use super::paths::segments;
+use super::{ImportKind, ModId, Ns, Res, Resolver};
+use crate::ast::{Ast, Kind, NodeId};
+use crate::borrowck::Diagnostic;
+use crate::error::ErrorKind;
+use crate::hash::{FastMap, FastSet};
+use crate::session::{ParsedCrate, Session};
+
+impl Session {
+    /// `found` (type checking's errors) with the names of the crates
+    /// `only` that do not resolve. Where a name does not, what type
+    /// checking makes of that line is not reported.
+    pub fn with_name_diagnostics(&self, mut found: Vec<Diagnostic>, crates: &[ParsedCrate<'_>], r: &Resolver<'_>, only: &[u32]) -> Vec<Diagnostic> {
+        let names = self.name_diagnostics(crates, r, only);
+        let lines: FastSet<(u32, &str, usize)> = names.iter().map(|d| (d.krate, d.file.as_str(), d.line)).collect();
+        // (And it is the resolver that says what does not resolve.)
+        found.retain(|d| d.kind != ErrorKind::UnresolvedPath && !lines.contains(&(d.krate, d.file.as_str(), d.line)));
+        found.extend(names);
+        found
+    }
+
+    /// The names of the crates `only` that do not resolve. A name an import
+    /// that failed would have bound is not reported again.
+    pub fn name_diagnostics(&self, crates: &[ParsedCrate<'_>], r: &Resolver<'_>, only: &[u32]) -> Vec<Diagnostic> {
+        let mut out = Vec::new();
+        for &k in only {
+            // What failed imports would have bound; whether a glob failed.
+            let mut unbound: FastSet<&str> = FastSet::default();
+            let mut glob = false;
+            let mut failed: Vec<usize> = r.failed_imports.iter().copied().filter(|&i| r.imports[i].krate == k).collect();
+            failed.sort_unstable();
+            for &i in &failed {
+                match r.imports[i].kind {
+                    ImportKind::Single(n) => _ = unbound.insert(n),
+                    ImportKind::Glob => glob = true,
+                }
+            }
+            for &i in &failed {
+                let imp = &r.imports[i];
+                // One through another that failed says nothing new.
+                let first = imp.path.first().copied().unwrap_or("");
+                let own = matches!(imp.kind, ImportKind::Single(n) if n == first);
+                if !own && unbound.contains(first) {
+                    continue;
+                }
+                // `use y::x` where `y`'s own import of `x` failed.
+                let through = imp.path.len() > 1
+                    && failed.iter().any(|&j| {
+                        let other = &r.imports[j];
+                        let module = r.modules[other.module.0 as usize].def;
+                        j != i
+                            && matches!(other.kind, ImportKind::Single(n) if Some(&n) == imp.path.last())
+                            && module.is_some_and(|d| r.defs[d.0 as usize].name == imp.path[imp.path.len() - 2])
+                    });
+                if through {
+                    continue;
+                }
+                // More `super`s than there are modules around.
+                let mut depth = 0;
+                let mut m = r.modules[imp.module.0 as usize].parent;
+                while let Some(id) = m {
+                    depth += !r.modules[id.0 as usize].block as usize;
+                    m = r.modules[id.0 as usize].parent;
+                }
+                let supers = imp.path.iter().take_while(|&&s| s == "super" || s == "self").filter(|&&s| s == "super").count();
+                let misplaced = imp.path.iter().skip_while(|&&s| s == "super" || s == "self").any(|&s| s == "super" || s == "crate");
+                let kind = if supers > depth || misplaced { ErrorKind::UnresolvedPrefix } else { ErrorKind::UnresolvedImport };
+                let ast = &crates[k as usize].files[imp.file as usize].ast;
+                out.push(self.diagnostic_at(ast, imp.node, k, kind));
+            }
+            for (f, file) in crates[k as usize].files.iter().enumerate() {
+                let ast = &file.ast;
+                let mut missing = Vec::new();
+                let top = r.file_modules[k as usize][f];
+                find(r, ast, (k, f as u32), ast.root, top, &mut missing);
+                let mut parents = FastMap::default();
+                let mut stack = vec![ast.root];
+                while let Some(n) = stack.pop() {
+                    for &c in ast.children(n) {
+                        parents.insert(c, n);
+                        stack.push(c);
+                    }
+                }
+                for (n, module) in missing {
+                    let (rooted, _, segs) = segments(ast, n);
+                    let names: Vec<&str> = segs.iter().map(|s| s.0).collect();
+                    let Some(&first) = names.first() else { continue };
+                    // (A failed glob might have brought in anything.)
+                    if glob || names.iter().any(|n| unbound.contains(n)) || first == "Self" {
+                        continue;
+                    }
+                    let value = ast.kind(parents[&n]) == Kind::PathExpr;
+                    let kind = classify(r, k, module, rooted, &names, value);
+                    out.push(self.diagnostic_at(ast, n, k, kind));
+                }
+            }
+        }
+        // One error for the imports of one line.
+        let mut seen: FastMap<(u32, String, usize), ()> = FastMap::default();
+        out.retain(|d| d.kind != ErrorKind::UnresolvedImport || seen.insert((d.krate, d.file.clone(), d.line), ()).is_none());
+        out.sort_by(|a, b| (a.krate, &a.file, a.line, a.col).cmp(&(b.krate, &b.file, b.line, b.col)));
+        out.dedup();
+        out
+    }
+}
+
+/// The paths under `n` that did not resolve, each with the module it is in.
+fn find(r: &Resolver, ast: &Ast, at: (u32, u32), n: NodeId, module: ModId, out: &mut Vec<(NodeId, ModId)>) {
+    let kind = ast.kind(n);
+    if matches!(
+        kind,
+        Kind::Use | Kind::Visibility | Kind::ImplRestriction | Kind::Attribute | Kind::InnerAttribute | Kind::TokenTree | Kind::MacroRules | Kind::MacroDef
+    ) {
+        return;
+    }
+    let module = r.module_of.get(&(at.0, at.1, n)).copied().unwrap_or(module);
+    if kind == Kind::Path && r.res_of(at.0 as usize, at.1 as usize, n).is_none() {
+        out.push((n, module));
+    }
+    for &c in ast.children(n) {
+        find(r, ast, at, c, module, out);
+    }
+}
+
+/// Which error a path that did not resolve is.
+fn classify(r: &Resolver, k: u32, module: ModId, rooted: bool, names: &[&str], value: bool) -> ErrorKind {
+    // The name in `ns`, in `m` or a module around it.
+    let around = |name: &str, ns: Ns| {
+        let mut m = Some(module);
+        while let Some(id) = m {
+            if let Some(res) = r.lookup(id, name, ns, module) {
+                return Some(res);
+            }
+            m = r.modules[id.0 as usize].parent;
+        }
+        None
+    };
+    if names.len() == 1 && !rooted {
+        return if value && around(names[0], Ns::Type).is_some() { ErrorKind::TypeAsValue } else { ErrorKind::UnresolvedPath };
+    }
+    // `super`s and `crate` where they cannot be.
+    let mut depth = 0;
+    let mut m = r.modules[r.modules[module.0 as usize].normal.0 as usize].parent;
+    while let Some(id) = m {
+        depth += !r.modules[id.0 as usize].block as usize;
+        m = r.modules[id.0 as usize].parent;
+    }
+    let leading = names.iter().take_while(|&&s| s == "super" || s == "self").filter(|&&s| s == "super").count();
+    if leading > depth || names.iter().skip_while(|&&s| s == "super" || s == "self").skip(1).any(|&s| s == "super" || s == "crate") {
+        return ErrorKind::UnresolvedPrefix;
+    }
+    // Which segment is the first not found: only the last is a name not
+    // found in what is.
+    let mut cur = match names[0] {
+        "crate" => Some(r.roots[k as usize]),
+        "self" => Some(r.modules[module.0 as usize].normal),
+        "super" => r.modules[r.modules[module.0 as usize].normal.0 as usize].parent,
+        first => around(first, Ns::Type).and_then(|res| r.module_of_res(&res)),
+    };
+    for (i, &name) in names.iter().enumerate().skip(1) {
+        let Some(m) = cur else { return ErrorKind::UnresolvedPrefix };
+        if i == names.len() - 1 {
+            return ErrorKind::UnresolvedPath;
+        }
+        cur = r.lookup(m, name, Ns::Type, module).and_then(|res: Res| r.module_of_res(&res));
+    }
+    ErrorKind::UnresolvedPrefix
+}

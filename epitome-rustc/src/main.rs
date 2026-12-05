@@ -674,7 +674,9 @@ fn main() -> ExitCode {
             diags.extend(session.pattern_diagnostics(&crates, &r, &tcx, &res, &only));
             diags.extend(session.unsafety_diagnostics(&crates, &r, &tcx, &res, &only));
             diags.extend(session.item_diagnostics(&crates, &r, &tcx, &only));
-            diags.extend(session.form_diagnostics(&crates, &r, &tcx, &res, &only));
+            // (Where type checking has said a line needs a trait, it has.)
+            let said: std::collections::HashSet<_> = diags.iter().map(|d| (d.file.clone(), d.line, d.code)).collect();
+            diags.extend(session.form_diagnostics(&crates, &r, &tcx, &res, &only).into_iter().filter(|d| d.code != epitome_rustc::error::Code::E0277 || !said.contains(&(d.file.clone(), d.line, d.code))));
             diags.extend(session.coherence_diagnostics(&crates, &r, &tcx, &only));
             diags.extend(session.gate_diagnostics(&crates, &r, &tcx, &res, &only));
             diags.extend(session.privacy_diagnostics(&crates, &r, &tcx, &res, &only));

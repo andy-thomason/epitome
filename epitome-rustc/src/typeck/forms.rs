@@ -251,6 +251,83 @@ impl<'s> Walk<'_, 's> {
         }
     }
 
+    /// Whether values of `t` have no one size, as far as its shape says.
+    fn shapeless(&self, t: Ty, depth: u32) -> bool {
+        match self.tcx.kind(t) {
+            TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(_) | TyKind::Foreign(_) => true,
+            TyKind::Tuple(l) => depth < 4 && self.tcx.tys(l).last().is_some_and(|&x| self.shapeless(x, depth + 1)),
+            TyKind::Adt(d, l) => {
+                depth < 4
+                    && self.tcx.adts.get(&d).filter(|a| a.kind == AdtKind::Struct).and_then(|a| a.variants.first()?.fields.last()).is_some_and(|f| {
+                        self.shapeless(crate::ty::collect::subst(self.tcx, f.ty, &self.tcx.all_params(d), &self.tcx.tys(l)), depth + 1)
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    /// Values moved by themselves have a size: closure parameters, and what
+    /// a `*` gives where it is not borrowed.
+    fn sizes(&mut self, n: NodeId) {
+        let ast = self.ast;
+        match ast.kind(n) {
+            // What a function returns by `impl Trait` has a size.
+            Kind::RetType if ast.children(n).last().is_some_and(|&t| ast.kind(t) == Kind::ImplTraitType && ast.tokens_of(t).windows(2).any(|w| w[0].0 == "?" && w[1].0 == "Sized")) => {
+                self.report(n, ErrorKind::SizeUnknown);
+            }
+            Kind::ClosureParams if !self.features.contains("unsized_fn_params") => {
+                for &p in ast.children(n) {
+                    let Some(&pat) = ast.children(p).iter().find(|&&c| crate::lower::is_pattern(ast.kind(c))) else { continue };
+                    if self.ty(pat).is_some_and(|t| self.shapeless(t, 0)) {
+                        self.report(p, ErrorKind::SizeUnknown);
+                    }
+                }
+            }
+            Kind::Unary if ast.children(n).first().is_some_and(|&o| ast.text(o) == "*") => {
+                let moved = match self.parent(1) {
+                    Some(Kind::Tuple | Kind::FieldInit | Kind::Array) => true,
+                    Some(Kind::Args) => !self.features.contains("unsized_fn_params"),
+                    Some(Kind::Binary) => self.above.last().is_some_and(|&b| ast.children(b).get(1).is_some_and(|&o| ast.text(o) == "=") && ast.children(b).last() == Some(&n) && ast.children(b).first().and_then(|&l| self.ty(l)).is_some_and(|t| self.shapeless(t, 0))),
+                    _ => false,
+                };
+                if moved && self.ty(n).is_some_and(|t| self.shapeless(t, 0)) {
+                    self.report(n, ErrorKind::SizeUnknown);
+                }
+            }
+            // An associated type is `Self` only where that has a size.
+            Kind::TypeAlias if self.parent(1) == Some(Kind::Trait) => {
+                let Some(&tr) = self.above.last() else { return };
+                let header: Vec<&str> = ast.tokens_of(tr).iter().map(|t| t.0).take_while(|&w| w != "{").collect();
+                let words: Vec<&str> = ast.tokens_of(n).iter().map(|t| t.0).collect();
+                if !header.contains(&":") && !header.contains(&"where") && words.ends_with(&["=", "Self", ";"]) && !words.contains(&"?") {
+                    self.report(n, ErrorKind::SizeUnknown);
+                }
+            }
+            // A trait's own body cannot take `Self` by value unless that
+            // has a size.
+            Kind::Fn if self.parent(1) == Some(Kind::Trait) && ast.child(n, Kind::Block).is_some() && !self.features.contains("unsized_fn_params") => {
+                let Some(&tr) = self.above.last() else { return };
+                let header: Vec<&str> = ast.tokens_of(tr).iter().map(|t| t.0).take_while(|&w| w != "{").collect();
+                if header.contains(&":") || header.contains(&"where") || ast.child(n, Kind::WhereClause).is_some_and(|w| ast.tokens_of(w).iter().any(|t| t.0 == "Sized")) {
+                    return;
+                }
+                let Some(params) = ast.child(n, Kind::Params) else { return };
+                for &p in ast.children(params) {
+                    let words: Vec<&str> = ast.tokens_of(p).iter().map(|t| t.0).collect();
+                    let by_value = match ast.kind(p) {
+                        Kind::SelfParam => matches!(words.as_slice(), ["self"] | ["mut", "self"]),
+                        Kind::Param => words.ends_with(&[":", "Self"]),
+                        _ => false,
+                    };
+                    if by_value {
+                        self.report(p, ErrorKind::SizeUnknown);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// The fields a struct expression names against those there are.
     fn fields(&mut self, n: NodeId) {
         let ast = self.ast;
@@ -492,6 +569,7 @@ impl<'s> Walk<'_, 's> {
         if kind == Kind::Fn {
             self.elision(n);
         }
+        self.sizes(n);
         match kind {
             Kind::RefType if in_generics && !kids.iter().any(|&c| ast.kind(c) == Kind::Lifetime) => self.report(n, ErrorKind::AnonymousHere),
             Kind::Lifetime if in_generics && ast.token(n).0 == "'_" => self.report(n, ErrorKind::AnonymousHere),
@@ -654,6 +732,13 @@ impl Session {
                 .filter(|(_, d)| d.krate == t.krate && d.file == t.file && other.children(t.node).contains(&d.node))
                 .map(|(i, d)| (d.name, DefId(i as u32)))
                 .collect();
+            // (A trait above which is `Sized` is for types with a size.)
+            let sized = tcx.traits.get(&tr.def).is_some_and(|x| x.supertraits.iter().any(|s| tcx.lang.get("sized") == Some(&s.def)));
+            let said = ast.child(def.node, Kind::WhereClause).is_some_and(|w| ast.tokens_of(w).iter().any(|t| t.0 == "Sized"));
+            if sized && !said && matches!(tcx.kind(i.self_ty), TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(_)) {
+                let at = ast.children(def.node).iter().copied().filter(|&c| crate::lower::is_type(ast.kind(c))).last().unwrap_or(def.node);
+                out.push(self.diagnostic_at(ast, at, def.krate, ErrorKind::SizeUnknown));
+            }
             for &m in ast.children(def.node) {
                 if ast.kind(m) != Kind::Fn {
                     continue;

@@ -71,7 +71,7 @@ impl<'s> Resolver<'s> {
     /// in module `m` of crate `krate`: `crate`, `self`, `super`, an extern
     /// crate, or (2018 on) a name in `m`. Returns the module, and how many
     /// segments it used.
-    pub(super) fn path_start(
+    pub(crate) fn path_start(
         &self,
         path: &[&str],
         rooted: bool,

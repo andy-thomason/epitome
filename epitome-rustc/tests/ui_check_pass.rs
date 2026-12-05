@@ -801,6 +801,7 @@ fn run(library: &Path, tests: &[&Test], want: Want) -> Vec<Option<String>> {
             v.extend(session.pattern_diagnostics(&crates, &r, &tcx, &res, &only));
             v.extend(session.unsafety_diagnostics(&crates, &r, &tcx, &res, &only));
             v.extend(session.item_diagnostics(&crates, &r, &tcx, &only));
+            v.extend(session.gate_diagnostics(&crates, &r, &tcx, &res, &only));
             v.extend(session.privacy_diagnostics(&crates, &r, &tcx, &res, &only));
             v.extend(session.constant_diagnostics(&crates, &r, &tcx, &mut res, &only));
             v

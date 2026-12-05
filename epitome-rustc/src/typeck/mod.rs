@@ -17,6 +17,7 @@ mod check;
 pub mod infer;
 mod traits;
 mod constness;
+mod coherence;
 mod exhaustive;
 mod gates;
 mod items;
@@ -245,6 +246,10 @@ impl<'a, 's> Solver<'a, 's> {
     /// Whether values of `t` may be copied: unless it is known that they
     /// cannot be. (For deciding what is a move, where a wrong "move" is an
     /// error that is not there, and a wrong "copy" an error missed.)
+    pub(super) fn overlaps(&mut self, i: usize, j: usize) -> bool {
+        self.cx.overlaps(i, j)
+    }
+
     pub fn may_be_copy(&mut self, t: Ty) -> bool {
         let tcx = self.cx.tcx;
         let Some(&copy) = tcx.lang.get("copy") else { return true };
@@ -384,6 +389,25 @@ pub const CODES: &[Code] = &[
     Code::E0004,
     Code::E0005,
     Code::E0133,
+    Code::E0038,
+    Code::E0053,
+    Code::E0106,
+    Code::E0117,
+    Code::E0119,
+    Code::E0184,
+    Code::E0185,
+    Code::E0186,
+    Code::E0195,
+    Code::E0199,
+    Code::E0200,
+    Code::E0207,
+    Code::E0210,
+    Code::E0120,
+    Code::E0204,
+    Code::E0205,
+    Code::E0404,
+    Code::E0405,
+    Code::E0412,
     Code::E0658,
     Code::E0046,
     Code::E0072,

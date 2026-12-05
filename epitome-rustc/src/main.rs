@@ -674,6 +674,7 @@ fn main() -> ExitCode {
             diags.extend(session.pattern_diagnostics(&crates, &r, &tcx, &res, &only));
             diags.extend(session.unsafety_diagnostics(&crates, &r, &tcx, &res, &only));
             diags.extend(session.item_diagnostics(&crates, &r, &tcx, &only));
+            diags.extend(session.form_diagnostics(&crates, &r, &tcx, &res, &only));
             diags.extend(session.coherence_diagnostics(&crates, &r, &tcx, &only));
             diags.extend(session.gate_diagnostics(&crates, &r, &tcx, &res, &only));
             diags.extend(session.privacy_diagnostics(&crates, &r, &tcx, &res, &only));

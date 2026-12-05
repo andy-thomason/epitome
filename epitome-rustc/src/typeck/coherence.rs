@@ -28,6 +28,15 @@ struct Cx<'a, 's> {
     compatible: FastMap<DefId, bool>,
 }
 
+/// How many traits that are not auto traits a bound list names.
+fn bounds_count(cx: &Cx, ast: &Ast, bounds: NodeId, k: u32, f: u32) -> usize {
+    ast.children(bounds)
+        .iter()
+        .filter_map(|&b| ast.child(b, Kind::Path))
+        .filter(|&p| matches!(cx.r.res_of(k as usize, f as usize, p), Some(&Res::Def(d)) if cx.r.defs[d.0 as usize].kind == DefKind::Trait && !cx.tcx.traits.get(&d).is_some_and(|t| t.is_auto)))
+        .count()
+}
+
 impl<'a, 's> Cx<'a, 's> {
     fn ast(&self, d: DefId) -> (&'a Ast<'s>, NodeId) {
         let def = &self.r.defs[d.0 as usize];
@@ -299,6 +308,34 @@ impl<'a, 's> Cx<'a, 's> {
                     self.out.push(self.session.diagnostic_at(ast, n, k, ErrorKind::NotDynCompatible));
                     break;
                 }
+            }
+        }
+        if ast.kind(n) == Kind::DynTraitType
+            && let Some(bounds) = ast.child(n, Kind::Bounds)
+        {
+            let mut plain = 0;
+            for &b in ast.children(bounds) {
+                let Some(p) = ast.child(b, Kind::Path) else { continue };
+                let Some(&Res::Def(d)) = self.r.res_of(k as usize, f as usize, p) else { continue };
+                if self.r.defs[d.0 as usize].kind != DefKind::Trait || self.tcx.traits.get(&d).is_some_and(|t| t.is_auto) {
+                    continue;
+                }
+                plain += 1;
+                let (other, item) = self.ast(d);
+                let given: Vec<&str> = ast.tokens_of(p).iter().map(|t| t.0).collect();
+                let sugar = ast.children(p).iter().any(|&s| ast.child(s, Kind::FnSugar).is_some());
+                let missing = plain == 1 && !sugar && bounds_count(self, ast, bounds, k, f) == 1
+                    && other.children(item).iter().any(|&m| {
+                        other.kind(m) == Kind::TypeAlias
+                            && other.child(m, Kind::WhereClause).is_none()
+                            && other.child(m, Kind::Name).is_some_and(|x| !given.contains(&other.token(x).0))
+                    });
+                if missing {
+                    self.out.push(self.session.diagnostic_at(ast, b, k, ErrorKind::AssocNotGiven));
+                }
+            }
+            if plain > 1 {
+                self.out.push(self.session.diagnostic_at(ast, n, k, ErrorKind::ManyTraits));
             }
         }
         for &c in ast.children(n) {

@@ -499,7 +499,9 @@ impl<'c, 'r, 's> Collector<'c, 'r, 's> {
                 _ => continue,
             };
             let an = self.name(a);
-            let d = self.def(dk, an, sub, a, Vis::Public, None);
+            // (An inherent impl's items are as private as they are written.)
+            let vis = if self.ast.kind(item) == Kind::Impl && !trait_impl { self.vis(a, m) } else { Vis::Public };
+            let d = self.def(dk, an, sub, a, vis, None);
             self.r.bind(sub, an, ns, Res::Def(d), Vis::Public);
             self.blocks(a, m);
         }

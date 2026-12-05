@@ -7,6 +7,7 @@ use crate::ast::{Ast, Kind, NodeId};
 use crate::borrowck::Diagnostic;
 use crate::error::ErrorKind;
 use crate::hash::{FastMap, FastSet};
+use crate::lexer::Edition;
 use crate::session::{ParsedCrate, Session};
 
 impl Session {
@@ -67,7 +68,13 @@ impl Session {
                 }
                 let supers = imp.path.iter().take_while(|&&s| s == "super" || s == "self").filter(|&&s| s == "super").count();
                 let misplaced = imp.path.iter().skip_while(|&&s| s == "super" || s == "self").any(|&s| s == "super" || s == "crate");
-                let kind = if supers > depth || misplaced { ErrorKind::UnresolvedPrefix } else { ErrorKind::UnresolvedImport };
+                let kind = if supers > depth || misplaced {
+                    ErrorKind::UnresolvedPrefix
+                } else if private(r, k, imp.module, imp.rooted, &imp.path, imp.edition) {
+                    ErrorKind::PrivateName
+                } else {
+                    ErrorKind::UnresolvedImport
+                };
                 let ast = &crates[k as usize].files[imp.file as usize].ast;
                 out.push(self.diagnostic_at(ast, imp.node, k, kind));
             }
@@ -93,7 +100,11 @@ impl Session {
                         continue;
                     }
                     let value = ast.kind(parents[&n]) == Kind::PathExpr;
-                    let kind = classify(r, k, module, rooted, &names, value);
+                    let kind = if private(r, k, module, rooted, &names, crates[k as usize].edition) {
+                        ErrorKind::PrivateName
+                    } else {
+                        classify(r, k, module, rooted, &names, value)
+                    };
                     out.push(self.diagnostic_at(ast, n, k, kind));
                 }
             }
@@ -123,6 +134,42 @@ fn find(r: &Resolver, ast: &Ast, at: (u32, u32), n: NodeId, module: ModId, out: 
     for &c in ast.children(n) {
         find(r, ast, at, c, module, out);
     }
+}
+
+/// Whether a path fails only because a name on it is private.
+fn private(r: &Resolver, k: u32, module: ModId, rooted: bool, names: &[&str], edition: Edition) -> bool {
+    let start = if rooted || matches!(names.first(), Some(&("crate" | "self" | "super"))) {
+        r.path_start(names, rooted, module, k, edition)
+    } else {
+        let mut m = Some(module);
+        let mut found = None;
+        while let (Some(id), None) = (m, &found) {
+            found = names.first().and_then(|n| r.lookup(id, n, Ns::Type, module)).and_then(|res| r.module_of_res(&res));
+            m = r.modules[id.0 as usize].parent;
+        }
+        found.map(|m| (m, 1)).or_else(|| r.path_start(names, rooted, module, k, edition))
+    };
+    let Some((mut cur, used)) = start else { return false };
+    let mut hidden = false;
+    for (i, &name) in names.iter().enumerate().skip(used) {
+        let spaces: &[Ns] = if i + 1 == names.len() { &[Ns::Type, Ns::Value, Ns::Macro] } else { &[Ns::Type] };
+        let seen = spaces.iter().find_map(|&ns| r.lookup(cur, name, ns, module));
+        let res = match seen {
+            Some(res) => res,
+            None => match spaces.iter().find_map(|&ns| r.lookup(cur, name, ns, cur)) {
+                Some(res) => {
+                    hidden = true;
+                    res
+                }
+                None => return false,
+            },
+        };
+        match r.module_of_res(&res) {
+            Some(m) => cur = m,
+            None => return hidden && i + 1 == names.len(),
+        }
+    }
+    hidden
 }
 
 /// Which error a path that did not resolve is.

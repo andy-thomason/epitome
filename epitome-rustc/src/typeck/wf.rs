@@ -63,7 +63,7 @@ pub(super) fn is_unsized(tcx: &TyCtxt, env: &Env, context: DefId, t: Ty, depth: 
         return false;
     }
     match tcx.kind(t) {
-        TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(_) => true,
+        TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(_) | TyKind::Foreign(_) => true,
         TyKind::Tuple(l) => tcx.tys(l).last().is_some_and(|&x| is_unsized(tcx, env, context, x, depth + 1)),
         TyKind::Adt(d, l) => {
             let Some(adt) = tcx.adts.get(&d).filter(|a| a.kind == AdtKind::Struct) else { return false };

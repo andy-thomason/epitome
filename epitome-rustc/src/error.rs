@@ -74,6 +74,7 @@ impl fmt::Display for Expected {
 /// What went wrong.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum ErrorKind {
+    SizeUnknown,
     UnknownAttributePath,
     PatternFieldCount,
     BindingShadows,
@@ -486,6 +487,7 @@ impl ErrorKind {
             BindingShadows => Code::E0530,
             PatternFieldCount => Code::E0023,
             UnknownAttributePath => Code::E0433,
+            SizeUnknown => Code::E0277,
             UnresolvedImport => Code::E0432,
             UnresolvedPrefix => Code::E0433,
             MissingGenericArg => Code::E0107,
@@ -622,6 +624,7 @@ impl fmt::Display for ErrorKind {
             BindingShadows => "a binding cannot shadow this",
             PatternFieldCount => "a pattern with the wrong number of fields",
             UnknownAttributePath => "cannot find the module an attribute is in",
+            SizeUnknown => "the size for values of this type cannot be known",
             UnresolvedImport => "unresolved import",
             UnresolvedPrefix => "cannot find a module or type of the path",
             UnterminatedBlockComment => "unterminated block comment",

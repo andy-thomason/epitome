@@ -877,9 +877,6 @@ impl<'a, 's> FnCtxt<'a, 's> {
 
     /// E0277: a variable bound by value to a type with no size.
     fn check_sized_locals(&mut self) {
-        if super::wf::unsized_locals_allowed(&self.env, self.k) {
-            return;
-        }
         let mut bound: Vec<NodeId> = self.bindings.iter().filter(|(_, m)| matches!(m, BindingMode::Value)).map(|(&n, _)| n).collect();
         bound.sort_by_key(|n| n.0);
         for n in bound {

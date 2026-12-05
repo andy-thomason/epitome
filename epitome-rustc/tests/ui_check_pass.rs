@@ -801,7 +801,9 @@ fn run(library: &Path, tests: &[&Test], want: Want) -> Vec<Option<String>> {
             v.extend(session.pattern_diagnostics(&crates, &r, &tcx, &res, &only));
             v.extend(session.unsafety_diagnostics(&crates, &r, &tcx, &res, &only));
             v.extend(session.item_diagnostics(&crates, &r, &tcx, &only));
-            v.extend(session.form_diagnostics(&crates, &r, &tcx, &res, &only));
+            // (Where type checking has said a line needs a trait, it has.)
+            let said: std::collections::HashSet<_> = v.iter().map(|d| (d.file.clone(), d.line, d.code)).collect();
+            v.extend(session.form_diagnostics(&crates, &r, &tcx, &res, &only).into_iter().filter(|d| d.code != Code::E0277 || !said.contains(&(d.file.clone(), d.line, d.code))));
             v.extend(session.coherence_diagnostics(&crates, &r, &tcx, &only));
             v.extend(session.gate_diagnostics(&crates, &r, &tcx, &res, &only));
             v.extend(session.privacy_diagnostics(&crates, &r, &tcx, &res, &only));

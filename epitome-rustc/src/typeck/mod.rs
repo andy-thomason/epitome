@@ -19,6 +19,7 @@ mod traits;
 mod constness;
 mod exhaustive;
 mod items;
+mod privacy;
 mod unsafety;
 
 /// The nodes with type errors, by crate and file.

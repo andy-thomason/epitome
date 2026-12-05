@@ -74,6 +74,10 @@ impl fmt::Display for Expected {
 /// What went wrong.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum ErrorKind {
+    PrivateField,
+    PrivateFieldNamed,
+    PrivateItem,
+    PrivateName,
     DefinedTwice,
     MemberTwice,
     FieldTwice,
@@ -361,6 +365,10 @@ impl ErrorKind {
             MethodNotMember => Code::E0324,
             TypeNotMember => Code::E0325,
             InfiniteSize => Code::E0072,
+            PrivateField => Code::E0616,
+            PrivateFieldNamed => Code::E0451,
+            PrivateItem => Code::E0624,
+            PrivateName => Code::E0603,
             UnresolvedImport => Code::E0432,
             UnresolvedPrefix => Code::E0433,
             MissingGenericArg => Code::E0107,
@@ -435,6 +443,10 @@ impl fmt::Display for ErrorKind {
             MethodNotMember => "a method where the trait has something else",
             TypeNotMember => "a type where the trait has something else",
             InfiniteSize => "a recursive type of infinite size",
+            PrivateField => "a private field",
+            PrivateFieldNamed => "a private field named",
+            PrivateItem => "a private associated item",
+            PrivateName => "a private item",
             UnresolvedImport => "unresolved import",
             UnresolvedPrefix => "cannot find a module or type of the path",
             UnterminatedBlockComment => "unterminated block comment",

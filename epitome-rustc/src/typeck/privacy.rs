@@ -1,0 +1,158 @@
+//! Uses of what is private where they are: fields read (E0616) or named in
+//! struct expressions and patterns (E0451), and associated items (E0624).
+
+use super::TypeckResults;
+use crate::ast::{Kind, NodeId};
+use crate::borrowck::Diagnostic;
+use crate::error::ErrorKind;
+use crate::hash::FastSet;
+use crate::resolve::{DefId, DefKind, ModId, Resolver, Vis};
+use crate::session::{ParsedCrate, Session};
+use crate::ty::{AdtKind, Ty, TyCtxt, TyKind};
+
+struct Walk<'a, 's> {
+    session: &'a Session,
+    tcx: &'a TyCtxt<'s>,
+    r: &'a Resolver<'s>,
+    crates: &'a [ParsedCrate<'s>],
+    res: &'a TypeckResults,
+    inherent: &'a FastSet<DefId>,
+    k: u32,
+    f: u32,
+    out: Vec<Diagnostic>,
+}
+
+impl Walk<'_, '_> {
+    /// The ADT `t` is, through references and boxes.
+    fn adt(&self, mut t: Ty) -> Option<DefId> {
+        loop {
+            match self.tcx.kind(t) {
+                TyKind::Ref(_, to) => t = to,
+                TyKind::Adt(d, l) if self.tcx.lang.get("owned_box") == Some(&d) => t = *self.tcx.tys(l).first()?,
+                TyKind::Adt(d, _) => return Some(d),
+                _ => return None,
+            }
+        }
+    }
+
+    /// Whether field `name` of the struct or union `d` is private to `from`.
+    fn hidden_field(&self, d: DefId, name: &str, from: ModId) -> bool {
+        let Some(adt) = self.tcx.adts.get(&d) else { return false };
+        if adt.kind == AdtKind::Enum {
+            return false;
+        }
+        let Some(i) = adt.variants.first().and_then(|v| v.fields.iter().position(|f| f.name == name)) else { return false };
+        let def = &self.r.defs[d.0 as usize];
+        let ast = &self.crates[def.krate as usize].files[def.file as usize].ast;
+        let Some(fields) = ast.child(def.node, Kind::NamedFields).or_else(|| ast.child(def.node, Kind::TupleFields)) else { return false };
+        let Some(&field) = ast.children(fields).iter().filter(|&&c| matches!(ast.kind(c), Kind::FieldDef | Kind::TupleField)).nth(i) else { return false };
+        let Some(at) = def.parent else { return false };
+        let normal = self.r.modules[at.0 as usize].normal;
+        let vis = match ast.child(field, Kind::Visibility) {
+            None => Vis::Restricted(normal),
+            Some(v) => match ast.child(v, Kind::Path).map(|p| ast.text(p)) {
+                None => Vis::Public,
+                Some(p) if p == "crate" => Vis::Restricted(self.r.roots[def.krate as usize]),
+                Some(p) if p == "self" => Vis::Restricted(normal),
+                Some(p) if p == "super" => match self.r.modules[normal.0 as usize].parent {
+                    Some(m) => Vis::Restricted(self.r.modules[m.0 as usize].normal),
+                    None => Vis::Public,
+                },
+                Some(_) => Vis::Public,
+            },
+        };
+        !self.r.visible(vis, from)
+    }
+
+    fn hidden_item(&self, d: DefId, from: ModId) -> bool {
+        self.inherent.contains(&d) && !self.r.visible(self.r.defs[d.0 as usize].vis, from)
+    }
+
+    fn walk(&mut self, n: NodeId, module: ModId, callee: bool) {
+        let (k, f) = (self.k as usize, self.f as usize);
+        let ast = &self.crates[k].files[f].ast;
+        if matches!(ast.kind(n), Kind::MacroRules | Kind::MacroDef | Kind::TokenTree | Kind::Attribute) {
+            return;
+        }
+        let module = self.r.module_of.get(&(self.k, self.f, n)).copied().unwrap_or(module);
+        let kids = ast.children(n);
+        let tables = &self.res.tables[k][f];
+        let types = &self.res.types[k][f];
+        let mut found = Vec::new();
+        match ast.kind(n) {
+            // (What a macro wrote is seen from where the macro is.)
+            _ if self.r.def_site_module(ast.token(n).0).is_some() => {}
+            Kind::Field if !callee => {
+                if let [base, name] = kids {
+                    let t = tables.adjusted.get(base).copied().or(types[base.0 as usize]);
+                    if let Some(d) = t.and_then(|t| self.adt(t))
+                        && self.hidden_field(d, ast.token(*name).ident_name(), module)
+                    {
+                        found.push((n, ErrorKind::PrivateField));
+                    }
+                }
+            }
+            Kind::MethodCall => {
+                if let Some(&(d, _)) = tables.methods.get(&n)
+                    && self.hidden_item(d, module)
+                {
+                    found.push((n, ErrorKind::PrivateItem));
+                }
+            }
+            Kind::PathExpr => {
+                let named = tables.consts.get(&n).map(|x| x.0).or_else(|| match types[n.0 as usize].map(|t| self.tcx.kind(t)) {
+                    Some(TyKind::FnDef(d, _)) if self.r.defs[d.0 as usize].kind == DefKind::AssocFn => Some(d),
+                    _ => None,
+                });
+                if named.is_some_and(|d| self.hidden_item(d, module)) {
+                    found.push((n, ErrorKind::PrivateItem));
+                }
+            }
+            Kind::StructExpr | Kind::StructPat => {
+                if let Some(d) = types[n.0 as usize].and_then(|t| self.adt(t)) {
+                    for &c in &kids[1..] {
+                        let name = match ast.kind(c) {
+                            Kind::FieldInit => ast.children(c).iter().copied().find(|&x| ast.kind(x) == Kind::Name),
+                            Kind::FieldPat => ast.child(c, Kind::Name).or_else(|| ast.children(c).last().and_then(|&p| ast.child(p, Kind::Name))),
+                            _ => None,
+                        };
+                        if let Some(name) = name
+                            && self.hidden_field(d, ast.token(name).ident_name(), module)
+                        {
+                            found.push((c, ErrorKind::PrivateFieldNamed));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        for (at, kind) in found {
+            self.out.push(self.session.diagnostic_at(ast, at, self.k, kind));
+        }
+        for (i, &c) in kids.iter().enumerate() {
+            self.walk(c, module, ast.kind(n) == Kind::Call && i == 0 && ast.kind(c) == Kind::Field);
+        }
+    }
+}
+
+impl Session {
+    /// The private things the crates `only` use.
+    pub fn privacy_diagnostics(&self, crates: &[ParsedCrate<'_>], r: &Resolver<'_>, tcx: &TyCtxt<'_>, res: &TypeckResults, only: &[u32]) -> Vec<Diagnostic> {
+        let impls: FastSet<DefId> = tcx.impls.iter().filter(|i| i.trait_ref.is_none()).map(|i| i.def).collect();
+        let inherent: FastSet<DefId> = (0..r.defs.len() as u32)
+            .map(DefId)
+            .filter(|d| matches!(r.defs[d.0 as usize].kind, DefKind::AssocFn | DefKind::AssocConst) && tcx.generics[d.0 as usize].parent.is_some_and(|p| impls.contains(&p)))
+            .collect();
+        let mut out = Vec::new();
+        for &k in only {
+            for (f, file) in crates[k as usize].files.iter().enumerate() {
+                let mut w = Walk { session: self, tcx, r, crates, res, inherent: &inherent, k, f: f as u32, out: Vec::new() };
+                w.walk(file.ast.root, r.file_modules[k as usize][f], false);
+                out.append(&mut w.out);
+            }
+        }
+        out.sort_by(|a, b| (a.krate, &a.file, a.line, a.col).cmp(&(b.krate, &b.file, b.line, b.col)));
+        out.dedup();
+        out
+    }
+}

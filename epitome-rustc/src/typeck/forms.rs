@@ -442,9 +442,32 @@ impl<'s> Walk<'_, 's> {
         }
     }
 
+    /// An attribute named by a path starts with a tool, or something in
+    /// scope.
+    fn attribute(&mut self, n: NodeId) {
+        let ast = self.ast;
+        let Some(path) = ast.child(n, Kind::Path) else { return };
+        let text = ast.text(path);
+        let mut names = text.split("::");
+        let (Some(first), Some(_)) = (names.next(), names.next()) else { return };
+        if first.is_empty() || matches!(first, "rustfmt" | "clippy" | "diagnostic" | "rust_analyzer" | "miri" | "core" | "std" | "crate" | "self" | "super") || self.features.contains("register_tool") || !ast.is_original(path) {
+            return;
+        }
+        let module = self.above.iter().rev().find_map(|&a| self.r.module_of.get(&(self.k, self.f, a)).copied()).unwrap_or(self.r.file_modules[self.k as usize][self.f as usize]);
+        let root = self.r.file_modules[self.k as usize][0];
+        let found = [Ns::Type, Ns::Macro].iter().any(|&ns| self.r.lookup(module, first, ns, module).is_some() || self.r.lookup(root, first, ns, root).is_some()) || self.r.path_start(&[first, ""], false, module, self.k, self.edition).is_some_and(|x| x.1 > 0);
+        let linked = self.crates[self.k as usize].files[0].ast.tokens_of(self.crates[self.k as usize].files[0].ast.root).windows(3).any(|w| w[0].0 == "extern" && w[1].0 == "crate" && w[2].0 == first);
+        if !found && !linked {
+            self.report(path, ErrorKind::UnknownAttributePath);
+        }
+    }
+
     fn walk(&mut self, n: NodeId) {
         let ast = self.ast;
         let kind = ast.kind(n);
+        if kind == Kind::Attribute {
+            self.attribute(n);
+        }
         if matches!(kind, Kind::MacroRules | Kind::MacroDef | Kind::TokenTree | Kind::Attribute | Kind::InnerAttribute) {
             return;
         }

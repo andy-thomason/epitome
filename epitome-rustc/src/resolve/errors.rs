@@ -106,7 +106,11 @@ impl Session {
                     } else {
                         classify(r, k, module, rooted, &names, value)
                     };
+                    let parent = ast.kind(parents[&n]);
                     let kind = match kind {
+                        ErrorKind::UnresolvedPath if names.len() == 1 && outer(ast, &parents, n, names[0]).is_some() => outer(ast, &parents, n, names[0]).unwrap(),
+                        ErrorKind::UnresolvedPath if matches!(parent, Kind::StructExpr | Kind::StructPat) => ErrorKind::NoSuchStruct,
+                        ErrorKind::UnresolvedPath if parent == Kind::PathType && names.len() == 1 && r.lookup(module, names[0], Ns::Value, module).is_some() => ErrorKind::NotAType,
                         ErrorKind::UnresolvedPath if bound => ErrorKind::NoSuchTrait,
                         ErrorKind::TypeAsValue if bound => ErrorKind::NotATrait,
                         _ => kind,
@@ -176,6 +180,49 @@ fn private(r: &Resolver, k: u32, module: ModId, rooted: bool, names: &[&str], ed
         }
     }
     hidden
+}
+
+/// What a name not found is if something around it has it: a generic
+/// parameter or local of an outer item, or a local used in a constant.
+fn outer(ast: &Ast, parents: &FastMap<NodeId, NodeId>, n: NodeId, name: &str) -> Option<ErrorKind> {
+    let mut at = n;
+    let mut crossed = None;
+    while let Some(&up) = parents.get(&at) {
+        let kind = ast.kind(up);
+        if let Some(why) = crossed.clone() {
+            let generic = ast.child(up, Kind::Generics).is_some_and(|g| ast.children(g).iter().any(|&p| ast.child(p, Kind::Name).is_some_and(|x| ast.token(x).ident_name() == name)));
+            if generic {
+                return Some(ErrorKind::OuterGeneric);
+            }
+            // A `let` earlier in a block, or a parameter.
+            let binds = |p: NodeId| {
+                let mut stack = vec![p];
+                while let Some(c) = stack.pop() {
+                    if ast.kind(c) == Kind::IdentPat && ast.child(c, Kind::Name).is_some_and(|x| ast.token(x).ident_name() == name) {
+                        return true;
+                    }
+                    stack.extend_from_slice(ast.children(c));
+                }
+                false
+            };
+            let local = ast.children(up).iter().any(|&c| match ast.kind(c) {
+                Kind::LetStmt => ast.children(c).iter().any(|&p| crate::lower::is_pattern(ast.kind(p)) && binds(p)),
+                Kind::Params => binds(c),
+                _ => false,
+            });
+            if local {
+                return Some(why);
+            }
+        }
+        match kind {
+            Kind::Fn => crossed = crossed.or(Some(ErrorKind::OuterLocal)),
+            Kind::Const | Kind::Static | Kind::ConstBlock => crossed = crossed.or(Some(ErrorKind::LocalInConstant)),
+            Kind::ArrayRepeat | Kind::ArrayType if ast.children(up).last() == Some(&at) => crossed = crossed.or(Some(ErrorKind::LocalInConstant)),
+            _ => {}
+        }
+        at = up;
+    }
+    None
 }
 
 /// Which error a path that did not resolve is.

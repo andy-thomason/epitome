@@ -73,7 +73,7 @@ struct Walker<'w, 's> {
 }
 
 /// One segment of a path: its name.
-fn segments<'s>(ast: &Ast<'s>, path: NodeId) -> (bool, Option<NodeId>, Vec<(&'s str, NodeId)>) {
+pub(super) fn segments<'s>(ast: &Ast<'s>, path: NodeId) -> (bool, Option<NodeId>, Vec<(&'s str, NodeId)>) {
     let mut rooted = false;
     let mut qself = None;
     let mut segs = Vec::new();

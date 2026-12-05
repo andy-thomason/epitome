@@ -19,6 +19,7 @@
 //! checking (`Res::Partial`).
 
 mod collect;
+mod errors;
 mod imports;
 mod paths;
 

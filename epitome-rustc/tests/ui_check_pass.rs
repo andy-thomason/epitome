@@ -797,7 +797,7 @@ fn run(library: &Path, tests: &[&Test], want: Want) -> Vec<Option<String>> {
     let diagnostics = match want {
         Want::Variance => Vec::new(),
         Want::Typeck => {
-            let mut v = session.typeck_diagnostics(&crates, &res, &only);
+            let mut v = session.with_name_diagnostics(session.typeck_diagnostics(&crates, &res, &only), &crates, &r, &only);
             v.extend(session.constant_diagnostics(&crates, &r, &tcx, &mut res, &only));
             v
         }
@@ -830,11 +830,14 @@ fn run(library: &Path, tests: &[&Test], want: Want) -> Vec<Option<String>> {
         if stage == Stage::Expand {
             return None;
         }
-        if let Some(i) = r.failed_import_lines_of(k as u32).first() {
+        // (Of a test of type errors, names that do not resolve are among
+        // what is compared.)
+        let names_reported = want == Want::Typeck && k >= first;
+        if !names_reported && let Some(i) = r.failed_import_lines_of(k as u32).first() {
             return Some(format!("import not resolved: {i}"));
         }
         let s = r.crate_stats(&crates, k);
-        if s.unresolved > 0 {
+        if !names_reported && s.unresolved > 0 {
             return Some(format!("path not resolved: {}", s.unresolved_names[0].0));
         }
         if stage == Stage::Resolve {

@@ -365,6 +365,13 @@ impl<'a, 's> Solver<'a, 's> {
 /// E0425). A UI test is of it when all the errors it expects have one of
 /// these.
 pub const CODES: &[Code] = &[
+    Code::E0004,
+    Code::E0005,
+    Code::E0133,
+    Code::E0423,
+    Code::E0425,
+    Code::E0432,
+    Code::E0433,
     Code::E0026,
     Code::E0061,
     Code::E0080,

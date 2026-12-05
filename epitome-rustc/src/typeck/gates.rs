@@ -39,6 +39,10 @@ const ATTRIBUTES: &[(&str, &str)] = &[
     ("pin_v2", "pin_ergonomics"),
     ("default_lib_allocator", "allocator_internals"),
     ("export_stable", "export_stable"),
+    ("bench", "test"),
+    ("alloc_error_handler", "alloc_error_handler"),
+    ("eii", "extern_item_impls"),
+    ("cfg_accessible", "cfg_accessible"),
 ];
 
 const ABIS: &[(&str, &str)] = &[
@@ -361,6 +365,23 @@ impl Session {
                     if let Res::Def(d) = res {
                         let mut w = Walk { session: self, tcx, r, crates, res: types, enabled: &enabled, unstable: &mut unstable, k, f: imp.file, out: Vec::new() };
                         if w.waits(d).is_some_and(|f| !enabled.contains(f.as_str())) && paths.insert((imp.file, imp.node)) {
+                            out.push(self.diagnostic_at(ast, imp.node, k, ErrorKind::Unstable));
+                        }
+                    }
+                    // (Or the library re-exports it as unstable.)
+                    let reexport = r.imports.iter().find(|x| x.module == at && x.krate != k && matches!(x.kind, crate::resolve::ImportKind::Single(n) if n == name));
+                    if let Some(x) = reexport {
+                        let other = &crates[x.krate as usize].files[x.file as usize].ast;
+                        let all = other.tokens_of(other.root);
+                        let first = (other.node(x.node).first as usize).saturating_sub(other.node(other.root).first as usize);
+                        let before: Vec<&str> = all[..first.min(all.len())].iter().rev().take_while(|t| !matches!(t.0, ";" | "}")).take(60).map(|t| t.0).collect();
+                        // (Read backwards: `"name" = feature ... unstable`.)
+                        if let Some(i) = before.iter().position(|&w| w == "feature")
+                            && before.contains(&"unstable")
+                            && i >= 2
+                            && !enabled.contains(before[i - 2].trim_matches('"'))
+                            && paths.insert((imp.file, imp.node))
+                        {
                             out.push(self.diagnostic_at(ast, imp.node, k, ErrorKind::Unstable));
                         }
                     }

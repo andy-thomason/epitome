@@ -7,7 +7,7 @@ use super::TypeckResults;
 use crate::ast::{Ast, Kind, NodeId};
 use crate::borrowck::Diagnostic;
 use crate::error::ErrorKind;
-use crate::hash::{FastMap, FastSet};
+use crate::hash::FastSet;
 use crate::lower::{parse_char, parse_int, parse_str};
 use crate::resolve::{DefId, DefKind, Res, Resolver};
 use crate::session::{ParsedCrate, Session, has_attribute};
@@ -708,31 +708,20 @@ impl Session {
     pub fn pattern_diagnostics(&self, crates: &[ParsedCrate<'_>], r: &Resolver<'_>, tcx: &TyCtxt<'_>, res: &TypeckResults, only: &[u32]) -> Vec<Diagnostic> {
         let mut out = Vec::new();
         // (Where a type is wrong, what covers it is not known.)
-        let mut wrong: FastMap<(u32, u32), Vec<NodeId>> = FastMap::default();
-        for &(k, f, n, ref why) in &res.errors {
-            if why.code().is_some() {
-                wrong.entry((k, f)).or_default().push(n);
-            }
-        }
+        let wrong = super::wrong_nodes(res);
         for &k in only {
             for (f, file) in crates[k as usize].files.iter().enumerate() {
                 let ast = &file.ast;
                 let reader = Reader { tcx, r, crates, res, ast, k, f: f as u32 };
-                let spoilt: FastSet<NodeId> = wrong.get(&(k, f as u32)).into_iter().flatten().copied().collect();
-                let sound = |n: NodeId| {
-                    let mut stack = vec![n];
-                    while let Some(c) = stack.pop() {
-                        if spoilt.contains(&c) {
-                            return false;
-                        }
-                        stack.extend_from_slice(ast.children(c));
-                    }
-                    true
-                };
+                let none = FastSet::default();
+                let here = wrong.get(&(k, f as u32)).unwrap_or(&none);
+                let sound = |n: NodeId| !super::unsafety::spoilt(ast, n, here);
                 let mut stack = vec![ast.root];
                 while let Some(n) = stack.pop() {
                     let kids = ast.children(n);
-                    if matches!(ast.kind(n), Kind::MacroRules | Kind::MacroDef | Kind::TokenTree | Kind::Attribute) {
+                    if matches!(ast.kind(n), Kind::MacroRules | Kind::MacroDef | Kind::TokenTree | Kind::Attribute)
+                        || ast.kind(n) == Kind::Fn && !sound(n)
+                    {
                         continue;
                     }
                     stack.extend_from_slice(kids);

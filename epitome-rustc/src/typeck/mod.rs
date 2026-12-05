@@ -18,6 +18,18 @@ pub mod infer;
 mod traits;
 mod constness;
 mod exhaustive;
+mod unsafety;
+
+/// The nodes with type errors, by crate and file.
+fn wrong_nodes(res: &TypeckResults) -> crate::hash::FastMap<(u32, u32), crate::hash::FastSet<crate::ast::NodeId>> {
+    let mut out: crate::hash::FastMap<(u32, u32), crate::hash::FastSet<crate::ast::NodeId>> = Default::default();
+    for &(k, f, n, ref why) in &res.errors {
+        if why.code().is_some() {
+            out.entry((k, f)).or_default().insert(n);
+        }
+    }
+    out
+}
 mod wf;
 
 use crate::error::{Code, ErrorKind};

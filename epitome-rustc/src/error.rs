@@ -74,6 +74,8 @@ impl fmt::Display for Expected {
 /// What went wrong.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum ErrorKind {
+    /// An operation only `unsafe` code may do.
+    NeedsUnsafe,
     /// A `match` that leaves values out.
     NonExhaustive,
     /// A pattern that may fail where none may.
@@ -324,6 +326,7 @@ impl ErrorKind {
             ConstPanic(_) => Code::E0080,
             NonExhaustive => Code::E0004,
             Refutable => Code::E0005,
+            NeedsUnsafe => Code::E0133,
             UnresolvedImport => Code::E0432,
             UnresolvedPrefix => Code::E0433,
             MissingGenericArg => Code::E0107,
@@ -380,6 +383,7 @@ impl fmt::Display for ErrorKind {
             ConstPanic(why) => return f.write_str(why),
             NonExhaustive => "non-exhaustive patterns",
             Refutable => "refutable pattern",
+            NeedsUnsafe => "this operation is unsafe and requires an unsafe function or block",
             UnresolvedImport => "unresolved import",
             UnresolvedPrefix => "cannot find a module or type of the path",
             UnterminatedBlockComment => "unterminated block comment",

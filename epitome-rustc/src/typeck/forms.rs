@@ -67,6 +67,65 @@ impl<'s> Walk<'_, 's> {
         }
     }
 
+    /// The lifetimes written (or left out) under `n`, as elision counts
+    /// them: those left out, those named, and each reference left out.
+    fn lifetimes(&self, n: NodeId, elided: &mut Vec<NodeId>, named: &mut FastSet<&'s str>) {
+        let ast = self.ast;
+        match ast.kind(n) {
+            // (These elide among themselves.)
+            Kind::FnPtrType | Kind::FnSugar | Kind::Attribute => return,
+            Kind::Segment if ast.child(n, Kind::FnSugar).is_some() => return,
+            k if crate::lower::is_expr(k) => return,
+            Kind::RefType if !ast.children(n).iter().any(|&x| ast.kind(x) == Kind::Lifetime) => elided.push(n),
+            Kind::Lifetime => {
+                let t = ast.token(n).0;
+                if t == "'_" {
+                    elided.push(n);
+                } else {
+                    named.insert(t);
+                }
+            }
+            Kind::Path => {
+                if let Some(&Res::Def(d)) = self.r.res_of(self.k as usize, self.f as usize, n)
+                    && matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Enum | DefKind::Union)
+                {
+                    let (other, item) = self.def_ast(d);
+                    let wants = other.child(item, Kind::Generics).map_or(0, |g| other.children(g).iter().filter(|&&p| other.kind(p) == Kind::LifetimeParam).count());
+                    if wants > 0 && !ast.tokens_of(n).iter().any(|t| t.0.starts_with('\'')) {
+                        elided.extend(std::iter::repeat_n(n, wants));
+                    }
+                }
+            }
+            _ => {}
+        }
+        for &c in ast.children(n) {
+            self.lifetimes(c, elided, named);
+        }
+    }
+
+    /// A return type's lifetimes left out come from one place in the
+    /// parameters, or from `&self`.
+    fn elision(&mut self, f: NodeId) {
+        let ast = self.ast;
+        let (Some(params), Some(ret)) = (ast.child(f, Kind::Params), ast.child(f, Kind::RetType)) else { return };
+        let mut out = Vec::new();
+        self.lifetimes(ret, &mut out, &mut FastSet::default());
+        let Some(&first) = out.first() else { return };
+        let mut elided = Vec::new();
+        let mut named = FastSet::default();
+        for &p in ast.children(params) {
+            let words: Vec<&str> = ast.tokens_of(p).iter().map(|t| t.0).take(8).collect();
+            let receiver = ast.kind(p) == Kind::SelfParam || words.iter().take(3).any(|&w| w == "self");
+            if receiver && words.contains(&"&") {
+                return;
+            }
+            self.lifetimes(p, &mut elided, &mut named);
+        }
+        if elided.len() + named.len() != 1 {
+            self.report(first, ErrorKind::MissingLifetime);
+        }
+    }
+
     fn parent_of(&self, n: NodeId) -> Option<Kind> {
         let i = self.above.iter().position(|&a| a == n)?;
         i.checked_sub(1).map(|i| self.ast.kind(self.above[i]))
@@ -396,6 +455,9 @@ impl<'s> Walk<'_, 's> {
             _ => {}
         }
         let in_generics = self.above.iter().rev().take_while(|&&a| !matches!(ast.kind(a), Kind::ForLifetimes | Kind::FnSugar | Kind::FnPtrType)).any(|&a| matches!(ast.kind(a), Kind::Generics | Kind::WhereClause));
+        if kind == Kind::Fn {
+            self.elision(n);
+        }
         match kind {
             Kind::RefType if in_generics && !kids.iter().any(|&c| ast.kind(c) == Kind::Lifetime) => self.report(n, ErrorKind::AnonymousHere),
             Kind::Lifetime if in_generics && ast.token(n).0 == "'_" => self.report(n, ErrorKind::AnonymousHere),
@@ -431,6 +493,15 @@ impl<'s> Walk<'_, 's> {
                 }
             }
             Kind::NamedFields | Kind::TupleFields => self.field_lifetimes(n),
+            Kind::TypeAlias => {
+                let mut elided = Vec::new();
+                for &c in kids.iter().filter(|&&c| crate::lower::is_type(ast.kind(c))) {
+                    self.lifetimes(c, &mut elided, &mut FastSet::default());
+                }
+                if let Some(&first) = elided.first() {
+                    self.report(first, ErrorKind::MissingLifetime);
+                }
+            }
             Kind::Struct | Kind::Enum | Kind::Union => self.unused_parameters(n),
             Kind::Fn if keyword(ast, n, "const") && matches!(self.parent(1), Some(Kind::Trait | Kind::Impl)) && !self.features.contains("const_trait_impl") => {
                 let of_trait = self.above.last().is_some_and(|&a| ast.kind(a) == Kind::Trait || ast.child(a, Kind::ImplTrait).is_some());

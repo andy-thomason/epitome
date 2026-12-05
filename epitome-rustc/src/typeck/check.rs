@@ -4491,6 +4491,22 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let fields = self.ctor_fields(p, kids[0], t);
                 let pats = &kids[1..];
                 let rest = pats.iter().position(|&c| ast.kind(c) == Kind::RestPat);
+                // As many patterns as there are fields, or with `..` no more.
+                let constructor = matches!(self.res(kids[0]), Some(Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Variant));
+                let wrong = if rest.is_some() { pats.len() > fields.len() + 1 } else { pats.len() != fields.len() };
+                // (Only of a tuple struct or variant: others are no
+                // constructors, E0532.)
+                let tuple = constructor
+                    && matches!(self.res(kids[0]), Some(&Res::Def(d)) if {
+                        let def = &self.r.defs[d.0 as usize];
+                        let ast = &self.env.crates[def.krate as usize].files[def.file as usize].ast;
+                        ast.child(def.node, Kind::TupleFields).is_some()
+                    });
+                if constructor && !tuple {
+                    self.err(p, ErrorKind::NotAPatternCtor);
+                } else if constructor && wrong && !fields.iter().any(|&x| tcx.has_error(x)) {
+                    self.err(p, ErrorKind::PatternFieldCount);
+                }
                 self.positional(pats, &fields, rest, bm, by_ref);
             }
             Kind::StructPat => {

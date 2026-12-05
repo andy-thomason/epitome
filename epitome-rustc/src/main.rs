@@ -673,6 +673,7 @@ fn main() -> ExitCode {
             let mut diags = session.with_name_diagnostics(session.typeck_diagnostics(&crates, &res, &only), &crates, &r, &only);
             diags.extend(session.pattern_diagnostics(&crates, &r, &tcx, &res, &only));
             diags.extend(session.unsafety_diagnostics(&crates, &r, &tcx, &res, &only));
+            diags.extend(session.item_diagnostics(&crates, &r, &tcx, &only));
             if diags.is_empty() {
                 diags = session.constant_diagnostics(&crates, &r, &tcx, &mut res, &only);
             }

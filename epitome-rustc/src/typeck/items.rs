@@ -1,0 +1,499 @@
+//! Rules of items as written: what an impl must and may define (E0046,
+//! E0407, E0437, E0438, E0323 to E0325), names defined twice (E0428,
+//! E0201, E0124, E0403, E0415, E0416), undeclared lifetimes (E0261), `_`
+//! in signatures (E0121), recursive types (E0072) and the number of
+//! generic arguments (E0107).
+
+use crate::ast::{Ast, Kind, NodeId};
+use crate::borrowck::Diagnostic;
+use crate::error::ErrorKind;
+use crate::hash::{FastMap, FastSet};
+use crate::resolve::{DefId, DefKind, Res, Resolver};
+use crate::session::{ParsedCrate, Session, has_attribute};
+use crate::ty::{AdtKind, Ty, TyCtxt, TyKind};
+
+struct Check<'a, 's> {
+    session: &'a Session,
+    r: &'a Resolver<'s>,
+    crates: &'a [ParsedCrate<'s>],
+    ast: &'a Ast<'s>,
+    k: u32,
+    f: u32,
+    out: Vec<Diagnostic>,
+}
+
+/// A name as hygiene compares it.
+type Name<'s> = (&'s str, u32);
+
+/// How many generic parameters an item has.
+struct Counts {
+    lifetimes: usize,
+    /// Types and constants without defaults.
+    required: usize,
+    total: usize,
+}
+
+fn name_of(ast: &Ast, n: NodeId) -> Option<NodeId> {
+    ast.child(n, Kind::Name)
+}
+
+impl<'s> Check<'_, 's> {
+    fn report(&mut self, n: NodeId, kind: ErrorKind) {
+        self.out.push(self.session.diagnostic_at(self.ast, n, self.k, kind));
+    }
+
+    fn name(&self, n: NodeId) -> Option<(NodeId, Name<'s>)> {
+        let at = name_of(self.ast, n)?;
+        let t = self.ast.token(at);
+        Some((at, (t.ident_name(), self.r.ctx_of(t.0))))
+    }
+
+    /// Records `name` in `seen`; reports it there already.
+    fn once<K: std::hash::Hash + Eq>(&mut self, seen: &mut FastSet<K>, key: K, at: NodeId, kind: ErrorKind) {
+        if !seen.insert(key) {
+            self.report(at, kind);
+        }
+    }
+
+    /// The items of a module or block (and of the `extern` blocks in it).
+    fn namespace(&mut self, n: NodeId, seen: &mut FastSet<(Name<'s>, bool)>) {
+        let ast = self.ast;
+        for &c in ast.children(n) {
+            if ast.kind(c) == Kind::ExternBlock {
+                self.namespace(c, seen);
+                continue;
+            }
+            let fields = ast.child(c, Kind::NamedFields).is_some();
+            let namespaces: &[bool] = match ast.kind(c) {
+                Kind::Struct if !fields => &[false, true],
+                Kind::Struct | Kind::Union | Kind::Enum | Kind::Trait | Kind::TraitAlias | Kind::TypeAlias | Kind::Mod => &[false],
+                Kind::Fn | Kind::Const | Kind::Static => &[true],
+                _ => continue,
+            };
+            let Some((at, name)) = self.name(c) else { continue };
+            if name.0 == "_" {
+                continue;
+            }
+            for &value in namespaces {
+                if !seen.insert((name, value)) {
+                    self.report(at, ErrorKind::DefinedTwice);
+                    break;
+                }
+            }
+        }
+    }
+
+    fn generics_of(&mut self, n: NodeId, outer: &[Name<'s>]) -> Vec<Name<'s>> {
+        let ast = self.ast;
+        let mut seen: FastSet<Name<'s>> = outer.iter().copied().collect();
+        let mut lifetimes = FastSet::default();
+        let mut here = outer.to_vec();
+        let Some(g) = ast.child(n, Kind::Generics) else { return here };
+        for &p in ast.children(g) {
+            match ast.kind(p) {
+                Kind::LifetimeParam => {
+                    if let Some(&l) = ast.children(p).iter().find(|&&c| ast.kind(c) == Kind::Lifetime) {
+                        let t = ast.token(l);
+                        self.once(&mut lifetimes, (t.0, self.r.ctx_of(t.0)), l, ErrorKind::ParameterTwice);
+                    }
+                }
+                _ => {
+                    if let Some((at, name)) = self.name(p) {
+                        self.once(&mut seen, name, at, ErrorKind::ParameterTwice);
+                        here.push(name);
+                    }
+                }
+            }
+        }
+        here
+    }
+
+    fn bindings(&mut self, p: NodeId, seen: &mut FastSet<Name<'s>>, again: &ErrorKind) {
+        let ast = self.ast;
+        match ast.kind(p) {
+            Kind::IdentPat if self.r.res_of(self.k as usize, self.f as usize, p).is_none() => {
+                if let Some((at, name)) = self.name(p) {
+                    self.once(seen, name, at, again.clone());
+                }
+            }
+            // Each alternative binds the same names.
+            Kind::OrPat => {
+                let before = seen.clone();
+                let mut after = before.clone();
+                for &alt in ast.children(p) {
+                    let mut mine = before.clone();
+                    self.bindings(alt, &mut mine, again);
+                    after.extend(mine);
+                }
+                *seen = after;
+                return;
+            }
+            _ => {}
+        }
+        for &c in ast.children(p) {
+            if crate::lower::is_pattern(ast.kind(c)) || ast.kind(c) == Kind::FieldPat {
+                self.bindings(c, seen, again);
+            }
+        }
+    }
+
+    /// The first `_` under a type of a signature.
+    fn hole(&self, n: NodeId) -> Option<NodeId> {
+        match self.ast.kind(n) {
+            Kind::InferType => Some(n),
+            k if crate::lower::is_expr(k) => None,
+            _ => self.ast.children(n).iter().find_map(|&c| self.hole(c)),
+        }
+    }
+
+    fn signature(&mut self, n: NodeId) {
+        let ast = self.ast;
+        let mut types = Vec::new();
+        match ast.kind(n) {
+            Kind::Fn => {
+                for &c in ast.children(n) {
+                    match ast.kind(c) {
+                        Kind::Params => types.extend(ast.children(c).iter().filter_map(|&p| ast.children(p).iter().copied().find(|&t| crate::lower::is_type(ast.kind(t))))),
+                        Kind::RetType => types.push(c),
+                        _ => {}
+                    }
+                }
+            }
+            Kind::Const | Kind::Static | Kind::TypeAlias | Kind::Impl | Kind::FieldDef | Kind::TupleField => {
+                types.extend(ast.children(n).iter().copied().filter(|&t| crate::lower::is_type(ast.kind(t)) || ast.kind(t) == Kind::ImplTrait))
+            }
+            _ => return,
+        }
+        if let Some(hole) = types.iter().find_map(|&t| self.hole(t)) {
+            self.report(hole, ErrorKind::HoleInSignature);
+        }
+    }
+
+    fn counts(&self, d: DefId) -> Option<Counts> {
+        let def = &self.r.defs[d.0 as usize];
+        if !matches!(def.kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Trait | DefKind::TypeAlias | DefKind::Fn) {
+            return None;
+        }
+        let ast = &self.crates[def.krate as usize].files[def.file as usize].ast;
+        let mut c = Counts { lifetimes: 0, required: 0, total: 0 };
+        for &p in ast.child(def.node, Kind::Generics).map(|g| ast.children(g)).unwrap_or_default() {
+            match ast.kind(p) {
+                Kind::LifetimeParam => c.lifetimes += 1,
+                kind => {
+                    c.total += 1;
+                    let defaulted = ast.children(p).iter().enumerate().any(|(i, &x)| {
+                        match kind {
+                            Kind::TypeParam => crate::lower::is_type(ast.kind(x)),
+                            _ => i > 0 && !matches!(ast.kind(x), Kind::Name | Kind::Attribute) && ast.children(p).iter().take(i).any(|&y| crate::lower::is_type(ast.kind(y))),
+                        }
+                    });
+                    c.required += !defaulted as usize;
+                }
+            }
+        }
+        // (`impl Trait` parameters are not written as arguments.)
+        if def.kind == DefKind::Fn && ast.child(def.node, Kind::Params).is_some_and(|p| ast.tokens_of(p).iter().any(|t| t.0 == "impl")) {
+            c.required = 0;
+        }
+        Some(c)
+    }
+
+    fn arguments(&mut self, path: NodeId, in_type: bool) {
+        let ast = self.ast;
+        let Some(&Res::Def(d)) = self.r.res_of(self.k as usize, self.f as usize, path) else { return };
+        let Some(c) = self.counts(d) else { return };
+        let Some(&last) = ast.children(path).iter().rev().find(|&&s| ast.kind(s) == Kind::Segment) else { return };
+        if ast.child(last, Kind::FnSugar).is_some() {
+            return;
+        }
+        // (The name written is the item's: not an alias of an import.)
+        let wrong = match ast.child(last, Kind::GenericArgs) {
+            None => in_type && c.required > 0,
+            Some(g) => {
+                let args = ast.children(g);
+                let lifetimes = args.iter().filter(|&&a| ast.kind(a) == Kind::Lifetime).count();
+                let others = args.iter().filter(|&&a| !matches!(ast.kind(a), Kind::Lifetime | Kind::AssocConstraint)).count();
+                lifetimes != 0 && lifetimes != c.lifetimes || others > c.total || others < c.required && (in_type || others > 0)
+            }
+        };
+        if wrong {
+            self.report(path, ErrorKind::GenericCount);
+        }
+    }
+
+    fn walk(&mut self, n: NodeId, parent: Kind, lifetimes: &mut Vec<&'s str>, generics: &[Name<'s>]) {
+        let ast = self.ast;
+        let kind = ast.kind(n);
+        if matches!(kind, Kind::MacroRules | Kind::MacroDef | Kind::TokenTree | Kind::Attribute | Kind::InnerAttribute | Kind::Use | Kind::Visibility) {
+            return;
+        }
+        let item = matches!(
+            kind,
+            Kind::Fn | Kind::Struct | Kind::Union | Kind::Enum | Kind::Trait | Kind::TraitAlias | Kind::Impl | Kind::TypeAlias | Kind::Const | Kind::Static | Kind::Mod
+        );
+        let member = matches!(parent, Kind::Impl | Kind::Trait);
+        let mark = lifetimes.len();
+        let mut outer = Vec::new();
+        let mut inner = generics.to_vec();
+        if item {
+            // Only the members of an impl or trait see its parameters.
+            if !member {
+                outer = std::mem::take(lifetimes);
+                inner = Vec::new();
+            }
+            inner = self.generics_of(n, &inner);
+        }
+        for g in [ast.child(n, Kind::Generics), ast.child(n, Kind::ForLifetimes)].into_iter().flatten() {
+            for &p in ast.children(g) {
+                if ast.kind(p) == Kind::LifetimeParam {
+                    lifetimes.extend(ast.children(p).iter().filter(|&&c| ast.kind(c) == Kind::Lifetime).map(|&c| ast.token(c).0));
+                }
+            }
+        }
+        // `for<'a> T: Trait<'a>` and the like, written before what they
+        // bind in.
+        if kind == Kind::WherePredicate || kind == Kind::TraitBound {
+            if let Some(g) = ast.child(n, Kind::ForLifetimes) {
+                for &p in ast.children(g) {
+                    lifetimes.extend(ast.children(p).iter().filter(|&&c| ast.kind(c) == Kind::Lifetime).map(|&c| ast.token(c).0));
+                }
+            }
+        }
+        if kind == Kind::UnsafeBinderType {
+            lifetimes.extend(ast.children(n).iter().filter(|&&c| ast.kind(c) == Kind::Lifetime).map(|&c| ast.token(c).0));
+        }
+        match kind {
+            k if k == ast.kind(ast.root) || k == Kind::Mod || k == Kind::Block => {
+                let mut seen = FastSet::default();
+                self.namespace(n, &mut seen);
+            }
+            Kind::Enum => {
+                let mut seen = FastSet::default();
+                for &v in ast.children(n) {
+                    if ast.kind(v) == Kind::Variant
+                        && let Some((at, name)) = self.name(v)
+                    {
+                        self.once(&mut seen, name, at, ErrorKind::DefinedTwice);
+                    }
+                }
+            }
+            Kind::Trait | Kind::Impl => {
+                let again = if kind == Kind::Trait { ErrorKind::DefinedTwice } else { ErrorKind::MemberTwice };
+                let mut seen = FastSet::default();
+                for &m in ast.children(n) {
+                    if matches!(ast.kind(m), Kind::Fn | Kind::Const | Kind::TypeAlias)
+                        && let Some((at, name)) = self.name(m)
+                        && name.0 != "_"
+                    {
+                        self.once(&mut seen, (name, ast.kind(m) == Kind::TypeAlias), at, again.clone());
+                    }
+                }
+            }
+            Kind::NamedFields => {
+                let mut seen = FastSet::default();
+                for &f in ast.children(n) {
+                    if ast.kind(f) == Kind::FieldDef
+                        && let Some((at, name)) = self.name(f)
+                    {
+                        self.once(&mut seen, name, at, ErrorKind::FieldTwice);
+                    }
+                }
+            }
+            Kind::Params => {
+                let mut seen = FastSet::default();
+                for &p in ast.children(n) {
+                    if ast.kind(p) == Kind::Param
+                        && let Some(&pat) = ast.children(p).iter().find(|&&c| crate::lower::is_pattern(ast.kind(c)))
+                    {
+                        self.bindings(pat, &mut seen, &ErrorKind::ParameterBoundTwice);
+                    }
+                }
+            }
+            Kind::MatchArm | Kind::LetStmt | Kind::Let | Kind::For => {
+                if let Some(&pat) = ast.children(n).iter().find(|&&c| crate::lower::is_pattern(ast.kind(c))) {
+                    self.bindings(pat, &mut FastSet::default(), &ErrorKind::BoundTwice);
+                }
+            }
+            Kind::Lifetime => {
+                let t = ast.token(n).0;
+                let used = !matches!(parent, Kind::Block | Kind::Loop | Kind::While | Kind::For | Kind::Break | Kind::Continue | Kind::LifetimeParam | Kind::UnsafeBinderType);
+                if used && t != "'static" && t != "'_" && !lifetimes.contains(&t) {
+                    self.report(n, ErrorKind::UndeclaredLifetime);
+                }
+            }
+            Kind::Path => match parent {
+                Kind::PathType | Kind::TraitBound | Kind::ImplTrait => self.arguments(n, true),
+                Kind::PathExpr | Kind::StructExpr => self.arguments(n, false),
+                _ => {}
+            },
+            _ => {}
+        }
+        self.signature(n);
+        for &c in ast.children(n) {
+            self.walk(c, kind, lifetimes, &inner);
+        }
+        if item && !member {
+            *lifetimes = outer;
+        } else {
+            lifetimes.truncate(mark);
+        }
+    }
+
+    /// What an impl of a trait defines against what the trait has.
+    fn implementation(&mut self, imp: NodeId, trait_: DefId, partial: bool) {
+        let ast = self.ast;
+        let def = &self.r.defs[trait_.0 as usize];
+        if def.kind != DefKind::Trait {
+            return;
+        }
+        let other = &self.crates[def.krate as usize].files[def.file as usize].ast;
+        let member = |k: Kind| matches!(k, Kind::Fn | Kind::Const | Kind::TypeAlias);
+        let theirs: Vec<(&str, Kind, bool)> = other
+            .children(def.node)
+            .iter()
+            .filter(|&&m| member(other.kind(m)))
+            .filter_map(|&m| {
+                let name = other.token(name_of(other, m)?).ident_name();
+                let required = match other.kind(m) {
+                    Kind::Fn => other.child(m, Kind::Block).is_none(),
+                    Kind::Const => !other.children(m).iter().any(|&c| crate::lower::is_expr(other.kind(c))),
+                    _ => !other.children(m).iter().any(|&c| crate::lower::is_type(other.kind(c))),
+                };
+                Some((name, other.kind(m), required))
+            })
+            .collect();
+        let opaque = |a: &Ast, n: NodeId| a.children(n).iter().any(|&c| matches!(a.kind(c), Kind::MacroCall | Kind::Delegation));
+        // (A `default impl` need not define everything, and gives the rest
+        // to others.)
+        let theirs: Vec<_> = theirs.into_iter().map(|t| (t.0, t.1, t.2 && !partial)).collect();
+        if opaque(ast, imp) || opaque(other, def.node) || has_attribute(other, def.node, "rustc_must_implement_one_of") {
+            return;
+        }
+        let mut mine = FastSet::default();
+        for &m in ast.children(imp) {
+            let kind = ast.kind(m);
+            if !member(kind) {
+                continue;
+            }
+            let Some(at) = name_of(ast, m) else { continue };
+            let name = ast.token(at).ident_name();
+            mine.insert((name, kind));
+            if theirs.iter().any(|t| t.0 == name && t.1 == kind) {
+                continue;
+            }
+            // Named for a member of another sort, or for none.
+            let why = match (theirs.iter().any(|t| t.0 == name && (t.1 == Kind::TypeAlias) == (kind == Kind::TypeAlias)), kind) {
+                (true, Kind::Const) => ErrorKind::ConstNotMember,
+                (true, Kind::Fn) => ErrorKind::MethodNotMember,
+                (true, _) => ErrorKind::TypeNotMember,
+                (false, Kind::Const) => ErrorKind::NoTraitConst,
+                (false, Kind::Fn) => ErrorKind::NoTraitMethod,
+                (false, _) => ErrorKind::NoTraitType,
+            };
+            self.report(m, why);
+        }
+        if theirs.iter().any(|t| t.2 && !mine.contains(&(t.0, t.1))) {
+            let at = ast.children(imp).iter().copied().find(|&c| !matches!(ast.kind(c), Kind::Attribute | Kind::DocComment)).unwrap_or(imp);
+            self.report(at, ErrorKind::MissingMembers);
+        }
+    }
+}
+
+/// Whether a value of `t` holds one of `of` with no pointer between: the
+/// ADTs on the way there.
+fn holds(tcx: &TyCtxt, t: Ty, args: &[Ty], of: DefId, path: &mut Vec<DefId>, seen: &mut FastSet<(DefId, Vec<Ty>)>) -> bool {
+    match tcx.kind(t) {
+        TyKind::Tuple(l) => tcx.tys(l).iter().any(|&e| holds(tcx, e, args, of, path, seen)),
+        TyKind::Array(e, _) => holds(tcx, e, args, of, path, seen),
+        TyKind::Param(p) => args.get(tcx.params[p.0 as usize].index as usize).is_some_and(|&a| !matches!(tcx.kind(a), TyKind::Param(_)) && holds(tcx, a, &[], of, path, seen)),
+        TyKind::Adt(d, l) => {
+            if d == of {
+                return true;
+            }
+            let inner: Vec<Ty> = tcx
+                .tys(l)
+                .iter()
+                .map(|&a| match tcx.kind(a) {
+                    TyKind::Param(p) => args.get(tcx.params[p.0 as usize].index as usize).copied().unwrap_or(a),
+                    _ => a,
+                })
+                .collect();
+            if seen.len() > 200 || !seen.insert((d, inner.clone())) {
+                return false;
+            }
+            let Some(adt) = tcx.adts.get(&d) else { return false };
+            path.push(d);
+            let found = adt.variants.iter().flat_map(|v| &v.fields).any(|f| holds(tcx, f.ty, &inner, of, path, seen));
+            if !found {
+                path.pop();
+            }
+            found
+        }
+        _ => false,
+    }
+}
+
+impl Session {
+    /// The errors of the items of the crates `only`.
+    pub fn item_diagnostics(&self, crates: &[ParsedCrate<'_>], r: &Resolver<'_>, tcx: &TyCtxt<'_>, only: &[u32]) -> Vec<Diagnostic> {
+        let mut out = Vec::new();
+        for &k in only {
+            for (f, file) in crates[k as usize].files.iter().enumerate() {
+                let mut c = Check { session: self, r, crates, ast: &file.ast, k, f: f as u32, out: Vec::new() };
+                c.walk(file.ast.root, Kind::Mod, &mut Vec::new(), &[]);
+                out.append(&mut c.out);
+            }
+        }
+        let is_default = |d: DefId| {
+            let def = &r.defs[d.0 as usize];
+            let ast = &crates[def.krate as usize].files[def.file as usize].ast;
+            ast.children(def.node).iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == "default")
+        };
+        let partial: FastSet<DefId> = tcx.impls.iter().filter(|i| is_default(i.def)).filter_map(|i| i.trait_ref.as_ref().map(|t| t.def)).collect();
+        let check = |k: u32, f: u32| Check { session: self, r, crates, ast: &crates[k as usize].files[f as usize].ast, k, f, out: Vec::new() };
+        for i in &tcx.impls {
+            let def = &r.defs[i.def.0 as usize];
+            if let Some(t) = &i.trait_ref
+                && !i.negative
+                && !tcx.has_error(i.self_ty)
+                && only.contains(&def.krate)
+            {
+                let mut c = check(def.krate, def.file);
+                if c.ast.kind(def.node) == Kind::Impl {
+                    c.implementation(def.node, t.def, partial.contains(&t.def));
+                    out.append(&mut c.out);
+                }
+            }
+        }
+        // Types that hold themselves: one error for each cycle.
+        let mut adts: Vec<DefId> = tcx.adts.keys().copied().filter(|d| only.contains(&r.defs[d.0 as usize].krate)).collect();
+        adts.sort_by_key(|d| d.0);
+        let mut reported: FastMap<DefId, ()> = FastMap::default();
+        for d in adts {
+            let adt = &tcx.adts[&d];
+            if reported.contains_key(&d) || adt.kind == AdtKind::Union {
+                continue;
+            }
+            let mut path = Vec::new();
+            let mut seen = FastSet::default();
+            if adt.variants.iter().flat_map(|v| &v.fields).any(|f| holds(tcx, f.ty, &[], d, &mut path, &mut seen)) {
+                // (Through one already reported is the same fault.)
+                // (Only the crate's own types: others are every crate's.)
+                path.retain(|x| r.defs[x.0 as usize].krate == r.defs[d.0 as usize].krate);
+                if path.iter().any(|x| reported.contains_key(x)) {
+                    continue;
+                }
+                reported.extend(path.iter().map(|&x| (x, ())));
+                reported.insert(d, ());
+                let def = &r.defs[d.0 as usize];
+                let mut c = check(def.krate, def.file);
+                let at = name_of(c.ast, def.node).unwrap_or(def.node);
+                c.report(at, ErrorKind::InfiniteSize);
+                out.append(&mut c.out);
+            }
+        }
+        out.sort_by(|a, b| (a.krate, &a.file, a.line, a.col, a.code).cmp(&(b.krate, &b.file, b.line, b.col, b.code)));
+        out.dedup();
+        out
+    }
+}

@@ -18,6 +18,7 @@ pub mod infer;
 mod traits;
 mod constness;
 mod exhaustive;
+mod items;
 mod unsafety;
 
 /// The nodes with type errors, by crate and file.
@@ -381,6 +382,28 @@ pub const CODES: &[Code] = &[
     Code::E0004,
     Code::E0005,
     Code::E0133,
+    Code::E0046,
+    Code::E0072,
+    Code::E0107,
+    Code::E0121,
+    Code::E0124,
+    Code::E0201,
+    Code::E0261,
+    Code::E0263,
+    Code::E0323,
+    Code::E0324,
+    Code::E0325,
+    Code::E0403,
+    Code::E0407,
+    Code::E0415,
+    Code::E0416,
+    Code::E0428,
+    Code::E0437,
+    Code::E0438,
+    Code::E0603,
+    Code::E0616,
+    Code::E0624,
+    Code::E0451,
     Code::E0423,
     Code::E0425,
     Code::E0432,

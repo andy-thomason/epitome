@@ -670,17 +670,29 @@ impl Session {
                     let Some(tr) = &imp.trait_ref else { continue };
                     // (An orphan overlaps what it should not be near.)
                     let (ast, item) = cx.ast(imp.def);
-                    let orphaned = cx.out.iter().any(|d| matches!(d.kind, ErrorKind::Orphan | ErrorKind::UncoveredParameter) && cx.session.diagnostic_at(ast, item, k, ErrorKind::Orphan).line.abs_diff(d.line) <= 1);
-                    if orphaned || imp.negative || tcx.has_error(imp.self_ty) || tcx.tys(tr.args).iter().any(|&a| tcx.has_error(a)) {
+                    let here = cx.session.diagnostic_at(ast, item, k, ErrorKind::Orphan);
+                    let orphaned = cx.out.iter().any(|d| matches!(d.kind, ErrorKind::Orphan | ErrorKind::UncoveredParameter) && d.krate == k && d.file == here.file && here.line.abs_diff(d.line) <= 1);
+                    // (A `#[marker]` trait's impls may overlap.)
+                    let (of, written) = cx.ast(tr.def);
+                    let marker = of.children(written).iter().any(|&c| of.kind(c) == Kind::Attribute && of.text(c).starts_with("#[marker"));
+                    if orphaned || marker || tcx.has_error(imp.self_ty) || tcx.tys(tr.args).iter().any(|&a| tcx.has_error(a)) {
                         continue;
                     }
-                    let Some(ti) = index.trait_impls.get(&tr.def) else { continue };
+                    let negative: Vec<usize> = index.negative_impls.get(&tr.def).cloned().unwrap_or_default();
+                    let none = Default::default();
+                    let ti = index.trait_impls.get(&tr.def).unwrap_or(&none);
                     let others: Vec<usize> = match super::check::head(tcx, imp.self_ty) {
                         Some(h) => ti.by_head.get(&h).into_iter().flatten().chain(&ti.blanket).copied().collect(),
                         None => ti.by_head.values().flatten().chain(&ti.blanket).copied().collect(),
                     };
-                    let earlier = |i: usize| i != j && (r.defs[tcx.impls[i].def.0 as usize].krate != k || i < j);
-                    if others.into_iter().any(|i| earlier(i) && !tcx.impls[i].negative && solver.overlaps(i, j)) {
+                    // (Of other crates, only those this one depends on.)
+                    let earlier = |i: usize| {
+                        let c = r.defs[tcx.impls[i].def.0 as usize].krate;
+                        i != j
+                            && if c == k { i < j } else { crates[k as usize].deps.as_ref().is_none_or(|deps| deps.contains(&crates[c as usize].name)) }
+                    };
+                    let others = if imp.negative { negative } else { others };
+                    if others.into_iter().any(|i| earlier(i) && tcx.impls[i].negative == imp.negative && solver.overlaps(i, j, k)) {
                         let at = ast.child(item, Kind::ImplTrait);
                         cx.report(imp.def, at, ErrorKind::Overlap);
                     }

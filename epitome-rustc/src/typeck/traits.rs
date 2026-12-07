@@ -905,37 +905,149 @@ impl<'a, 's> FnCtxt<'a, 's> {
         args
     }
 
-    /// Whether some type and arguments are matched by both impl `i` and
-    /// impl `j` of a trait, as far as their bounds can be judged.
-    pub(super) fn overlaps(&mut self, i: usize, j: usize) -> bool {
+    /// Whether some type and arguments might be matched by both impl `i`
+    /// and impl `j` of a trait, in a program whose crate is `k`: their
+    /// headers can be made the same, and no `where` clause of either is
+    /// certain never to hold.
+    pub(super) fn overlaps(&mut self, i: usize, j: usize, k: u32) -> bool {
         let tcx = self.tcx;
-        let imp = &tcx.impls[j];
-        let Some(tr) = imp.trait_ref.as_ref() else { return false };
         let s = self.probe();
-        let params = tcx.all_params(imp.def);
-        let args = self.infer.instantiate(&params);
-        let st = subst(tcx, imp.self_ty, &params, &args);
-        let targs: Vec<Ty> = tcx.tys(tr.args).into_iter().map(|x| subst(tcx, x, &params, &args)).collect();
-        let targs = self.full_trait_args(tr.def, st, targs);
-        let mut both = self.impl_matches(i, st, &targs, 0).is_some();
-        if both {
-            for p in &expand_assoc_bounds(tcx, &tcx.predicates[imp.def.0 as usize]) {
-                if let Pred::Trait(pt, ptr) = p {
-                    let pt = subst(tcx, *pt, &params, &args);
+        let mut headers = Vec::new();
+        let mut preds = Vec::new();
+        for x in [i, j] {
+            let imp = &tcx.impls[x];
+            let Some(tr) = imp.trait_ref.as_ref() else { return false };
+            let params = tcx.all_params(imp.def);
+            let args = self.infer.instantiate(&params);
+            let st = subst(tcx, imp.self_ty, &params, &args);
+            let targs: Vec<Ty> = tcx.tys(tr.args).into_iter().map(|a| subst(tcx, a, &params, &args)).collect();
+            let mut header = self.full_trait_args(tr.def, st, targs);
+            header.insert(0, st);
+            headers.push(header);
+            preds.push((imp.def, params, args));
+        }
+        // Constants written as expressions: whether they are equal is not
+        // known here.
+        let unread = |t: &Ty| matches!(tcx.kind(*t), TyKind::ConstArg(c) if matches!(tcx.const_of(c), crate::ty::Const::Expr(..)));
+        let mut both = headers[0].len() == headers[1].len() && !headers.iter().flatten().any(unread);
+        for (a, b) in headers[0].clone().into_iter().zip(headers[1].clone()) {
+            if !both {
+                break;
+            }
+            let (a, b) = (self.blurred(a, 0), self.blurred(b, 0));
+            // (Nothing can be said of a type that is in error.)
+            if tcx.has_error(self.infer.resolve(a)) || tcx.has_error(self.infer.resolve(b)) {
+                both = false;
+                break;
+            }
+            // (`impl<T> From<!> for T` is only reserved.)
+            if (tcx.kind(a) == TyKind::Never) != (tcx.kind(b) == TyKind::Never) {
+                both = false;
+                break;
+            }
+            both = self.infer.unify(a, b);
+        }
+        for (def, params, args) in &preds {
+            for p in &expand_assoc_bounds(tcx, &tcx.predicates[def.0 as usize]) {
+                if both && let Pred::Trait(pt, ptr) = p {
+                    let pt = subst(tcx, *pt, params, args);
                     let pt = self.infer.resolve(pt);
-                    if tcx.has_infer(pt) {
+                    // (Of a type not known at all, anything may be so.)
+                    if self.infer.var_kind(pt).is_some() {
                         continue;
                     }
-                    let pa: Vec<Ty> = tcx.tys(ptr.args).into_iter().map(|x| subst(tcx, x, &params, &args)).collect();
-                    if !self.select(pt, ptr.def, &pa, 1).holds() {
+                    let pa: Vec<Ty> = tcx.tys(ptr.args).into_iter().map(|x| subst(tcx, x, params, args)).collect();
+                    if !self.select(pt, ptr.def, &pa, 1).holds() && (self.settled_here(pt, ptr.def, k) || pa.iter().any(|&a| self.names_local(a, k, 0))) {
                         both = false;
-                        break;
                     }
                 }
             }
         }
         self.rollback(s);
         both
+    }
+
+    /// `t`, with a variable for each part that cannot be worked out: a
+    /// projection that stays one, an opaque type.
+    fn blurred(&mut self, t: Ty, depth: u32) -> Ty {
+        let tcx = self.tcx;
+        let t = self.infer.shallow(t);
+        if depth > 8 {
+            return t;
+        }
+        match tcx.kind(t) {
+            TyKind::Projection(..) => {
+                let n = self.normalize(t, 1);
+                let n = self.infer.shallow(n);
+                match tcx.kind(n) {
+                    // Through an impl that leaves the item out: an error.
+                    TyKind::Projection(a, l) if self.item_left_out(a, tcx.tys(l).first().copied()) => self.mk(TyKind::Error),
+                    TyKind::Projection(..) => self.infer.fresh(),
+                    _ => self.blurred(n, depth + 1),
+                }
+            }
+            TyKind::Opaque(..) => self.infer.fresh(),
+            TyKind::Adt(d, l) => {
+                let l: Vec<Ty> = tcx.tys(l).into_iter().map(|x| self.blurred(x, depth + 1)).collect();
+                self.mk(TyKind::Adt(d, tcx.list(l)))
+            }
+            TyKind::Tuple(l) => {
+                let l: Vec<Ty> = tcx.tys(l).into_iter().map(|x| self.blurred(x, depth + 1)).collect();
+                self.mk(TyKind::Tuple(tcx.list(l)))
+            }
+            TyKind::Ref(m, x) => {
+                let x = self.blurred(x, depth + 1);
+                self.mk(TyKind::Ref(m, x))
+            }
+            TyKind::Slice(x) => {
+                let x = self.blurred(x, depth + 1);
+                self.mk(TyKind::Slice(x))
+            }
+            _ => t,
+        }
+    }
+
+    /// Whether the impl of associated type `a`'s trait for types like `t`
+    /// does not define it.
+    fn item_left_out(&mut self, a: DefId, t: Option<Ty>) -> bool {
+        let tcx = self.tcx;
+        let (Some(t), Some(tr)) = (t, tcx.generics[a.0 as usize].parent) else { return false };
+        let t = self.infer.shallow(t);
+        let Some(h) = head(tcx, t) else { return false };
+        let Some(own) = self.index.trait_impls.get(&tr).and_then(|x| x.by_head.get(&h)) else { return false };
+        let name = self.r.defs[a.0 as usize].name;
+        own.iter().any(|&i| {
+            let imp = tcx.impls[i].def;
+            !self.r.defs.iter().enumerate().any(|(d, def)| def.name == name && tcx.generics[d].parent == Some(imp))
+        })
+    }
+
+    /// Whether, `t: tr` not holding now, no other crate than `k` could make
+    /// it hold: the trait is `k`'s, or `t` names a type of `k`'s, or the
+    /// trait is one whose impls will not be added to.
+    fn settled_here(&mut self, t: Ty, tr: DefId, k: u32) -> bool {
+        let tcx = self.tcx;
+        self.r.defs[tr.0 as usize].krate == k
+            || ["sized", "fn", "fn_mut", "fn_once", "copy"].iter().any(|l| tcx.lang.get(l) == Some(&tr)) && self.is_primitive(t)
+            || self.names_local(t, k, 0)
+    }
+
+    fn is_primitive(&self, t: Ty) -> bool {
+        matches!(self.tcx.kind(t), TyKind::Bool | TyKind::Char | TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Str)
+    }
+
+    fn names_local(&mut self, t: Ty, k: u32, depth: u32) -> bool {
+        let tcx = self.tcx;
+        let t = self.infer.shallow(t);
+        depth < 8
+            && match tcx.kind(t) {
+                TyKind::Adt(d, l) => self.r.defs[d.0 as usize].krate == k || tcx.tys(l).into_iter().any(|x| self.names_local(x, k, depth + 1)),
+                TyKind::Tuple(l) => tcx.tys(l).into_iter().any(|x| self.names_local(x, k, depth + 1)),
+                TyKind::Ref(_, x) | TyKind::Ptr(_, x) | TyKind::Slice(x) | TyKind::Array(x, _) => self.names_local(x, k, depth + 1),
+                TyKind::Closure(..) => true,
+                TyKind::Dyn(d) => tcx.dyn_of(d).traits.iter().any(|x| self.r.defs[x.def.0 as usize].krate == k),
+                _ => false,
+            }
     }
 
     /// Whether some type is that of both inherent impls `i` and `j`, as far

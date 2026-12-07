@@ -177,11 +177,21 @@ impl FnCtxt<'_, '_> {
         if tcx.lang.get("transmute_trait") == Some(&tr) {
             return self.transmute_fails(t, targs);
         }
-        // (A trait alias is not selected, and traits the compiler
-        // implements itself are not judged.)
-        if self.r.defs[tr.0 as usize].kind == DefKind::TraitAlias
-
-            || ["sized", "meta_sized", "pointee_sized", "destruct", "freeze", "unsize", "tuple_trait", "discriminant_kind", "pointee_trait", "async_fn", "async_fn_mut", "async_fn_once"]
+        // A trait alias holds if what it stands for does.
+        if self.r.defs[tr.0 as usize].kind == DefKind::TraitAlias {
+            let params = tcx.all_params(tr);
+            if params.len() != 1 || !targs.is_empty() {
+                return false;
+            }
+            let own = tcx.mk(TyKind::Param(params[0]));
+            return bounds_at(tcx, tr, &params, &[t]).len() == tcx.predicates[tr.0 as usize].len()
+                && tcx.predicates[tr.0 as usize].clone().iter().any(|p| match p {
+                    Pred::Trait(s, b) if *s == own && b.def != tr => self.unmet(t, b.def, &tcx.tys(b.args)),
+                    _ => false,
+                });
+        }
+        // (Traits the compiler implements itself are not judged.)
+        if ["sized", "meta_sized", "pointee_sized", "destruct", "freeze", "unsize", "tuple_trait", "discriminant_kind", "pointee_trait", "async_fn", "async_fn_mut", "async_fn_once"]
                 .iter()
                 .any(|l| tcx.lang.get(l) == Some(&tr))
         {
@@ -189,6 +199,7 @@ impl FnCtxt<'_, '_> {
         }
         // Of what is callable, only types that could not be are judged.
         if ["fn", "fn_mut", "fn_once"].iter().any(|l| tcx.lang.get(l) == Some(&tr))
+            && !self.not_plainly_callable(t)
             && !matches!(tcx.kind(t), TyKind::Param(_) | TyKind::Adt(..) | TyKind::Bool | TyKind::Int(_) | TyKind::Uint(_) | TyKind::Str | TyKind::Tuple(_))
         {
             return false;

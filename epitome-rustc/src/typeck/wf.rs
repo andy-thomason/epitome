@@ -175,6 +175,12 @@ pub(super) fn named(tcx: &TyCtxt, t: Ty, out: &mut Vec<(DefId, Vec<Ty>)>) {
         }
         TyKind::Tuple(l) => tcx.tys(l).into_iter().for_each(|x| named(tcx, x, out)),
         TyKind::Ref(_, x) | TyKind::Ptr(_, x) | TyKind::Slice(x) | TyKind::Array(x, _) => named(tcx, x, out),
+        TyKind::FnPtr(s) => {
+            let s = tcx.sig_of(s);
+            tcx.tys(s.inputs).into_iter().for_each(|x| named(tcx, x, out));
+            named(tcx, s.output, out);
+        }
+        TyKind::Dyn(d) => tcx.dyn_of(d).traits.iter().for_each(|r| tcx.tys(r.args).into_iter().for_each(|x| named(tcx, x, out))),
         _ => {}
     }
 }
@@ -452,6 +458,74 @@ fn clauses<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, out: &mut Vec<(u32, u32, Nod
     }
 }
 
+/// The trait bounds written under `n`, in order.
+fn trait_bounds(ast: &Ast, n: NodeId, out: &mut Vec<NodeId>) {
+    if ast.kind(n) == Kind::TraitBound {
+        out.push(n);
+    }
+    for &c in ast.children(n) {
+        trait_bounds(ast, c, out);
+    }
+}
+
+/// A bound that is written must be well formed: in `T: Trait<U>`, `T` and
+/// `U` must be what `Trait` asks of its parameters.
+fn written_bounds(tcx: &TyCtxt, env: &Env, out: &mut Vec<Bound>) {
+    for (i, def) in env.r.defs.iter().enumerate() {
+        let d = DefId(i as u32);
+        if def.parent.is_none()
+            || !matches!(def.kind, DefKind::Fn | DefKind::AssocFn | DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Trait | DefKind::TraitAlias | DefKind::Impl | DefKind::AssocType)
+        {
+            continue;
+        }
+        let (k, f, node) = env.at_of(d);
+        let ast = env.ast(k, f);
+        if kids(ast, node, |k| k == Kind::Attribute).iter().any(|&a| ast.text(a).contains("automatically_derived")) {
+            continue;
+        }
+        let mut nodes = Vec::new();
+        for c in kids(ast, node, |k| matches!(k, Kind::Generics | Kind::WhereClause | Kind::Bounds)) {
+            trait_bounds(ast, c, &mut nodes);
+        }
+        for p in &tcx.predicates[i] {
+            let Pred::Trait(t, tr) = p else { continue };
+            let params = tcx.all_params(tr.def);
+            let mut args = vec![*t];
+            args.extend(tcx.tys(tr.args));
+            if params.len() != args.len() || args[1..].iter().any(|&a| unfollowed(tcx, a)) {
+                continue;
+            }
+            // Where it is written: a bound naming the trait.
+            let name = env.r.defs[tr.def.0 as usize].name;
+            let written = nodes.iter().copied().find(|&n| {
+                let text = ast.text(n);
+                let path = text.split(['<', '(']).next().unwrap_or("");
+                path.rsplit("::").next().map(|x| x.trim()) == Some(name) && !text.starts_with("for")
+            });
+            let Some(n) = written else { continue };
+            // The types it names must be well formed too (`Bar<Self>: Copy`).
+            if !unfollowed(tcx, *t) {
+                let mut types = Vec::new();
+                named(tcx, *t, &mut types);
+                for (a, args) in types {
+                    bounds_of(tcx, (k, f, n), d, a, &args, out);
+                }
+            }
+            // (`Self` bounds are the supertraits, judged of each impl.)
+            let own = tcx.mk(TyKind::Param(params[0]));
+            for q in &tcx.predicates[tr.def.0 as usize] {
+                let Pred::Trait(s, b) = q else { continue };
+                if *s == own || !matches!(tcx.kind(*s), TyKind::Param(_)) || tcx.lang.get("sized") == Some(&b.def) {
+                    continue;
+                }
+                let at = |t: Ty| subst(tcx, t, &params, &args);
+                let targs = tcx.tys(b.args).into_iter().map(at).collect();
+                out.push(Bound { at: (k, f, n), owner: d, ty: at(*s), tr: b.def, args: targs, why: ErrorKind::TraitNotImplemented });
+            }
+        }
+    }
+}
+
 pub(super) fn check_items<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index<'s>) -> Vec<(u32, u32, NodeId, ErrorKind)> {
     let mut out = Vec::new();
     let mut bounds = Vec::new();
@@ -459,6 +533,7 @@ pub(super) fn check_items<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index
     impl_headers(tcx, env, &mut out);
     handler_signatures(env, &mut out);
     clauses(tcx, env, &mut out);
+    written_bounds(tcx, env, &mut bounds);
     let allowed: Vec<bool> = (0..env.crates.len() as u32).map(|k| unsized_locals_allowed(env, k)).collect();
     for (i, def) in env.r.defs.iter().enumerate() {
         let d = DefId(i as u32);

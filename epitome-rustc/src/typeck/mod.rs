@@ -249,8 +249,8 @@ impl<'a, 's> Solver<'a, 's> {
     /// Whether values of `t` may be copied: unless it is known that they
     /// cannot be. (For deciding what is a move, where a wrong "move" is an
     /// error that is not there, and a wrong "copy" an error missed.)
-    pub(super) fn overlaps(&mut self, i: usize, j: usize) -> bool {
-        self.cx.overlaps(i, j)
+    pub(super) fn overlaps(&mut self, i: usize, j: usize, k: u32) -> bool {
+        self.cx.overlaps(i, j, k)
     }
 
     pub(super) fn self_types_overlap(&mut self, i: usize, j: usize) -> bool {

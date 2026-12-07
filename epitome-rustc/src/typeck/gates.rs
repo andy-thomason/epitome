@@ -12,6 +12,19 @@ use crate::ty::{TyCtxt, TyKind};
 
 /// Attributes only a feature allows.
 const ATTRIBUTES: &[(&str, &str)] = &[
+    ("register_lint_tool", "register_tool"),
+    ("custom_mir", "custom_mir"),
+    ("instrument_fn", "instrument_fn"),
+    ("needs_allocator", "allocator_internals"),
+    ("patchable_function_entry", "patchable_function_entry"),
+    ("must_not_suspend", "must_not_suspend"),
+    ("reexport_test_harness_main", "custom_test_frameworks"),
+    ("move_size_limit", "large_assignments"),
+    ("pattern_complexity_limit", "rustc_attrs"),
+    ("register_attribute_tool", "register_tool"),
+    ("may_dangle", "dropck_eyepatch"),
+    ("stable", "staged_api"),
+    ("unstable", "staged_api"),
     ("lang", "lang_items"),
     ("linkage", "linkage"),
     ("thread_local", "thread_local"),
@@ -46,6 +59,15 @@ const ATTRIBUTES: &[(&str, &str)] = &[
 ];
 
 const ABIS: &[(&str, &str)] = &[
+    ("llvm-intrinsic", "link_llvm_intrinsics"),
+    ("avr-non-blocking-interrupt", "abi_avr_interrupt"),
+    ("riscv-interrupt-m", "abi_riscv_interrupt"),
+    ("riscv-interrupt-s", "abi_riscv_interrupt"),
+    ("Swift", "abi_swift"),
+    ("rust-preserve-none", "rust_preserve_none_cc"),
+    ("tail", "rust_tail_cc"),
+    ("rust-cold", "rust_cold_cc"),
+    ("vectorcall", "abi_vectorcall"),
     ("rust-call", "unboxed_closures"),
     ("gpu-kernel", "abi_gpu_kernel"),
     ("x86-interrupt", "abi_x86_interrupt"),
@@ -58,6 +80,10 @@ const ABIS: &[(&str, &str)] = &[
 
 /// `cfg` names only a feature allows.
 const CFGS: &[(&str, &str)] = &[
+    ("overflow_checks", "cfg_overflow_checks"),
+    ("target_object_format", "cfg_target_object_format"),
+    ("ub_checks", "cfg_ub_checks"),
+    ("fmt_debug", "fmt_debug"),
     ("contract_checks", "cfg_contract_checks"),
     ("relocation_model", "cfg_relocation_model"),
     ("sanitize", "cfg_sanitize"),
@@ -75,6 +101,8 @@ const CFGS: &[(&str, &str)] = &[
 ];
 
 const TARGET_FEATURES: &[(&str, &str)] = &[
+    ("amx-tile", "x86_amx_intrinsics"),
+    ("bool", "xtensa_target_feature"),
     ("apxf", "apx_target_feature"),
     ("avx10.1", "avx10_target_feature"),
     ("avx10.2", "avx10_target_feature"),
@@ -85,7 +113,7 @@ const TARGET_FEATURES: &[(&str, &str)] = &[
     ("xop", "xop_target_feature"),
 ];
 
-const DOC: &[(&str, &str)] = &[("cfg", "doc_cfg"), ("auto_cfg", "doc_cfg"), ("masked", "doc_masked"), ("notable_trait", "doc_notable_trait")];
+const DOC: &[(&str, &str)] = &[("keyword", "rustdoc_internals"), ("attribute", "rustdoc_internals"), ("search_unbox", "rustdoc_internals"), ("fake_variadic", "rustdoc_internals"), ("cfg", "doc_cfg"), ("auto_cfg", "doc_cfg"), ("masked", "doc_masked"), ("notable_trait", "doc_notable_trait")];
 
 fn words<'s>(ast: &Ast<'s>, n: NodeId) -> impl Iterator<Item = &'s str> {
     ast.tokens_of(n).iter().map(|t| t.0)
@@ -93,6 +121,148 @@ fn words<'s>(ast: &Ast<'s>, n: NodeId) -> impl Iterator<Item = &'s str> {
 
 fn keyword(ast: &Ast, n: NodeId, word: &str) -> bool {
     ast.children(n).iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == word)
+}
+
+/// The features node `n` needs by its form alone. These are asked of the
+/// tree as written, so that what `cfg` takes away is checked too, as rustc
+/// does. `constant`: inside the value of a `const` or `static`.
+fn syntax(ast: &Ast, n: NodeId, parent: Kind, constant: bool, need: &mut Vec<&'static str>) {
+    let kind = ast.kind(n);
+    let kids = ast.children(n);
+    let has = |k: Kind| ast.child(n, k).is_some();
+    let attribute = |name: &str| kids.iter().any(|&c| ast.kind(c) == Kind::Attribute && ast.text(c).contains(name));
+    let mut want = |f: &'static str| need.push(f);
+    match kind {
+        Kind::Attribute | Kind::InnerAttribute => {
+            let Some(path) = ast.child(n, Kind::Path) else { return };
+            let name = ast.text(path);
+            let any = |w: &str| words(ast, n).any(|x| x == w);
+            match name.as_str() {
+                "track_caller" if parent != Kind::Fn => want("closure_track_caller"),
+                "used" if any("linker") || any("compiler") => want("used_with_arg"),
+                "allow_internal_unstable" => want("allow_internal_unstable"),
+                "allow_internal_unsafe" => want("allow_internal_unsafe"),
+                "doc" => {
+                    let inside = words(ast, n).skip_while(|&w| w != "(").nth(1);
+                    // (An outer `rust_logo` is only warned of.)
+                    if inside == Some("rust_logo") && kind == Kind::InnerAttribute {
+                        want("rustdoc_internals");
+                    }
+                    if let Some(&(_, f)) = inside.and_then(|w| DOC.iter().find(|x| x.0 == w && x.0 != "cfg")) {
+                        want(f);
+                    }
+                }
+                "derive" => {
+                    if any("CoercePointee") {
+                        want("derive_coerce_pointee");
+                    }
+                    if any("From") {
+                        want("derive_from");
+                    }
+                }
+                _ if name.contains("contracts::") => want("contracts"),
+                _ => {}
+            }
+        }
+        Kind::MacroCall => match ast.child(n, Kind::Path).map(|p| ast.text(p)).as_deref() {
+            Some("format_args_nl") => want("format_args_nl"),
+            Some("log_syntax") => want("log_syntax"),
+            Some("type_ascribe") => want("type_ascription"),
+            _ => {}
+        },
+        Kind::Block if keyword(ast, n, "bikeshed") => want("try_blocks_heterogeneous"),
+        Kind::Block if keyword(ast, n, "try") => want("try_blocks"),
+        Kind::IdentPat if keyword(ast, n, "ref") && words(ast, n).next() == Some("mut") => want("mut_ref"),
+        Kind::LetStmt if keyword(ast, n, "super") => want("super_let"),
+        Kind::Closure if keyword(ast, n, "static") => want("coroutines"),
+        Kind::MoveExpr => want("move_expr"),
+        Kind::UseExpr => want("ergonomic_clones"),
+        Kind::Match if words(ast, n).next() != Some("match") => want("postfix_match"),
+        Kind::Const if !has(Kind::Name) && has(Kind::ConstBlock) => want("const_block_items"),
+        Kind::Fn if keyword(ast, n, "final") => want("final_associated_functions"),
+        Kind::Const if keyword(ast, n, "type") => want("min_generic_const_args"),
+        Kind::ImplRestriction => want("impl_restriction"),
+        Kind::FieldDef => {
+                if keyword(ast, n, "unsafe") {
+                    want("unsafe_fields");
+                }
+                let all: Vec<&str> = words(ast, n).take_while(|&w| w != ":").collect();
+                if all.windows(2).any(|w| w == ["mut", "("]) {
+                    want("mut_restriction");
+                }
+            }
+        Kind::TraitBound if keyword(ast, n, "async") => want("async_trait_bounds"),
+        Kind::RefType if keyword(ast, n, "pin") => want("pin_ergonomics"),
+        Kind::AssocConstraint if kids.iter().any(|&c| ast.kind(c) == Kind::FnSugar && ast.children(c).iter().any(|&o| ast.kind(o) == Kind::Op && ast.text(o) == "..")) => {
+                want("return_type_notation")
+            }
+        Kind::Path if matches!(parent, Kind::StructPat | Kind::TupleStructPat) && has(Kind::QSelf) => want("more_qualified_paths"),
+            // `[a @ 3.., ..]`
+        Kind::RangePat
+                if matches!(parent, Kind::SlicePat | Kind::IdentPat)
+                    && kids.last().is_some_and(|&c| ast.kind(c) == Kind::Op)
+                    && kids.len() == 2 =>
+            {
+                want("half_open_range_patterns_in_slices")
+            }
+        Kind::Builtin if words(ast, n).next() == Some("builtin") => want("builtin_syntax"),
+        Kind::Union if attribute("transparent") => want("transparent_unions"),
+        Kind::Block | Kind::Fn | Kind::Closure if keyword(ast, n, "gen") => want("gen_blocks"),
+        Kind::Block if constant && keyword(ast, n, "async") => want("const_async_blocks"),
+        Kind::Closure if keyword(ast, n, "use") => want("ergonomic_clones"),
+        Kind::Yeet => want("yeet_expr"),
+        Kind::UnsafeBinderType => want("unsafe_binders"),
+        Kind::WherePredicate if has(Kind::Attribute) => want("where_clause_attrs"),
+        Kind::Const if has(Kind::Generics) || has(Kind::WhereClause) => want("generic_const_items"),
+        Kind::Trait | Kind::Impl if keyword(ast, n, "const") => want("const_trait_impl"),
+        Kind::TraitBound if keyword(ast, n, "const") => want("const_trait_impl"),
+        Kind::TupleField => {
+            // (Before the type: `*mut ()` is not one.)
+            if words(ast, n).skip_while(|&w| w == "pub").take(2).eq(["mut", "("]) {
+                want("mut_restriction");
+            }
+        }
+        // A raw pointer for `self`.
+        Kind::SelfParam | Kind::Param
+            if words(ast, n).take(3).collect::<Vec<_>>().starts_with(&["self", ":", "*"]) =>
+        {
+            want("arbitrary_self_types_pointers")
+        }
+        Kind::Fn if attribute("naked") => {
+            let abi = ast.child(n, Kind::Abi).map(|a| ast.text(a));
+            if abi.as_deref().is_none_or(|a| a.contains("\"Rust\"") || a.contains("rust-cold")) && !words(ast, n).take_while(|&w| w != "fn").any(|w| w == "extern" && abi.is_none()) {
+                want("naked_functions_rustic_abi");
+            }
+        }
+        Kind::Fn if kids.iter().any(|&c| ast.kind(c) == Kind::Attribute && ast.text(c).contains("\"llvm.")) => want("link_llvm_intrinsics"),
+        Kind::Impl if ast.child(n, Kind::ImplTrait).is_some_and(|t| words(ast, t).last() == Some("Freeze")) => want("freeze_impls"),
+        _ => {}
+    }
+}
+
+/// Reports what `syntax` finds under `n`.
+fn forms(session: &Session, ast: &Ast, k: u32, n: NodeId, parent: Kind, constant: bool, enabled: &FastSet<&str>, out: &mut Vec<Diagnostic>) {
+    let kind = ast.kind(n);
+    if matches!(kind, Kind::MacroRules | Kind::TokenTree) {
+        return;
+    }
+    let mut need = Vec::new();
+    syntax(ast, n, parent, constant, &mut need);
+    // (`arbitrary_self_types` allows pointers too; `unsized` ones aside.)
+    if need.iter().any(|&f| !enabled.contains(f) && !(f == "arbitrary_self_types_pointers" && enabled.contains("arbitrary_self_types"))) {
+        // At the item, not an attribute on it; a generic constant, at what
+        // makes it one.
+        let at = match kind {
+            Kind::Fn | Kind::Union if ast.child(n, Kind::Attribute).is_some() => ast.child(n, Kind::Name),
+            Kind::Const => ast.child(n, Kind::Generics).or_else(|| ast.child(n, Kind::WhereClause)),
+            _ => None,
+        };
+        out.push(session.diagnostic_at(ast, at.unwrap_or(n), k, ErrorKind::Unstable));
+    }
+    let constant = matches!(kind, Kind::Const | Kind::Static) || constant && kind != Kind::Fn;
+    for &c in ast.children(n) {
+        forms(session, ast, k, c, kind, constant, enabled, out);
+    }
 }
 
 struct Walk<'a, 's> {
@@ -143,6 +313,27 @@ impl Walk<'_, '_> {
         let (k, f) = (self.k as usize, self.f as usize);
         let ast = &self.crates[k].files[f].ast;
         let kind = ast.kind(n);
+        // `macro_rules!` with `attr` or `derive` rules.
+        if kind == Kind::MacroRules && ast.is_original(n) {
+            let all: Vec<&str> = words(ast, n).collect();
+            let mut depth = 0;
+            for w in all.windows(3) {
+                depth += match w[0] {
+                    "{" | "(" | "[" => 1,
+                    "}" | ")" | "]" => -1,
+                    _ => 0,
+                };
+                let feature = match w[1] {
+                    "attr" => "macro_attr",
+                    "derive" => "macro_derive",
+                    _ => continue,
+                };
+                if depth == 1 && matches!(w[0], "{" | ";") && w[2] == "(" && !self.enabled.contains(feature) {
+                    self.out.push(self.session.diagnostic_at(ast, n, self.k, ErrorKind::Unstable));
+                    break;
+                }
+            }
+        }
         if matches!(kind, Kind::MacroRules | Kind::TokenTree) {
             return;
         }
@@ -173,12 +364,28 @@ impl Walk<'_, '_> {
                             want(f);
                         }
                     }
+                    if name == "track_caller" && matches!(parent, Kind::Closure | Kind::Block) {
+                        want("closure_track_caller");
+                    }
+                    if name == "used" && words(ast, n).any(|w| w == "linker") {
+                        want("used_with_arg");
+                    }
+                    if name == "link" {
+                        for w in words(ast, n) {
+                            match w {
+                                "cfg" => want("link_cfg"),
+                                "\"link-arg\"" => want("link_arg_attribute"),
+                                "\"+as-needed\"" | "\"-as-needed\"" => want("native_link_modifiers_as_needed"),
+                                _ => {}
+                            }
+                        }
+                    }
                     if name == "repr" && words(ast, n).any(|w| w == "simd") {
                         want("repr_simd");
                     }
                 }
             }
-            Kind::Block if keyword(ast, n, "try") => want("try_blocks"),
+            Kind::Block if keyword(ast, n, "try") && !keyword(ast, n, "bikeshed") => want("try_blocks"),
             Kind::Block | Kind::Fn | Kind::Closure if keyword(ast, n, "gen") => want("gen_blocks"),
             Kind::Become => want("explicit_tail_calls"),
             Kind::Yeet => want("yeet_expr"),
@@ -196,7 +403,6 @@ impl Walk<'_, '_> {
             Kind::TypeAlias if parent == Kind::ExternBlock => want("extern_types"),
             Kind::TypeAlias if parent == Kind::Trait && kids.iter().any(|&c| crate::lower::is_type(ast.kind(c))) => want("associated_type_defaults"),
             Kind::TypeAlias if parent == Kind::Impl => {}
-            Kind::Const if has(Kind::Generics) => want("generic_const_items"),
             Kind::AssocConstraint if !self.enabled.contains("min_generic_const_args") && kids.iter().any(|&c| matches!(ast.kind(c), Kind::Literal | Kind::Block)) => want("associated_const_equality"),
             Kind::Literal => {
                 if let Some(w) = words(ast, n).next()
@@ -305,6 +511,11 @@ impl Session {
                 w.walk(file.ast.root, Kind::Mod);
                 out.append(&mut w.out);
             }
+            for file in &crates[k as usize].files {
+                if let Ok(written) = crate::parse::parse_str(&file.source.text, crates[k as usize].edition) {
+                    forms(self, &written, k, written.root, Kind::Mod, false, &enabled, &mut out);
+                }
+            }
             // Conditions on names only a feature allows: `cfg!(x)`, `#[cfg(x)]`
             // and the condition of `cfg_attr`, as written.
             for file in &crates[k as usize].files {
@@ -360,7 +571,7 @@ impl Session {
                     names.push(n);
                 }
                 let Some((mut at, used)) = r.path_start(&names, imp.rooted, imp.module, k, imp.edition) else { continue };
-                for &name in &names[used..] {
+                for (at_name, &name) in names.iter().enumerate().skip(used) {
                     let Some(res) = [Ns::Type, Ns::Value, Ns::Macro].iter().find_map(|&ns| r.lookup(at, name, ns, imp.module)) else { break };
                     if let Res::Def(d) = res {
                         let mut w = Walk { session: self, tcx, r, crates, res: types, enabled: &enabled, unstable: &mut unstable, k, f: imp.file, out: Vec::new() };
@@ -384,6 +595,18 @@ impl Session {
                         {
                             out.push(self.diagnostic_at(ast, imp.node, k, ErrorKind::Unstable));
                         }
+                    }
+                    let through = at_name + 1 < names.len() || matches!(imp.kind, crate::resolve::ImportKind::Glob);
+                    // (Where the trait has what is asked of it.)
+                    let has_next = |d: DefId| {
+                        names.len() <= at_name + 2 && names.get(at_name + 1).is_none_or(|&next| r.defs.iter().enumerate().any(|(i, x)| x.name == next && tcx.generics[i].parent == Some(d)))
+                    };
+                    if through
+                        && matches!(res, Res::Def(d) if r.defs[d.0 as usize].kind == DefKind::Trait && has_next(d))
+                        && !enabled.contains("import_trait_associated_functions")
+                        && paths.insert((imp.file, imp.node))
+                    {
+                        out.push(self.diagnostic_at(ast, imp.node, k, ErrorKind::Unstable));
                     }
                     let Some(next) = r.module_of_res(&res) else { break };
                     at = next;

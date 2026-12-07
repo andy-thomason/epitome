@@ -643,7 +643,8 @@ fn main() -> ExitCode {
             }
         }
         if dump_variances {
-            // The structs, enums, unions, aliases and functions of the last crate.
+            // The structs, enums, unions, aliases, functions and `impl Trait`s
+            // of the last crate.
             let v = session.variances(&crates, &r, &tcx);
             let last = crates.len() as u32 - 1;
             for (i, def) in r.defs.iter().enumerate() {
@@ -652,6 +653,9 @@ fn main() -> ExitCode {
                 {
                     println!("{:<40} {text}", r.def_path(epitome_rustc::resolve::DefId(i as u32)));
                 }
+            }
+            for d in session.opaque_variances(&crates, last) {
+                println!("{:<40} {}", format!("impl at {}:{}", d.file, d.line), d.text);
             }
         }
         if borrowck {

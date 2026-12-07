@@ -1,5 +1,6 @@
 //! Checking one body.
 
+use super::obligations::{Required, bounds_at};
 use crate::error::ErrorKind;
 use super::{Adjust, BindingMode, BodyResult};
 use super::infer::{Infer, VarKind};
@@ -192,7 +193,7 @@ pub(super) fn check_body<'s>(
                 && let Some(sync) = cx.lang("sync")
                 && let Some(&written) = ast.children(item).iter().find(|&&c| crate::ty::lower::is_type(ast.kind(c)))
             {
-                cx.needed.push((written, t, sync, Vec::new()));
+                cx.require(written, t, sync, Vec::new());
             }
         }
     }
@@ -400,7 +401,7 @@ pub(super) struct FnCtxt<'a, 's> {
     /// bounds must hold once the body's types are known.
     wanted: Vec<(NodeId, DefId, Vec<Ty>)>,
     /// Bounds `for` and `?` need, judged once the body's types are known.
-    pub(super) needed: Vec<(NodeId, Ty, DefId, Vec<Ty>)>,
+    pub(super) needed: Vec<Required>,
     /// The types written in the body, to be judged well formed.
     written: Vec<(NodeId, Ty)>,
     /// Comparisons an impl was chosen for, whose own bounds are still to
@@ -589,12 +590,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 continue;
             }
             self.check_const(n, d, &args);
+            self.require_item(n, d, &args);
+            // What a trait's item asks of the trait, in `d`'s parameters.
             let mut preds: Vec<(Ty, DefId, Vec<Ty>)> = Vec::new();
-            for p in &tcx.predicates[d.0 as usize] {
-                if let Pred::Trait(t, tr) = p {
-                    preds.push((*t, tr.def, tcx.tys(tr.args)));
-                }
-            }
             if let Some(tr) = self.trait_of(d) {
                 let tparams = tcx.all_params(tr);
                 if let Some(&first) = params.first()
@@ -613,42 +611,25 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     }
                 }
             }
-            // A function of an inherent impl, named by path, needs the
-            // impl's bounds. With the type's arguments written
-            // (`S::<No>::new`), there is no such function (E0599).
-            let own = preds.len();
-            if i < by_path
-                && let Some(imp) = tcx.generics[d.0 as usize].parent
-                && tcx.impl_index.get(&imp).is_some_and(|&i| tcx.impls[i].trait_ref.is_none())
-            {
-                for p in &tcx.predicates[imp.0 as usize] {
-                    if let Pred::Trait(t, tr) = p
-                        && tcx.lang.get("sized") != Some(&tr.def)
-                    {
-                        preds.push((*t, tr.def, tcx.tys(tr.args)));
-                    }
-                }
-            }
             for (&p, &a) in params.iter().zip(&args) {
                 let a = self.infer.resolve(a);
                 if super::wf::bad_argument(tcx, &self.env, self.owner, p, a) || super::wf::returns_unsized(tcx, &self.env, self.owner, a) {
                     self.err(n, ErrorKind::TraitNotImplemented);
                 }
             }
-            for (j, (t, tr, targs)) in preds.into_iter().enumerate() {
-                let auto = tcx.traits.get(&tr).is_some_and(|x| x.is_auto);
-                let known = |cx: &mut Self, t: Ty| {
-                    let t = subst(tcx, t, &params, &args);
-                    let t = cx.infer.resolve(t);
-                    let t = cx.normalize(t, 1);
-                    let t = cx.infer.resolve(t);
-                    (!tcx.has_infer(t) && !tcx.has_error(t) && (auto || cx.is_judged(t))).then_some(t)
-                };
-                let Some(st) = known(self, t) else { continue };
-                let Some(targs) = targs.into_iter().map(|a| known(self, a)).collect::<Option<Vec<Ty>>>() else { continue };
-                if self.unmet(st, tr, &targs) {
-                    let written = j >= own && self.writes_type_args(n);
-                    self.err(n, if written { ErrorKind::MethodNotFound } else { ErrorKind::TraitNotImplemented });
+            for (t, tr, targs) in preds {
+                let s = |t: Ty| subst(tcx, t, &params, &args);
+                self.require(n, s(t), tr, targs.into_iter().map(s).collect());
+            }
+            // A function of an inherent impl, named by path, needs the
+            // impl's bounds. With the type's arguments written
+            // (`S::<No>::new`), there is no such function (E0599).
+            if i < by_path
+                && let Some(imp) = self.inherent_impl_of(d)
+            {
+                let why = if self.writes_type_args(n) { ErrorKind::MethodNotFound } else { ErrorKind::TraitNotImplemented };
+                for (t, tr, targs) in bounds_at(tcx, imp, &params, &args) {
+                    self.needed.push(Required { at: n, ty: t, tr, args: targs, why: why.clone() });
                 }
             }
         }
@@ -664,37 +645,6 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
         let segs: Vec<NodeId> = ast.children(path).iter().copied().filter(|&s| ast.kind(s) == Kind::Segment).collect();
         segs.len() >= 2 && ast.child(segs[segs.len() - 2], Kind::GenericArgs).is_some()
-    }
-
-    /// Whether `t: tr<targs>`, all of them wholly known and judged, is
-    /// certainly not so.
-    pub(super) fn unmet(&mut self, t: Ty, tr: DefId, targs: &[Ty]) -> bool {
-        let tcx = self.tcx;
-        // (A trait alias is not selected, and traits the compiler
-        // implements itself are not judged.)
-        if self.r.defs[tr.0 as usize].kind == DefKind::TraitAlias
-
-            || ["sized", "meta_sized", "pointee_sized", "destruct", "freeze", "unsize", "tuple_trait", "discriminant_kind", "pointee_trait", "transmute_trait", "async_fn", "async_fn_mut", "async_fn_once"]
-                .iter()
-                .any(|l| tcx.lang.get(l) == Some(&tr))
-        {
-            return false;
-        }
-        // Of what is callable, only types that could not be are judged.
-        if ["fn", "fn_mut", "fn_once"].iter().any(|l| tcx.lang.get(l) == Some(&tr))
-            && !matches!(tcx.kind(t), TyKind::Param(_) | TyKind::Adt(..) | TyKind::Bool | TyKind::Int(_) | TyKind::Uint(_) | TyKind::Str | TyKind::Tuple(_))
-        {
-            return false;
-        }
-        if tcx.traits.get(&tr).is_some_and(|x| x.is_auto) {
-            return self.auto_fails(t, tr, &mut Vec::new());
-        }
-        let s = self.probe();
-        // `T: PartialEq` is `T: PartialEq<T>`.
-        let targs: Vec<Ty> = self.full_trait_args(tr, t, targs.to_vec()).into_iter().map(|a| self.normalize(a, 1)).collect();
-        let no = matches!(self.select(t, tr, &targs, 0), super::traits::Select::No);
-        self.rollback(s);
-        no
     }
 
     /// Whether the impl comparing `a` with `b` asks for a comparison that
@@ -731,26 +681,6 @@ impl<'a, 's> FnCtxt<'a, 's> {
         };
         self.rollback(p);
         asked.into_iter().any(|(a, b)| !tcx.has_infer(a) && !tcx.has_infer(b) && self.incomparable(a, tr, b, depth + 1))
-    }
-
-    /// Whether selection is relied on to say that `t` implements nothing:
-    /// not for types made of what only this body or its bounds can see
-    /// through.
-    pub(super) fn is_judged(&self, t: Ty) -> bool {
-        let tcx = self.tcx;
-        match tcx.kind(t) {
-            TyKind::Bool | TyKind::Str | TyKind::Param(_) => true,
-            TyKind::Tuple(l) | TyKind::Adt(_, l) => tcx.tys(l).into_iter().all(|x| self.is_judged(x)),
-            TyKind::Ref(_, x) | TyKind::Slice(x) | TyKind::Array(x, _) => self.is_judged(x),
-            TyKind::Projection(_, l) => tcx.tys(l).into_iter().all(|x| matches!(tcx.kind(x), TyKind::Param(_))),
-            TyKind::Opaque(..) => true,
-            TyKind::Closure(..) => true,
-            TyKind::Dyn(_) | TyKind::FnDef(..) | TyKind::FnPtr(_) => true,
-            TyKind::Ptr(_, x) => self.is_judged(x),
-            TyKind::AsyncBlock(..) | TyKind::Coroutine(..) | TyKind::GenBlock(..) => true,
-            TyKind::Infer(_) | TyKind::Error => false,
-            _ => true,
-        }
     }
 
     /// What an operator `lang` with no impl for `lhs` is: arithmetic on a
@@ -795,7 +725,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let (params, args) = (self.tcx.all_params(def.owner), self.tcx.tys(l));
                 for tr in def.bounds {
                     let tr = super::traits::subst_trait_ref(self.tcx, &tr, &params, &args);
-                    self.needed.push((at, v, tr.def, self.tcx.tys(tr.args)));
+                    self.require(at, v, tr.def, self.tcx.tys(tr.args));
                 }
             }
         }
@@ -809,7 +739,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         {
             let defined = self.defined.values().next().map(|&(v, _)| v);
             let t = defined.unwrap_or(self.ret);
-            self.needed.push((at, t, tr, Vec::new()));
+            self.require(at, t, tr, Vec::new());
         }
         // The arguments of a call through an `Fn` trait are a tuple.
         for (n, d, args) in self.methods.clone() {
@@ -823,28 +753,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
         // An inherent method is there only where its impl's bounds hold.
         for (n, d, args) in self.methods.clone() {
-            let Some(imp) = self.tcx.generics[d.0 as usize].parent else { continue };
-            if self.tcx.impl_index.get(&imp).is_none_or(|&i| self.tcx.impls[i].trait_ref.is_some()) {
-                continue;
-            }
+            let Some(imp) = self.inherent_impl_of(d) else { continue };
             let params = self.tcx.all_params(d);
             if params.len() != args.len() {
                 continue;
             }
-            let args: Vec<Ty> = args.iter().map(|&a| self.infer.resolve(a)).collect();
-            for pred in &self.tcx.predicates[imp.0 as usize] {
-                let Pred::Trait(pt, tr) = pred else { continue };
-                if self.tcx.lang.get("sized") == Some(&tr.def) {
-                    continue;
-                }
-                let s = |t: Ty| subst(self.tcx, t, &params, &args);
-                let t = s(*pt);
-                let targs: Vec<Ty> = self.tcx.tys(tr.args).into_iter().map(s).collect();
-                let known = |t: Ty| !self.tcx.has_infer(t) && !self.tcx.has_error(t);
-                if known(t) && targs.iter().all(|&a| known(a)) && self.is_judged(t) && self.unmet(t, tr.def, &targs) {
-                    self.err(n, ErrorKind::MethodNotFound);
-                    break;
-                }
+            for (ty, tr, args) in bounds_at(self.tcx, imp, &params, &args) {
+                self.needed.push(Required { at: n, ty, tr, args, why: ErrorKind::MethodNotFound });
             }
         }
         // A written type must be well formed: its parts sized where they
@@ -863,24 +778,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
             let mut asked = Vec::new();
             super::wf::projections(self.tcx, &self.env, t, &mut asked);
             for (ty, tr, args) in asked {
-                self.needed.push((n, ty, tr, args));
+                self.require(n, ty, tr, args);
             }
             let mut types = Vec::new();
             super::wf::named(self.tcx, t, &mut types);
             for (d, args) in types {
-                let params = self.tcx.all_params(d);
-                if params.len() != args.len() {
-                    continue;
-                }
-                for p in &self.tcx.predicates[d.0 as usize] {
-                    if let Pred::Trait(pt, tr) = p
-                        // (Sizes are judged above.)
-                        && self.tcx.lang.get("sized") != Some(&tr.def)
-                    {
-                        let s = |t: Ty| subst(self.tcx, t, &params, &args);
-                        self.needed.push((n, s(*pt), tr.def, self.tcx.tys(tr.args).into_iter().map(s).collect()));
-                    }
-                }
+                self.require_item(n, d, &args);
             }
         }
         for (n, t) in std::mem::take(&mut self.negated) {
@@ -897,19 +800,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 self.err(n, ErrorKind::BinaryOpNotImplemented);
             }
         }
-        for (n, t, tr, args) in std::mem::take(&mut self.needed) {
-            let known = |cx: &mut Self, t: Ty| {
-                let t = cx.infer.resolve(t);
-                let t = cx.normalize(t, 1);
-                let t = cx.infer.resolve(t);
-                (!cx.tcx.has_infer(t) && !cx.tcx.has_error(t)).then_some(t)
-            };
-            let Some(t) = known(self, t) else { continue };
-            let Some(args) = args.into_iter().map(|a| known(self, a)).collect::<Option<Vec<Ty>>>() else { continue };
-            if self.is_judged(t) && self.unmet(t, tr, &args) {
-                self.err(n, ErrorKind::TraitNotImplemented);
-            }
-        }
+        self.judge_required();
     }
 
     /// E0277: a variable bound by value to a type with no size.
@@ -1989,18 +1880,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// E0277: building a struct or variant of `adt` at `args` needs its
     /// bounds.
     fn construct(&mut self, n: NodeId, adt: DefId, args: &[Ty]) {
-        let tcx = self.tcx;
-        let params = tcx.all_params(adt);
-        if params.len() != args.len() || self.in_item_value() {
-            return;
-        }
-        for p in &tcx.predicates[adt.0 as usize] {
-            if let Pred::Trait(t, tr) = p
-                && tcx.lang.get("sized") != Some(&tr.def)
-            {
-                let s = |t: Ty| subst(tcx, t, &params, args);
-                self.needed.push((n, s(*t), tr.def, tcx.tys(tr.args).into_iter().map(s).collect()));
-            }
+        if !self.in_item_value() {
+            self.require_item(n, adt, args);
         }
     }
 
@@ -2019,7 +1900,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 && let Some(&(_, n)) = given.iter().find(|g| g.0 == *t)
             {
                 let s = |t: Ty| subst(tcx, t, &params, args);
-                self.needed.push((n, s(*t), tr.def, tcx.tys(tr.args).into_iter().map(s).collect()));
+                self.require(n, s(*t), tr.def, tcx.tys(tr.args).into_iter().map(s).collect());
                 said = true;
             }
         }
@@ -2668,7 +2549,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     && ast.kind(kids[0]) != Kind::ConstBlock
                     && let Some(copy) = self.lang("copy")
                 {
-                    self.needed.push((kids[0], elem, copy, Vec::new()));
+                    self.require(kids[0], elem, copy, Vec::new());
                 }
                 // `[e; n]` copies `e` (unless it is a constant, or `n` is 0
                 // or 1): `T: Copy` may settle unknowns in it.
@@ -4016,7 +3897,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             return tcx.error();
         }
         if let Some(tr) = self.lang("into_iter").and_then(|m| self.trait_of(m)) {
-            self.needed.push((n, s, tr, Vec::new()));
+            self.require(n, s, tr, Vec::new());
         }
         if let Some(item) = self.iterated_item(s) {
             return item;

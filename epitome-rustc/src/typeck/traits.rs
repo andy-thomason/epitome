@@ -1994,7 +1994,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             // (A closure's result not yet known is not judged: what
             // falls back to it says nothing.)
             if self.infer.var_kind(self.infer.shallow(ret)).is_none() {
-                self.needed.push((n, ret, fr, vec![residual]));
+                self.require(n, ret, fr, vec![residual]);
             }
         }
     }

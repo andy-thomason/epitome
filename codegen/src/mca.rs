@@ -214,7 +214,7 @@ impl Model {
             };
             let flags = entry.get("flags").map(Yaml::str).transpose()?;
             for f in entry.need("forms")?.list()? {
-                let a = Access { dest, reads_flags: flags == Some("read"), writes_flags: flags == Some("write") };
+                let a = Access { dest, reads_flags: matches!(flags, Some("read" | "both")), writes_flags: matches!(flags, Some("write" | "both")) };
                 forms.insert(f.str()?.to_string(), a);
             }
         }
@@ -288,7 +288,11 @@ pub fn read(t: &Target, m: &Model, code: &[u8], offset: u64) -> Result<(Inst, us
     let mut vector = false;
     for part in &parts {
         let mut here = Vec::new();
-        let mut kind = if part.contains('(') { "m" } else { "i" };
+        let mut kind = match part {
+            p if p.contains('(') => "m",
+            p if p.starts_with('%') => "r",
+            _ => "i",
+        };
         for hole in part.split('{').skip(1).filter_map(|h| h.split('}').next()) {
             let name = hole.split(':').next().unwrap_or(hole);
             let Some(o) = ins.operands.iter().find(|o| o.name == name) else { continue };
@@ -298,8 +302,14 @@ pub fn read(t: &Target, m: &Model, code: &[u8], offset: u64) -> Result<(Inst, us
                     here.push(u16::from(r));
                     if kind != "m" {
                         let written = t.machine.def(c).name.as_str();
-                        kind = if written.starts_with('r') { "r" } else { "x" };
-                        vector |= kind == "x";
+                        kind = match written.chars().next() {
+                            Some('r') => "r",
+                            Some('y') => "y",
+                            Some('z') => "z",
+                            Some('k') => "k",
+                            _ => "x",
+                        };
+                        vector |= kind != "r";
                     }
                 }
                 Kind::Label => kind = "l",
@@ -309,7 +319,13 @@ pub fn read(t: &Target, m: &Model, code: &[u8], offset: u64) -> Result<(Inst, us
         kinds.push(kind);
         regs.push(here);
     }
-    let form = std::iter::once(mnemonic).chain(kinds.iter().copied()).collect::<Vec<_>>().join(" ");
+    // `lea` of a base, an index and a displacement is slower: `lea3q`.
+    let address_text = text.split('(').next().and_then(|t| t.split_whitespace().nth(1));
+    let three = mnemonic.starts_with("lea")
+        && text.split('(').nth(1).is_some_and(|t| t.split(')').next().is_some_and(|a| a.contains(',')))
+        && address_text.is_some_and(|d| d != "0");
+    let name = if three { mnemonic.replacen("lea", "lea3", 1) } else { mnemonic.to_string() };
+    let form = std::iter::once(name.as_str()).chain(kinds.iter().copied()).collect::<Vec<_>>().join(" ");
     let access = m.access.get(&form).ok_or_else(|| format!("`{text}`: no `{form}` in the access table"))?;
     if !m.timing.contains_key(&form) {
         return Err(format!("`{text}`: no `{form}` in the model of {}", m.cpu));
@@ -716,7 +732,7 @@ mod tests {
     fn an_unknown_form_is_named() {
         let t = Target::x86_64();
         let m = Model::new(ACCESS, ZNVER5).unwrap();
-        let e = read(&t, &m, &[0x48, 0x29, 0xc8], 0).err().unwrap();
-        assert!(e.contains("subq r r"), "{e}");
+        let e = read(&t, &m, &[0xf4], 0).err().unwrap();
+        assert!(e.contains("hlt"), "{e}");
     }
 }

@@ -162,6 +162,8 @@ pub struct Sel<'a, 'b> {
     /// its terminator (a call's argument) comes after where this goes.
     entering: bool,
     block_floats: HashMap<(usize, u64, Class), VReg>,
+    /// Floating-point constants made once in the entry block, for loops.
+    hoisted_floats: HashMap<(u64, Class), VReg>,
     /// The addresses of globals made in each block, for later uses there.
     block_addrs: HashMap<(usize, ConstId), VReg>,
     /// `move_wide_of` for 32 and 64 bits.
@@ -436,6 +438,7 @@ impl<'a, 'b> Sel<'a, 'b> {
             block_ints: HashMap::new(),
             entering: false,
             block_floats: HashMap::new(),
+            hoisted_floats: HashMap::new(),
             block_addrs: HashMap::new(),
             move_wide: [move_wide_of(t, false), move_wide_of(t, true)],
             hoisted_addr: HashMap::new(),
@@ -1430,6 +1433,16 @@ impl<'a, 'b> Sel<'a, 'b> {
         Ok(r)
     }
 
+    /// Floating-point bits `raw`, made in an integer register and moved
+    /// across.
+    fn make_float(&mut self, raw: u64, class: Class) -> Result<Reg, String> {
+        let wide = self.t.machine.def(class).bits > 32;
+        let g = self.int_reg(raw as i64, wide, true)?;
+        let d = self.mf.new_vreg(class);
+        self.push(MInst::copy(Reg::V(d), g));
+        Ok(Reg::V(d))
+    }
+
     fn const_reg_made(&mut self, c: ConstId, class: Class) -> Result<Reg, String> {
         let k = self.cx.m.constant(c).clone();
         let holds = self.t.machine.def(class).holds;
@@ -1537,7 +1550,10 @@ impl<'a, 'b> Sel<'a, 'b> {
                 ConstKind::Zero | ConstKind::Undef | ConstKind::Poison => 0,
                 other => return self.err(format!("unsupported floating-point constant {other:?}")),
             };
-            if let Some(&r) = self.block_floats.get(&(self.cur, raw, class)) {
+            if let Some(&r) = self.hoisted_floats.get(&(raw, class)).filter(|_| self.hoisting()) {
+                return Ok(Reg::V(r));
+            }
+            if let Some(&r) = self.block_floats.get(&(self.cur, raw, class)).filter(|_| !self.entering) {
                 return Ok(Reg::V(r));
             }
             // One instruction, if the description has one that holds it
@@ -1557,12 +1573,25 @@ impl<'a, 'b> Sel<'a, 'b> {
                     }
                 }
             }
-            let wide = self.t.machine.def(class).bits > 32;
-            let g = self.int_reg(raw as i64, wide, true)?;
-            let d = self.mf.new_vreg(class);
-            self.push(MInst::copy(Reg::V(d), g));
-            self.block_floats.insert((self.cur, raw, class), d);
-            return Ok(Reg::V(d));
+            // Made in two steps, so once for a loop, as a vector is (zero
+            // is cheap enough to make where it is used).
+            if raw != 0
+                && self.hoisting()
+                && epitome_ir::chop::allow(|| format!("hoist the float constant {raw:#x} out of the loop"))
+            {
+                let r = self.in_entry(|s| s.make_float(raw, class))?;
+                if let Reg::V(x) = r {
+                    self.hoisted_floats.insert((raw, class), x);
+                }
+                return Ok(r);
+            }
+            let r = self.make_float(raw, class)?;
+            if let Reg::V(x) = r
+                && !self.entering
+            {
+                self.block_floats.insert((self.cur, raw, class), x);
+            }
+            return Ok(r);
         }
         let bits = self.bits(k.ty);
         let wide = self.t.machine.def(class).bits > 32 || bits > 32;
@@ -1883,12 +1912,17 @@ impl<'a, 'b> Sel<'a, 'b> {
         if let Some(&r) = self.hoisted.get(&(v, wide)).filter(|_| self.hoisting()) {
             return Ok(Reg::V(r));
         }
-        // Only a constant that takes more than one instruction is worth a
-        // register for the whole loop: the allocator cannot make one again
-        // where registers run short, so a cheap one would only crowd out
-        // the loop's own values.
+        // Only a constant that is dear to make is worth a register for the
+        // whole loop: one of more than one instruction, or one needing all
+        // 64 bits where there is no move of a part (x86's ten-byte
+        // `movabsq`). A cheap one would only crowd out the loop's own
+        // values.
+        let long = wide
+            && self.move_wide(wide).is_none()
+            && i64::from(v as i32) != v
+            && u64::from(v as u32) != v as u64;
         if self.hoisting()
-            && !self.one_instruction(v, wide)
+            && (long || !self.one_instruction(v, wide))
             && epitome_ir::chop::allow(|| format!("hoist the constant {v} out of the loop"))
         {
             let r = self.in_entry(|s| s.make_int(v, wide))?;

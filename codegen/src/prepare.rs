@@ -191,6 +191,20 @@ impl Ctx<'_> {
         })
     }
 
+    /// Does every pattern for intrinsic `name` that is on make it with more
+    /// than one instruction?
+    pub fn expands_intrinsic(&self, name: &str) -> bool {
+        let Some(id) = self.t.intrinsics.iter().position(|n| n == name) else { return false };
+        let mut found = self
+            .t
+            .patterns
+            .iter()
+            .filter(|p| matches!(&p.tree, Tree::Op(Head::Intrinsic(k, _), _) if *k as usize == id))
+            .filter(|p| p.emit.iter().all(|e| self.enabled(e.instr)))
+            .peekable();
+        found.peek().is_some() && found.all(|p| p.emit.len() > 1)
+    }
+
     /// Is there an instruction for intrinsic `name` (`llvm.ctlz.i64`)?
     pub fn selects_intrinsic(&self, name: &str) -> bool {
         match self.t.intrinsics.iter().position(|n| n == name) {
@@ -331,6 +345,7 @@ pub fn prepare(cx: &mut Ctx, f: &Function, fname: &str) -> Result<Function, Stri
     widen_narrow(cx, &mut f);
     legalize_fp(cx, &mut f)?;
     lower_const_divs(cx, &mut f);
+    split_fmuladds(cx, &mut f);
     const_multiplies(cx, &mut f);
     selects_as_branches(cx, &mut f);
     if cx.t.machine.compare_booleans {
@@ -2711,6 +2726,38 @@ fn const_exprs(cx: &mut Ctx, f: &mut Function) {
             k += n + 1;
         }
     }
+}
+
+/// A scalar `llvm.fmuladd` that selection would only expand into a multiply
+/// and an add (x86's description) is those two here instead, so that a load
+/// of an operand can be folded into either (`mulss (%rsi), %xmm1`).
+fn split_fmuladds(cx: &mut Ctx, f: &mut Function) {
+    let mut replaced: std::collections::HashMap<LocalId, Value> = std::collections::HashMap::new();
+    for b in f.layout.clone() {
+        let old = f.blocks[b.index()].insts.clone();
+        let mut out: Vec<InstId> = Vec::with_capacity(old.len());
+        for i in old {
+            out.push(i);
+            let Op::Call(call) = &f.insts[i.index()].op else { continue };
+            let Some(name) = callee_name(cx.m, call) else { continue };
+            if !matches!(name.as_str(), "llvm.fmuladd.f32" | "llvm.fmuladd.f64") || !cx.expands_intrinsic(&name) {
+                continue;
+            }
+            let Some(r) = f.insts[i.index()].result else { continue };
+            let [a, m, c] = [call.args[0].value, call.args[1].value, call.args[2].value];
+            let fmf = call.fmf;
+            let ty = f.locals[r.index()].ty;
+            out.pop();
+            let mut s = Seq { f, new: Vec::new() };
+            let flags = IntFlags::NONE;
+            let p = s.op(Op::Binary { op: BinOp::FMul, flags, fmf, lhs: a, rhs: m }, ty);
+            let v = s.op(Op::Binary { op: BinOp::FAdd, flags, fmf, lhs: p, rhs: c }, ty);
+            out.extend(std::mem::take(&mut s.new));
+            replaced.insert(r, v);
+        }
+        f.blocks[b.index()].insts = out;
+    }
+    f.replace_many(&replaced);
 }
 
 /// Multiplications by constants that a shift does (a power of two), or an

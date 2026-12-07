@@ -104,24 +104,57 @@ impl<'s> Walk<'_, 's> {
     }
 
     /// A return type's lifetimes left out come from one place in the
-    /// parameters, or from `&self`.
+    /// parameters, or from `&self`: of a function, a `fn` pointer type or
+    /// `Fn(..)`.
     fn elision(&mut self, f: NodeId) {
         let ast = self.ast;
-        let (Some(params), Some(ret)) = (ast.child(f, Kind::Params), ast.child(f, Kind::RetType)) else { return };
+        let Some(ret) = ast.child(f, Kind::RetType) else { return };
+        let params: Vec<NodeId> = if ast.kind(f) == Kind::FnSugar {
+            ast.children(f).iter().copied().filter(|&c| c != ret).collect()
+        } else {
+            let Some(p) = ast.child(f, Kind::Params) else { return };
+            ast.children(p).to_vec()
+        };
         let mut out = Vec::new();
         self.lifetimes(ret, &mut out, &mut FastSet::default());
         let Some(&first) = out.first() else { return };
-        let mut elided = Vec::new();
-        let mut named = FastSet::default();
-        for &p in ast.children(params) {
-            let words: Vec<&str> = ast.tokens_of(p).iter().map(|t| t.0).take(8).collect();
-            let receiver = ast.kind(p) == Kind::SelfParam || words.iter().take(3).any(|&w| w == "self");
-            if receiver && words.contains(&"&") {
+        // (A lifetime named by two parameters is two places.)
+        let mut places = 0;
+        for p in params {
+            let receiver = ast.kind(f) == Kind::Fn && (ast.kind(p) == Kind::SelfParam || ast.tokens_of(p).iter().take(3).any(|t| t.0 == "self"));
+            // One reference to `Self` in the receiver's type is where they
+            // come from.
+            let mut under = vec![p];
+            let (mut to_self, mut opaque, mut bound) = (0, Vec::new(), Vec::new());
+            while let Some(c) = under.pop() {
+                if ast.kind(c) == Kind::RefType && ast.tokens_of(c).iter().any(|t| t.0 == "Self") {
+                    to_self += 1;
+                }
+                if ast.kind(c) == Kind::ImplTraitType {
+                    opaque.push(c);
+                }
+                if ast.kind(c) == Kind::ForLifetimes {
+                    bound.extend(ast.tokens_of(c).iter().map(|t| t.0).filter(|t| t.starts_with('\'')));
+                }
+                under.extend_from_slice(ast.children(c));
+            }
+            if receiver && (to_self == 1 || ast.kind(p) == Kind::SelfParam && to_self == 0 && ast.tokens_of(p).iter().any(|t| t.0 == "&")) {
                 return;
             }
+            let (mut elided, mut named) = (Vec::new(), FastSet::default());
             self.lifetimes(p, &mut elided, &mut named);
+            // (Those left out in an `impl Trait` are its own.)
+            for o in opaque {
+                let mut within = vec![o];
+                while let Some(c) = within.pop() {
+                    elided.retain(|&e| e != c);
+                    within.extend_from_slice(ast.children(c));
+                }
+            }
+            // (Nor do those a `for<..>` binds.)
+            places += elided.len() + named.iter().filter(|n| !bound.contains(*n)).count();
         }
-        if elided.len() + named.len() != 1 {
+        if places != 1 {
             self.report(first, ErrorKind::MissingLifetime);
         }
     }
@@ -422,6 +455,33 @@ impl<'s> Walk<'_, 's> {
         }
     }
 
+    /// A trait named in a bound is given its lifetimes.
+    fn bound_lifetimes(&mut self, path: NodeId) {
+        let ast = self.ast;
+        if self.parent(1) != Some(Kind::TraitBound) {
+            return;
+        }
+        let Some(&Res::Def(d)) = self.r.res_of(self.k as usize, self.f as usize, path) else { return };
+        if self.r.defs[d.0 as usize].kind != DefKind::Trait || !self.wants_lifetimes(d) {
+            return;
+        }
+        // (Its own arguments, not those inside them.)
+        let mut stack = ast.children(path).to_vec();
+        while let Some(c) = stack.pop() {
+            match ast.kind(c) {
+                Kind::Lifetime => return,
+                k if crate::lower::is_type(k) => {}
+                _ => stack.extend_from_slice(ast.children(c)),
+            }
+        }
+        self.report(path, ErrorKind::MissingLifetime);
+    }
+
+    fn wants_lifetimes(&self, d: DefId) -> bool {
+        let (other, item) = self.def_ast(d);
+        other.child(item, Kind::Generics).is_some_and(|g| other.children(g).iter().any(|&p| other.kind(p) == Kind::LifetimeParam))
+    }
+
     /// A field's references and lifetimes are all written.
     fn field_lifetimes(&mut self, fields: NodeId) {
         let ast = self.ast;
@@ -430,14 +490,13 @@ impl<'s> Walk<'_, 's> {
             match ast.kind(c) {
                 Kind::FnPtrType | Kind::FnSugar | Kind::Attribute => continue,
                 k if crate::lower::is_expr(k) => continue,
-                Kind::RefType if !ast.children(c).iter().any(|&x| ast.kind(x) == Kind::Lifetime) => self.report(c, ErrorKind::MissingLifetime),
+                Kind::RefType if ast.kind(fields) != Kind::ConstParam && !ast.children(c).iter().any(|&x| ast.kind(x) == Kind::Lifetime) => self.report(c, ErrorKind::MissingLifetime),
+                Kind::Lifetime if ast.token(c).0 == "'_" => self.report(c, ErrorKind::MissingLifetime),
                 Kind::Path => {
                     if let Some(&Res::Def(d)) = self.r.res_of(self.k as usize, self.f as usize, c)
-                        && matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Enum | DefKind::Union)
+                        && matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Trait | DefKind::TypeAlias)
                     {
-                        let (other, item) = self.def_ast(d);
-                        let wants = other.child(item, Kind::Generics).is_some_and(|g| other.children(g).iter().any(|&p| other.kind(p) == Kind::LifetimeParam));
-                        if wants && !ast.tokens_of(c).iter().any(|t| t.0.starts_with('\'')) {
+                        if self.wants_lifetimes(d) && !ast.tokens_of(c).iter().any(|t| t.0.starts_with('\'')) {
                             self.report(c, ErrorKind::MissingLifetime);
                         }
                     }
@@ -570,8 +629,14 @@ impl<'s> Walk<'_, 's> {
             _ => {}
         }
         let in_generics = self.above.iter().rev().take_while(|&&a| !matches!(ast.kind(a), Kind::ForLifetimes | Kind::FnSugar | Kind::FnPtrType)).any(|&a| matches!(ast.kind(a), Kind::Generics | Kind::WhereClause));
-        if kind == Kind::Fn {
+        if matches!(kind, Kind::Fn | Kind::FnPtrType | Kind::FnSugar) {
             self.elision(n);
+        }
+        if kind == Kind::ConstParam {
+            self.field_lifetimes(n);
+        }
+        if kind == Kind::Path && in_generics {
+            self.bound_lifetimes(n);
         }
         self.sizes(n);
         match kind {

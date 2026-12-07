@@ -609,7 +609,7 @@ impl Session {
             };
             let owner = (0..r.defs.len() as u32).rev().map(DefId).find(|&d| {
                 let def = &r.defs[d.0 as usize];
-                def.krate == k && def.file == f && def.parent.is_some() && matches!(def.kind, DefKind::Fn | DefKind::AssocFn | DefKind::Struct | DefKind::Static | DefKind::Const | DefKind::AssocConst) && within(d)
+                def.krate == k && def.file == f && def.parent.is_some() && matches!(def.kind, DefKind::Fn | DefKind::AssocFn | DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Impl | DefKind::Trait | DefKind::Static | DefKind::Const | DefKind::AssocConst) && within(d)
             });
             if let Some(owner) = owner {
                 // (Only for evaluating: what is wrong with it is for

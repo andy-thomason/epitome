@@ -81,12 +81,14 @@ struct Run<'m> {
     depth: usize,
     /// What the run panicked with, if it did.
     panic: Option<String>,
+    at: Option<(u64, u32, u32)>,
 }
 
 /// Why a run gave no value.
 pub(crate) enum Stop {
-    /// It panicked (or overflowed): an error in a constant.
-    Panic(String),
+    /// It panicked (or overflowed): an error in a constant. With it, if the
+    /// panic was told where it was: the file's name hashed, line, column.
+    Panic(String, Option<(u64, u32, u32)>),
     /// It does something the evaluator cannot.
     Unsupported,
 }
@@ -114,12 +116,13 @@ pub(crate) fn run(m: &Module, job: Job) -> Result<Image, Stop> {
         return Err(Stop::Unsupported);
     }
     let dl = DataLayout::parse(&String::from_utf8_lossy(m.data_layout.as_deref().unwrap_or_default())).map_err(|_| Stop::Unsupported)?;
-    let mut r = Run { m, dl, mems: Vec::new(), globals: BTreeMap::new(), target: job.target, pending: job.pending, steps: 0, depth: 0, panic: None };
+    let mut r = Run { m, dl, mems: Vec::new(), globals: BTreeMap::new(), target: job.target, pending: job.pending, steps: 0, depth: 0, panic: None, at: None };
     let t = r.mems.len();
     r.mems.push(Mem { bytes: vec![0; job.size as usize], ptrs: BTreeMap::new(), global: Some(job.target), writable: true });
     r.globals.insert(job.target, t);
     if r.call(job.init, Vec::new()).is_none() {
-        return Err(r.panic.take().map_or(Stop::Unsupported, Stop::Panic));
+        let at = r.at;
+        return Err(r.panic.take().map_or(Stop::Unsupported, |why| Stop::Panic(why, at)));
     }
     r.export(t, job.portable).ok_or(Stop::Unsupported)
 }
@@ -682,6 +685,20 @@ impl<'m> Run<'m> {
         "evaluation panicked".to_string()
     }
 
+    /// Where `p` says, if it points at a `Location`: its global's name
+    /// (`location.<file>.<line>.<column>`) tells.
+    fn location(&self, p: V) -> Option<(u64, u32, u32)> {
+        let g = match p {
+            V::Ptr(Some(Base::Mem(i)), 0) => self.mems[i].global?,
+            _ => return None,
+        };
+        let name = self.m.global(g).name.clone()?;
+        let name: &str = name.as_ref();
+        let mut parts = name.strip_prefix("location.")?.split('.');
+        let file = u64::from_str_radix(parts.next()?, 16).ok()?;
+        Some((file, parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+    }
+
     /// `n` bytes at `p`.
     fn read(&mut self, p: V, n: usize) -> Option<Vec<u8>> {
         let V::Ptr(Some(Base::Mem(i)), o) = p else { return None };
@@ -962,6 +979,7 @@ impl<'m> Run<'m> {
                             }
                             None
                         } else if is_panic(name.as_ref()) {
+                            self.at = args.iter().find_map(|&a| self.location(a));
                             self.panic = Some(self.panic_message(&name, &args));
                             return None;
                         } else if name.starts_with("llvm.memcpy") || name.starts_with("llvm.memmove") {

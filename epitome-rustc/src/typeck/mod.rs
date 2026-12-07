@@ -14,6 +14,7 @@
 //! references each matched through and how each binding binds.
 
 mod check;
+mod obligations;
 pub mod infer;
 mod traits;
 mod constness;

@@ -7,6 +7,7 @@ use crate::ast::{Ast, Kind, NodeId};
 use crate::error::ErrorKind;
 use crate::resolve::{DefId, DefKind};
 use super::{Index, Solver};
+use super::obligations::bounds_at;
 use crate::ty::collect::subst;
 use crate::ty::lower::{Env, is_type};
 use crate::ty::{AdtKind, ParamId, Pred, Ty, TyCtxt, TyKind};
@@ -208,15 +209,8 @@ struct Bound {
 /// The `where` clauses of definition `d` at `args`, as bounds of `owner`
 /// written at `at`.
 fn bounds_of(tcx: &TyCtxt, at: (u32, u32, NodeId), owner: DefId, d: DefId, args: &[Ty], out: &mut Vec<Bound>) {
-    let params = tcx.all_params(d);
-    if params.len() != args.len() {
-        return;
-    }
-    for p in &tcx.predicates[d.0 as usize] {
-        if let Pred::Trait(t, tr) = p {
-            let s = |t: Ty| subst(tcx, t, &params, args);
-            out.push(Bound { at, owner, ty: s(*t), tr: tr.def, args: tcx.tys(tr.args).into_iter().map(s).collect(), why: ErrorKind::TraitNotImplemented });
-        }
+    for (ty, tr, args) in bounds_at(tcx, d, &tcx.all_params(d), args) {
+        out.push(Bound { at, owner, ty, tr, args, why: ErrorKind::TraitNotImplemented });
     }
 }
 
@@ -314,9 +308,7 @@ fn check_bounds<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index<'s>, mut 
         let Some((_, s)) = &mut solver else { continue };
         let t = s.normalize(b.ty);
         let args: Vec<Ty> = b.args.iter().map(|&a| s.normalize(a)).collect();
-        // `T: PartialEq` is `T: PartialEq<T>`.
-        let args = s.cx.full_trait_args(b.tr, t, args);
-        if s.cx.is_judged(t) && args.iter().all(|&a| s.cx.is_judged(a)) && s.cx.unmet(t, b.tr, &args) {
+        if s.cx.fails(t, b.tr, &args) {
             out.push((b.at.0, b.at.1, b.at.2, b.why));
         }
     }
@@ -594,11 +586,7 @@ pub(super) fn check_derives<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Ind
                     failed = true;
                     continue;
                 }
-                if tcx.has_infer(t) || tcx.has_error(t) || !solver.cx.is_judged(t) {
-                    continue;
-                }
-                let targs = solver.cx.full_trait_args(tr.def, t, Vec::new());
-                if solver.cx.unmet(t, tr.def, &targs) {
+                if solver.cx.fails(t, tr.def, &[]) {
                     let why = if name == "PartialEq" { ErrorKind::BinaryOpNotImplemented } else { ErrorKind::TraitNotImplemented };
                     out.push((ak, af, written, why));
                     failed = true;

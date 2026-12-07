@@ -142,9 +142,19 @@ impl Session {
     /// Every kind borrow checking reports has a code.
     pub fn diagnostic_at(&self, ast: &Ast<'_>, node: NodeId, krate: u32, kind: ErrorKind) -> Diagnostic {
         let code = kind.code().expect("a diagnostic has a code");
-        // (A node a macro made is at the macro's call.)
-        let tok = ast.token_origin(ast.node(node).first as usize).0;
-        let at = self.sources.find(tok).map(|s| s.locate(tok));
+        // (A node a macro made is where its first token was written, if
+        // that is in the file calling the macro: what was passed to it, or
+        // its own definition there. Otherwise it is at the call. Of a name
+        // not found, or a bound, what was passed in is what is at fault.)
+        let n = ast.node(node);
+        let i = n.first as usize;
+        let call = ast.token_origin(i).0;
+        let source = self.sources.find(call);
+        let given = matches!(code, Code::E0277 | Code::E0425 | Code::E0599)
+            .then(|| (i..n.end as usize).find_map(|j| passed_in(ast, j)))
+            .flatten();
+        let tok = given.or_else(|| ast.tokens.get(i).map(|t| t.0)).filter(|t| source.is_some_and(|s| s.contains(t))).unwrap_or(call);
+        let at = source.map(|s| s.locate(tok));
         let (file, line, col) = at.map_or((String::new(), 0, 0), |l| (l.name, l.line, l.col));
         Diagnostic { krate, file, line, col, code, kind }
     }
@@ -510,4 +520,35 @@ mod tests {
         assert!(total > 20_000, "{total} bodies");
         assert!(out.cfgs.len() * 1000 >= total * 995, "{} of {total} built; not built: {:?}", out.cfgs.len(), &out.reasons()[..out.reasons().len().min(8)]);
     }
+}
+
+/// Token `i`, if a macro's expansion has it from between the brackets of the
+/// call it came of.
+fn passed_in<'a>(ast: &Ast<'a>, i: usize) -> Option<&'a str> {
+    let call = ast.origin_of(i) as usize;
+    if call == i {
+        return None;
+    }
+    let own = ast.tokens.get(i)?.0.as_ptr() as usize;
+    let written = &ast.tokens[call..];
+    let mut depth = 0usize;
+    let mut open = None;
+    for t in written {
+        match t.0 {
+            "(" | "[" | "{" => {
+                open.get_or_insert(t.0.as_ptr() as usize);
+                depth += 1;
+            }
+            ")" | "]" | "}" if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    return (open? < own && own < t.0.as_ptr() as usize).then_some(ast.tokens[i].0);
+                }
+            }
+            // (Not a call with brackets: a `derive`, say.)
+            ";" if depth == 0 => return None,
+            _ => {}
+        }
+    }
+    None
 }

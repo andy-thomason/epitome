@@ -231,7 +231,6 @@ moves/invalid-suggestions-destructuring-assignment-drop.rs: no diagnostics (miss
 moves/issue-72649-uninit-in-loop.rs: wrong diagnostics (missing E0381@83; extra E0382@83)
 moves/move-in-guard-2.rs: no diagnostics (missing E0382@8)
 moves/move-out-of-array-ref.rs: no diagnostics (missing E0508@13 E0508@23)
-moves/move-out-of-shared-ref-deref.rs: wrong diagnostics (missing E0507@17; extra E0507@14)
 moves/move-out-of-slice-1.rs: before borrowck: type check: type annotations needed
 moves/moves-based-on-type-block-bad.rs: no diagnostics (missing E0507@24)
 moves/nested-loop-moved-value-wrong-continue.rs: wrong diagnostics (missing E0382@19 E0382@46; extra E0382@6 E0382@37)

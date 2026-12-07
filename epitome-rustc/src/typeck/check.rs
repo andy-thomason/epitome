@@ -386,7 +386,7 @@ pub(super) struct FnCtxt<'a, 's> {
     loops: Vec<Loop<'s>>,
     errors: FastMap<ErrorKind, usize>,
     /// Each error, where it was found.
-    located: Vec<(NodeId, ErrorKind)>,
+    pub(super) located: Vec<(NodeId, ErrorKind)>,
     /// Nodes already counted as errors.
     reported: FastSet<NodeId>,
     /// What the body may assume (`traits.rs`).
@@ -764,15 +764,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
             if params.len() != args.len() {
                 continue;
             }
-            let bounds = bounds_at(self.tcx, imp, &params, &args);
-            let failed = bounds.into_iter().filter(|(t, tr, args)| self.fails(*t, *tr, args)).count();
-            let why = match (failed, self.late_bounds.contains(&n)) {
-                (0, _) => continue,
-                (_, false) => ErrorKind::MethodNotFound,
-                (1, true) => ErrorKind::TraitNotImplemented,
-                (_, true) => ErrorKind::TraitNotImplementedTwice,
-            };
-            self.err(n, why);
+            let late = self.late_bounds.contains(&n);
+            let why = if late { ErrorKind::TraitNotImplemented } else { ErrorKind::MethodNotFound };
+            for (ty, tr, args) in bounds_at(self.tcx, imp, &params, &args) {
+                self.needed.push(Required { at: n, ty, tr, args, why: why.clone() });
+            }
         }
         // A written type must be well formed: its parts sized where they
         // need be, and the bounds of the types it names met.

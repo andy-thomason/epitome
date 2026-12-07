@@ -554,13 +554,10 @@ impl Session {
             .collect();
         out.sort_by(|a, b| (a.krate, &a.file, a.line, a.col, a.code).cmp(&(b.krate, &b.file, b.line, b.col, b.code)));
         out.dedup();
-        let again: Vec<_> = out.iter().filter(|d| d.kind == ErrorKind::TraitNotImplementedTwice).cloned().collect();
-        out.extend(again);
-        out.sort_by(|a, b| (a.krate, &a.file, a.line, a.col, a.code).cmp(&(b.krate, &b.file, b.line, b.col, b.code)));
         // A bound judged where a type is already wrong says nothing new.
         let wrong: FastSet<(u32, String, usize)> =
             out.iter().filter(|d| d.kind == ErrorKind::MismatchedTypes).map(|d| (d.krate, d.file.clone(), d.line)).collect();
-        out.retain(|d| d.kind != ErrorKind::TraitNotImplemented || !wrong.contains(&(d.krate, d.file.clone(), d.line)));
+        out.retain(|d| !matches!(d.kind, ErrorKind::TraitNotImplemented | ErrorKind::TraitAlsoNotImplemented(_)) || !wrong.contains(&(d.krate, d.file.clone(), d.line)));
         // Nor does one at an operator already refused.
         let refused: FastSet<(u32, String, usize, usize)> =
             out.iter().filter(|d| d.code == Code::E0369).map(|d| (d.krate, d.file.clone(), d.line, d.col as usize)).collect();

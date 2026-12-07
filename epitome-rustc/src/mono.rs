@@ -902,42 +902,51 @@ pub(crate) fn has_param_or_infer_list(tcx: &TyCtxt, ts: &[Ty]) -> bool {
 }
 
 /// `t` with each `impl Trait` in it replaced by what it is (its hidden
-/// type, at its arguments).
+/// type, at its arguments). One that is part of itself is left as it is.
 pub fn reveal(tcx: &TyCtxt, hidden: &FastMap<crate::ty::OpaqueId, Ty>, t: Ty) -> Ty {
-    let list = |l: List| tcx.list(tcx.tys(l).into_iter().map(|x| reveal(tcx, hidden, x)).collect());
+    reveal_in(tcx, hidden, t, &mut Vec::new())
+}
+
+/// `reveal`, inside the `impl Trait`s `open`.
+fn reveal_in(tcx: &TyCtxt, hidden: &FastMap<crate::ty::OpaqueId, Ty>, t: Ty, open: &mut Vec<Ty>) -> Ty {
+    let mut list = |l: List, open: &mut Vec<Ty>| tcx.list(tcx.tys(l).into_iter().map(|x| reveal_in(tcx, hidden, x, open)).collect());
     match tcx.kind(t) {
         TyKind::Opaque(o, l) => match hidden.get(&o) {
-            Some(&h) => {
+            // (Or one that grows each time round.)
+            Some(&h) if !open.contains(&t) && open.len() < 64 => {
                 let owner = tcx.opaque(o).owner;
                 let h = subst(tcx, h, &tcx.all_params(owner), &tcx.tys(l));
-                reveal(tcx, hidden, h)
+                open.push(t);
+                let h = reveal_in(tcx, hidden, h, open);
+                open.pop();
+                h
             }
-            None => t,
+            _ => t,
         },
-        TyKind::Tuple(l) => tcx.mk(TyKind::Tuple(list(l))),
-        TyKind::Adt(d, l) => tcx.mk(TyKind::Adt(d, list(l))),
-        TyKind::FnDef(d, l) => tcx.mk(TyKind::FnDef(d, list(l))),
-        TyKind::Projection(d, l) => tcx.mk(TyKind::Projection(d, list(l))),
-        TyKind::Ref(m, x) => tcx.mk(TyKind::Ref(m, reveal(tcx, hidden, x))),
-        TyKind::Ptr(m, x) => tcx.mk(TyKind::Ptr(m, reveal(tcx, hidden, x))),
-        TyKind::Slice(x) => tcx.mk(TyKind::Slice(reveal(tcx, hidden, x))),
-        TyKind::Array(x, c) => tcx.mk(TyKind::Array(reveal(tcx, hidden, x), c)),
-        TyKind::Pat(x, a, b) => tcx.mk(TyKind::Pat(reveal(tcx, hidden, x), a, b)),
+        TyKind::Tuple(l) => tcx.mk(TyKind::Tuple(list(l, open))),
+        TyKind::Adt(d, l) => tcx.mk(TyKind::Adt(d, list(l, open))),
+        TyKind::FnDef(d, l) => tcx.mk(TyKind::FnDef(d, list(l, open))),
+        TyKind::Projection(d, l) => tcx.mk(TyKind::Projection(d, list(l, open))),
+        TyKind::Ref(m, x) => tcx.mk(TyKind::Ref(m, reveal_in(tcx, hidden, x, open))),
+        TyKind::Ptr(m, x) => tcx.mk(TyKind::Ptr(m, reveal_in(tcx, hidden, x, open))),
+        TyKind::Slice(x) => tcx.mk(TyKind::Slice(reveal_in(tcx, hidden, x, open))),
+        TyKind::Array(x, c) => tcx.mk(TyKind::Array(reveal_in(tcx, hidden, x, open), c)),
+        TyKind::Pat(x, a, b) => tcx.mk(TyKind::Pat(reveal_in(tcx, hidden, x, open), a, b)),
         TyKind::FnPtr(s) => {
             let mut sig = tcx.sig_of(s);
-            sig.inputs = list(sig.inputs);
-            sig.output = reveal(tcx, hidden, sig.output);
+            sig.inputs = list(sig.inputs, open);
+            sig.output = reveal_in(tcx, hidden, sig.output, open);
             tcx.mk(TyKind::FnPtr(tcx.sig(sig)))
         }
         TyKind::Closure(c, s, l) => {
             let mut sig = tcx.sig_of(s);
-            sig.inputs = list(sig.inputs);
-            sig.output = reveal(tcx, hidden, sig.output);
-            tcx.mk(TyKind::Closure(c, tcx.sig(sig), list(l)))
+            sig.inputs = list(sig.inputs, open);
+            sig.output = reveal_in(tcx, hidden, sig.output, open);
+            tcx.mk(TyKind::Closure(c, tcx.sig(sig), list(l, open)))
         }
-        TyKind::AsyncBlock(c, o, l) => tcx.mk(TyKind::AsyncBlock(c, reveal(tcx, hidden, o), list(l))),
-        TyKind::Coroutine(c, o, l) => tcx.mk(TyKind::Coroutine(c, reveal(tcx, hidden, o), list(l))),
-        TyKind::GenBlock(c, y, l, a) => tcx.mk(TyKind::GenBlock(c, reveal(tcx, hidden, y), list(l), a)),
+        TyKind::AsyncBlock(c, o, l) => tcx.mk(TyKind::AsyncBlock(c, reveal_in(tcx, hidden, o, open), list(l, open))),
+        TyKind::Coroutine(c, o, l) => tcx.mk(TyKind::Coroutine(c, reveal_in(tcx, hidden, o, open), list(l, open))),
+        TyKind::GenBlock(c, y, l, a) => tcx.mk(TyKind::GenBlock(c, reveal_in(tcx, hidden, y, open), list(l, open), a)),
         _ => t,
     }
 }

@@ -68,7 +68,11 @@ impl Session {
                 }
                 let supers = imp.path.iter().take_while(|&&s| s == "super" || s == "self").filter(|&&s| s == "super").count();
                 let misplaced = imp.path.iter().skip_while(|&&s| s == "super" || s == "self").any(|&s| s == "super" || s == "crate");
-                let kind = if supers > depth || misplaced {
+                let unknown = imp.path.len() > 2
+                    && !matches!(first, "crate" | "self" | "super" | "Self")
+                    && r.path_start(&imp.path, imp.rooted, imp.module, k, imp.edition).is_none()
+                    && r.lookup(imp.module, first, Ns::Type, imp.module).is_none();
+                let kind = if supers > depth || misplaced || unknown {
                     ErrorKind::UnresolvedPrefix
                 } else if private(r, k, imp.module, imp.rooted, &imp.path, imp.edition) {
                     ErrorKind::PrivateName
@@ -91,12 +95,57 @@ impl Session {
                         stack.push(c);
                     }
                 }
+                let edition = crates[k as usize].edition;
+                for (&n, _) in parents.iter().filter(|&(&n, _)| ast.kind(n) == Kind::Visibility) {
+                    let Some(path) = ast.child(n, Kind::Path) else { continue };
+                    let mut at = n;
+                    let mut module = top;
+                    let mut chain = vec![n];
+                    while let Some(&up) = parents.get(&at) {
+                        chain.push(up);
+                        at = up;
+                    }
+                    for &x in chain.iter().rev() {
+                        module = r.module_of.get(&(k, f as u32, x)).copied().unwrap_or(module);
+                    }
+                    let (_, _, segs) = segments(ast, path);
+                    let mut cur = Some(r.roots[k as usize]);
+                    for (i, &(name, ..)) in segs.iter().enumerate() {
+                        cur = match name {
+                            "crate" if i == 0 => cur,
+                            "self" if i == 0 => Some(r.modules[module.0 as usize].normal),
+                            "super" => cur.and_then(|m| {
+                                let from = if i == 0 { r.modules[module.0 as usize].normal } else { m };
+                                r.modules[from.0 as usize].parent
+                            }),
+                            // From 2018 it starts with one of those.
+                            _ if i == 0 && edition > Edition::E2015 => break,
+                            _ => cur.and_then(|m| r.lookup(m, name, Ns::Type, module)).and_then(|res| r.module_of_res(&res)),
+                        };
+                        if cur.is_none() {
+                            out.push(self.diagnostic_at(ast, path, k, ErrorKind::UnresolvedPrefix));
+                            break;
+                        }
+                    }
+                }
                 for (n, module) in missing {
                     let (rooted, _, segs) = segments(ast, n);
                     let names: Vec<&str> = segs.iter().map(|s| s.0).collect();
                     let Some(&first) = names.first() else { continue };
                     // (A failed glob might have brought in anything.)
-                    if glob && first != "self" || names.iter().any(|n| unbound.contains(n)) || first == "Self" {
+                    if first == "Self" {
+                        let mut at = n;
+                        let mut inside = false;
+                        while let Some(&up) = parents.get(&at) {
+                            inside |= matches!(ast.kind(up), Kind::Impl | Kind::Trait | Kind::Struct | Kind::Enum | Kind::Union);
+                            at = up;
+                        }
+                        if !inside && names.len() > 1 {
+                            out.push(self.diagnostic_at(ast, n, k, ErrorKind::UnresolvedPrefix));
+                        }
+                        continue;
+                    }
+                    if glob && first != "self" || names.iter().any(|n| unbound.contains(n)) {
                         continue;
                     }
                     let value = ast.kind(parents[&n]) == Kind::PathExpr;
@@ -104,7 +153,7 @@ impl Session {
                     let kind = if private(r, k, module, rooted, &names, crates[k as usize].edition) {
                         ErrorKind::PrivateName
                     } else {
-                        classify(r, k, module, rooted, &names, value)
+                        classify(r, k, module, rooted, &names, value, crates[k as usize].edition)
                     };
                     let parent = ast.kind(parents[&n]);
                     let kind = match kind {
@@ -228,7 +277,7 @@ fn outer(ast: &Ast, parents: &FastMap<NodeId, NodeId>, n: NodeId, name: &str) ->
 }
 
 /// Which error a path that did not resolve is.
-fn classify(r: &Resolver, k: u32, module: ModId, rooted: bool, names: &[&str], value: bool) -> ErrorKind {
+fn classify(r: &Resolver, k: u32, module: ModId, rooted: bool, names: &[&str], value: bool, edition: Edition) -> ErrorKind {
     // The name in `ns`, in `m` or a module around it.
     let around = |name: &str, ns: Ns| {
         let mut m = Some(module);
@@ -240,6 +289,9 @@ fn classify(r: &Resolver, k: u32, module: ModId, rooted: bool, names: &[&str], v
         }
         None
     };
+    if names == ["super"] {
+        return ErrorKind::UnresolvedPrefix;
+    }
     if names.len() == 1 && !rooted {
         return if value && around(names[0], Ns::Type).is_some() { ErrorKind::TypeAsValue } else { ErrorKind::UnresolvedPath };
     }
@@ -260,7 +312,24 @@ fn classify(r: &Resolver, k: u32, module: ModId, rooted: bool, names: &[&str], v
         "crate" => Some(r.roots[k as usize]),
         "self" => Some(r.modules[module.0 as usize].normal),
         "super" => r.modules[r.modules[module.0 as usize].normal.0 as usize].parent,
-        first => around(first, Ns::Type).and_then(|res| r.module_of_res(&res)),
+        first => {
+            // In the blocks around and their module, then the preludes.
+            let mut m = Some(module);
+            let mut found = None;
+            while let (Some(id), None) = (m, &found) {
+                found = r.lookup(id, first, Ns::Type, module);
+                m = r.modules[id.0 as usize].parent.filter(|_| r.modules[id.0 as usize].block);
+            }
+            match found {
+                Some(res) => r.module_of_res(&res),
+                // A type of the prelude has items that are not in a module.
+                None => match r.path_start(names, rooted, module, k, edition) {
+                    Some((start, 0)) => r.lookup(start, first, Ns::Type, module).and_then(|res| r.module_of_res(&res)),
+                    Some((start, _)) => Some(start),
+                    None => None,
+                },
+            }
+        }
     };
     for (i, &name) in names.iter().enumerate().skip(1) {
         let Some(m) = cur else { return ErrorKind::UnresolvedPrefix };

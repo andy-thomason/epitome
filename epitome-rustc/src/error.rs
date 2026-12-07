@@ -316,6 +316,8 @@ pub enum ErrorKind {
     /// A further unmet bound at a place that has one already, numbered so
     /// that each is reported, as rustc does.
     TraitAlsoNotImplemented(u32),
+    /// A transmutation asked of an item given a wrong constant.
+    NotTransmutable,
     TryNotTry,
     ArgumentsNotFound,
     SelfNoType,
@@ -498,7 +500,7 @@ impl ErrorKind {
             AssocTypeNotInBounds | AssocTypeNotInTrait | AssocTypeNotFound => Code::E0220,
             AssocTypeWithoutSelf => Code::E0223,
             DynWithoutTrait => Code::E0224,
-            AwaitNotFuture | TryNotTry | NotIntoIterator | TraitNotImplemented | TraitAlsoNotImplemented(_) => Code::E0277,
+            AwaitNotFuture | TryNotTry | NotIntoIterator | TraitNotImplemented | TraitAlsoNotImplemented(_) | NotTransmutable => Code::E0277,
             FieldOfUnknown | IndexOfUnknown | TupleRestOfUnknown | TypeLeftUnknown => Code::E0282,
             MismatchedTypes | PatternOfOtherType | RefPatternNotRef => Code::E0308,
             BinaryOpNotImplemented => Code::E0369,
@@ -737,7 +739,7 @@ impl fmt::Display for ErrorKind {
             MacroInType => "unexpanded macro in a type",
             ImplOfNonTrait => "impl of something that is not a trait",
             RecursiveTypeAlias => "type alias that refers to itself",
-            TraitNotImplemented | TraitAlsoNotImplemented(_) => "a trait bound is not satisfied",
+            TraitNotImplemented | TraitAlsoNotImplemented(_) | NotTransmutable => "a trait bound is not satisfied",
             AwaitNotFuture => "`.await` on something that is not a future",
             TryNotTry => "`?` on something other than `Option` or `Result` (needs `Try`)",
             ArgumentsNotFound => "`Arguments` not found",

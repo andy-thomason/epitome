@@ -2,12 +2,13 @@
 //! written at a node. A body queues them as it is checked and judges them
 //! once its types are known; items are judged with the same rule, `fails`.
 
+use crate::ast::Kind;
 use crate::ast::NodeId;
 use crate::hash::FastMap;
 use crate::error::ErrorKind;
 use crate::resolve::{DefId, DefKind};
 use crate::ty::collect::subst;
-use crate::ty::{ParamId, Pred, Ty, TyCtxt, TyKind};
+use crate::ty::{Const, ParamId, Pred, Ty, TyCtxt, TyKind};
 use super::check::FnCtxt;
 
 /// A bound a body needs, and what to say at `at` if it does not hold.
@@ -44,7 +45,58 @@ impl FnCtxt<'_, '_> {
     }
 
     /// Queues the bounds of definition `d` at `args`.
+    /// `f::<{ 0u8 }>` for a `const B: bool`: the blocks written for item
+    /// `d`'s constants, of a primitive type, are checked against it. One
+    /// that is wrong gives no leave to transmute.
+    pub(super) fn const_arguments(&mut self, at: NodeId, d: DefId, args: &[Ty]) {
+        let tcx = self.tcx;
+        let params = tcx.all_params(d);
+        if params.len() != args.len() {
+            return;
+        }
+        for (&p, &a) in params.iter().zip(args) {
+            let TyKind::ConstArg(c) = tcx.kind(a) else { continue };
+            let Const::Expr(k, f, n) = tcx.const_of(c) else { continue };
+            let info = &tcx.params[p.0 as usize];
+            let (pk, pf, node) = info.at;
+            if !info.is_const || (k, f) != (self.k, self.file) || self.ast.kind(n) != Kind::Block {
+                continue;
+            }
+            // (Only a literal, or nothing: no generics to be in scope.)
+            let inner = self.ast.text(n).trim_start_matches('{').trim_end_matches('}').trim().to_string();
+            let literal = matches!(inner.as_str(), "" | "true" | "false") || inner.starts_with(|c: char| c.is_ascii_digit()) && inner.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            if !literal {
+                continue;
+            }
+            let written = self.env.ast(pk, pf);
+            let text = written.text(node).to_string();
+            let declared = text.rsplit(':').next().unwrap_or("").trim();
+            let Some(kind) = crate::consteval::prim_named(declared) else { continue };
+            let want = tcx.mk(kind);
+            let before = self.located.len();
+            let got = self.expr(n, Some(want));
+            self.coerce(n, got, want);
+            if self.located.len() == before {
+                continue;
+            }
+            // The item's transmute bounds that do not use the constant.
+            let bounds = bounds_at(tcx, d, &params, args);
+            if bounds.iter().any(|b| tcx.lang.get("transmute_trait") == Some(&b.1)) {
+                let name = info.name;
+                let used = bounds.iter().flat_map(|b| &b.2).any(|&x| match tcx.kind(x) {
+                    TyKind::ConstArg(c) => matches!(tcx.const_of(c), Const::Expr(k, f, n) if self.env.ast(k, f).text(n).contains(name)),
+                    _ => false,
+                });
+                if !used {
+                    // (Beside the E0308, which hides other unmet bounds.)
+                    self.located.push((at, ErrorKind::NotTransmutable));
+                }
+            }
+        }
+    }
+
     pub(super) fn require_item(&mut self, at: NodeId, d: DefId, args: &[Ty]) {
+        self.const_arguments(at, d, args);
         for (ty, tr, args) in bounds_at(self.tcx, d, &self.tcx.all_params(d), args) {
             self.require(at, ty, tr, args);
         }
@@ -94,7 +146,8 @@ impl FnCtxt<'_, '_> {
     /// not so. Only a bound whose types are all known, and are ones
     /// selection can be relied on for, is judged.
     fn unmet_bound(&mut self, t: Ty, tr: DefId, args: &[Ty]) -> Option<(Ty, Vec<Ty>)> {
-        let auto = self.tcx.traits.get(&tr).is_some_and(|x| x.is_auto);
+        let transmute = self.tcx.lang.get("transmute_trait") == Some(&tr);
+        let auto = transmute || self.tcx.traits.get(&tr).is_some_and(|x| x.is_auto);
         let settled = |cx: &mut Self, t: Ty| {
             let t = cx.infer.resolve(t);
             let t = cx.normalize(t, 1);
@@ -105,7 +158,9 @@ impl FnCtxt<'_, '_> {
         // `T: PartialEq` is `T: PartialEq<T>`; a trait missing arguments
         // has them filled in here, and is judged only if they are known.
         let args = self.full_trait_args(tr, t, args.to_vec());
-        let args = args.into_iter().map(|a| settled(self, a)).collect::<Option<Vec<Ty>>>()?;
+        // (What may be assumed need not be known to say that nothing is
+        // transmutable between parameters.)
+        let args = args.into_iter().enumerate().map(|(i, a)| settled(self, a).or((transmute && i == 1).then_some(a))).collect::<Option<Vec<Ty>>>()?;
         self.unmet(t, tr, &args).then_some((t, args))
     }
 
@@ -119,11 +174,14 @@ impl FnCtxt<'_, '_> {
     /// known.
     pub(super) fn unmet(&mut self, t: Ty, tr: DefId, targs: &[Ty]) -> bool {
         let tcx = self.tcx;
+        if tcx.lang.get("transmute_trait") == Some(&tr) {
+            return self.transmute_fails(t, targs);
+        }
         // (A trait alias is not selected, and traits the compiler
         // implements itself are not judged.)
         if self.r.defs[tr.0 as usize].kind == DefKind::TraitAlias
 
-            || ["sized", "meta_sized", "pointee_sized", "destruct", "freeze", "unsize", "tuple_trait", "discriminant_kind", "pointee_trait", "transmute_trait", "async_fn", "async_fn_mut", "async_fn_once"]
+            || ["sized", "meta_sized", "pointee_sized", "destruct", "freeze", "unsize", "tuple_trait", "discriminant_kind", "pointee_trait", "async_fn", "async_fn_mut", "async_fn_once"]
                 .iter()
                 .any(|l| tcx.lang.get(l) == Some(&tr))
         {

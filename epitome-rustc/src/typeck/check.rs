@@ -1890,6 +1890,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
     fn construct(&mut self, n: NodeId, adt: DefId, args: &[Ty]) {
         if !self.in_item_value() {
             self.require_item(n, adt, args);
+            let params = self.tcx.all_params(adt);
+            if params.len() == args.len() && params.iter().zip(args).any(|(&p, &a)| super::wf::bad_argument(self.tcx, &self.env, self.owner, p, a)) {
+                self.err(n, ErrorKind::TraitNotImplemented);
+            }
         }
     }
 
@@ -2629,6 +2633,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
                 // `&[T; N] as &[U]`, `Box<[T; N]> as Box<[U]>`: `T` is `U`.
                 let s = self.norm(src);
+                // What is made a trait object has a size.
+                if let (TyKind::Ref(_, x), TyKind::Ref(_, y)) = (tcx.kind(s), tcx.kind(self.infer.shallow(target)))
+                    && matches!(tcx.kind(self.infer.shallow(x)), TyKind::Str | TyKind::Slice(_))
+                    && matches!(tcx.kind(self.infer.shallow(y)), TyKind::Dyn(_))
+                {
+                    self.err(n, ErrorKind::TraitNotImplemented);
+                }
                 let pointee = |k: TyKind| match k {
                     TyKind::Ref(_, x) | TyKind::Ptr(_, x) => Some(x),
                     TyKind::Adt(_, l) => tcx.tys(l).first().copied(),

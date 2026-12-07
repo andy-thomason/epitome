@@ -560,6 +560,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 holds
             });
         }
+        // An `extern` type is neither `Send` nor `Sync`.
+        if matches!(tcx.kind(t), TyKind::Foreign(_)) {
+            return ["send", "sync"].iter().any(|l| tcx.lang.get(l) == Some(&tr))
+                || matches!(self.r.defs[tr.0 as usize].name, "Send" | "Sync");
+        }
         let parts: Vec<Ty> = match tcx.kind(t) {
             TyKind::Tuple(l) => tcx.tys(l),
             TyKind::Array(x, _) | TyKind::Slice(x) | TyKind::Ref(_, x) => vec![x],

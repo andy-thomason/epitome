@@ -400,6 +400,9 @@ pub(super) struct FnCtxt<'a, 's> {
     /// Generic functions used, each where, with its arguments: their
     /// bounds must hold once the body's types are known.
     wanted: Vec<(NodeId, DefId, Vec<Ty>)>,
+    /// Method calls whose inherent impl's bounds were not yet of known
+    /// types when the method was found.
+    late_bounds: FastSet<NodeId>,
     /// Bounds `for` and `?` need, judged once the body's types are known.
     pub(super) needed: Vec<Required>,
     /// The types written in the body, to be judged well formed.
@@ -474,6 +477,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             params_strict: false,
             obligations: Vec::new(),
             wanted: Vec::new(),
+            late_bounds: FastSet::default(),
             needed: Vec::new(),
             written: Vec::new(),
             compared: Vec::new(),
@@ -751,16 +755,24 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
             }
         }
-        // An inherent method is there only where its impl's bounds hold.
+        // An inherent method is there only where its impl's bounds hold
+        // (E0599). Where their types were settled only after it was found,
+        // they are bounds like any other (E0277).
         for (n, d, args) in self.methods.clone() {
             let Some(imp) = self.inherent_impl_of(d) else { continue };
             let params = self.tcx.all_params(d);
             if params.len() != args.len() {
                 continue;
             }
-            for (ty, tr, args) in bounds_at(self.tcx, imp, &params, &args) {
-                self.needed.push(Required { at: n, ty, tr, args, why: ErrorKind::MethodNotFound });
-            }
+            let bounds = bounds_at(self.tcx, imp, &params, &args);
+            let failed = bounds.into_iter().filter(|(t, tr, args)| self.fails(*t, *tr, args)).count();
+            let why = match (failed, self.late_bounds.contains(&n)) {
+                (0, _) => continue,
+                (_, false) => ErrorKind::MethodNotFound,
+                (1, true) => ErrorKind::TraitNotImplemented,
+                (_, true) => ErrorKind::TraitNotImplementedTwice,
+            };
+            self.err(n, why);
         }
         // A written type must be well formed: its parts sized where they
         // need be, and the bounds of the types it names met.
@@ -2423,6 +2435,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
                                 (r != recv || sr != sp) && self.infer.unify(sr, r)
                             })
                         {
+                            if let Some(imp) = self.inherent_impl_of(item) {
+                                let bounds = bounds_at(tcx, imp, &tcx.all_params(item), &args);
+                                if bounds.iter().any(|b| tcx.has_infer(self.infer.resolve(b.0))) {
+                                    self.late_bounds.insert(n);
+                                }
+                            }
                             // The impl's `where` clauses may settle its
                             // parameters (`impl<A, S> B<S> where S: R<E =
                             // A>`).
@@ -3413,6 +3431,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             self.err(n, if local { ErrorKind::ClosureArgCount } else { ErrorKind::WrongArgCount });
         }
         self.check_each_arg(args, inputs, hints);
+        self.pass_constructors(n, args, inputs);
         // As rustc reports them: with the wrong number of arguments, only
         // that (E0061); two or more arguments of the wrong type, one error
         // for the call. (Each is still counted; errors inside an argument
@@ -3426,6 +3445,28 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
             if !wrong_count {
                 self.located.push((n, ErrorKind::MismatchedTypes));
+            }
+        }
+    }
+
+    /// A constructor passed to be called (`map(W)`) needs its type's
+    /// bounds of the call too, not only where it is named.
+    fn pass_constructors(&mut self, call: NodeId, args: &[NodeId], inputs: &[Ty]) {
+        let tcx = self.tcx;
+        for (&a, &want) in args.iter().zip(inputs) {
+            let Some(&t) = self.types.get(&a) else { continue };
+            let TyKind::FnDef(d, l) = tcx.kind(self.infer.shallow(t)) else { continue };
+            if matches!(tcx.kind(self.infer.shallow(want)), TyKind::FnPtr(_)) {
+                continue;
+            }
+            match self.r.defs[d.0 as usize].kind {
+                DefKind::Struct => self.construct(call, d, &tcx.tys(l)),
+                DefKind::Variant => {
+                    if let Some(e) = tcx.generics[d.0 as usize].parent {
+                        self.construct(call, e, &tcx.tys(l));
+                    }
+                }
+                _ => {}
             }
         }
     }

@@ -466,7 +466,7 @@ pub(super) fn check_items<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index
             let mut asked = Vec::new();
             projections(tcx, env, t, &mut asked);
             let signature = matches!(def.kind, DefKind::Fn | DefKind::AssocFn) && ast.child(node, Kind::Block).is_some();
-            let why = if signature { ErrorKind::ProjectionInSignature } else { ErrorKind::TraitNotImplemented };
+            let why = if signature { ErrorKind::TraitNotImplementedTwice } else { ErrorKind::TraitNotImplemented };
             for (ty, tr, args) in asked {
                 bounds.push(Bound { at: (k, f, n), owner: d, ty, tr, args, why: why.clone() });
             }

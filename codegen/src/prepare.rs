@@ -2731,6 +2731,8 @@ fn const_exprs(cx: &mut Ctx, f: &mut Function) {
 /// A scalar `llvm.fmuladd` that selection would only expand into a multiply
 /// and an add (x86's description) is those two here instead, so that a load
 /// of an operand can be folded into either (`mulss (%rsi), %xmm1`).
+/// So is one that adds to a value carried around a loop, where the machine
+/// has the fused instruction ([`carried_addend`]).
 fn split_fmuladds(cx: &mut Ctx, f: &mut Function) {
     let mut replaced: std::collections::HashMap<LocalId, Value> = std::collections::HashMap::new();
     for b in f.layout.clone() {
@@ -2740,10 +2742,13 @@ fn split_fmuladds(cx: &mut Ctx, f: &mut Function) {
             out.push(i);
             let Op::Call(call) = &f.insts[i.index()].op else { continue };
             let Some(name) = callee_name(cx.m, call) else { continue };
-            if !matches!(name.as_str(), "llvm.fmuladd.f32" | "llvm.fmuladd.f64") || !cx.expands_intrinsic(&name) {
+            if !matches!(name.as_str(), "llvm.fmuladd.f32" | "llvm.fmuladd.f64") {
                 continue;
             }
             let Some(r) = f.insts[i.index()].result else { continue };
+            if !cx.expands_intrinsic(&name) && !carried_addend(f, r, call.args[2].value) {
+                continue;
+            }
             let [a, m, c] = [call.args[0].value, call.args[1].value, call.args[2].value];
             let fmf = call.fmf;
             let ty = f.locals[r.index()].ty;
@@ -2758,6 +2763,44 @@ fn split_fmuladds(cx: &mut Ctx, f: &mut Function) {
         f.blocks[b.index()].insts = out;
     }
     f.replace_many(&replaced);
+}
+
+/// Is `addend`, added by the `fmuladd` that makes `r`, carried around a
+/// loop from `r`: a sum? A fused one makes each iteration wait for the
+/// multiply and the add; split, only the add is on the loop's critical path.
+fn carried_addend(f: &Function, r: LocalId, addend: Value) -> bool {
+    let op = |v: Value| match v {
+        Value::Local(l) => match f.locals[l.index()].def {
+            LocalDef::Inst(d) => Some(&f.insts[d.index()].op),
+            _ => None,
+        },
+        _ => None,
+    };
+    // Down the addends of a chain of them (an unrolled sum) to its phi.
+    let mut v = addend;
+    let mut seen = std::collections::HashSet::new();
+    while let Some(Op::Call(c)) = op(v) {
+        if c.args.len() != 3 || !matches!(v, Value::Local(l) if seen.insert(l)) {
+            break;
+        }
+        v = c.args[2].value;
+    }
+    let Some(phi @ Op::Phi { .. }) = op(v) else { return false };
+    // Does the phi's value come from `r`?
+    let mut work = Vec::new();
+    phi.for_each_value(|v| work.push(*v));
+    while let Some(v) = work.pop() {
+        let Value::Local(l) = v else { continue };
+        if l == r {
+            return true;
+        }
+        if seen.insert(l)
+            && let Some(o) = op(v)
+        {
+            o.for_each_value(|v| work.push(*v));
+        }
+    }
+    false
 }
 
 /// Multiplications by constants that a shift does (a power of two), or an

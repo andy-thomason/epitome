@@ -654,6 +654,7 @@ pub const X86_64_FILES: &[(&str, &str)] = &[
     ("15-frame.ll", include_str!("../targets/x86_64/15-frame.ll")),
     ("16-short.ll", include_str!("../targets/x86_64/16-short.ll")),
     ("17-lea.ll", include_str!("../targets/x86_64/17-lea.ll")),
+    ("18-fma.ll", include_str!("../targets/x86_64/18-fma.ll")),
     ("65-runtime.ll", include_str!("../targets/x86_64/65-runtime.ll")),
     ("70-abi.ll", include_str!("../targets/x86_64/70-abi.ll")),
 ];

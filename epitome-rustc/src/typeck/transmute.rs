@@ -10,6 +10,7 @@ use crate::resolve::DefId;
 use crate::ty::collect::subst;
 use crate::ty::{AdtKind, Const, IntTy, Mutbl, Ty, TyKind, UintTy};
 use super::check::FnCtxt;
+use crate::ty::Pred;
 
 /// What the caller says need not be checked.
 #[derive(Clone, Copy, Default)]
@@ -183,6 +184,9 @@ impl Builder<'_, '_, '_> {
                     crate::layout::Fields::Array { count, .. } => count,
                     _ => return Err(No::Unknown),
                 };
+                if all > i64::MAX as u64 {
+                    return Err(No::Undefined);
+                }
                 if all > MOST || each == 0 && count > MOST {
                     return Err(No::Unknown);
                 }
@@ -199,6 +203,7 @@ impl Builder<'_, '_, '_> {
             TyKind::Ref(m, x) => Ok(self.graph.step(at, Edge::Ref(m, x))),
             TyKind::Adt(d, l) => self.adt(at, t, d, &tcx.tys(l), depth),
             TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(_) | TyKind::Tuple(_) | TyKind::Ptr(..) | TyKind::FnPtr(_) => Err(No::Undefined),
+            TyKind::Param(_) | TyKind::Projection(..) => Err(No::Undefined),
             _ => Err(No::Unknown),
         }
     }
@@ -250,7 +255,15 @@ impl Builder<'_, '_, '_> {
             return Err(No::Unknown);
         }
         self.named = true;
+        // A field of a type that does not exist.
+        if adt.variants.iter().flat_map(|v| &v.fields).any(|f| tcx.has_error(f.ty)) {
+            return Err(No::Undefined);
+        }
         let layout = self.cx.layout_of(t).map_err(|_| No::Unknown)?;
+        // Larger than any object may be.
+        if layout.size > i64::MAX as u64 {
+            return Err(No::Undefined);
+        }
         if layout.size > MOST {
             return Err(No::Unknown);
         }
@@ -486,7 +499,17 @@ impl FnCtxt<'_, '_> {
     pub(super) fn transmute_fails(&mut self, dst: Ty, args: &[Ty]) -> bool {
         let tcx = self.tcx;
         let [src, assume] = args else { return false };
-        let Some(assume) = self.assumed_of(*assume) else { return false };
+        // (A `where` clause may give it.)
+        let tr = tcx.lang.get("transmute_trait");
+        if self.env_preds.iter().any(|p| matches!(p, Pred::Trait(_, r) if Some(&r.def) == tr)) {
+            return false;
+        }
+        let generic = |t: Ty| matches!(tcx.kind(t), TyKind::Param(_) | TyKind::Projection(..));
+        let assume = match self.assumed_of(*assume) {
+            Some(a) => a,
+            None if generic(dst) || generic(*src) => return true,
+            None => return false,
+        };
         let cx = LayoutCx::new(tcx, self.r, self.env.crates, self.index, TargetData::default());
         Check { cx: &cx, assume, pending: FastSet::default() }.holds(*src, dst) == Some(false)
     }

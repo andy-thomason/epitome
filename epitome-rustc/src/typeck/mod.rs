@@ -15,6 +15,7 @@
 
 mod check;
 mod obligations;
+mod transmute;
 pub mod infer;
 mod traits;
 mod constness;

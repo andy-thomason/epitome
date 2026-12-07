@@ -33,7 +33,7 @@ use crate::consteval::{ConstEnv, Value, int_bits, wrap};
 use crate::hash::FastMap;
 use crate::resolve::{DefId, DefKind, Resolver};
 use crate::session::ParsedCrate;
-use crate::ty::{AdtKind, FloatTy, Ty, TyCtxt, TyKind};
+use crate::ty::{IntTy, UintTy, AdtKind, FloatTy, Ty, TyCtxt, TyKind};
 use crate::typeck::{Index, Solver};
 use std::sync::{Arc, Mutex};
 
@@ -569,6 +569,17 @@ impl<'a, 's> LayoutCx<'a, 's> {
     }
 
     /// `repr` and layout attributes of an ADT.
+    /// Of `d`'s `repr`: whether it is `C`, whether `transparent`, and the
+    /// bytes of the integer named for an enum's tag.
+    pub fn repr_kind(&self, d: DefId) -> (bool, bool, Option<u64>) {
+        let r = self.repr(d);
+        let int = r.int.map(|k| match k {
+            TyKind::Int(IntTy::Isize) | TyKind::Uint(UintTy::Usize) => self.target.ptr_size,
+            k => crate::consteval::int_bits(k, self.ptr_bits()).map_or(4, |(bits, _)| bits as u64 / 8),
+        });
+        (r.c, r.transparent, int)
+    }
+
     fn repr(&self, d: DefId) -> Repr {
         if let Some(r) = self.reprs.lock().unwrap().get(&d) {
             return *r;

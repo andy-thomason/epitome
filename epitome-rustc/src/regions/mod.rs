@@ -5,10 +5,12 @@
 //!
 //! - `variance`: how each generic parameter of a struct, enum, union and
 //!   alias varies, as `#[rustc_dump_variances]` prints it.
+//! - `opaque`: the same for `impl Trait`.
 //! - `sig`: a function's lifetime parameters (early or late bound), its
 //!   outlives bounds, and its parameter and return types with a region in
 //!   each reference and lifetime argument, after elision.
 
+mod opaque;
 pub mod sig;
 pub mod variance;
 
@@ -22,7 +24,8 @@ pub struct VarianceDump {
     pub krate: u32,
     pub file: String,
     pub line: usize,
-    pub def: DefId,
+    /// The item; none for an opaque type.
+    pub def: Option<DefId>,
     /// `['a: +, T: o]`.
     pub text: String,
 }
@@ -34,8 +37,24 @@ impl Session {
         variance::compute(crates, r, tcx)
     }
 
+    /// The variances of every `impl Trait` of crate `k`.
+    pub fn opaque_variances<'s>(&'s self, crates: &[ParsedCrate<'s>], k: u32) -> Vec<VarianceDump> {
+        let c = &crates[k as usize];
+        let mut out = Vec::new();
+        for f in &c.files {
+            for (node, text) in opaque::dump(&f.ast, c.edition) {
+                let tok = f.ast.token_origin(f.ast.node(node).first as usize).0;
+                let loc = self.sources.find(tok).map(|s| s.locate(tok));
+                let (file, line) = loc.map_or((String::new(), 0), |l| (l.name, l.line));
+                out.push(VarianceDump { krate: k, file, line, def: None, text });
+            }
+        }
+        out
+    }
+
     /// What rustc's `#[rustc_dump_variances]` prints for the items of the
-    /// crates `only` names that carry it.
+    /// crates `only` names that carry it, and for the `impl Trait`s of those
+    /// with `#![rustc_dump_variances_of_opaques]`.
     pub fn dump_variances<'s>(&'s self, crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt<'s>, only: &[u32]) -> Vec<VarianceDump> {
         let v = self.variances(crates, r, tcx);
         let mut out = Vec::new();
@@ -53,7 +72,20 @@ impl Session {
             let tok = ast.token_origin(ast.node(at).first as usize).0;
             let loc = self.sources.find(tok).map(|s| s.locate(tok));
             let (file, line) = loc.map_or((String::new(), 0), |l| (l.name, l.line));
-            out.push(VarianceDump { krate: def.krate, file, line, def: d, text });
+            out.push(VarianceDump { krate: def.krate, file, line, def: Some(d), text });
+        }
+        for &k in only {
+            let c = &crates[k as usize];
+            let asked = c.files.first().is_some_and(|f| {
+                let ast = &f.ast;
+                ast.children(ast.root).iter().any(|&a| {
+                    ast.kind(a) == crate::ast::Kind::InnerAttribute && ast.child(a, crate::ast::Kind::Path).is_some_and(|p| ast.text(p) == "rustc_dump_variances_of_opaques")
+                })
+            });
+            if !asked {
+                continue;
+            }
+            out.extend(self.opaque_variances(crates, k));
         }
         out.sort_by(|a, b| (a.krate, &a.file, a.line).cmp(&(b.krate, &b.file, b.line)));
         out

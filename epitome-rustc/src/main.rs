@@ -647,6 +647,7 @@ fn main() -> ExitCode {
             // of the last crate.
             let v = session.variances(&crates, &r, &tcx);
             let last = crates.len() as u32 - 1;
+            println!("key: + covariant, - contravariant, o invariant, * bivariant (unused)");
             for (i, def) in r.defs.iter().enumerate() {
                 if def.krate == last
                     && let Some(text) = v.show(epitome_rustc::resolve::DefId(i as u32))

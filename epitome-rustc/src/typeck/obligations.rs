@@ -119,11 +119,14 @@ impl FnCtxt<'_, '_> {
     /// known.
     pub(super) fn unmet(&mut self, t: Ty, tr: DefId, targs: &[Ty]) -> bool {
         let tcx = self.tcx;
+        if tcx.lang.get("transmute_trait") == Some(&tr) {
+            return self.transmute_fails(t, targs);
+        }
         // (A trait alias is not selected, and traits the compiler
         // implements itself are not judged.)
         if self.r.defs[tr.0 as usize].kind == DefKind::TraitAlias
 
-            || ["sized", "meta_sized", "pointee_sized", "destruct", "freeze", "unsize", "tuple_trait", "discriminant_kind", "pointee_trait", "transmute_trait", "async_fn", "async_fn_mut", "async_fn_once"]
+            || ["sized", "meta_sized", "pointee_sized", "destruct", "freeze", "unsize", "tuple_trait", "discriminant_kind", "pointee_trait", "async_fn", "async_fn_mut", "async_fn_once"]
                 .iter()
                 .any(|l| tcx.lang.get(l) == Some(&tr))
         {

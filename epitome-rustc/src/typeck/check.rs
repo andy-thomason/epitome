@@ -579,8 +579,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
     fn check_bounds(&mut self, skip: &FastSet<NodeId>) {
         let tcx = self.tcx;
         let mut wanted = self.wanted.clone();
+        // (A method called with `.` has its impl's bounds judged as part
+        // of finding it.)
+        let by_path = wanted.len();
         wanted.extend(self.methods.iter().cloned());
-        for (n, d, args) in wanted {
+        for (i, (n, d, args)) in wanted.into_iter().enumerate() {
             let params = tcx.all_params(d);
             if params.len() != args.len() || skip.contains(&n) {
                 continue;
@@ -610,13 +613,29 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     }
                 }
             }
+            // A function of an inherent impl, named by path, needs the
+            // impl's bounds. With the type's arguments written
+            // (`S::<No>::new`), there is no such function (E0599).
+            let own = preds.len();
+            if i < by_path
+                && let Some(imp) = tcx.generics[d.0 as usize].parent
+                && tcx.impl_index.get(&imp).is_some_and(|&i| tcx.impls[i].trait_ref.is_none())
+            {
+                for p in &tcx.predicates[imp.0 as usize] {
+                    if let Pred::Trait(t, tr) = p
+                        && tcx.lang.get("sized") != Some(&tr.def)
+                    {
+                        preds.push((*t, tr.def, tcx.tys(tr.args)));
+                    }
+                }
+            }
             for (&p, &a) in params.iter().zip(&args) {
                 let a = self.infer.resolve(a);
                 if super::wf::bad_argument(tcx, &self.env, self.owner, p, a) || super::wf::returns_unsized(tcx, &self.env, self.owner, a) {
                     self.err(n, ErrorKind::TraitNotImplemented);
                 }
             }
-            for (t, tr, targs) in preds {
+            for (j, (t, tr, targs)) in preds.into_iter().enumerate() {
                 let auto = tcx.traits.get(&tr).is_some_and(|x| x.is_auto);
                 let known = |cx: &mut Self, t: Ty| {
                     let t = subst(tcx, t, &params, &args);
@@ -628,10 +647,23 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let Some(st) = known(self, t) else { continue };
                 let Some(targs) = targs.into_iter().map(|a| known(self, a)).collect::<Option<Vec<Ty>>>() else { continue };
                 if self.unmet(st, tr, &targs) {
-                    self.err(n, ErrorKind::TraitNotImplemented);
+                    let written = j >= own && self.writes_type_args(n);
+                    self.err(n, if written { ErrorKind::MethodNotFound } else { ErrorKind::TraitNotImplemented });
                 }
             }
         }
+    }
+
+    /// Whether path expression `n` writes the arguments of the type its
+    /// last segment is looked up in.
+    fn writes_type_args(&self, n: NodeId) -> bool {
+        let ast = self.ast;
+        let Some(path) = ast.child(n, Kind::Path) else { return false };
+        if ast.child(path, Kind::QSelf).is_some() {
+            return true;
+        }
+        let segs: Vec<NodeId> = ast.children(path).iter().copied().filter(|&s| ast.kind(s) == Kind::Segment).collect();
+        segs.len() >= 2 && ast.child(segs[segs.len() - 2], Kind::GenericArgs).is_some()
     }
 
     /// Whether `t: tr<targs>`, all of them wholly known and judged, is
@@ -827,6 +859,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 && !super::wf::is_unsized(self.tcx, &self.env, self.owner, t, 0)
             {
                 self.err(n, ErrorKind::TraitNotImplemented);
+            }
+            let mut asked = Vec::new();
+            super::wf::projections(self.tcx, &self.env, t, &mut asked);
+            for (ty, tr, args) in asked {
+                self.needed.push((n, ty, tr, args));
             }
             let mut types = Vec::new();
             super::wf::named(self.tcx, t, &mut types);
@@ -1943,6 +1980,52 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
     }
 
+    /// Whether this body is a constant's or static's value, whose declared
+    /// type has had its bounds judged already.
+    fn in_item_value(&self) -> bool {
+        matches!(self.r.defs[self.owner.0 as usize].kind, DefKind::Const | DefKind::AssocConst | DefKind::Static)
+    }
+
+    /// E0277: building a struct or variant of `adt` at `args` needs its
+    /// bounds.
+    fn construct(&mut self, n: NodeId, adt: DefId, args: &[Ty]) {
+        let tcx = self.tcx;
+        let params = tcx.all_params(adt);
+        if params.len() != args.len() || self.in_item_value() {
+            return;
+        }
+        for p in &tcx.predicates[adt.0 as usize] {
+            if let Pred::Trait(t, tr) = p
+                && tcx.lang.get("sized") != Some(&tr.def)
+            {
+                let s = |t: Ty| subst(tcx, t, &params, args);
+                self.needed.push((n, s(*t), tr.def, tcx.tys(tr.args).into_iter().map(s).collect()));
+            }
+        }
+    }
+
+    /// E0277 at each value given for a field that is itself a bounded
+    /// parameter of `adt`.
+    fn construct_from(&mut self, adt: DefId, args: &[Ty], given: &[(Ty, NodeId)]) -> bool {
+        let tcx = self.tcx;
+        let params = tcx.all_params(adt);
+        if params.len() != args.len() || self.in_item_value() {
+            return false;
+        }
+        let mut said = false;
+        for p in &tcx.predicates[adt.0 as usize] {
+            if let Pred::Trait(t, tr) = p
+                && tcx.lang.get("sized") != Some(&tr.def)
+                && let Some(&(_, n)) = given.iter().find(|g| g.0 == *t)
+            {
+                let s = |t: Ty| subst(tcx, t, &params, args);
+                self.needed.push((n, s(*t), tr.def, tcx.tys(tr.args).into_iter().map(s).collect()));
+                said = true;
+            }
+        }
+        said
+    }
+
     /// The type of a path used as a value.
     fn path_value(&mut self, n: NodeId, path: NodeId) -> Ty {
         let tcx = self.tcx;
@@ -1968,6 +2051,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     DefKind::Struct => {
                         let args = self.item_args(d, path);
                         let kind = tcx.adts.get(&d).and_then(|a| a.variants.first()).map(|v| v.kind);
+                        self.construct(n, d, &args);
                         match kind {
                             Some(CtorKind::Tuple) => self.mk(TyKind::FnDef(d, tcx.list(args))),
                             Some(CtorKind::Unit) => self.mk(TyKind::Adt(d, tcx.list(args))),
@@ -1978,6 +2062,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         let args = self.item_args(d, path);
                         let e = tcx.generics[d.0 as usize].parent;
                         let kind = e.and_then(|e| tcx.adts.get(&e)).and_then(|a| a.variants.iter().find(|v| v.def == Some(d))).map(|v| v.kind);
+                        if let Some(e) = e {
+                            self.construct(n, e, &args);
+                        }
                         match (kind, e) {
                             (Some(CtorKind::Tuple), _) => self.mk(TyKind::FnDef(d, tcx.list(args))),
                             (Some(CtorKind::Unit), Some(e)) => self.mk(TyKind::Adt(e, tcx.list(args))),
@@ -3566,6 +3653,18 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }),
             None => None,
         };
+        if let TyKind::FnDef(d, l) = tcx.kind(s) {
+            let adt = match self.r.defs[d.0 as usize].kind {
+                DefKind::Struct => Some(d),
+                DefKind::Variant => tcx.generics[d.0 as usize].parent,
+                _ => None,
+            };
+            if let Some(adt) = adt {
+                let fields = tcx.adts.get(&adt).and_then(|a| a.variants.iter().find(|v| adt == d || v.def == Some(d)));
+                let given: Vec<(Ty, NodeId)> = fields.into_iter().flat_map(|v| v.fields.iter().map(|f| f.ty).zip(args.iter().copied())).collect();
+                self.construct_from(adt, &tcx.tys(l), &given);
+            }
+        }
         match sig {
             Some((inputs, output)) => {
                 let variadic = matches!(tcx.kind(s), TyKind::FnDef(d, _) if tcx.fn_sig[d.0 as usize].is_some_and(|x| tcx.sig_of(x).variadic));
@@ -3846,6 +3945,21 @@ impl<'a, 's> FnCtxt<'a, 's> {
             TyKind::Adt(d, l) => (Some(d), tcx.tys(l)),
             _ => (None, Vec::new()),
         };
+        if let Some(d) = d {
+            let given: Vec<(Ty, NodeId)> = kids[1..]
+                .iter()
+                .filter(|&&f| self.ast.kind(f) == Kind::FieldInit)
+                .filter_map(|&f| {
+                    let fk = self.kids(f);
+                    let name = self.ast.token(fk[0]).0;
+                    let field = variant.as_ref()?.fields.iter().find(|x| x.name == name)?;
+                    Some((field.ty, *fk.last()?))
+                })
+                .collect();
+            if !self.construct_from(d, &args, &given) {
+                self.construct(path, d, &args);
+            }
+        }
         for &f in &kids[1..] {
             let fk = self.kids(f);
             match self.ast.kind(f) {

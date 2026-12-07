@@ -162,6 +162,38 @@ pub(super) fn named(tcx: &TyCtxt, t: Ty, out: &mut Vec<(DefId, Vec<Ty>)>) {
     }
 }
 
+/// Whether `t` is, or refers to, an `impl Trait` or a projection.
+fn unfollowed(tcx: &TyCtxt, t: Ty) -> bool {
+    match tcx.kind(t) {
+        TyKind::Opaque(..) | TyKind::Projection(..) => true,
+        TyKind::Param(p) => tcx.params[p.0 as usize].name == "impl",
+        TyKind::Ref(_, x) | TyKind::Ptr(_, x) | TyKind::Slice(x) | TyKind::Array(x, _) => unfollowed(tcx, x),
+        TyKind::Adt(_, l) | TyKind::Tuple(l) => tcx.tys(l).into_iter().any(|x| unfollowed(tcx, x)),
+        _ => false,
+    }
+}
+
+/// `X: Trait` for each `<X as Trait<..>>::Assoc` anywhere in `t`.
+pub(super) fn projections(tcx: &TyCtxt, env: &Env, t: Ty, out: &mut Vec<(Ty, DefId, Vec<Ty>)>) {
+    let mut each = |l: crate::ty::List| tcx.tys(l).into_iter().for_each(|x| projections(tcx, env, x, out));
+    match tcx.kind(t) {
+        TyKind::Adt(_, l) | TyKind::Tuple(l) => each(l),
+        TyKind::Ref(_, x) | TyKind::Ptr(_, x) | TyKind::Slice(x) | TyKind::Array(x, _) => projections(tcx, env, x, out),
+        TyKind::Projection(a, l) => {
+            each(l);
+            let Some(tr) = tcx.generics[a.0 as usize].parent.filter(|&p| env.r.defs[p.0 as usize].kind == DefKind::Trait) else { return };
+            let args = tcx.tys(l);
+            let n = tcx.all_params(tr).len();
+            // (Not of an `impl Trait` or another projection, whose own
+            // bounds are not all followed.)
+            if n >= 1 && args.len() >= n && !unfollowed(tcx, args[0]) {
+                out.push((args[0], tr, args[1..n].to_vec()));
+            }
+        }
+        _ => {}
+    }
+}
+
 /// A bound an item must satisfy: where it is written, in which item, and
 /// `ty: Trait<args>`.
 struct Bound {
@@ -170,6 +202,7 @@ struct Bound {
     ty: Ty,
     tr: DefId,
     args: Vec<Ty>,
+    why: ErrorKind,
 }
 
 /// The `where` clauses of definition `d` at `args`, as bounds of `owner`
@@ -182,7 +215,7 @@ fn bounds_of(tcx: &TyCtxt, at: (u32, u32, NodeId), owner: DefId, d: DefId, args:
     for p in &tcx.predicates[d.0 as usize] {
         if let Pred::Trait(t, tr) = p {
             let s = |t: Ty| subst(tcx, t, &params, args);
-            out.push(Bound { at, owner, ty: s(*t), tr: tr.def, args: tcx.tys(tr.args).into_iter().map(s).collect() });
+            out.push(Bound { at, owner, ty: s(*t), tr: tr.def, args: tcx.tys(tr.args).into_iter().map(s).collect(), why: ErrorKind::TraitNotImplemented });
         }
     }
 }
@@ -239,14 +272,14 @@ fn impl_bounds(tcx: &TyCtxt, env: &Env, out: &mut Vec<Bound>) {
             let Pred::Trait(t, b) = p else { continue };
             let at = anchor(*t).unwrap_or((k, f, n));
             let targs = tcx.tys(b.args).into_iter().map(s).collect();
-            out.push(Bound { at, owner: i.def, ty: s(*t), tr: b.def, args: targs });
+            out.push(Bound { at, owner: i.def, ty: s(*t), tr: b.def, args: targs, why: ErrorKind::TraitNotImplemented });
         }
         for sup in tcx.traits.get(&tr.def).into_iter().flat_map(|t| &t.supertraits) {
             if tcx.predicates[tr.def.0 as usize].iter().any(|p| matches!(p, Pred::Trait(_, b) if b.def == sup.def)) {
                 continue;
             }
             let targs = tcx.tys(sup.args).into_iter().map(s).collect();
-            out.push(Bound { at: (k, f, n), owner: i.def, ty: i.self_ty, tr: sup.def, args: targs });
+            out.push(Bound { at: (k, f, n), owner: i.def, ty: i.self_ty, tr: sup.def, args: targs, why: ErrorKind::TraitNotImplemented });
         }
         // `type A: Bound;`, for the types given without parameters of
         // their own.
@@ -260,7 +293,7 @@ fn impl_bounds(tcx: &TyCtxt, env: &Env, out: &mut Vec<Bound>) {
                     continue;
                 }
                 let targs = tcx.tys(b.args).into_iter().map(s).collect();
-                out.push(Bound { at, owner: i.def, ty: value, tr: b.def, args: targs });
+                out.push(Bound { at, owner: i.def, ty: value, tr: b.def, args: targs, why: ErrorKind::TraitNotImplemented });
             }
         }
     }
@@ -284,7 +317,7 @@ fn check_bounds<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index<'s>, mut 
         // `T: PartialEq` is `T: PartialEq<T>`.
         let args = s.cx.full_trait_args(b.tr, t, args);
         if s.cx.is_judged(t) && args.iter().all(|&a| s.cx.is_judged(a)) && s.cx.unmet(t, b.tr, &args) {
-            out.push((b.at.0, b.at.1, b.at.2, ErrorKind::TraitNotImplemented));
+            out.push((b.at.0, b.at.1, b.at.2, b.why));
         }
     }
 }
@@ -404,8 +437,30 @@ pub(super) fn check_items<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index
                 for p in &tcx.predicates[i] {
                     let Pred::Trait(t, b) = p else { continue };
                     if matches!(tcx.kind(*t), TyKind::Projection(x, _) if x == d) {
-                        bounds.push(Bound { at: (k, f, n), owner: d, ty: value, tr: b.def, args: tcx.tys(b.args) });
+                        bounds.push(Bound { at: (k, f, n), owner: d, ty: value, tr: b.def, args: tcx.tys(b.args), why: ErrorKind::TraitNotImplemented });
                     }
+                }
+            }
+        }
+        // `where <X as Trait>::A: ..` needs `X: Trait` too.
+        if matches!(def.kind, DefKind::Fn | DefKind::AssocFn) {
+            let written = ast.child(node, Kind::WhereClause).map(|w| kids(ast, w, |k| k == Kind::WherePredicate)).unwrap_or_default();
+            for pred in written {
+                let Some(n) = kids(ast, pred, is_type).first().copied() else { continue };
+                let Some(path) = ast.child(n, Kind::Path).filter(|&p| ast.child(p, Kind::QSelf).is_some()) else { continue };
+                let Some(name) = kids(ast, path, |k| k == Kind::Segment).last().map(|&x| ast.text(x)) else { continue };
+                let mut asked = Vec::new();
+                for p in &tcx.predicates[i] {
+                    if let Pred::Trait(t, _) = p
+                        && matches!(tcx.kind(*t), TyKind::Projection(a, _) if env.r.defs[a.0 as usize].name == name)
+                    {
+                        projections(tcx, env, *t, &mut asked);
+                    }
+                }
+                for (ty, tr, args) in asked {
+                    // (rustc says it of the function, not the clause.)
+                    let n = ast.child(node, Kind::Name).unwrap_or(n);
+                    bounds.push(Bound { at: (k, f, n), owner: d, ty, tr, args, why: ErrorKind::TraitNotImplemented });
                 }
             }
         }
@@ -415,6 +470,13 @@ pub(super) fn check_items<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index
             named(tcx, t, &mut types);
             for (a, args) in types {
                 bounds_of(tcx, (k, f, n), d, a, &args, &mut bounds);
+            }
+            let mut asked = Vec::new();
+            projections(tcx, env, t, &mut asked);
+            let signature = matches!(def.kind, DefKind::Fn | DefKind::AssocFn) && ast.child(node, Kind::Block).is_some();
+            let why = if signature { ErrorKind::ProjectionInSignature } else { ErrorKind::TraitNotImplemented };
+            for (ty, tr, args) in asked {
+                bounds.push(Bound { at: (k, f, n), owner: d, ty, tr, args, why: why.clone() });
             }
             let count = violations(tcx, env, d, t) + usize::from(must && is_unsized(tcx, env, d, t, 0));
             if count > 0 {

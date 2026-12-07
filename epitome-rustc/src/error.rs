@@ -313,6 +313,9 @@ pub enum ErrorKind {
     RecursiveTypeAlias,
     AwaitNotFuture,
     TraitNotImplemented,
+    /// `<X as Trait>::A` without `X: Trait` in the signature of a function
+    /// with a body: rustc says it twice.
+    ProjectionInSignature,
     TryNotTry,
     ArgumentsNotFound,
     SelfNoType,
@@ -495,7 +498,7 @@ impl ErrorKind {
             AssocTypeNotInBounds | AssocTypeNotInTrait | AssocTypeNotFound => Code::E0220,
             AssocTypeWithoutSelf => Code::E0223,
             DynWithoutTrait => Code::E0224,
-            AwaitNotFuture | TryNotTry | NotIntoIterator | TraitNotImplemented => Code::E0277,
+            AwaitNotFuture | TryNotTry | NotIntoIterator | TraitNotImplemented | ProjectionInSignature => Code::E0277,
             FieldOfUnknown | IndexOfUnknown | TupleRestOfUnknown | TypeLeftUnknown => Code::E0282,
             MismatchedTypes | PatternOfOtherType | RefPatternNotRef => Code::E0308,
             BinaryOpNotImplemented => Code::E0369,
@@ -734,7 +737,7 @@ impl fmt::Display for ErrorKind {
             MacroInType => "unexpanded macro in a type",
             ImplOfNonTrait => "impl of something that is not a trait",
             RecursiveTypeAlias => "type alias that refers to itself",
-            TraitNotImplemented => "a trait bound is not satisfied",
+            TraitNotImplemented | ProjectionInSignature => "a trait bound is not satisfied",
             AwaitNotFuture => "`.await` on something that is not a future",
             TryNotTry => "`?` on something other than `Option` or `Result` (needs `Try`)",
             ArgumentsNotFound => "`Arguments` not found",

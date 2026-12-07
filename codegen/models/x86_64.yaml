@@ -1,0 +1,32 @@
+# What each instruction form reads and writes, for any x86-64 CPU.
+# A form is the mnemonic and its operands in AT&T order: r (general
+# register), x (vector register), m (memory), i (immediate), l (label).
+#
+#   dest:  what happens to the last operand: write, update (read and
+#          written) or read. Other operands are read.
+#   flags: write or read.
+
+- forms: [movq r r, movl r r, movq r x, movl r x, movq i r, movabsq i r, movaps x x, vmovapd x x]
+  dest: write
+- forms: [movq m r, movl m r, movzbl m r, movss m x, movsd m x, vmovss m x, vmovsd m x]
+  dest: write
+- forms: [movl r m, movss x m, movsd x m, vmovss x m, vmovsd x m]
+  dest: write
+- forms: [leaq m r, leal m r]
+  dest: write
+- forms: [addq r r, addl r r, addq i r, addl i r, addq m r, incq r, shll i r, shrl i r,
+          xorq r r, xorl r r, imulq r r, imull r r]
+  dest: update
+  flags: write
+- forms: [cmpq r r, testq r r]
+  dest: read
+  flags: write
+- forms: [addss x x, addsd x x, mulss x x, mulsd x x, vfmadd213ss x x x, vfmadd213sd x x x,
+          vfmadd213ss m x x, vfmadd231ss m x x,
+          addss m x, addsd m x, mulss m x, mulsd m x]
+  dest: update
+- forms: [jne l, je l, jle l]
+  dest: read
+  flags: read
+- forms: [jmp l]
+  dest: read

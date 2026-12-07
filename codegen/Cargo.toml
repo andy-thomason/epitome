@@ -20,5 +20,9 @@ path = "src/bin/epitome-as.rs"
 name = "epitome-objdump"
 path = "src/bin/epitome-objdump.rs"
 
+[[bin]]
+name = "epitome-mca"
+path = "src/bin/epitome-mca.rs"
+
 [dev-dependencies]
 epitome-opt = { path = "../opt" }

@@ -29,6 +29,7 @@ pub mod layout;
 pub mod legalize;
 pub mod load;
 pub mod machine;
+pub mod mca;
 pub mod macho;
 pub mod mir;
 pub mod neon;

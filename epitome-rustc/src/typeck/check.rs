@@ -210,7 +210,7 @@ pub(super) fn check_item_consts<'s>(tcx: &TyCtxt<'s>, r: &Resolver<'s>, crates: 
         let owner = DefId(i);
         let def = &r.defs[owner.0 as usize];
         let (k, file) = (def.krate, def.file);
-        if def.parent.is_none() || !matches!(def.kind, DefKind::Fn | DefKind::AssocFn | DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Impl | DefKind::Static | DefKind::Const) {
+        if def.parent.is_none() || !matches!(def.kind, DefKind::Fn | DefKind::AssocFn | DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Impl | DefKind::Static | DefKind::Const | DefKind::TypeAlias) {
             continue;
         }
         let ast = &crates[k as usize].files[file as usize].ast;
@@ -331,8 +331,8 @@ pub(super) struct FnCtxt<'a, 's> {
     pub(super) infer: Infer<'a, 's>,
     pub(super) index: &'a Index<'s>,
     pub(super) k: u32,
-    file: u32,
-    ast: &'a Ast<'s>,
+    pub(super) file: u32,
+    pub(super) ast: &'a Ast<'s>,
     pub(super) owner: DefId,
     /// How deep impls' `where` clauses are checked in selection: shallow
     /// in bodies, deeper for concrete types after type checking.
@@ -1225,7 +1225,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
             owner: self.owner,
             failed: false,
         };
-        let c = l.konst(n);
+        let mut c = l.konst(n);
+        // (`{ 0u8 }` is kept as written: its type is to be checked.)
+        let text = self.ast.text(n);
+        if self.ast.kind(n) == Kind::Block && text.contains(|c: char| c.is_ascii_digit()) && text.contains(['u', 'i']) {
+            c = self.tcx.konst(Const::Expr(self.k, self.file, n));
+        }
         self.mk(TyKind::ConstArg(c))
     }
 
@@ -1302,7 +1307,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// Makes `got` (the type of `n`) fit `want`: equal, or coerced (`!` to
     /// anything, `&mut T` to `&T`, `&[T; N]` to `&[T]`, a function item to a
     /// function pointer).
-    fn coerce(&mut self, n: NodeId, got: Ty, want: Ty) -> bool {
+    pub(super) fn coerce(&mut self, n: NodeId, got: Ty, want: Ty) -> bool {
         // A reference to a type waiting on a projection (a method's `&mut
         // Self::Target`) may be known by now, and must be before it is
         // unified with what is wanted, or an unsizing would be missed.
@@ -1890,6 +1895,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
     fn construct(&mut self, n: NodeId, adt: DefId, args: &[Ty]) {
         if !self.in_item_value() {
             self.require_item(n, adt, args);
+            let params = self.tcx.all_params(adt);
+            if params.len() == args.len() && params.iter().zip(args).any(|(&p, &a)| super::wf::bad_argument(self.tcx, &self.env, self.owner, p, a)) {
+                self.err(n, ErrorKind::TraitNotImplemented);
+            }
         }
     }
 
@@ -2474,7 +2483,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
 
     /// The type of expression `n`, checked against `expect` where that
     /// helps inference (the caller still coerces).
-    fn expr(&mut self, n: NodeId, expect: Option<Ty>) -> Ty {
+    pub(super) fn expr(&mut self, n: NodeId, expect: Option<Ty>) -> Ty {
         let t = self.expr_inner(n, expect);
         self.types.insert(n, t);
         t
@@ -2629,6 +2638,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
                 // `&[T; N] as &[U]`, `Box<[T; N]> as Box<[U]>`: `T` is `U`.
                 let s = self.norm(src);
+                // What is made a trait object has a size.
+                if let (TyKind::Ref(_, x), TyKind::Ref(_, y)) = (tcx.kind(s), tcx.kind(self.infer.shallow(target)))
+                    && matches!(tcx.kind(self.infer.shallow(x)), TyKind::Str | TyKind::Slice(_))
+                    && matches!(tcx.kind(self.infer.shallow(y)), TyKind::Dyn(_))
+                {
+                    self.err(n, ErrorKind::TraitNotImplemented);
+                }
                 let pointee = |k: TyKind| match k {
                     TyKind::Ref(_, x) | TyKind::Ptr(_, x) => Some(x),
                     TyKind::Adt(_, l) => tcx.tys(l).first().copied(),

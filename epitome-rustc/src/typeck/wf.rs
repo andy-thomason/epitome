@@ -96,7 +96,22 @@ fn said_sized(tcx: &TyCtxt, context: DefId, t: Ty) -> bool {
 
 /// Whether argument `t` for parameter `p` lacks the size `p` asks for.
 pub(super) fn bad_argument(tcx: &TyCtxt, env: &Env, context: DefId, p: ParamId, t: Ty) -> bool {
-    !tcx.params[p.0 as usize].is_const && is_unsized(tcx, env, context, t, 0) && !relaxed(tcx, env, p)
+    !tcx.params[p.0 as usize].is_const && (is_unsized(tcx, env, context, t, 0) || open_self(tcx, context, t)) && !takes_unsized(tcx, env, p)
+}
+
+/// Whether parameter `p` takes a type with no size: also one declared
+/// `PointeeSized` or `MetaSized` (`PhantomData<T>`).
+fn takes_unsized(tcx: &TyCtxt, env: &Env, p: ParamId) -> bool {
+    let (k, f, node) = tcx.params[p.0 as usize].at;
+    let ast = env.ast(k, f);
+    relaxed(tcx, env, p) || ast.kind(node) == Kind::TypeParam && ["PointeeSized", "MetaSized"].iter().any(|b| ast.text(node).contains(b))
+}
+
+/// Whether `t` is a trait's `Self`, with nothing in item `context` saying
+/// it has a size.
+fn open_self(tcx: &TyCtxt, context: DefId, t: Ty) -> bool {
+    matches!(tcx.kind(t), TyKind::Param(p) if tcx.params[p.0 as usize].name == "Self" && tcx.traits.contains_key(&tcx.params[p.0 as usize].owner))
+        && !said_sized(tcx, context, t)
 }
 
 /// Whether `t` is a function pointer returning what has no size.
@@ -127,6 +142,7 @@ pub(super) fn violations(tcx: &TyCtxt, env: &Env, context: DefId, t: Ty) -> usiz
             v.iter().take(n.saturating_sub(1)).map(|&x| needs(x)).sum::<usize>() + v.into_iter().map(inner).sum::<usize>()
         }
         TyKind::Ref(_, x) | TyKind::Ptr(_, x) => inner(x),
+        TyKind::Dyn(d) => tcx.dyn_of(d).traits.iter().map(|r| tcx.tys(r.args).into_iter().map(inner).sum::<usize>()).sum(),
         _ => 0,
     }
 }
@@ -394,12 +410,55 @@ fn is_packed(ast: &Ast, item: NodeId) -> bool {
     })
 }
 
+/// The types written in `where` clauses must be well formed, and so must
+/// the arguments a trait gives its supertraits.
+fn clauses<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, out: &mut Vec<(u32, u32, NodeId, ErrorKind)>) {
+    for (i, def) in env.r.defs.iter().enumerate() {
+        let d = DefId(i as u32);
+        if def.parent.is_none() || !matches!(def.kind, DefKind::Fn | DefKind::AssocFn | DefKind::Struct | DefKind::Enum | DefKind::Trait) {
+            continue;
+        }
+        let (k, f, node) = env.at_of(d);
+        let ast = env.ast(k, f);
+        let written = ast.child(node, Kind::WhereClause).map(|w| kids(ast, w, |k| k == Kind::WherePredicate)).unwrap_or_default();
+        for pred in written {
+            let Some(n) = kids(ast, pred, is_type).first().copied() else { continue };
+            // (A binder's variables are not in scope here.)
+            if ast.child(pred, Kind::ForLifetimes).is_some() || ast.child(n, Kind::Path).is_some_and(|p| ast.child(p, Kind::QSelf).is_some()) {
+                continue;
+            }
+            let mut l = crate::ty::lower::Lower { tcx, env, expanding: FastSet::default(), impl_self: None, holes: false, k, file: f, owner: d, failed: false };
+            let t = l.ty(n);
+            if !l.failed && violations(tcx, env, d, t) > 0 {
+                out.push((k, f, n, ErrorKind::TraitNotImplemented));
+            }
+        }
+        let Some(tr) = tcx.traits.get(&d) else { continue };
+        let me = tcx.all_params(d);
+        let Some(&me) = me.first() else { continue };
+        let me = tcx.mk(TyKind::Param(me));
+        for sup in &tr.supertraits {
+            let params = tcx.all_params(sup.def);
+            let args = tcx.tys(sup.args);
+            if params.len() != args.len() + 1 {
+                continue;
+            }
+            // (Others are judged as the types they are.)
+            let bad = params[1..].iter().zip(&args).any(|(&p, &a)| a == me && bad_argument(tcx, env, d, p, a));
+            if bad && let Some(n) = ast.child(node, Kind::Bounds) {
+                out.push((k, f, n, ErrorKind::TraitNotImplemented));
+            }
+        }
+    }
+}
+
 pub(super) fn check_items<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index<'s>) -> Vec<(u32, u32, NodeId, ErrorKind)> {
     let mut out = Vec::new();
     let mut bounds = Vec::new();
     impl_bounds(tcx, env, &mut bounds);
     impl_headers(tcx, env, &mut out);
     handler_signatures(env, &mut out);
+    clauses(tcx, env, &mut out);
     let allowed: Vec<bool> = (0..env.crates.len() as u32).map(|k| unsized_locals_allowed(env, k)).collect();
     for (i, def) in env.r.defs.iter().enumerate() {
         let d = DefId(i as u32);
@@ -474,7 +533,7 @@ pub(super) fn check_items<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index
                 }
                 bounds.push(Bound { at: (k, f, n), owner: d, ty, tr, args, why: ErrorKind::TraitNotImplemented });
             }
-            let count = violations(tcx, env, d, t) + usize::from(must && is_unsized(tcx, env, d, t, 0));
+            let count = violations(tcx, env, d, t) + usize::from(must && (is_unsized(tcx, env, d, t, 0) || open_self(tcx, d, t)));
             if count > 0 {
                 out.push((k, f, n, ErrorKind::TraitNotImplemented));
             }

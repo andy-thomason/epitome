@@ -72,6 +72,31 @@ fn spoilt(crates: &[ParsedCrate], res: &TypeckResults, k: u32, f: u32, n: NodeId
     res.errors.iter().any(|e| e.0 == k && e.1 == f && e.3.code().is_some() && nodes.contains(&e.2))
 }
 
+/// The defaults written for the constant parameters, of a primitive type,
+/// of the crates `only`.
+fn defaults(r: &Resolver, tcx: &TyCtxt, crates: &[ParsedCrate], only: &[u32]) -> Vec<Target> {
+    let mut out = Vec::new();
+    for p in &tcx.params {
+        let (k, f, node) = p.at;
+        if !p.is_const || !only.contains(&k) {
+            continue;
+        }
+        // (An alias's are not looked at.)
+        if r.defs[p.owner.0 as usize].kind == DefKind::TypeAlias {
+            continue;
+        }
+        let ast = &crates[k as usize].files[f as usize].ast;
+        let Some(init) = ast.children(node).iter().rev().copied().find(|&c| super::pat::is_expr(ast.kind(c))) else { continue };
+        let written = ast.text(node).to_string();
+        let Some((_, rest)) = written.split_once(':') else { continue };
+        let Some(kind) = crate::consteval::prim_named(rest.split('=').next().unwrap_or("").trim()) else { continue };
+        if ast.kind(init) != Kind::Literal {
+            out.push(Target { k, f, init, ty: tcx.mk(kind), of: None });
+        }
+    }
+    out
+}
+
 /// The discriminants written as expressions in the enums of the crates
 /// `only`.
 fn discriminants(r: &Resolver, tcx: &TyCtxt, crates: &[ParsedCrate], only: &[u32]) -> Vec<Target> {
@@ -185,7 +210,8 @@ impl Session {
         let mut lengths: Vec<Target> = tcx
             .const_exprs()
             .into_iter()
-            .filter(|&c| lcx.eval_const(c, &Default::default()).is_none())
+            // (A negative length is an overflow that is to be said.)
+            .filter(|&c| lcx.eval_const(c, &Default::default()).is_none_or(|v| v < 0))
             .filter_map(|c| match tcx.const_of(c) {
                 Const::Expr(k, f, init) if only.contains(&k) => Some(Target { k, f, init, ty: usize_ty, of: None }),
                 _ => None,
@@ -206,8 +232,8 @@ impl Session {
                         let v = img.allocs[0].bytes.iter().rev().fold(0u128, |v, &b| v << 8 | b as u128);
                         tcx.evaluated.lock().unwrap().insert((t.k, t.f, t.init), v);
                     }
-                    Err(image::Stop::Panic(why)) if !res.errors.iter().any(|e| e.0 == t.k && e.3.code().is_some()) => diags.push(self.const_error(crates, &t, why)),
-                    Err(image::Stop::Panic(_)) => {}
+                    Err(image::Stop::Panic(why, at)) if !res.errors.iter().any(|e| e.0 == t.k && e.3.code().is_some()) => diags.push(self.const_error(crates, &t, why, at)),
+                    Err(image::Stop::Panic(..)) => {}
                     Err(image::Stop::Unsupported) => rest.push(t),
                 }
             }
@@ -252,13 +278,15 @@ impl Session {
                             tcx.const_images.lock().unwrap().insert((d, l), std::sync::Arc::new(img));
                         }
                     }
-                    Err(image::Stop::Panic(why)) if only.contains(&r.defs[d.0 as usize].krate) => diags.push(self.const_error(crates, &t, why)),
+                    Err(image::Stop::Panic(why, at)) if only.contains(&r.defs[d.0 as usize].krate) => diags.push(self.const_error(crates, &t, why, at)),
                     Err(_) => {}
                 }
             }
         }
-        // Enum discriminants and `const { .. }` blocks.
+        // Enum discriminants, constant parameters' defaults and `const
+        // { .. }` blocks.
         let mut exprs = discriminants(r, tcx, crates, only);
+        exprs.extend(defaults(r, tcx, crates, only));
         self.typeck_exprs(crates, r, tcx, index, &exprs.iter().map(|t| (t.k, t.f, t.init, t.ty)).collect::<Vec<_>>(), res);
         for &k in only {
             for (f, file) in crates[k as usize].files.iter().enumerate() {
@@ -281,8 +309,8 @@ impl Session {
             let roots = exprs.iter().map(|t| Item::ConstExpr(t.k, t.f, t.init)).collect();
             let outcomes = self.evaluate(crates, r, tcx, index, res, target, roots, &exprs);
             for (t, o) in exprs.iter().zip(outcomes) {
-                if let Err(image::Stop::Panic(why)) = o {
-                    diags.push(self.const_error(crates, t, why));
+                if let Err(image::Stop::Panic(why, at)) = o {
+                    diags.push(self.const_error(crates, t, why, at));
                 }
             }
         }
@@ -352,13 +380,25 @@ impl Session {
         self.lower_with(crates, r, tcx, index, res, &mono, target, targets).1
     }
 
-    fn const_error(&self, crates: &[ParsedCrate], t: &Target, why: String) -> Diagnostic {
+    fn const_error(&self, crates: &[ParsedCrate], t: &Target, why: String, panicked: Option<(u64, u32, u32)>) -> Diagnostic {
         let ast = &crates[t.k as usize].files[t.f as usize].ast;
         // (Within parentheses, the value itself: `(i8::MIN - 1,)`.)
         let mut at = t.init;
         while matches!(ast.kind(at), Kind::Paren | Kind::Tuple) && ast.children(at).len() == 1 {
             at = ast.children(at)[0];
         }
-        self.diagnostic_at(ast, at, t.k, ErrorKind::ConstPanic(why))
+        let mut d = self.diagnostic_at(ast, at, t.k, ErrorKind::ConstPanic(why));
+        // Where it panicked, if that is within the constant's own text: of
+        // a panic in what it calls, the call is where to look.
+        let last = ast.node(t.init).end.max(1) - 1;
+        let tok = ast.token_origin(last as usize).0;
+        let end = self.sources.find(tok).map_or(0, |s| s.locate(tok).line);
+        if let Some((file, line, col)) = panicked
+            && (d.line..=end).contains(&(line as _))
+            && file == crate::hash::fnv(crate::sysroot::remap(&d.file).as_bytes())
+        {
+            (d.line, d.col) = (line as _, col as _);
+        }
+        d
     }
 }

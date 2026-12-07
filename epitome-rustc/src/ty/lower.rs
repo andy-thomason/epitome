@@ -201,7 +201,8 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                 } else {
                     digits.parse().ok()
                 };
-                v.map_or(Const::Expr(self.k, self.file, e), Const::Value)
+                // (A float is no length.)
+                v.filter(|_| !t.contains('.')).map_or(Const::Expr(self.k, self.file, e), Const::Value)
             }
             Kind::PathExpr => match ast.children(e).first().and_then(|&p| self.res(p)) {
                 Some(Res::Generic(n)) => match self.tcx.param_at.get(&(self.k, self.file, *n)) {

@@ -343,6 +343,8 @@ fn compile_function(t: &Target, abi: &abi::Abi, cx: &mut Ctx, job: &Job, opts: &
             peephole::pair_memory(t, &mut mf);
             peephole::three_address(t, &mut mf);
             peephole::short_forms(t, &mut mf);
+            // After the short forms, which make `cmp $0` a `test`.
+            peephole::tests_of_results(t, &mut mf);
             peephole::prefixes(t, &mut mf);
             timing::add(&timing::FRAME, now);
             let now = Instant::now();

@@ -1,0 +1,65 @@
+# AMD Zen 5 (family 1Ah), as on a Ryzen 9 9955HX.
+#
+# Latencies are in core cycles. Those of register arithmetic were measured
+# with measure.py. Port assignments, widths, buffer sizes, load_latency and
+# the latencies of moves and stores are the author's recollection of public
+# descriptions of the core: not yet checked against AMD's optimisation
+# guide. (measure.py's load chain reads 2.4 cycles, which is not trusted.)
+cpu: znver5
+dispatch_width: 8     # operations a cycle
+retire_width: 8
+reorder_buffer: 448
+load_latency: 4       # added before an operation with a memory source
+fuse_branches: true   # cmp, test and simple arithmetic join a following jcc
+
+ports: [alu0, alu1, alu2, alu3, alu4, alu5, load0, load1, load2, load3, store0, store1,
+        fp0, fp1, fp2, fp3, fpst0, fpst1]
+
+# Which ports a load and a store take.
+load_ports: [load0, load1, load2, load3]
+fp_load_ports: [load0, load1]
+store_ports: [store0, store1]
+
+# forms: latency, and the ports each of its operations may use (one list
+# per operation). No operations: handled at rename (a move eliminated).
+instructions:
+  - forms: [movq r r, movl r r, movaps x x, vmovapd x x]
+    latency: 0
+    ops: []
+  - forms: [addq r r, addl r r, addq i r, addl i r, addq m r, incq r, xorq r r, xorl r r,
+            cmpq r r, testq r r, leaq m r, movq i r, movabsq i r]
+    latency: 1
+    ops: [[alu0, alu1, alu2, alu3, alu4, alu5]]
+  - forms: [shll i r, shrl i r]
+    latency: 1
+    ops: [[alu1, alu2, alu3]]
+  - forms: [leal m r]          # three parts: base, index and displacement
+    latency: 2
+    ops: [[alu0, alu1, alu2, alu3, alu4, alu5]]
+  - forms: [imulq r r, imull r r]
+    latency: 3
+    ops: [[alu0, alu1, alu3]]
+  - forms: [movq r x, movl r x]
+    latency: 3
+    ops: [[fp0, fp1]]
+  - forms: [movq m r, movl m r, movzbl m r, movss m x, movsd m x, vmovss m x, vmovsd m x]
+    latency: 0                 # the load's own is load_latency
+    ops: []
+  - forms: [movl r m]
+    latency: 1
+    ops: []                    # the store's own port
+  - forms: [movss x m, movsd x m, vmovss x m, vmovsd x m]
+    latency: 1
+    ops: [[fpst0, fpst1]]
+  - forms: [addss x x, addsd x x]
+    latency: 2
+    ops: [[fp2, fp3]]
+  - forms: [mulss x x, mulsd x x]
+    latency: 3
+    ops: [[fp0, fp1]]
+  - forms: [vfmadd213ss x x x, vfmadd213sd x x x, vfmadd213ss m x x, vfmadd231ss m x x]
+    latency: 4
+    ops: [[fp0, fp1]]
+  - forms: [jne l, je l, jle l, jmp l]
+    latency: 1
+    ops: [[alu0, alu1, alu2]]

@@ -3,6 +3,7 @@
 //! once its types are known; items are judged with the same rule, `fails`.
 
 use crate::ast::NodeId;
+use crate::hash::FastMap;
 use crate::error::ErrorKind;
 use crate::resolve::{DefId, DefKind};
 use crate::ty::collect::subst;
@@ -49,19 +50,50 @@ impl FnCtxt<'_, '_> {
         }
     }
 
-    /// Reports the queued bounds that do not hold.
+    /// Reports the queued bounds that do not hold, as rustc does: each
+    /// once however often it was queued at a place, and not one that
+    /// another failing there implies (`trait Foo: Baz`: of `T: Foo` and
+    /// `T: Baz`, only the first).
     pub(super) fn judge_required(&mut self) {
+        let mut failed: Vec<(NodeId, Ty, DefId, Vec<Ty>, ErrorKind)> = Vec::new();
         for r in std::mem::take(&mut self.needed) {
-            if self.fails(r.ty, r.tr, &r.args) {
-                self.err(r.at, r.why);
+            // (Compared as they simplify: `<T as X>::U: Clone` may be
+            // `str: Clone`.)
+            let Some((ty, args)) = self.unmet_bound(r.ty, r.tr, &r.args) else { continue };
+            if !failed.iter().any(|f| (f.0, f.1, f.2, &f.3) == (r.at, ty, r.tr, &args)) {
+                failed.push((r.at, ty, r.tr, args, r.why));
             }
+        }
+        let mut said: FastMap<NodeId, u32> = FastMap::default();
+        for (at, ty, tr, _, why) in &failed {
+            if failed.iter().any(|o| o.0 == *at && o.1 == *ty && o.2 != *tr && self.has_supertrait(o.2, *tr, 0)) {
+                continue;
+            }
+            let before = said.entry(*at).or_default();
+            if *before == 0 {
+                self.err(*at, why.clone());
+            } else if *why == ErrorKind::TraitNotImplemented && self.located.contains(&(*at, why.clone())) {
+                // (`err` keeps one error to a node: these go beside it.)
+                self.located.push((*at, ErrorKind::TraitAlsoNotImplemented(*before)));
+            }
+            *before += 1;
         }
     }
 
-    /// Whether `t: tr<args>` is certainly not so. Only a bound whose types
-    /// are all known, and are ones selection can be relied on for, is
-    /// judged.
+    fn has_supertrait(&self, tr: DefId, of: DefId, depth: u32) -> bool {
+        depth < 8
+            && self.tcx.traits.get(&tr).is_some_and(|t| t.supertraits.iter().any(|s| s.def == of || self.has_supertrait(s.def, of, depth + 1)))
+    }
+
+    /// Whether `t: tr<args>` is certainly not so.
     pub(super) fn fails(&mut self, t: Ty, tr: DefId, args: &[Ty]) -> bool {
+        self.unmet_bound(t, tr, args).is_some()
+    }
+
+    /// `t` and `args` as they are now known, if `t: tr<args>` is certainly
+    /// not so. Only a bound whose types are all known, and are ones
+    /// selection can be relied on for, is judged.
+    fn unmet_bound(&mut self, t: Ty, tr: DefId, args: &[Ty]) -> Option<(Ty, Vec<Ty>)> {
         let auto = self.tcx.traits.get(&tr).is_some_and(|x| x.is_auto);
         let settled = |cx: &mut Self, t: Ty| {
             let t = cx.infer.resolve(t);
@@ -69,12 +101,12 @@ impl FnCtxt<'_, '_> {
             let t = cx.infer.resolve(t);
             (!cx.tcx.has_infer(t) && !cx.tcx.has_error(t) && (auto || cx.is_judged(t))).then_some(t)
         };
-        let Some(t) = settled(self, t) else { return false };
+        let t = settled(self, t)?;
         // `T: PartialEq` is `T: PartialEq<T>`; a trait missing arguments
         // has them filled in here, and is judged only if they are known.
         let args = self.full_trait_args(tr, t, args.to_vec());
-        let Some(args) = args.into_iter().map(|a| settled(self, a)).collect::<Option<Vec<Ty>>>() else { return false };
-        self.unmet(t, tr, &args)
+        let args = args.into_iter().map(|a| settled(self, a)).collect::<Option<Vec<Ty>>>()?;
+        self.unmet(t, tr, &args).then_some((t, args))
     }
 
     /// The inherent impl definition `d` is in.

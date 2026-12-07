@@ -466,9 +466,13 @@ pub(super) fn check_items<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index
             let mut asked = Vec::new();
             projections(tcx, env, t, &mut asked);
             let signature = matches!(def.kind, DefKind::Fn | DefKind::AssocFn) && ast.child(node, Kind::Block).is_some();
-            let why = if signature { ErrorKind::TraitNotImplementedTwice } else { ErrorKind::TraitNotImplemented };
+            // In the signature of a function with a body, rustc says it
+            // twice: of the signature, and of the body's own types.
             for (ty, tr, args) in asked {
-                bounds.push(Bound { at: (k, f, n), owner: d, ty, tr, args, why: why.clone() });
+                if signature {
+                    bounds.push(Bound { at: (k, f, n), owner: d, ty, tr, args: args.clone(), why: ErrorKind::TraitAlsoNotImplemented(1) });
+                }
+                bounds.push(Bound { at: (k, f, n), owner: d, ty, tr, args, why: ErrorKind::TraitNotImplemented });
             }
             let count = violations(tcx, env, d, t) + usize::from(must && is_unsized(tcx, env, d, t, 0));
             if count > 0 {

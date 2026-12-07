@@ -3,6 +3,7 @@
 //! `unsafe` impls (E0199, E0200), receivers (E0185, E0186) and traits no
 //! `dyn` may name (E0038).
 
+use crate::lexer::Edition;
 use super::{Index, Solver};
 use crate::ast::{Ast, Kind, NodeId};
 use crate::borrowck::Diagnostic;
@@ -29,6 +30,12 @@ struct Cx<'a, 's> {
 }
 
 /// How many traits that are not auto traits a bound list names.
+/// Whether `Self` is under `n`, other than to project from (`Self::A`).
+fn names_self(ast: &Ast, n: NodeId) -> bool {
+    let t = ast.tokens_of(n);
+    t.iter().enumerate().any(|(i, w)| w.0 == "Self" && !t.get(i + 1).is_some_and(|x| x.0.starts_with(':')))
+}
+
 fn bounds_count(cx: &Cx, ast: &Ast, bounds: NodeId, k: u32, f: u32) -> usize {
     ast.children(bounds)
         .iter()
@@ -229,6 +236,210 @@ impl<'a, 's> Cx<'a, 's> {
         }
     }
 
+    /// Whether a bound of trait `d` gives `Self` as an argument, written
+    /// or by default (`trait T: PartialEq`).
+    fn self_argument(&self, d: DefId, bound: NodeId) -> bool {
+        let (ast, _) = self.ast(d);
+        let Some(path) = ast.child(bound, Kind::Path) else { return false };
+        let Some(segment) = ast.children(path).iter().rev().copied().find(|&x| ast.kind(x) == Kind::Segment) else { return false };
+        if ast.child(segment, Kind::FnSugar).is_some_and(|a| names_self(ast, a)) {
+            return true;
+        }
+        let args = ast.child(segment, Kind::GenericArgs).map_or(&[][..], |g| ast.children(g));
+        let constant_self = |a: NodeId| ast.kind(a) == Kind::Block && ast.tokens_of(a).iter().any(|t| t.0 == "Self");
+        if args.iter().any(|&a| ast.kind(a) != Kind::AssocConstraint && (names_self(ast, a) || constant_self(a))) {
+            return true;
+        }
+        if ast.child(segment, Kind::FnSugar).is_some() {
+            return false;
+        }
+        let def = &self.r.defs[d.0 as usize];
+        let Some(&Res::Def(t)) = self.r.res_of(def.krate as usize, def.file as usize, path) else { return false };
+        if self.r.defs[t.0 as usize].kind != DefKind::Trait {
+            return false;
+        }
+        let given = args.iter().filter(|&&a| !matches!(ast.kind(a), Kind::Lifetime | Kind::AssocConstraint)).count();
+        let (other, item) = self.ast(t);
+        let params = other.child(item, Kind::Generics).map_or(&[][..], |g| other.children(g));
+        // (After its bounds, a type parameter's type is its default.)
+        params.iter().filter(|&&x| other.kind(x) != Kind::LifetimeParam).skip(given).any(|&x| {
+            other.kind(x) == Kind::TypeParam && other.children(x).iter().any(|&c| crate::ty::lower::is_type(other.kind(c)) && names_self(other, c))
+        })
+    }
+
+    /// Whether a `where` clause or supertrait list of `n` (in trait `d`)
+    /// uses `Self` other than as what is bounded. In a method's, naming it
+    /// in what is bounded counts too.
+    fn bounds_name_self(&self, d: DefId, n: NodeId, method: bool) -> bool {
+        let (ast, _) = self.ast(d);
+        let bad = |bounds: NodeId| ast.children(bounds).iter().any(|&b| ast.kind(b) == Kind::TraitBound && self.self_argument(d, b));
+        if ast.kind(n) != Kind::Fn && ast.child(n, Kind::Bounds).is_some_and(bad) {
+            return true;
+        }
+        ast.child(n, Kind::WhereClause).is_some_and(|w| {
+            ast.children(w).iter().any(|&p| {
+                let subject = ast.children(p).iter().copied().find(|&c| crate::ty::lower::is_type(ast.kind(c)));
+                (method && subject.is_some_and(|t| ast.text(t) != "Self" && names_self(ast, t))) || ast.child(p, Kind::Bounds).is_some_and(bad)
+            })
+        })
+    }
+
+    /// Whether method `m` of trait `d` has `where Self: Other`, for an
+    /// `Other` that is neither an auto trait, a supertrait nor only for
+    /// sized types.
+    fn asks_of_self(&self, d: DefId, m: NodeId) -> bool {
+        let (ast, _) = self.ast(d);
+        let def = &self.r.defs[d.0 as usize];
+        let (k, f) = (def.krate as usize, def.file as usize);
+        let sized = self.tcx.lang.get("sized");
+        let supers = self.tcx.traits.get(&d).map_or(&[][..], |t| &t.supertraits[..]);
+        let predicates = ast.child(m, Kind::WhereClause).map_or(&[][..], |w| ast.children(w));
+        let on_self: Vec<DefId> = predicates
+            .iter()
+            .filter(|&&p| ast.children(p).iter().any(|&c| crate::ty::lower::is_type(ast.kind(c)) && ast.text(c) == "Self"))
+            .filter_map(|&p| ast.child(p, Kind::Bounds))
+            .flat_map(|b| ast.children(b).iter().copied())
+            .filter_map(|b| match ast.child(b, Kind::Path).and_then(|p| self.r.res_of(k, f, p)) {
+                Some(&Res::Def(t)) => Some(t),
+                _ => None,
+            })
+            .collect();
+        let needs_sized = |t: &DefId| sized == Some(t) || self.tcx.traits.get(t).is_some_and(|x| x.supertraits.iter().any(|s| sized == Some(&s.def)));
+        !on_self.iter().any(needs_sized)
+            && on_self.iter().any(|t| *t != d && self.tcx.traits.get(t).is_some_and(|x| !x.is_auto) && !supers.iter().any(|s| s.def == *t))
+    }
+
+    /// The incompatible trait a type written under `n` (of `k`, `f`) is a
+    /// `dyn` of, if any.
+    fn dyn_in(&mut self, k: u32, f: u32, n: NodeId) -> bool {
+        let crates: &'a [ParsedCrate<'s>] = self.crates;
+        let ast = &crates[k as usize].files[f as usize].ast;
+        if ast.kind(n) == Kind::DynTraitType
+            && let Some(bounds) = ast.child(n, Kind::Bounds)
+            && ast.children(bounds).iter().any(|&b| {
+                match ast.child(b, Kind::Path).and_then(|p| self.r.res_of(k as usize, f as usize, p)) {
+                    Some(&Res::Def(d)) => !self.dyn_compatible(d, 0),
+                    _ => false,
+                }
+            })
+        {
+            return true;
+        }
+        ast.children(n).iter().any(|&c| self.dyn_in(k, f, c))
+    }
+
+    /// Reports a use of what has an incompatible `dyn` in its type.
+    fn implied_dyn(&mut self, k: u32, f: u32, n: NodeId) {
+        let crates: &'a [ParsedCrate<'s>] = self.crates;
+        let ast = &crates[k as usize].files[f as usize].ast;
+        let path = match ast.kind(n) {
+            Kind::Call => ast.children(n).first().and_then(|&c| ast.child(c, Kind::Path)),
+            Kind::PathType => ast.child(n, Kind::Path),
+            _ => None,
+        };
+        let Some(&Res::Def(d)) = path.and_then(|p| self.r.res_of(k as usize, f as usize, p)) else { return };
+        let def = &self.r.defs[d.0 as usize];
+        let wanted = match ast.kind(n) {
+            Kind::Call => def.kind == DefKind::Fn,
+            _ => def.kind == DefKind::TypeAlias,
+        };
+        if !wanted {
+            return;
+        }
+        let (dk, df, item) = (def.krate, def.file, def.node);
+        let other = &crates[dk as usize].files[df as usize].ast;
+        let types: Vec<NodeId> = match ast.kind(n) {
+            Kind::Call => other.children(item).iter().copied().filter(|&c| matches!(other.kind(c), Kind::Params | Kind::RetType)).collect(),
+            _ => other.children(item).to_vec(),
+        };
+        if types.into_iter().any(|t| self.dyn_in(dk, df, t)) {
+            let found = self.session.diagnostic_at(ast, n, k, ErrorKind::NotDynCompatible);
+            self.once(found);
+        }
+    }
+
+    /// A struct literal in a constant, of a struct with an incompatible
+    /// `dyn` field.
+    fn constant_literals(&mut self, k: u32, f: u32, n: NodeId) {
+        let crates: &'a [ParsedCrate<'s>] = self.crates;
+        let ast = &crates[k as usize].files[f as usize].ast;
+        if ast.kind(n) == Kind::StructExpr
+            && let Some(&Res::Def(d)) = ast.child(n, Kind::Path).and_then(|p| self.r.res_of(k as usize, f as usize, p))
+            && self.r.defs[d.0 as usize].kind == DefKind::Struct
+        {
+            let def = &self.r.defs[d.0 as usize];
+            let (dk, df, item) = (def.krate, def.file, def.node);
+            if self.dyn_in(dk, df, item) {
+                let found = self.session.diagnostic_at(ast, n, k, ErrorKind::NotDynCompatible);
+                self.once(found);
+            }
+        }
+        for &c in ast.children(n) {
+            self.constant_literals(k, f, c);
+        }
+    }
+
+    /// Adds an error unless its line has it already, as rustc does.
+    fn once(&mut self, found: Diagnostic) {
+        if !self.out.iter().any(|o| o.kind == found.kind && o.file == found.file && o.line == found.line) {
+            self.out.push(found);
+        }
+    }
+
+    /// In `impl dyn Trait` for an incompatible trait, `self` and `Self::x`
+    /// name it again.
+    fn dyn_self(&mut self, k: u32, f: u32, n: NodeId) {
+        let crates: &'a [ParsedCrate<'s>] = self.crates;
+        let ast = &crates[k as usize].files[f as usize].ast;
+        let receiver = ast.kind(n) == Kind::SelfParam;
+        let projected = ast.kind(n) == Kind::Path && {
+            let t = ast.tokens_of(n);
+            t.first().is_some_and(|w| w.0 == "Self") && t.len() > 1
+        };
+        if receiver || projected {
+            let found = self.session.diagnostic_at(ast, n, k, ErrorKind::NotDynCompatible);
+            // (rustc says it twice of `Self::x`: of `Self` and of `x`.)
+            self.out.push(found.clone());
+            if projected {
+                self.out.push(found);
+            }
+            return;
+        }
+        for &c in ast.children(n) {
+            self.dyn_self(k, f, c);
+        }
+    }
+
+    /// Whether a method of trait `d` may be called on a `dyn` with a
+    /// receiver of type `t`: `Self`, a reference or pointer to it, or a
+    /// type with `DispatchFromDyn` around such.
+    fn dispatchable(&self, d: DefId, t: NodeId) -> bool {
+        let (ast, _) = self.ast(d);
+        match ast.kind(t) {
+            Kind::RefType | Kind::PtrType => ast.children(t).last().is_some_and(|&x| ast.text(x) == "Self"),
+            Kind::PathType => {
+                let Some(path) = ast.child(t, Kind::Path) else { return true };
+                let def = &self.r.defs[d.0 as usize];
+                let Some(&Res::Def(adt)) = self.r.res_of(def.krate as usize, def.file as usize, path) else { return true };
+                if !matches!(self.r.defs[adt.0 as usize].kind, DefKind::Struct | DefKind::Enum) {
+                    return true;
+                }
+                let Some(dispatch) = self.tcx.lang.get("dispatch_from_dyn") else { return true };
+                let wraps = self.tcx.impls.iter().any(|i| {
+                    i.trait_ref.as_ref().is_some_and(|r| r.def == *dispatch) && matches!(self.tcx.kind(i.self_ty), TyKind::Adt(a, _) if a == adt)
+                });
+                let inner = ast
+                    .children(path)
+                    .iter()
+                    .rev()
+                    .find_map(|&x| ast.child(x, Kind::GenericArgs))
+                    .and_then(|g| ast.children(g).iter().copied().find(|&a| crate::ty::lower::is_type(ast.kind(a))));
+                wraps && inner.is_none_or(|x| self.dispatchable(d, x))
+            }
+            _ => true,
+        }
+    }
+
     /// Whether `dyn` may name trait `d`.
     fn dyn_compatible(&mut self, d: DefId, depth: u32) -> bool {
         if let Some(&known) = self.compatible.get(&d) {
@@ -241,10 +452,24 @@ impl<'a, 's> Cx<'a, 's> {
     }
 
     fn judge(&mut self, d: DefId, depth: u32) -> bool {
-        if self.r.defs[d.0 as usize].kind != DefKind::Trait || depth > 8 {
+        let kind = self.r.defs[d.0 as usize].kind;
+        if !matches!(kind, DefKind::Trait | DefKind::TraitAlias) || depth > 8 {
             return true;
         }
         let (ast, item) = self.ast(d);
+        if self.tcx.lang.get("sized") == Some(&d) || crate::session::has_attribute(ast, item, "rustc_dyn_incompatible_trait") {
+            return false;
+        }
+        if kind == DefKind::TraitAlias {
+            let def = &self.r.defs[d.0 as usize];
+            let (k, f) = (def.krate as usize, def.file as usize);
+            let bounds = ast.child(item, Kind::Bounds).map_or(&[][..], |b| ast.children(b));
+            return !self.bounds_name_self(d, item, false)
+                && bounds.iter().all(|&b| match ast.child(b, Kind::Path).and_then(|p| self.r.res_of(k, f, p)) {
+                    Some(&Res::Def(t)) => self.dyn_compatible(t, depth + 1),
+                    _ => true,
+                });
+        }
         let sized_self = |n: NodeId| {
             ast.child(n, Kind::WhereClause).is_some_and(|w| {
                 ast.children(w).iter().any(|&p| {
@@ -254,7 +479,14 @@ impl<'a, 's> Cx<'a, 's> {
             })
         };
         let bound_sized = ast.child(item, Kind::Bounds).is_some_and(|b| ast.children(b).iter().any(|&x| ast.text(x) == "Sized"));
-        if bound_sized || sized_self(item) {
+        let unusable = ast.child(item, Kind::Bounds).is_some_and(|b| {
+            ast.children(b).iter().any(|&x| {
+                let first: Vec<&str> = ast.tokens_of(x).iter().take(2).map(|t| t.0).collect();
+                first.first() == Some(&"const")
+                    || ast.child(x, Kind::ForLifetimes).is_some_and(|f| ast.children(f).iter().any(|&q| ast.kind(q) != Kind::LifetimeParam))
+            })
+        });
+        if unusable || bound_sized || sized_self(item) || self.bounds_name_self(d, item, false) {
             return false;
         }
         for &m in ast.children(item) {
@@ -262,8 +494,10 @@ impl<'a, 's> Cx<'a, 's> {
                 continue;
             }
             match ast.kind(m) {
-                Kind::Const => return false,
+                Kind::Const if !keyword(ast, m, "type") => return false,
+                Kind::Const if ast.children(m).iter().any(|&c| crate::ty::lower::is_type(ast.kind(c)) && ast.tokens_of(c).iter().any(|t| t.0 == "Self")) => return false,
                 Kind::TypeAlias if ast.child(m, Kind::Generics).is_some() => return false,
+                Kind::TypeAlias if self.bounds_name_self(d, m, false) => return false,
                 Kind::Fn => {
                     let params = ast.child(m, Kind::Params);
                     let method = params.is_some_and(|p| ast.child(p, Kind::SelfParam).is_some() || ast.children(p).first().is_some_and(|&x| ast.tokens_of(x).first().is_some_and(|t| t.0 == "self")));
@@ -273,12 +507,21 @@ impl<'a, 's> Cx<'a, 's> {
                     if ast.child(m, Kind::Generics).is_some_and(|g| ast.children(g).iter().any(|&p| ast.kind(p) != Kind::LifetimeParam)) {
                         return false;
                     }
+                    if self.bounds_name_self(d, m, true) || self.asks_of_self(d, m) {
+                        return false;
+                    }
+                    let receiver = params.and_then(|p| ast.children(p).first().copied());
+                    let written = receiver.and_then(|x| ast.children(x).iter().copied().find(|&c| crate::ty::lower::is_type(ast.kind(c))));
+                    if written.is_some_and(|t| !self.dispatchable(d, t)) {
+                        return false;
+                    }
                     // `Self` or `impl Trait` outside the receiver.
                     let typed = |x: &NodeId| matches!(ast.kind(*x), Kind::Param | Kind::SelfParam);
                     let others = params.into_iter().flat_map(|p| ast.children(p).iter().copied().filter(typed).skip(1));
+                    let own = ast.child(item, Kind::Name).map_or("", |x| ast.token(x).0);
                     for n in others.chain(ast.child(m, Kind::RetType)) {
                         let t: Vec<&str> = ast.tokens_of(n).iter().map(|t| t.0).collect();
-                        if t.contains(&"impl") || t.iter().enumerate().any(|(i, &w)| w == "Self" && !t.get(i + 1).is_some_and(|n| n.starts_with(':'))) {
+                        if t.contains(&"impl") || t.iter().enumerate().any(|(i, &w)| w == "Self" && !t.get(i + 1).is_some_and(|n| n.starts_with(':') || *n == "as" && t.get(i + 2) == Some(&own))) {
                             return false;
                         }
                     }
@@ -292,20 +535,63 @@ impl<'a, 's> Cx<'a, 's> {
 
     /// The `dyn`s under `n` that name traits they may not.
     fn trait_objects(&mut self, k: u32, f: u32, n: NodeId) {
+        let before = self.out.len();
+        self.objects(k, f, n);
+        // Whether a type alias's `dyn` is compatible is not checked until
+        // it is used.
+        if self.crates[k as usize].files[f as usize].ast.kind(n) == Kind::TypeAlias {
+            let new = self.out.split_off(before);
+            self.out.extend(new.into_iter().filter(|d| d.kind != ErrorKind::NotDynCompatible));
+        }
+    }
+
+    fn objects(&mut self, k: u32, f: u32, n: NodeId) {
         let crates: &'a [ParsedCrate<'s>] = self.crates;
         let ast = &crates[k as usize].files[f as usize].ast;
         if matches!(ast.kind(n), Kind::MacroRules | Kind::MacroDef | Kind::TokenTree | Kind::Attribute) {
             return;
         }
+        self.implied_dyn(k, f, n);
+        if matches!(ast.kind(n), Kind::Const | Kind::Static) {
+            self.constant_literals(k, f, n);
+        }
+        if ast.kind(n) == Kind::Impl
+            && ast.child(n, Kind::ImplTrait).is_none()
+            && let Some(t) = ast.child(n, Kind::DynTraitType)
+            && self.dyn_in(k, f, t)
+        {
+            for &c in ast.children(n).iter().filter(|&&c| ast.kind(c) == Kind::Fn) {
+                self.dyn_self(k, f, c);
+            }
+        }
+        // Before 2021, a trait's name as a type is a `dyn`.
+        if ast.kind(n) == Kind::PathType
+            && crates[k as usize].edition < Edition::E2021
+            && let Some(p) = ast.child(n, Kind::Path)
+            && ast.child(p, Kind::QSelf).is_none()
+            && let Some(&Res::Def(d)) = self.r.res_of(k as usize, f as usize, p)
+            && self.r.defs[d.0 as usize].kind == DefKind::Trait
+            && !self.dyn_compatible(d, 0)
+        {
+            let found = self.session.diagnostic_at(ast, n, k, ErrorKind::NotDynCompatible);
+            self.once(found);
+        }
         if ast.kind(n) == Kind::DynTraitType
+            && (crates[k as usize].edition < Edition::E2021 || ast.child(n, Kind::Keyword).is_some())
             && let Some(bounds) = ast.child(n, Kind::Bounds)
+            // (Two traits is an error of its own.)
+            && ast.children(bounds).iter().filter(|&&b| {
+                matches!(ast.child(b, Kind::Path).and_then(|p| self.r.res_of(k as usize, f as usize, p)),
+                    Some(&Res::Def(d)) if self.r.defs[d.0 as usize].kind == DefKind::Trait && !self.tcx.traits.get(&d).is_some_and(|t| t.is_auto))
+            }).count() < 2
         {
             for &b in ast.children(bounds) {
                 if let Some(p) = ast.child(b, Kind::Path)
                     && let Some(&Res::Def(d)) = self.r.res_of(k as usize, f as usize, p)
                     && !self.dyn_compatible(d, 0)
                 {
-                    self.out.push(self.session.diagnostic_at(ast, n, k, ErrorKind::NotDynCompatible));
+                    let found = self.session.diagnostic_at(ast, n, k, ErrorKind::NotDynCompatible);
+                    self.once(found);
                     break;
                 }
             }
@@ -326,11 +612,12 @@ impl<'a, 's> Cx<'a, 's> {
                 let sugar = ast.children(p).iter().any(|&s| ast.child(s, Kind::FnSugar).is_some());
                 let missing = plain == 1 && !sugar && bounds_count(self, ast, bounds, k, f) == 1
                     && other.children(item).iter().any(|&m| {
-                        other.kind(m) == Kind::TypeAlias
+                        (other.kind(m) == Kind::TypeAlias || other.kind(m) == Kind::Const && keyword(other, m, "type"))
                             && other.child(m, Kind::WhereClause).is_none()
                             && other.child(m, Kind::Name).is_some_and(|x| !given.contains(&other.token(x).0))
                     });
-                if missing {
+                // (rustc says no more of a trait that `dyn` may not name.)
+                if missing && self.dyn_compatible(d, 0) {
                     self.out.push(self.session.diagnostic_at(ast, b, k, ErrorKind::AssocNotGiven));
                 }
             }
@@ -338,7 +625,15 @@ impl<'a, 's> Cx<'a, 's> {
                 self.out.push(self.session.diagnostic_at(ast, n, k, ErrorKind::ManyTraits));
             }
         }
-        for &c in ast.children(n) {
+        let kids = ast.children(n);
+        for (i, &c) in kids.iter().enumerate() {
+            let reused = ast.kind(n) == Kind::Delegation && ast.kind(c) == Kind::PathType;
+            if reused || ast.kind(n) == Kind::ImplTrait || ast.kind(n) == Kind::QSelf && i == 1 {
+                for &inner in ast.child(c, Kind::Path).map_or(&[][..], |p| ast.children(p)) {
+                    self.trait_objects(k, f, inner);
+                }
+                continue;
+            }
             self.trait_objects(k, f, c);
         }
     }

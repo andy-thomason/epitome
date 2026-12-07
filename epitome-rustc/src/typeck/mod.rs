@@ -554,7 +554,7 @@ impl Session {
             .collect();
         out.sort_by(|a, b| (a.krate, &a.file, a.line, a.col, a.code).cmp(&(b.krate, &b.file, b.line, b.col, b.code)));
         out.dedup();
-        let again: Vec<_> = out.iter().filter(|d| d.kind == ErrorKind::ProjectionInSignature).cloned().collect();
+        let again: Vec<_> = out.iter().filter(|d| d.kind == ErrorKind::TraitNotImplementedTwice).cloned().collect();
         out.extend(again);
         out.sort_by(|a, b| (a.krate, &a.file, a.line, a.col, a.code).cmp(&(b.krate, &b.file, b.line, b.col, b.code)));
         // A bound judged where a type is already wrong says nothing new.

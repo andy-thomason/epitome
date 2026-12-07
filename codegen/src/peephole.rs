@@ -61,6 +61,138 @@ pub fn redundant_compares(t: &Target, mf: &mut MFunc) -> usize {
     removed
 }
 
+/// **Tests of a result.** After allocation: `test r, r` where the last
+/// instruction to write the flags was an add, subtract or logical operation
+/// whose result is `r`, which set the zero and sign flags from it already,
+/// is removed, if all that reads the flags afterwards reads no others (the
+/// carry and overflow differ). Each removal is an elective change
+/// (autochop). Returns how many.
+pub fn tests_of_results(t: &Target, mf: &mut MFunc) -> usize {
+    let name = mf.name.clone();
+    // The mnemonic's operation and width (`addq`: "add", 'q').
+    let split = |asm: &'_ str| -> Option<(String, char)> {
+        let m = asm.split_whitespace().next()?;
+        let w = m.chars().last().filter(|c| matches!(c, 'l' | 'q'))?;
+        Some((m[..m.len() - 1].to_string(), w))
+    };
+    let mut removed = 0;
+    for b in &mut mf.blocks {
+        // The register the flags describe, and at what width.
+        let mut described: Option<(Reg, char)> = None;
+        let mut k = 0;
+        while k < b.insts.len() {
+            let inst = &b.insts[k];
+            let Opcode::Instr(i) = inst.op else {
+                if matches!(inst.op, Opcode::Asm { .. }) || !inst.imp_defs.is_empty() {
+                    described = None;
+                }
+                if let Some((r, _)) = described
+                    && inst.defs_uses(t).0.iter().any(|&d| inst.ops[d] == MOp::Reg(r))
+                {
+                    described = None;
+                }
+                k += 1;
+                continue;
+            };
+            let ins = &t.instrs[i];
+            let op = split(&ins.asm);
+            if let Some((o, w)) = &op
+                && o == "test"
+                && let [MOp::Reg(x), MOp::Reg(y)] = inst.ops[..]
+                && x == y
+                && described == Some((x, *w))
+                && only_zero_and_sign(t, &b.insts[k + 1..])
+                && epitome_ir::chop::allow(|| format!("{name}: remove a test of a result"))
+            {
+                b.insts.remove(k);
+                if k < b.term_start {
+                    b.term_start -= 1;
+                }
+                removed += 1;
+                sink_to_branch(t, b, k);
+                continue;
+            }
+            if ins.sets.is_some() || ins.clobbers_flags || inst.is_call(t) {
+                described = match (&op, inst.ops.first()) {
+                    (Some((o, w)), Some(&MOp::Reg(d)))
+                        if ins.has_result && matches!(o.as_str(), "add" | "sub" | "and" | "or" | "xor") =>
+                    {
+                        Some((d, *w))
+                    }
+                    _ => None,
+                };
+            } else if let Some((r, _)) = described
+                && (!inst.imp_defs.is_empty() || inst.defs_uses(t).0.iter().any(|&d| inst.ops[d] == MOp::Reg(r)))
+            {
+                described = None;
+            }
+            k += 1;
+        }
+    }
+    removed
+}
+
+/// The arithmetic that set the flags, moved down to just before the branch
+/// that reads them (where a test was removed from before `at`), so that the
+/// processor can fuse the two as it fused the test: past instructions that
+/// leave the flags, memory and its registers alone.
+fn sink_to_branch(t: &Target, b: &mut MBlock, at: usize) {
+    let flags = |i: &MInst| match i.op {
+        Opcode::Instr(k) => t.instrs[k].sets.is_some() || t.instrs[k].clobbers_flags,
+        _ => false,
+    };
+    let reads_flags = |i: &MInst| match i.op {
+        Opcode::Instr(k) => t.instrs[k].operands.iter().any(|o| o.kind == Kind::Cond),
+        _ => false,
+    };
+    if !b.insts.get(at).is_some_and(reads_flags) {
+        return;
+    }
+    let Some(from) = b.insts[..at].iter().rposition(flags) else { return };
+    let op = &b.insts[from];
+    // (One that reads or writes memory stays where it is.)
+    if !matches!(op.op, Opcode::Instr(k) if !t.instrs[k].memory) {
+        return;
+    }
+    let written = op.ops[0].clone();
+    let clear = b.insts[from + 1..at].iter().all(|i| {
+        matches!(i.op, Opcode::Instr(_) | Opcode::Copy)
+            && i.imp_defs.is_empty()
+            && !i.barrier
+            && !i.ops.iter().any(|o| *o == written || op.ops.contains(o) && matches!(o, MOp::Reg(_)))
+    });
+    if clear {
+        b.insts[from..at].rotate_left(1);
+    }
+}
+
+/// Whether everything in `rest` that reads the flags, until they are written
+/// again, reads only the zero and sign flags.
+fn only_zero_and_sign(t: &Target, rest: &[MInst]) -> bool {
+    for inst in rest {
+        let Opcode::Instr(k) = inst.op else {
+            if matches!(inst.op, Opcode::Asm { .. }) {
+                return false;
+            }
+            continue;
+        };
+        let ins = &t.instrs[k];
+        for (o, v) in ins.operands.iter().zip(&inst.ops) {
+            if o.kind == Kind::Cond {
+                let MOp::Imm(v) = v else { return false };
+                let Some(c) = t.conds.iter().find(|c| c.value == *v) else { return false };
+                if !c.reads.chars().all(|f| matches!(f, 'z' | 's')) {
+                    return false;
+                }
+            }
+        }
+        if ins.sets.is_some() || ins.clobbers_flags {
+            break;
+        }
+    }
+    true
+}
+
 /// **Stack slots addressed from `sp`.** Selection makes each alloca's
 /// address once, `add d, sp, #slot`, and uses `d` everywhere, so `d` lives
 /// across the whole function (in a callee-saved register, saved and

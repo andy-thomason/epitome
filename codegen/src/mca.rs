@@ -164,7 +164,7 @@ struct Timing {
 pub struct Model {
     pub cpu: String,
     pub ports: Vec<String>,
-    dispatch_width: u32,
+    pub dispatch_width: u32,
     retire_width: u32,
     reorder_buffer: u32,
     load_latency: u32,
@@ -172,6 +172,8 @@ pub struct Model {
     load_ports: u32,
     fp_load_ports: u32,
     store_ports: u32,
+    /// Scheduler queues: name, size, and the ports it feeds.
+    queues: Vec<(String, u32, u32)>,
     access: HashMap<String, Access>,
     timing: HashMap<String, Timing>,
 }
@@ -217,6 +219,12 @@ impl Model {
             }
         }
         let n = |key: &str| doc.need(key).and_then(Yaml::num);
+        let queues = doc
+            .need("queues")?
+            .list()?
+            .iter()
+            .map(|q| Ok((q.need("name")?.str()?.to_string(), q.need("size")?.num()?.max(1), set(q.need("ports")?)?)))
+            .collect::<Result<Vec<_>, String>>()?;
         Ok(Model {
             cpu: doc.need("cpu")?.str()?.to_string(),
             dispatch_width: n("dispatch_width")?.max(1),
@@ -228,6 +236,7 @@ impl Model {
             fp_load_ports: set(doc.need("fp_load_ports")?)?,
             store_ports: set(doc.need("store_ports")?)?,
             access: forms,
+            queues,
             timing,
             ports,
         })
@@ -366,37 +375,76 @@ pub fn loops(t: &Target, code: &[u8]) -> Vec<(u64, u64)> {
 
 pub struct Report {
     pub instructions: Vec<Inst>,
+    /// Facts of each instruction, in order.
+    pub info: Vec<Info>,
+    pub iterations: usize,
     /// Operations dispatched each iteration.
     pub ops: u32,
+    /// Cycles all the iterations took.
+    pub total_cycles: u64,
+    /// Cycles an iteration once running steadily.
     pub cycles: f64,
     /// Cycles an iteration if there were ports and width to spare: what the
     /// chains of dependences allow.
     pub dependences: f64,
-    /// Operations on each port each iteration.
+    /// Cycles an iteration needs for its ports and width alone.
+    pub block_throughput: f64,
+    /// Operations on each port each iteration, and by instruction.
     pub pressure: Vec<f64>,
+    pub by_instruction: Vec<Vec<f64>>,
+    /// Cycles in which dispatch stopped for want of room: in the reorder
+    /// buffer, then in each queue.
+    pub stalls: Vec<(String, u64)>,
+    /// How many cycles dispatched, and issued, 0, 1, 2... operations.
+    pub dispatched: Vec<u64>,
+    pub issued: Vec<u64>,
+    /// For each queue: name, mean and most entries used, and its size.
+    pub queues: Vec<(String, f64, u32, u32)>,
+    /// When each instruction of each iteration did what.
+    pub timeline: Vec<Vec<Times>>,
+}
+
+pub struct Info {
+    pub ops: u32,
+    pub latency: u32,
+    pub throughput: f64,
+    pub load: bool,
+    pub store: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Times {
+    pub dispatch: u64,
+    /// The first cycle all its inputs were there, and the first of its
+    /// operations issued.
+    pub ready: u64,
+    pub issue: u64,
+    pub done: u64,
+    pub retire: u64,
 }
 
 struct Op {
+    /// None: handled at dispatch (a move eliminated).
     ports: u32,
     latency: u32,
     /// Operations whose results it needs.
     needs: Vec<usize>,
+    /// How much of the dispatch width it takes (a load joined to its
+    /// arithmetic takes none).
+    slots: u32,
+    inst: usize,
 }
 
-const ITERATIONS: usize = 400;
-
-/// Runs `body` over and over, as a loop whose last branch is taken.
-pub fn simulate(m: &Model, body: Vec<Inst>) -> Report {
-    // The operations of every iteration, each after those it needs, and
-    // how many of the dispatch width each takes (a load joined to its
-    // arithmetic takes none).
+/// The operations of `iterations` runs of `body`, each after those it needs,
+/// where each iteration ends, and the operations of each instruction.
+fn operations(m: &Model, body: &[Inst], iterations: usize) -> (Vec<Op>, Vec<usize>, Vec<Vec<std::ops::Range<usize>>>) {
     let mut ops: Vec<Op> = Vec::new();
-    let mut slots: Vec<u32> = Vec::new();
     let mut ends: Vec<usize> = Vec::new();
+    let mut spans = Vec::new();
     // The operation that last wrote each register.
     let mut last: HashMap<u16, usize> = HashMap::new();
-    for _ in 0..ITERATIONS {
-        let mut previous: Option<usize> = None;
+    for _ in 0..iterations {
+        let mut span: Vec<std::ops::Range<usize>> = Vec::new();
         for (k, inst) in body.iter().enumerate() {
             let timing = &m.timing[&inst.form];
             // A conditional branch joins the operation setting its flags,
@@ -407,9 +455,10 @@ pub fn simulate(m: &Model, body: Vec<Inst>) -> Report {
                 && body[k - 1].writes.contains(&FLAGS)
                 && !body[k - 1].load
                 && !body[k - 1].store
-                && let Some(p) = previous
             {
+                let p = ops.len() - 1;
                 ops[p].ports = timing.ops[0];
+                span.push(p..ops.len());
                 continue;
             }
             let needs = |regs: &[u16]| regs.iter().filter_map(|r| last.get(r).copied()).collect::<Vec<_>>();
@@ -417,25 +466,25 @@ pub fn simulate(m: &Model, body: Vec<Inst>) -> Report {
             let first = ops.len();
             if inst.load {
                 let ports = if inst.vector { m.fp_load_ports } else { m.load_ports };
-                ops.push(Op { ports, latency: m.load_latency, needs: needs(&inst.address) });
-                slots.push(1);
+                ops.push(Op { ports, latency: m.load_latency, needs: needs(&inst.address), slots: 1, inst: k });
                 inputs.push(ops.len() - 1);
             }
             let mut result = inst.load.then_some(first);
             for (n, &ports) in timing.ops.iter().enumerate() {
-                ops.push(Op { ports, latency: timing.latency, needs: inputs.clone() });
-                slots.push(u32::from(!(n == 0 && inst.load)));
+                let slots = u32::from(!(n == 0 && inst.load));
+                ops.push(Op { ports, latency: timing.latency, needs: inputs.clone(), slots, inst: k });
                 result = Some(ops.len() - 1);
             }
             if inst.store {
                 let mut data = needs(&inst.address);
                 data.extend(if timing.ops.is_empty() { inputs.clone() } else { result.into_iter().collect() });
-                ops.push(Op { ports: m.store_ports, latency: 1, needs: data });
-                slots.push(u32::from(timing.ops.is_empty()));
+                let slots = u32::from(timing.ops.is_empty());
+                ops.push(Op { ports: m.store_ports, latency: 1, needs: data, slots, inst: k });
             }
-            // A move eliminated passes on what made its source.
-            if timing.ops.is_empty() && !inst.load && !inst.store {
+            if ops.len() == first {
+                // A move eliminated passes on what made its source.
                 let source = inputs.first().copied();
+                ops.push(Op { ports: 0, latency: 0, needs: Vec::new(), slots: 1, inst: k });
                 for &w in &inst.writes {
                     match source {
                         Some(s) => last.insert(w, s),
@@ -447,14 +496,22 @@ pub fn simulate(m: &Model, body: Vec<Inst>) -> Report {
                     last.insert(w, r);
                 }
             }
-            previous = (ops.len() > first).then(|| ops.len() - 1);
+            span.push(first..ops.len());
         }
+        spans.push(span);
         ends.push(ops.len());
     }
+    (ops, ends, spans)
+}
+
+/// Runs `body` over and over, as a loop whose last branch is taken.
+pub fn simulate(m: &Model, body: Vec<Inst>, iterations: usize) -> Report {
+    let iterations = iterations.max(2);
+    let (ops, ends, spans) = operations(m, &body, iterations);
 
     // The longest chains, with nothing else in the way.
     let mut ready = vec![0u64; ops.len()];
-    let mut finish = vec![0u64; ITERATIONS];
+    let mut finish = vec![0u64; iterations];
     let mut from = 0;
     for (it, &end) in ends.iter().enumerate() {
         for k in from..end {
@@ -466,56 +523,148 @@ pub fn simulate(m: &Model, body: Vec<Inst>) -> Report {
     }
 
     // Cycle by cycle: retire, issue the oldest ready, then dispatch.
+    let queue_of = |op: &Op| m.queues.iter().position(|q| q.2 & op.ports != 0);
     let mut done: Vec<Option<u64>> = vec![None; ops.len()];
+    let mut at = vec![Times::default(); ops.len()];
     let mut waiting: Vec<usize> = Vec::new();
     let mut used = vec![0u64; m.ports.len()];
-    let mut retired_at = vec![0u64; ITERATIONS];
+    let mut by_instruction = vec![vec![0u64; m.ports.len()]; body.len()];
+    let mut stalls = vec![0u64; m.queues.len() + 1];
+    let mut dispatched = vec![0u64; m.dispatch_width as usize + 1];
+    let mut issued = vec![0u64; m.ports.len() + 1];
+    let mut held = vec![0u32; m.queues.len()];
+    let mut held_sum = vec![0u64; m.queues.len()];
+    let mut held_most = vec![0u32; m.queues.len()];
+    let mut retired_at = vec![0u64; iterations];
     let (mut head, mut next, mut cycle, mut iteration) = (0, 0, 0u64, 0);
     while head < ops.len() {
         let mut width = m.retire_width;
-        while head < next && done[head].is_some_and(|d| d <= cycle) && slots[head] <= width {
-            width -= slots[head];
+        while head < next && done[head].is_some_and(|d| d <= cycle) && ops[head].slots <= width {
+            width -= ops[head].slots;
+            at[head].retire = cycle;
             head += 1;
-            while iteration < ITERATIONS && head >= ends[iteration] {
+            while iteration < iterations && head >= ends[iteration] {
                 retired_at[iteration] = cycle;
                 iteration += 1;
             }
         }
         let mut free: u32 = u32::MAX >> (32 - m.ports.len());
+        let mut count = 0;
         waiting.retain(|&k| {
             let op = &ops[k];
+            if !op.needs.iter().all(|&n| done[n].is_some_and(|d| d <= cycle)) {
+                return true;
+            }
             let can = op.ports & free;
-            if can == 0 || !op.needs.iter().all(|&n| done[n].is_some_and(|d| d <= cycle)) {
+            if can == 0 {
                 return true;
             }
             // The least used of the ports it may take.
             let port = (0..m.ports.len()).filter(|&p| can & 1 << p != 0).min_by_key(|&p| used[p]).unwrap();
             free &= !(1 << port);
             used[port] += 1;
+            by_instruction[op.inst][port] += 1;
+            count += 1;
+            if let Some(q) = queue_of(op) {
+                held[q] -= 1;
+            }
+            at[k].ready = op.needs.iter().filter_map(|&n| done[n]).max().unwrap_or(0).max(at[k].dispatch + 1);
+            at[k].issue = cycle;
             done[k] = Some(cycle + u64::from(op.latency));
+            at[k].done = cycle + u64::from(op.latency);
             false
         });
+        issued[count] += 1;
         let mut width = m.dispatch_width;
-        while next < ops.len() && (next - head) < m.reorder_buffer as usize && slots[next] <= width {
-            width -= slots[next];
-            waiting.push(next);
+        while next < ops.len() && ops[next].slots <= width {
+            let op = &ops[next];
+            if next - head >= m.reorder_buffer as usize {
+                stalls[0] += 1;
+                break;
+            }
+            at[next].dispatch = cycle;
+            if op.ports == 0 {
+                done[next] = Some(cycle);
+                (at[next].ready, at[next].issue, at[next].done) = (cycle, cycle, cycle);
+            } else {
+                if let Some(q) = queue_of(op) {
+                    if held[q] >= m.queues[q].1 {
+                        stalls[q + 1] += 1;
+                        break;
+                    }
+                    held[q] += 1;
+                }
+                waiting.push(next);
+            }
+            width -= op.slots;
             next += 1;
             // A taken branch ends the cycle's dispatch.
             if ends.binary_search(&next).is_ok() {
                 break;
             }
         }
+        dispatched[(m.dispatch_width - width) as usize] += 1;
+        for q in 0..held.len() {
+            held_sum[q] += u64::from(held[q]);
+            held_most[q] = held_most[q].max(held[q]);
+        }
         cycle += 1;
     }
 
+    let times = |r: &std::ops::Range<usize>| {
+        let ops = &at[r.clone()];
+        Times {
+            dispatch: ops.iter().map(|t| t.dispatch).min().unwrap_or(0),
+            ready: ops.iter().map(|t| t.ready).min().unwrap_or(0),
+            issue: ops.iter().map(|t| t.issue).min().unwrap_or(0),
+            done: ops.iter().map(|t| t.done).max().unwrap_or(0),
+            retire: ops.iter().map(|t| t.retire).max().unwrap_or(0),
+        }
+    };
+    let per = |n: u64| n as f64 / iterations as f64;
+    let pressure: Vec<f64> = used.iter().map(|&u| per(u)).collect();
+    let width: u32 = ops[..ends[0]].iter().map(|o| o.slots).sum();
+    let block_throughput =
+        pressure.iter().copied().fold(f64::from(width) / f64::from(m.dispatch_width), f64::max).max(1.0);
+    let info = body
+        .iter()
+        .enumerate()
+        .map(|(k, i)| {
+            let own: Vec<&Op> = ops[spans[0][k].clone()].iter().filter(|o| o.inst == k).collect();
+            // The most any port is wanted by this instruction alone.
+            let throughput = own
+                .iter()
+                .filter(|o| o.ports != 0)
+                .map(|o| own.iter().filter(|p| p.ports == o.ports).count() as f64 / f64::from(o.ports.count_ones()))
+                .fold(own.iter().map(|o| o.slots).sum::<u32>() as f64 / f64::from(m.dispatch_width), f64::max);
+            let latency = m.timing[&i.form].latency + if i.load { m.load_latency } else { 0 };
+            Info { ops: own.iter().map(|o| o.slots).sum(), latency, throughput, load: i.load, store: i.store }
+        })
+        .collect();
+
     // The steady state: the second half.
-    let (a, b) = (ITERATIONS / 2, ITERATIONS - 1);
-    let span = (b - a) as f64;
+    let (a, b) = (iterations / 2, iterations - 1);
+    let span = (b - a).max(1) as f64;
     Report {
-        ops: slots[..ends[0]].iter().sum(),
+        iterations,
+        ops: width,
+        total_cycles: cycle,
         cycles: (retired_at[b] - retired_at[a]) as f64 / span,
         dependences: (finish[b] - finish[a]) as f64 / span,
-        pressure: used.iter().map(|&u| u as f64 / ITERATIONS as f64).collect(),
+        block_throughput,
+        pressure,
+        by_instruction: by_instruction.iter().map(|row| row.iter().map(|&u| per(u)).collect()).collect(),
+        stalls: std::iter::once("reorder buffer full".to_string())
+            .chain(m.queues.iter().map(|q| format!("{} scheduler full", q.0)))
+            .zip(stalls)
+            .collect(),
+        dispatched,
+        issued,
+        queues: (0..m.queues.len())
+            .map(|q| (m.queues[q].0.clone(), held_sum[q] as f64 / cycle as f64, held_most[q], m.queues[q].1))
+            .collect(),
+        timeline: spans.iter().map(|s| s.iter().map(times).collect()).collect(),
+        info,
         instructions: body,
     }
 }
@@ -538,7 +687,7 @@ mod tests {
             body.push(inst);
             at += len as u64;
         }
-        simulate(&m, body)
+        simulate(&m, body, 400)
     }
 
     fn close(a: f64, b: f64) {

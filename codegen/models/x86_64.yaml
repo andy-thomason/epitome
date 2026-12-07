@@ -22,7 +22,8 @@
   dest: read
   flags: write
 - forms: [addss x x, addsd x x, mulss x x, mulsd x x, vfmadd213ss x x x, vfmadd213sd x x x,
-          vfmadd213ss m x x, vfmadd231ss m x x]
+          vfmadd213ss m x x, vfmadd231ss m x x,
+          addss m x, addsd m x, mulss m x, mulsd m x]
   dest: update
 - forms: [jne l, je l, jle l]
   dest: read

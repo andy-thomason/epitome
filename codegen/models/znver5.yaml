@@ -15,6 +15,21 @@ fuse_branches: true   # cmp, test and simple arithmetic join a following jcc
 ports: [alu0, alu1, alu2, alu3, alu4, alu5, load0, load1, load2, load3, store0, store1,
         fp0, fp1, fp2, fp3, fpst0, fpst1]
 
+# Scheduler queues: an operation holds an entry from dispatch until it
+# issues, and dispatch stops when its queue is full. The sizes are not
+# measured: fp was chosen to fit a loop of long chains (a polynomial), so
+# that loop is no check of the model.
+queues:
+  - name: int
+    size: 88
+    ports: [alu0, alu1, alu2, alu3, alu4, alu5]
+  - name: mem
+    size: 56
+    ports: [load0, load1, load2, load3, store0, store1]
+  - name: fp
+    size: 64
+    ports: [fp0, fp1, fp2, fp3, fpst0, fpst1]
+
 # Which ports a load and a store take.
 load_ports: [load0, load1, load2, load3]
 fp_load_ports: [load0, load1]
@@ -51,10 +66,10 @@ instructions:
   - forms: [movss x m, movsd x m, vmovss x m, vmovsd x m]
     latency: 1
     ops: [[fpst0, fpst1]]
-  - forms: [addss x x, addsd x x]
+  - forms: [addss x x, addsd x x, addss m x, addsd m x]
     latency: 2
     ops: [[fp2, fp3]]
-  - forms: [mulss x x, mulsd x x]
+  - forms: [mulss x x, mulsd x x, mulss m x, mulsd m x]
     latency: 3
     ops: [[fp0, fp1]]
   - forms: [vfmadd213ss x x x, vfmadd213sd x x x, vfmadd213ss m x x, vfmadd231ss m x x]

@@ -191,6 +191,10 @@ impl<'s> Walk<'_, 's> {
         if matches!(self.parent(1), Some(Kind::ImplTrait | Kind::Delegation)) {
             return;
         }
+        // The trait of `<X as Trait>` is not a type.
+        if self.parent(1) == Some(Kind::QSelf) && self.above.last().is_some_and(|&q| ast.children(q).get(1) == Some(&n)) {
+            return;
+        }
         match self.r.res_of(self.k as usize, self.f as usize, path) {
             Some(&Res::Def(d)) if self.r.defs[d.0 as usize].kind == DefKind::Trait && self.edition >= Edition::E2021 => {
                 self.report(n, ErrorKind::TraitAsType);

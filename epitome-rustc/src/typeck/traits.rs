@@ -515,6 +515,26 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// (`impl<T> !Send for *const T`), or says nothing and some part of
     /// `t` lacks it. What only a body or its bounds can see through is
     /// taken to have it.
+    /// Whether `t` is a function that is `unsafe`, of another ABI, or
+    /// needs target features.
+    pub(super) fn not_plainly_callable(&self, t: Ty) -> bool {
+        let tcx = self.tcx;
+        let odd = |s| {
+            let s = tcx.sig_of(s);
+            s.unsafety || s.abi != crate::ty::Abi::Rust
+        };
+        match tcx.kind(t) {
+            TyKind::FnPtr(s) => odd(s),
+            TyKind::FnDef(d, _) => {
+                let (k, f, node) = self.env.at_of(d);
+                let ast = self.env.ast(k, f);
+                tcx.fn_sig[d.0 as usize].is_some_and(odd)
+                    || ast.children(node).iter().any(|&c| ast.kind(c) == Kind::Attribute && ast.text(c).contains("target_feature"))
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn auto_fails(&mut self, t: Ty, tr: DefId, seen: &mut Vec<Ty>) -> bool {
         let tcx = self.tcx;
         let t = self.infer.resolve(t);
@@ -533,12 +553,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
             ok
         };
         let negative = self.index.negative_impls.get(&tr).cloned().unwrap_or_default();
-        if negative.into_iter().any(|i| matches(self, i)) {
+        // (Only the impls of crates this one depends on.)
+        if negative.into_iter().any(|i| self.can_use(tcx.impls[i].def) && matches(self, i)) {
             return true;
         }
         if let Some(h) = head(tcx, t)
             && let Some(ti) = self.index.trait_impls.get(&tr)
-            && let Some(own) = ti.by_head.get(&h).cloned()
+            && let Some(own) = ti.by_head.get(&h).map(|v| v.iter().copied().filter(|&i| self.can_use(tcx.impls[i].def)).collect::<Vec<_>>())
+            && !own.is_empty()
         {
             // Impls for this kind of type say all there is: none of their
             // `where` clauses holding, it does not have the trait.
@@ -660,6 +682,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
         // Closures, function items and pointers implement the `Fn` traits.
         if ["fn", "fn_mut", "fn_once"].iter().any(|l| tcx.lang.get(l) == Some(&tr)) {
+            // (Not those that are not safe Rust functions to call.)
+            if self.not_plainly_callable(t) {
+                return Select::No;
+            }
             let sig = match tcx.kind(t) {
                 TyKind::FnDef(d, l) => self.callable_sig(d, l),
                 TyKind::FnPtr(s) | TyKind::Closure(_, s, _) => {

@@ -3731,9 +3731,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
         for k in 0..steps.len() {
             let t = steps[k].0;
             match tcx.kind(t) {
-                TyKind::Array(e, _) | TyKind::Slice(e) if self.infer.is_integral(i) => {
+                TyKind::Array(e, _) | TyKind::Slice(e) if self.infer.is_integral(i) && {
                     let usize_ = self.mk(TyKind::Uint(UintTy::Usize));
-                    self.infer.unify(i, usize_);
+                    self.infer.unify(i, usize_)
+                } => {
                     // An array's own elements, not its slice's.
                     let k = if steps[k].1 == Some(Adjust::Unsize) { k - 1 } else { k };
                     self.adjust(base_node, Self::step_adjustments(&steps, k, None), steps[k].0);

@@ -40,6 +40,9 @@ pub struct Options {
     /// The proc-macro server (`libexec/rust-analyzer-proc-macro-srv` of the
     /// toolchain that built the proc-macro libraries).
     pub proc_macro_server: Option<PathBuf>,
+    /// Proc-macro libraries that are hosts built by Epitome itself
+    /// (`proc_macro::Host`), which need no server.
+    pub proc_macro_hosts: Vec<PathBuf>,
     /// Environment variables `env!` and `option_env!` see before the
     /// process's own (`STD_ENV_ARCH`, which `std` reads).
     pub env: Vec<(String, String)>,

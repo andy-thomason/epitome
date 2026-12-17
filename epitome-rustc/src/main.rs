@@ -11,6 +11,8 @@
 //! - `--no-cfg`: do not strip `cfg`; load every module whose file exists.
 //! - `--extern name=lib.so`: a proc-macro library (built by rustc) that the
 //!   crates use, as `name`.
+//! - `--extern-host name=EXE`: a proc-macro crate built by Epitome itself,
+//!   as a host executable (see `proc_macro::host_source`), used as `name`.
 //! - `--proc-macro-server PATH`: the server that runs proc macros; by
 //!   default the one beside the `rustc` on `PATH`.
 //! - `--dump-ast`: print each file's syntax tree, one node per line.
@@ -271,6 +273,15 @@ fn main() -> ExitCode {
                 options.threads = n;
             }
             _ if arg.starts_with("--parse-tree") => tree = value("--parse-tree").map(PathBuf::from),
+            _ if arg.starts_with("--extern-host") => {
+                let v = value("--extern-host").unwrap_or_default();
+                let Some((name, path)) = v.split_once('=') else {
+                    eprintln!("error: expected `--extern-host name=path`");
+                    return ExitCode::FAILURE;
+                };
+                options.proc_macro_hosts.push(PathBuf::from(path));
+                externs.push((name.to_string(), PathBuf::from(path)));
+            }
             _ if arg.starts_with("--extern") => {
                 let v = value("--extern").unwrap_or_default();
                 let Some((name, path)) = v.split_once('=') else {

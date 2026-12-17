@@ -344,12 +344,19 @@ impl Session {
         for c in crates.iter_mut() {
             let mut list = Vec::new();
             for (_, lib) in &c.proc_macros {
-                let Some(server) = &self.proc_macro_server else {
+                let host = self.options.proc_macro_hosts.contains(lib);
+                let server = self.proc_macro_server.as_ref();
+                if server.is_none() && !host {
                     c.errors.push(Error::new("", ErrorKind::NoProcMacroServer));
                     break;
-                };
+                }
                 if !cache.contains_key(lib) {
-                    match server.list_macros(lib) {
+                    let listed = if host {
+                        crate::proc_macro::Host::list_macros(lib)
+                    } else {
+                        server.unwrap().list_macros(lib)
+                    };
+                    match listed {
                         Ok(ms) => {
                             let ms = ms.into_iter().map(|(n, k)| (self.add_text("<proc macro>", n), k)).collect();
                             cache.insert(lib.clone(), ms);
@@ -821,12 +828,21 @@ impl<'x, 's> Expander<'x, 's> {
         body: &[Token<'s>],
         attr: Option<&[Token<'s>]>,
     ) -> Option<Vec<Token<'s>>> {
-        let server = self.session.proc_macro_server.as_ref()?;
+        let host = self.session.options.proc_macro_hosts.iter().any(|h| h == lib);
+        let server = self.session.proc_macro_server.as_ref();
+        if server.is_none() && !host {
+            return None;
+        }
         let site = file.ast.token(at).0;
         // A macro sees a doc comment as the attribute it stands for.
         let body = self.desugar_docs(body);
         let attr = attr.map(|a| self.desugar_docs(a));
-        match server.expand(lib, name, &body, attr.as_deref(), self.dir) {
+        let result = if host {
+            crate::proc_macro::Host::expand(lib, name, &body, attr.as_deref(), self.dir)
+        } else {
+            server.unwrap().expand(lib, name, &body, attr.as_deref(), self.dir)
+        };
+        match result {
             Ok(text) => match lex_text(self.session, &format!("<{name}!>"), text) {
                 Ok(t) => Some(t),
                 Err(e) => {

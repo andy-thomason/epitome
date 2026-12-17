@@ -171,6 +171,165 @@ impl Server {
     }
 }
 
+// ---- Hosts: proc-macro crates built by Epitome itself ----
+//
+// A host is an executable Epitome builds from three crates: its own
+// `proc_macro` (`proc_macro/proc_macro.rs`), the macro crate, and a `main`
+// made by `host_source`. The compiler runs it once per expansion: the
+// tokens go in as source text on stdin, the output comes back on stdout
+// after a `\u{1}` (whatever the macro prints before that is passed on to
+// our own stdout, as with rustc). `docs/proc-macros.md` follows one through.
+
+/// A procedural macro found in a macro crate's source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostMacro {
+    /// The name it is used by: the function's, or a derive's.
+    pub name: String,
+    /// The function that implements it.
+    pub func: String,
+    pub kind: ProcMacroKind,
+}
+
+/// The macros a macro crate defines, from its source text: each
+/// `#[proc_macro]`, `#[proc_macro_attribute]` or `#[proc_macro_derive(Name)]`
+/// attribute and the `fn` after it.
+pub fn scan_macros(src: &str) -> Vec<HostMacro> {
+    let mut out = Vec::new();
+    let mut pending: Option<(String, ProcMacroKind)> = None;
+    for line in src.lines() {
+        let l = line.trim();
+        if l.starts_with("//") {
+            continue;
+        }
+        if let Some(rest) = l.strip_prefix("#[proc_macro_derive(") {
+            let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+            pending = Some((name, ProcMacroKind::Derive));
+        } else if l.starts_with("#[proc_macro_attribute]") {
+            pending = Some((String::new(), ProcMacroKind::Attr));
+        } else if l.starts_with("#[proc_macro]") {
+            pending = Some((String::new(), ProcMacroKind::FuncLike));
+        } else if let Some(i) = l.find("fn ")
+            && let Some((name, kind)) = pending.take_if(|_| l.starts_with("pub fn ") || l.starts_with("fn "))
+        {
+            let func: String = l[i + 3..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+            out.push(HostMacro { name: if name.is_empty() { func.clone() } else { name }, func, kind });
+        }
+    }
+    out
+}
+
+/// The `main` of a host for macro crate `krate`: `host --list` prints
+/// `name<TAB>kind` lines; `host NAME` reads the input on stdin (an
+/// attribute macro's arguments, a `\u{1}`, then the item) and prints a
+/// `\u{1}` and the output.
+pub fn host_source(krate: &str, macros: &[HostMacro]) -> String {
+    let mut s = String::from(
+        "use proc_macro::TokenStream;\nuse std::io::Read;\n\nfn main() {\n    let args: Vec<String> = std::env::args().collect();\n",
+    );
+    s.push_str("    if args[1] == \"--list\" {\n");
+    for m in macros {
+        let kind = match m.kind {
+            ProcMacroKind::Derive => "CustomDerive",
+            ProcMacroKind::FuncLike => "FuncLike",
+            ProcMacroKind::Attr => "Attr",
+        };
+        s.push_str(&format!("        println!(\"{}\\t{kind}\");\n", m.name));
+    }
+    s.push_str("        return;\n    }\n");
+    s.push_str("    let mut input = String::new();\n    std::io::stdin().read_to_string(&mut input).unwrap();\n");
+    s.push_str("    let (attr, body) = match input.split_once('\\u{1}') {\n        Some((a, b)) => (a.to_string(), b.to_string()),\n        None => (String::new(), input.clone()),\n    };\n");
+    s.push_str(
+        "    let attr: TokenStream = attr.parse().unwrap();\n    let body: TokenStream = body.parse().unwrap();\n",
+    );
+    s.push_str("    let name = args[1].as_str();\n    let out = ");
+    for m in macros {
+        let call = match m.kind {
+            ProcMacroKind::Attr => format!("{krate}::{}(attr.clone(), body.clone())", m.func),
+            _ => format!("{krate}::{}(body.clone())", m.func),
+        };
+        s.push_str(&format!("if name == \"{}\" {{\n        {call}\n    }} else ", m.name));
+    }
+    s.push_str("{\n        panic!(\"no such macro\")\n    };\n    println!(\"\\u{1}{}\", out);\n}\n");
+    s
+}
+
+/// Tokens as source text for a host: a space between tokens, except where
+/// they touch in the source (so `>>` stays joint and `> >` does not).
+fn tokens_text(tokens: &[Token]) -> String {
+    let mut out = String::new();
+    for (i, t) in tokens.iter().enumerate() {
+        out.push_str(t.0);
+        if tokens.get(i + 1).is_none_or(|n| !t.touches(*n)) {
+            out.push(' ');
+        }
+    }
+    out
+}
+
+/// Running a host built by Epitome.
+pub struct Host;
+
+impl Host {
+    /// The macros the host at `exe` defines.
+    pub fn list_macros(exe: &Path) -> Result<Vec<(String, ProcMacroKind)>, ErrorKind> {
+        let out = Command::new(exe)
+            .arg("--list")
+            .output()
+            .map_err(|e| ErrorKind::ProcMacroStart { path: exe.display().to_string(), error: e.to_string() })?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut list = Vec::new();
+        for line in text.lines() {
+            let Some((name, kind)) = line.split_once('\t') else { return Err(ErrorKind::ProcMacroBadMacro) };
+            let kind = match kind {
+                "CustomDerive" => ProcMacroKind::Derive,
+                "FuncLike" => ProcMacroKind::FuncLike,
+                _ => ProcMacroKind::Attr,
+            };
+            list.push((name.to_string(), kind));
+        }
+        Ok(list)
+    }
+
+    /// Runs macro `name` of the host at `exe`, and returns its output as
+    /// source text.
+    pub fn expand(
+        exe: &Path,
+        name: &str,
+        body: &[Token],
+        attr: Option<&[Token]>,
+        dir: &Path,
+    ) -> Result<String, ErrorKind> {
+        let mut input = String::new();
+        if let Some(a) = attr {
+            input.push_str(&tokens_text(a));
+            input.push('\u{1}');
+        }
+        input.push_str(&tokens_text(body));
+        let mut child = Command::new(exe)
+            .arg(name)
+            .current_dir(dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| ErrorKind::ProcMacroStart { path: exe.display().to_string(), error: e.to_string() })?;
+        let mut stdin = child.stdin.take().unwrap();
+        let writer = std::thread::spawn(move || {
+            let _ = stdin.write_all(input.as_bytes());
+        });
+        let out = child.wait_with_output().map_err(|_| ErrorKind::ProcMacroStopped)?;
+        let _ = writer.join();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        match (out.status.success(), stdout.rfind('\u{1}')) {
+            (true, Some(i)) => {
+                print!("{}", &stdout[..i]);
+                Ok(stdout[i + 1..].trim_end().to_string())
+            }
+            _ => Err(ErrorKind::ProcMacroFailed(String::from_utf8_lossy(&out.stderr).trim().to_string())),
+        }
+    }
+}
+
 /// A flat token tree being built.
 #[derive(Default)]
 struct Flat {

@@ -127,6 +127,159 @@ pub struct Object {
     pub weak: Vec<String>,
 }
 
+const KINDS: [SectionKind; 9] = [
+    SectionKind::Text,
+    SectionKind::Data,
+    SectionKind::Bss,
+    SectionKind::ReadOnly,
+    SectionKind::RelRo,
+    SectionKind::EhFrame,
+    SectionKind::ExceptTable,
+    SectionKind::ThreadVars,
+    SectionKind::ThreadData,
+];
+
+impl Object {
+    /// The object as bytes, for a cache to keep (`from_bytes` reads them).
+    /// Not a format for anything else to read.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut o = Vec::new();
+        let put = |o: &mut Vec<u8>, n: u64| o.extend_from_slice(&n.to_le_bytes());
+        let text = |o: &mut Vec<u8>, s: &str| {
+            o.extend_from_slice(&(s.len() as u64).to_le_bytes());
+            o.extend_from_slice(s.as_bytes());
+        };
+        o.extend_from_slice(b"EPOBJ001");
+        put(&mut o, self.sections.len() as u64);
+        for s in &self.sections {
+            o.push(KINDS.iter().position(|&k| k == s.kind).unwrap() as u8);
+            match &s.name {
+                Some(n) => {
+                    o.push(1);
+                    text(&mut o, n);
+                }
+                None => o.push(0),
+            }
+            put(&mut o, s.align);
+            put(&mut o, s.data.len() as u64);
+            o.extend_from_slice(&s.data);
+            put(&mut o, s.bss_size);
+            put(&mut o, s.relocs.len() as u64);
+            for r in &s.relocs {
+                put(&mut o, r.offset);
+                o.extend_from_slice(&r.kind.0.to_le_bytes());
+                match r.target {
+                    RelocTarget::Symbol(k) => {
+                        o.push(0);
+                        put(&mut o, k as u64);
+                    }
+                    RelocTarget::Section(k) => {
+                        o.push(1);
+                        put(&mut o, k as u64);
+                    }
+                }
+                put(&mut o, r.addend as u64);
+                match r.instr {
+                    Some(i) => {
+                        o.push(1);
+                        put(&mut o, i as u64);
+                    }
+                    None => o.push(0),
+                }
+            }
+        }
+        put(&mut o, self.symbols.len() as u64);
+        for y in &self.symbols {
+            text(&mut o, &y.name);
+            match y.section {
+                Some(k) => {
+                    o.push(1);
+                    put(&mut o, k as u64);
+                }
+                None => o.push(0),
+            }
+            put(&mut o, y.value);
+            put(&mut o, y.size);
+            o.push(y.global as u8);
+            o.push(match y.kind {
+                SymbolKind::Func => 0,
+                SymbolKind::Object => 1,
+                SymbolKind::NoType => 2,
+            });
+        }
+        put(&mut o, self.weak.len() as u64);
+        for w in &self.weak {
+            text(&mut o, w);
+        }
+        o
+    }
+
+    /// An object from `to_bytes`'s, or why they are not one.
+    pub fn from_bytes(b: &[u8]) -> Result<Object, String> {
+        struct R<'a>(&'a [u8], usize);
+        impl R<'_> {
+            fn take(&mut self, n: usize) -> Result<&[u8], String> {
+                let s = self.0.get(self.1..self.1 + n).ok_or("a cached object cut short")?;
+                self.1 += n;
+                Ok(s)
+            }
+            fn u8(&mut self) -> Result<u8, String> {
+                Ok(self.take(1)?[0])
+            }
+            fn u64(&mut self) -> Result<u64, String> {
+                Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+            }
+            fn text(&mut self) -> Result<String, String> {
+                let n = self.u64()? as usize;
+                String::from_utf8(self.take(n)?.to_vec()).map_err(|e| e.to_string())
+            }
+        }
+        let mut r = R(b, 0);
+        if r.take(8)? != b"EPOBJ001" {
+            return Err("not a cached object".into());
+        }
+        let mut obj = Object::default();
+        for _ in 0..r.u64()? {
+            let kind = *KINDS.get(r.u8()? as usize).ok_or("a cached object with a section of no kind")?;
+            let name = if r.u8()? == 1 { Some(r.text()?) } else { None };
+            let align = r.u64()?;
+            let n = r.u64()? as usize;
+            let data = r.take(n)?.to_vec();
+            let bss_size = r.u64()?;
+            let mut relocs = Vec::new();
+            for _ in 0..r.u64()? {
+                let offset = r.u64()?;
+                let kind = RelocKind(u16::from_le_bytes(r.take(2)?.try_into().unwrap()));
+                let target = match r.u8()? {
+                    0 => RelocTarget::Symbol(r.u64()? as usize),
+                    _ => RelocTarget::Section(r.u64()? as usize),
+                };
+                let addend = r.u64()? as i64;
+                let instr = if r.u8()? == 1 { Some(r.u64()? as usize) } else { None };
+                relocs.push(Reloc { offset, kind, target, addend, instr });
+            }
+            obj.sections.push(Section { kind, name, align, data, bss_size, relocs });
+        }
+        for _ in 0..r.u64()? {
+            let name = r.text()?;
+            let section = if r.u8()? == 1 { Some(r.u64()? as usize) } else { None };
+            let value = r.u64()?;
+            let size = r.u64()?;
+            let global = r.u8()? == 1;
+            let kind = match r.u8()? {
+                0 => SymbolKind::Func,
+                1 => SymbolKind::Object,
+                _ => SymbolKind::NoType,
+            };
+            obj.symbols.push(Symbol { name, section, value, size, global, kind });
+        }
+        for _ in 0..r.u64()? {
+            obj.weak.push(r.text()?);
+        }
+        Ok(obj)
+    }
+}
+
 /// A piece of a global's initial value.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {

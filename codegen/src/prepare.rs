@@ -46,6 +46,8 @@ pub struct Ctx<'a> {
     /// Whether the convention passes homogeneous floating-point aggregates
     /// in floating-point registers (`Abi::hfa`).
     pub hfa: bool,
+    /// See `Options::tls_call`.
+    pub tls_call: Option<String>,
 }
 
 impl Ctx<'_> {
@@ -1089,6 +1091,33 @@ fn neon_intrinsics(cx: &mut Ctx, f: &mut Function) {
 /// (`tls.ie`, initial exec: x86's for programs and the libraries they
 /// load), the thread pointer plus that (`llvm.epitome.tls.ie`).
 fn thread_locals(cx: &mut Ctx, f: &mut Function) {
+    if let Some(name) = cx.tls_call.clone() {
+        let ptr = cx.m.types.ptr(0);
+        for b in f.layout.clone() {
+            let mut k = 0;
+            while k < f.blocks[b.index()].insts.len() {
+                let i = f.blocks[b.index()].insts[k];
+                let Op::Call(call) = &f.insts[i.index()].op else {
+                    k += 1;
+                    continue;
+                };
+                if !callee_name(cx.m, call).is_some_and(|n| n.starts_with("llvm.threadlocal.address.")) {
+                    k += 1;
+                    continue;
+                }
+                let var = call.args[0].value;
+                let r = f.insts[i.index()].result.unwrap();
+                let mut s = Seq { f, new: Vec::new() };
+                let addr = call_intrinsic(cx, &mut s, &name, vec![var], ptr);
+                s.f.replace_uses(Value::Local(r), addr);
+                let new = std::mem::take(&mut s.new);
+                let n = new.len();
+                f.blocks[b.index()].insts.splice(k..=k, new);
+                k += n;
+            }
+        }
+        return;
+    }
     let darwin = cx.m.triple.as_deref().is_some_and(|t| {
         let t = String::from_utf8_lossy(t);
         t.contains("apple") || t.contains("darwin") || t.contains("macos")

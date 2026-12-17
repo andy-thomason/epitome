@@ -26,7 +26,8 @@
 //! found (by halving) and fails on its own.
 //!
 //! Proc-macro crates are built by rustc and run by the toolchain's
-//! proc-macro server. With `EPITOME_UI_HOSTS=1` Epitome builds them
+//! proc-macro server. With `EPITOME_UI_HOSTS=1` Epitome builds them (and loads them, here;
+//! `EPITOME_UI_HOSTS=exe`: builds executables to run)
 //! itself, against its own `proc_macro` crate, into hosts that run them
 //! (`docs/proc-macros.md`); the lists of what fails are for the server.
 //!
@@ -599,11 +600,29 @@ fn use_hosts() -> bool {
     std::env::var_os("EPITOME_UI_HOSTS").is_some_and(|v| v != "0")
 }
 
-/// Builds the proc-macro crate at `path` into a host with Epitome (its
-/// cache keeps one built before).
+/// Whether those hosts are executables (`EPITOME_UI_HOSTS=exe`), not code
+/// loaded into the test (`EPITOME_UI_HOSTS=1`).
+fn exe_hosts() -> bool {
+    std::env::var_os("EPITOME_UI_HOSTS").is_some_and(|v| v == "exe")
+}
+
+/// The proc-macro crates loaded into this process, by `path#edition` (the
+/// library a crate is given as; a child process builds its own, from the
+/// cache the parent filled).
+static JITS: std::sync::Mutex<BTreeMap<PathBuf, std::sync::Arc<epitome_rustc::jit::JitHost>>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// Builds the proc-macro crate at `path` with Epitome: into a host executable
+/// (its cache keeps one built before), or compiled and loaded here, where it
+/// is known by its source's path.
 fn build_host(path: &Path, name: &str, edition: Edition) -> Option<PathBuf> {
-    let compiler = Path::new(env!("CARGO_BIN_EXE_epitome-rustc"));
-    epitome_rustc::proc_macro::build_host(compiler, path, name, year(edition), Some(Path::new(env!("CARGO_MANIFEST_DIR")))).ok()
+    if exe_hosts() {
+        let compiler = Path::new(env!("CARGO_BIN_EXE_epitome-rustc"));
+        return epitome_rustc::proc_macro::build_host(compiler, path, name, year(edition), Some(Path::new(env!("CARGO_MANIFEST_DIR")))).ok();
+    }
+    let host = epitome_rustc::jit::JitHost::build(path, name, year(edition)).ok()?;
+    let key = PathBuf::from(format!("{}#{}", path.display(), year(edition)));
+    JITS.lock().unwrap().insert(key.clone(), std::sync::Arc::new(host));
+    Some(key)
 }
 
 /// Builds the proc-macro crate at `path` with rustc (once each), for its
@@ -767,12 +786,38 @@ fn run(library: &Path, tests: &[&Test], want: Want) -> Vec<Option<String>> {
     let uses_pm = tests.iter().any(|t| !t.pm.is_empty() || t.aux.iter().any(|a| !a.pm.is_empty()));
     let server = if uses_pm && !use_hosts() { epitome_rustc::proc_macro::Server::from_rustc() } else { None };
     // With `EPITOME_UI_HOSTS=1` the proc-macro "libraries" are hosts.
-    let hosts: Vec<PathBuf> = if use_hosts() {
-        tests.iter().flat_map(|t| t.pm.iter().chain(t.aux.iter().flat_map(|a| a.pm.iter()))).map(|(_, p)| p.clone()).collect()
+    let libs: Vec<(String, PathBuf)> = if use_hosts() {
+        tests.iter().flat_map(|t| t.pm.iter().chain(t.aux.iter().flat_map(|a| a.pm.iter()))).cloned().collect()
     } else {
         Vec::new()
     };
-    let session = Session::new(Options { cfg: Some(CfgSet::host()), proc_macro_server: server, proc_macro_hosts: hosts, ..Default::default() });
+    let (hosts, jit) = if exe_hosts() {
+        (libs.into_iter().map(|(_, l)| l).collect(), Default::default())
+    } else {
+        let mut jits = JITS.lock().unwrap();
+        let mut list = Vec::new();
+        for (name, key) in libs {
+            if !jits.contains_key(&key) {
+                // In a child: the host the parent built, loaded from its cache.
+                let text = key.to_string_lossy().into_owned();
+                let Some((path, year)) = text.rsplit_once('#') else { continue };
+                if let Ok(h) = epitome_rustc::jit::JitHost::build(Path::new(path), &name, year) {
+                    jits.insert(key.clone(), std::sync::Arc::new(h));
+                }
+            }
+            if let Some(h) = jits.get(&key) {
+                list.push((key, h.clone()));
+            }
+        }
+        (Vec::new(), epitome_rustc::session::JitHosts(list))
+    };
+    let session = Session::new(Options {
+        cfg: Some(CfgSet::host()),
+        proc_macro_server: server,
+        proc_macro_hosts: hosts,
+        proc_macro_jit: jit,
+        ..Default::default()
+    });
     // Tests whose crates are all `#![no_core]` (over `minicore`) need no
     // standard library, which is most of a session's work: unless they
     // name `core` or derive (which writes `::core` paths), as rustc finds

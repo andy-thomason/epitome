@@ -228,6 +228,12 @@ pub fn scan_macros(src: &str) -> Vec<HostMacro> {
 /// of the attribute arguments' buffer (a `u32`), that buffer, and the
 /// item's, and writes the output's buffer to the file `RESULT`.
 pub fn host_source(krate: &str, macros: &[HostMacro]) -> String {
+    host_source_with(krate, macros, true)
+}
+
+/// `host_source`, without the `main` that runs as an executable (for a host
+/// loaded into the compiler, which has no `lang_start` to run it).
+pub fn host_source_with(krate: &str, macros: &[HostMacro], with_main: bool) -> String {
     let mut s = String::from(
         "use proc_macro::TokenStream;\nuse std::io::Read;\n\n\
          pub fn expand(name: &str, attr: &[u8], body: &[u8]) -> Vec<u8> {\n\
@@ -243,27 +249,46 @@ pub fn host_source(krate: &str, macros: &[HostMacro]) -> String {
         s.push_str(&format!("if name == \"{}\" {{\n        {call}\n    }} else ", m.name));
     }
     s.push_str("{\n        panic!(\"no such macro\")\n    };\n    proc_macro::__wire::encode(&out)\n}\n\n");
-    s.push_str("fn main() {\n    let args: Vec<String> = std::env::args().collect();\n    if args[1] == \"--list\" {\n");
-    for m in macros {
-        let kind = match m.kind {
-            ProcMacroKind::Derive => "CustomDerive",
-            ProcMacroKind::FuncLike => "FuncLike",
-            ProcMacroKind::Attr => "Attr",
-        };
-        s.push_str(&format!("        println!(\"{}\\t{kind}\");\n", m.name));
-    }
+    // The entry for a host loaded into the compiler (`jit`): C's calling
+    // convention, the buffers as pointers and lengths, and the result
+    // given to `sink`.
     s.push_str(
-        "        return;\n    }\n    let mut input = Vec::new();\n    std::io::stdin().read_to_end(&mut input).unwrap();\n\
-         \x20   let len = u32::from_le_bytes([input[0], input[1], input[2], input[3]]) as usize;\n\
-         \x20   let out = expand(&args[1], &input[4..4 + len], &input[4 + len..]);\n\
-         \x20   std::fs::write(&args[2], out).unwrap();\n}\n",
+        "#[unsafe(no_mangle)]\npub extern \"C\" fn epitome_pm_expand(\n\
+         \x20   name: *const u8, name_len: usize, attr: *const u8, attr_len: usize, body: *const u8, body_len: usize,\n\
+         \x20   sink: extern \"C\" fn(*mut u8, *const u8, usize), ctx: *mut u8,\n) {\n\
+         \x20   let (name, attr, body) = unsafe {\n\
+         \x20       (\n\
+         \x20           std::str::from_utf8_unchecked(std::slice::from_raw_parts(name, name_len)),\n\
+         \x20           std::slice::from_raw_parts(attr, attr_len),\n\
+         \x20           std::slice::from_raw_parts(body, body_len),\n\
+         \x20       )\n\
+         \x20   };\n\
+         \x20   let out = expand(name, attr, body);\n\
+         \x20   sink(ctx, out.as_ptr(), out.len());\n}\n\n",
     );
+    if with_main {
+        s.push_str("fn main() {\n    let args: Vec<String> = std::env::args().collect();\n    if args[1] == \"--list\" {\n");
+        for m in macros {
+            let kind = match m.kind {
+                ProcMacroKind::Derive => "CustomDerive",
+                ProcMacroKind::FuncLike => "FuncLike",
+                ProcMacroKind::Attr => "Attr",
+            };
+            s.push_str(&format!("        println!(\"{}\\t{kind}\");\n", m.name));
+        }
+        s.push_str(
+            "        return;\n    }\n    let mut input = Vec::new();\n    std::io::stdin().read_to_end(&mut input).unwrap();\n\
+             \x20   let len = u32::from_le_bytes([input[0], input[1], input[2], input[3]]) as usize;\n\
+             \x20   let out = expand(&args[1], &input[4..4 + len], &input[4 + len..]);\n\
+             \x20   std::fs::write(&args[2], out).unwrap();\n}\n",
+        );
+    }
     s
 }
 
 /// Tokens as a buffer of `proc_macro::__wire` for a host. A token's span
 /// is `base` plus its place in `tokens` (so 1 or more: 0 is the call site).
-fn to_wire(tokens: &[Token], base: u32) -> Vec<u8> {
+pub fn to_wire(tokens: &[Token], base: u32) -> Vec<u8> {
     let close = mbe_delims(tokens);
     let mut recs: Vec<u32> = Vec::new();
     let mut text = String::new();
@@ -328,7 +353,7 @@ pub struct Wire {
 }
 
 /// A buffer of `proc_macro::__wire` as text for the lexer, with the spans.
-fn from_wire(bytes: &[u8]) -> Result<Wire, ErrorKind> {
+pub fn from_wire(bytes: &[u8]) -> Result<Wire, ErrorKind> {
     let bad = || ErrorKind::BadTokenTree("wire");
     let word = |at: usize| -> Result<u32, ErrorKind> {
         let w = bytes.get(at..at + 4).ok_or_else(bad)?;
@@ -492,12 +517,15 @@ fn rs_files(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
 /// `cwd` (where rust-src is found from). The host is kept in a cache, named
 /// by a hash of everything that went into it, so a crate unchanged since
 /// last time is not built again.
-pub fn build_host(compiler: &Path, src: &Path, name: &str, edition: &str, cwd: Option<&Path>) -> Result<PathBuf, String> {
-    let text = std::fs::read_to_string(src).map_err(|e| format!("cannot read `{}`: {e}", src.display()))?;
-    let macros = scan_macros(&text);
-    if macros.is_empty() {
-        return Err(format!("`{}` defines no procedural macros", src.display()));
-    }
+/// The directory a host (executable or compiled for loading) made of the
+/// compiler, our `proc_macro` crate and the macro crate's files is kept
+/// in.
+pub fn host_dir(src: &Path, name: &str, edition: &str) -> Result<PathBuf, String> {
+    let compiler = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("epitome-rustc"));
+    host_dir_for(&compiler, src, name, edition)
+}
+
+fn host_dir_for(compiler: &Path, src: &Path, name: &str, edition: &str) -> Result<PathBuf, String> {
     // What the host is made of: the compiler, our crate, and the macro
     // crate's files.
     let mut key = Vec::new();
@@ -517,6 +545,17 @@ pub fn build_host(compiler: &Path, src: &Path, name: &str, edition: &str, cwd: O
         key.extend_from_slice(&std::fs::read(f).unwrap_or_default());
     }
     let dir = std::env::temp_dir().join("epitome-hosts").join(format!("{:016x}", crate::hash::fnv(&key)));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make `{}`: {e}", dir.display()))?;
+    Ok(dir)
+}
+
+pub fn build_host(compiler: &Path, src: &Path, name: &str, edition: &str, cwd: Option<&Path>) -> Result<PathBuf, String> {
+    let text = std::fs::read_to_string(src).map_err(|e| format!("cannot read `{}`: {e}", src.display()))?;
+    let macros = scan_macros(&text);
+    if macros.is_empty() {
+        return Err(format!("`{}` defines no procedural macros", src.display()));
+    }
+    let dir = host_dir_for(compiler, src, name, edition)?;
     let exe = dir.join("host");
     if exe.exists() {
         return Ok(exe);

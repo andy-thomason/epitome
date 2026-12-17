@@ -154,6 +154,12 @@ pub struct Options {
     /// the text if it is wanted after all (inline assembly wants it: only
     /// the assembler reads that).
     pub no_asm: bool,
+    /// Code that is to be loaded into a process that already runs threads
+    /// (`load`): the name of a function `ptr f(ptr)` that gives the address
+    /// of a thread-local variable in the calling thread, given the address
+    /// of the variable's initial value. A thread-local access is a call of
+    /// it, not the sequence a linker would settle.
+    pub tls_call: Option<String>,
 }
 
 /// Time spent in each stage of compiling functions, summed over every
@@ -453,7 +459,7 @@ pub fn compile(t: &Target, m: &mut Module, opts: &Options) -> Result<Compiled, S
         threads,
         || skeleton.clone(),
         |m, j| {
-            let mut cx = Ctx { m, dl: &dl, t, features: Default::default(), hfa: abi.hfa };
+            let mut cx = Ctx { m, dl: &dl, t, features: Default::default(), hfa: abi.hfa, tls_call: opts.tls_call.clone() };
             let _counted = chop.enter(j);
             compile_function(t, &abi, &mut cx, &jobs[j].1, opts)
         },
@@ -491,7 +497,7 @@ pub fn compile(t: &Target, m: &mut Module, opts: &Options) -> Result<Compiled, S
         }
         funcs.push(mf);
     }
-    let cx = Ctx { m, dl: &dl, t, features: Default::default(), hfa: abi.hfa };
+    let cx = Ctx { m, dl: &dl, t, features: Default::default(), hfa: abi.hfa, tls_call: None };
     let min_os = min_os_version(&String::from_utf8_lossy(cx.m.triple.as_deref().unwrap_or_default()));
     // A machine without globals has no data: `fits` has rejected every
     // function that would use some, so what is left is unused.

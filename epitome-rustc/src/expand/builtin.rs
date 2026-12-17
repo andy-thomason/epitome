@@ -18,6 +18,7 @@ const EXPANDED: &[&str] = &[
     "cfg",
     "include",
     "stringify",
+    "quote",
     "concat",
     "line",
     "column",
@@ -167,6 +168,106 @@ fn joined(input: &[Token]) -> String {
     s
 }
 
+/// `proc_macro::quote!`: an expression that builds the `TokenStream` of
+/// `input`, where `$name` is the tokens of the value `name` (a `ToTokens`)
+/// and `$$` is a `$`. (Repetitions, `$( .. ) sep *`, are not done yet: they
+/// panic when the macro runs.)
+fn quote_stream(input: &[Token]) -> Result<String, &'static str> {
+    if input.is_empty() {
+        return Ok("::proc_macro::TokenStream::new()".to_string());
+    }
+    let mut out = String::from("{ let mut ts = ::proc_macro::TokenStream::new(); ");
+    quote_tokens(input, &mut out)?;
+    out.push_str(" ts }");
+    Ok(out)
+}
+
+fn quote_tokens(input: &[Token], out: &mut String) -> Result<(), &'static str> {
+    let mut i = 0;
+    let push = |out: &mut String, tree: &str| {
+        out.push_str(&format!("::proc_macro::ToTokens::to_tokens(&{tree}, &mut ts); "));
+    };
+    while i < input.len() {
+        let t = input[i];
+        // A group: its tokens quoted, inside.
+        if matches!(t.0, "(" | "[" | "{") {
+            let close = matching(input, i).ok_or("an unclosed delimiter in `quote!`")?;
+            let delim = match t.0 {
+                "(" => "Parenthesis",
+                "[" => "Bracket",
+                _ => "Brace",
+            };
+            let mut inner = String::from("{ let mut ts = ::proc_macro::TokenStream::new(); ");
+            quote_tokens(&input[i + 1..close], &mut inner)?;
+            inner.push_str(" ts }");
+            push(out, &format!("::proc_macro::TokenTree::Group(::proc_macro::Group::new(::proc_macro::Delimiter::{delim}, {inner}))"));
+            i = close + 1;
+            continue;
+        }
+        if matches!(t.0, ")" | "]" | "}") {
+            return Err("an unexpected closing delimiter in `quote!`");
+        }
+        if t.0 == "$" {
+            let Some(&next) = input.get(i + 1) else { return Err("a trailing `$` in `quote!`") };
+            if next.0 == "$" {
+                push(out, "::proc_macro::TokenTree::Punct(::proc_macro::Punct::new('$', ::proc_macro::Spacing::Alone))");
+            } else if next.is_ident() {
+                push(out, next.0);
+                // (Only the ident: `$x.y` is `x`'s tokens, then `.y`.)
+            } else if next.0 == "(" {
+                out.push_str("panic!(\"repetitions in `quote!` are not supported yet\"); ");
+                i = matching(input, i + 1).ok_or("an unclosed delimiter in `quote!`")?;
+                // The separator and `*`.
+                while input.get(i + 1).is_some_and(|t| t.is_punct() && !matches!(t.0, "(" | "[" | "{")) && input[i].0 != "*" {
+                    i += 1;
+                }
+                i += 1;
+                continue;
+            } else {
+                return Err("`$` must be followed by an ident, `$` or a repetition in `quote!`");
+            }
+            i += 2;
+            continue;
+        }
+        if t.is_lifetime() {
+            push(out, "::proc_macro::TokenTree::Punct(::proc_macro::Punct::new('\\'', ::proc_macro::Spacing::Joint))");
+            push(out, &format!("::proc_macro::TokenTree::Ident(::proc_macro::Ident::new({:?}, ::proc_macro::Span::def_site()))", &t.0[1..]));
+        } else if t.is_literal() {
+            push(out, &format!("::proc_macro::__quote_literal({:?})", t.0));
+        } else if t.is_ident() {
+            match t.0.strip_prefix("r#") {
+                Some(n) => push(out, &format!("::proc_macro::TokenTree::Ident(::proc_macro::Ident::new_raw({n:?}, ::proc_macro::Span::def_site()))")),
+                None => push(out, &format!("::proc_macro::TokenTree::Ident(::proc_macro::Ident::new({:?}, ::proc_macro::Span::def_site()))", t.0)),
+            }
+        } else {
+            let ch = t.0.chars().next().unwrap();
+            let joint = input.get(i + 1).is_some_and(|n| n.is_punct() && !matches!(n.0, "(" | "[" | "{" | ")" | "]" | "}") && t.touches(*n));
+            let spacing = if joint { "Joint" } else { "Alone" };
+            push(out, &format!("::proc_macro::TokenTree::Punct(::proc_macro::Punct::new({ch:?}, ::proc_macro::Spacing::{spacing}))"));
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+/// The index of the delimiter that closes the one at `open`.
+fn matching(input: &[Token], open: usize) -> Option<usize> {
+    let mut depth = 0;
+    for (k, t) in input.iter().enumerate().skip(open) {
+        match t.0 {
+            "(" | "[" | "{" => depth += 1,
+            ")" | "]" | "}" => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(k);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Expands built-in `name`. `Ok(None)` leaves the call as it is.
 pub fn expand<'s>(cx: &Context<'_, 's>, name: &str, input: &[Token<'s>]) -> Result<Option<Vec<Token<'s>>>, Error<'s>> {
     match name {
@@ -177,6 +278,13 @@ pub fn expand<'s>(cx: &Context<'_, 's>, name: &str, input: &[Token<'s>]) -> Resu
             Ok(Some(vec![Token(if v { "true" } else { "false" })]))
         }
         "stringify" => cx.text("<stringify!>", quote(&joined(input))).map(Some),
+        "quote" => {
+            let text = match quote_stream(input) {
+                Ok(t) => t,
+                Err(why) => return Err(cx.error(ErrorKind::BadTokenTree(why))),
+            };
+            cx.text("<quote!>", text).map(Some)
+        }
         "concat" => concat(cx, input),
         "line" | "column" => {
             let site = cx.site();

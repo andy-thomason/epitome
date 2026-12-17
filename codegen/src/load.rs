@@ -47,6 +47,12 @@ pub struct Loaded {
     /// address. (A global one wins over a local one of the same name.)
     symbols: HashMap<String, usize>,
     syntax: Syntax,
+    /// The initial values of the thread-local variables (where loaded with
+    /// `tls`): start and length. Code reaches a variable through a call of
+    /// `Options::tls_call`, given an address in here.
+    tls: Option<(usize, usize)>,
+    /// The constructors' lists (`.init_array`): start and length.
+    init_arrays: Vec<(usize, usize)>,
 }
 
 // The code and read-only data are never written again; writable data is
@@ -55,6 +61,36 @@ unsafe impl Send for Loaded {}
 unsafe impl Sync for Loaded {}
 
 impl Loaded {
+    /// Every symbol and its address, by address (for a debugger's sake).
+    pub fn symbol_table(&self) -> Vec<(usize, &str)> {
+        let mut v: Vec<(usize, &str)> = self.symbols.iter().map(|(n, &a)| (a, n.as_str())).collect();
+        v.sort();
+        v
+    }
+
+    /// The place and size of the thread-local variables' initial values.
+    pub fn tls_template(&self) -> Option<(usize, usize)> {
+        self.tls
+    }
+
+    /// Runs the module's constructors (what `llvm.global_ctors` lists), in
+    /// the order the list gives, as a program's start would.
+    ///
+    /// # Safety
+    ///
+    /// The compiled code must be safe to run.
+    pub unsafe fn run_constructors(&self) {
+        for &(start, len) in &self.init_arrays {
+            for k in 0..len / 8 {
+                let f = unsafe { *((start + 8 * k) as *const usize) };
+                if f != 0 {
+                    let f: extern "C" fn() = unsafe { std::mem::transmute(f) };
+                    f();
+                }
+            }
+        }
+    }
+
     /// The address of `name`, as the IR names it (or as the object does:
     /// Mach-O's `_name`).
     pub fn address(&self, name: &str) -> Option<*const u8> {
@@ -103,6 +139,14 @@ pub fn load(t: &Target, c: &Compiled, resolve: impl FnMut(&str) -> Option<*const
     load_object(t, &obj, c.abi.syntax, resolve)
 }
 
+/// `load`, with thread-local variables allowed: their initial values are
+/// kept (`Loaded::tls_template`), for code compiled with
+/// `Options::tls_call`, which asks for each thread's copy.
+pub fn load_tls(t: &Target, c: &Compiled, resolve: impl FnMut(&str) -> Option<*const u8>) -> Result<Loaded, String> {
+    let obj = if c.has_inline_asm() { c.assembled(t)?.object } else { c.object(t)? };
+    load_object_with(t, &obj, c.abi.syntax, true, resolve)
+}
+
 /// A resolver of the symbols this process has: those of the program and
 /// the libraries it has loaded (`dlsym` of `RTLD_DEFAULT`).
 pub fn process_symbol(name: &str) -> Option<*const u8> {
@@ -118,13 +162,16 @@ enum Region {
     Code,
     ReadOnly,
     Data,
+    /// The thread-local variables' initial values (with `tls`).
+    Tls,
 }
 
-fn region(kind: SectionKind) -> Option<Region> {
+fn region(kind: SectionKind, tls: bool) -> Option<Region> {
     match kind {
         SectionKind::Text => Some(Region::Code),
         SectionKind::ReadOnly | SectionKind::RelRo => Some(Region::ReadOnly),
         SectionKind::Data | SectionKind::Bss => Some(Region::Data),
+        SectionKind::ThreadVars | SectionKind::ThreadData if tls => Some(Region::Tls),
         SectionKind::EhFrame | SectionKind::ExceptTable | SectionKind::ThreadVars | SectionKind::ThreadData => None,
     }
 }
@@ -157,6 +204,17 @@ pub fn load_object(
     t: &Target,
     obj: &Object,
     syntax: Syntax,
+    resolve: impl FnMut(&str) -> Option<*const u8>,
+) -> Result<Loaded, String> {
+    load_object_with(t, obj, syntax, false, resolve)
+}
+
+/// `load_object`, with thread-local variables allowed if `tls`.
+pub fn load_object_with(
+    t: &Target,
+    obj: &Object,
+    syntax: Syntax,
+    tls: bool,
     mut resolve: impl FnMut(&str) -> Option<*const u8>,
 ) -> Result<Loaded, String> {
     let m = &t.machine;
@@ -168,12 +226,12 @@ pub fn load_object(
         return Err(format!("code for machine {} cannot run on this one ({HOST_MACHINE})", m.elf_machine));
     }
     for s in &obj.sections {
-        if matches!(s.kind, SectionKind::ThreadVars | SectionKind::ThreadData) && s.size() > 0 {
+        if !tls && matches!(s.kind, SectionKind::ThreadVars | SectionKind::ThreadData) && s.size() > 0 {
             return Err("thread-local variables cannot be loaded".into());
         }
     }
     let page = sys::page_size();
-    let loaded = |s: usize| region(obj.sections[s].kind).is_some();
+    let loaded = |s: usize| region(obj.sections[s].kind, tls).is_some();
     // What the loaded sections refer to that the object does not define,
     // and which of those calls reach (through stubs) or the GOT holds.
     let mut externs: HashMap<usize, usize> = HashMap::new();
@@ -205,13 +263,13 @@ pub fn load_object(
     // Where everything goes: each region's sections in order, the stubs
     // after the code and the GOT after the read-only data.
     let mut at = vec![0usize; obj.sections.len()];
-    let mut ends = [0usize; 3];
+    let mut ends = [0usize; 4];
     let mut stubs_at = 0;
     let mut got_at = 0;
-    for (r, region_kind) in [Region::Code, Region::ReadOnly, Region::Data].into_iter().enumerate() {
+    for (r, region_kind) in [Region::Code, Region::ReadOnly, Region::Data, Region::Tls].into_iter().enumerate() {
         let mut end = if r == 0 { 0 } else { ends[r - 1].next_multiple_of(page) };
         for (k, s) in obj.sections.iter().enumerate() {
-            if region(s.kind) == Some(region_kind) {
+            if region(s.kind, tls) == Some(region_kind) {
                 end = end.next_multiple_of(s.align.max(1) as usize);
                 at[k] = end;
                 end += s.size() as usize;
@@ -226,15 +284,24 @@ pub fn load_object(
                 got_at = end.next_multiple_of(8);
                 end = got_at + 8 * got.len();
             }
-            Region::Data => {}
+            Region::Data | Region::Tls => {}
         }
         ends[r] = end;
     }
     let code_size = ends[0].next_multiple_of(page);
     let ro_size = ends[1].next_multiple_of(page) - code_size;
-    let size = ends[2].next_multiple_of(page).max(page);
+    let size = ends[3].next_multiple_of(page).max(page);
     let base = sys::map(size, code_size)?;
-    let mut image = Loaded { base, size, symbols: HashMap::new(), syntax };
+    let tls_len = ends[3] - ends[2].next_multiple_of(page);
+    let tls_at = base as usize + ends[2].next_multiple_of(page);
+    let mut image = Loaded {
+        base,
+        size,
+        symbols: HashMap::new(),
+        syntax,
+        tls: (tls && tls_len > 0).then_some((tls_at, tls_len)),
+        init_arrays: Vec::new(),
+    };
     // Writes to the code are allowed until this goes.
     let writing = sys::Writing::start();
 
@@ -345,6 +412,11 @@ pub fn load_object(
                 }
                 u => return Err(format!("{}: relocations of use {u:?} cannot be loaded ({})", def.name, name())),
             }
+        }
+    }
+    for (k, s) in obj.sections.iter().enumerate() {
+        if loaded(k) && s.name.as_deref().is_some_and(|n| n.starts_with(".init_array")) {
+            image.init_arrays.push((base as usize + at[k], s.data.len()));
         }
     }
     drop(writing);

@@ -57,6 +57,110 @@ impl fmt::Debug for Span {
     }
 }
 
+/// `quote!(..)` is an expression for a `TokenStream` of its tokens, where `$x`
+/// is the tokens of `x` (a `ToTokens`) and `$$` a `$`. The compiler does it
+/// (`expand::builtin`). Repetitions are not done yet.
+#[rustc_builtin_macro]
+pub macro quote($($t:tt)*) {
+    /* compiler built-in */
+}
+
+/// What `quote!` can put in a stream.
+pub trait ToTokens {
+    fn to_tokens(&self, tokens: &mut TokenStream);
+    fn into_token_stream(self) -> TokenStream
+    where
+        Self: Sized,
+    {
+        let mut ts = TokenStream::new();
+        self.to_tokens(&mut ts);
+        ts
+    }
+}
+
+impl ToTokens for TokenTree {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        tokens.extend([self.clone()]);
+    }
+}
+impl ToTokens for TokenStream {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        tokens.extend(self.clone());
+    }
+}
+impl ToTokens for Group {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        tokens.extend([TokenTree::Group(self.clone())]);
+    }
+}
+impl ToTokens for Ident {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        tokens.extend([TokenTree::Ident(self.clone())]);
+    }
+}
+impl ToTokens for Punct {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        tokens.extend([TokenTree::Punct(self.clone())]);
+    }
+}
+impl ToTokens for Literal {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        tokens.extend([TokenTree::Literal(self.clone())]);
+    }
+}
+impl<T: ToTokens + ?Sized> ToTokens for &T {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        (**self).to_tokens(tokens);
+    }
+}
+impl<T: ToTokens> ToTokens for Option<T> {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        if let Some(t) = self {
+            t.to_tokens(tokens);
+        }
+    }
+}
+impl ToTokens for str {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        Literal::string(self).to_tokens(tokens);
+    }
+}
+impl ToTokens for String {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        Literal::string(self).to_tokens(tokens);
+    }
+}
+impl ToTokens for char {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        Literal::character(*self).to_tokens(tokens);
+    }
+}
+impl ToTokens for bool {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        Ident::new(if *self { "true" } else { "false" }, Span::call_site()).to_tokens(tokens);
+    }
+}
+macro_rules! int_to_tokens {
+    ($($t:ident $f:ident),*) => {$(
+        impl ToTokens for $t {
+            fn to_tokens(&self, tokens: &mut TokenStream) {
+                Literal::$f(*self).to_tokens(tokens);
+            }
+        }
+    )*};
+}
+int_to_tokens!(u8 u8_suffixed, u16 u16_suffixed, u32 u32_suffixed, u64 u64_suffixed, usize usize_suffixed,
+    i8 i8_suffixed, i16 i16_suffixed, i32 i32_suffixed, i64 i64_suffixed, isize isize_suffixed);
+
+/// A literal as it is written, for `quote!`.
+#[doc(hidden)]
+pub fn __quote_literal(text: &str) -> TokenTree {
+    match Literal::from_str(text) {
+        Ok(l) => TokenTree::Literal(l),
+        Err(_) => panic!("`{}` is not a literal", text),
+    }
+}
+
 /// The brackets round a group.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Delimiter {
@@ -1081,6 +1185,16 @@ pub mod __wire {
 mod pretty {
     use super::*;
 
+    /// The characters of `t`. (Not `chars().count()`, whose version for long
+    /// strings Epitome cannot lower yet.)
+    fn width(t: &str) -> isize {
+        let mut n = 0;
+        for _ in t.chars() {
+            n += 1;
+        }
+        n
+    }
+
     const MARGIN: isize = 78;
     const INDENT: isize = 4;
 
@@ -1224,7 +1338,7 @@ mod pretty {
         let mut total: Vec<isize> = vec![0; items.len() + 1];
         for (i, it) in items.iter().enumerate() {
             let w = match it {
-                Item::Text(t) => t.chars().count() as isize,
+                Item::Text(t) => width(t),
                 Item::Break(_) => 1,
                 _ => 0,
             };
@@ -1268,7 +1382,7 @@ mod pretty {
             match it {
                 Item::Text(t) => {
                     out.push_str(t);
-                    col += t.chars().count() as isize;
+                    col += width(t);
                 }
                 Item::Begin(offset, consistent) => {
                     let kind = if size[i] <= MARGIN - col { 0 } else if *consistent { 1 } else { 2 };

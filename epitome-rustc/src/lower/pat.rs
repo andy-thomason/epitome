@@ -377,6 +377,27 @@ impl Fx<'_, '_, '_, '_> {
                 self.path_test(pat, kids[0], res.clone(), p, fail)
             }
             Kind::LitPat => {
+                // A string literal against a `&str`: the lengths, then the bytes.
+                // (The place is the `str` itself: matching looks through the `&`.)
+                if tcx.kind(p.ty) == TyKind::Str {
+                    let str_ref = tcx.mk(TyKind::Ref(crate::ty::Mutbl::Not, p.ty));
+                    let want = self.literal_of(kids[0], str_ref)?;
+                    let want = self.deref(want)?;
+                    let got = p;
+                    let (Some(want_len), Some(got_len)) = (want.meta, got.meta) else {
+                        return Err("a `str` without a length".into());
+                    };
+                    let same_len = self.b.icmp(ICmpPred::Eq, got_len, want_len);
+                    self.test(same_len, fail)?;
+                    let ptr = self.ptr_t();
+                    let isz = self.isize_t();
+                    let i32t = self.b.module().types.int(32);
+                    let g = self.b.module().declare("memcmp", i32t, &[ptr, ptr, isz], false);
+                    let c = self.b.call(g, &[got.addr, want.addr, want_len]).unwrap();
+                    let zero = self.b.const_int(i32t, 0);
+                    let same = self.b.icmp(ICmpPred::Eq, c, zero);
+                    return self.test(same, fail);
+                }
                 let want = self.lit_value(kids[0], p.ty)?;
                 let got = self.load(p)?;
                 if matches!(tcx.kind(p.ty), TyKind::Ref(..)) {

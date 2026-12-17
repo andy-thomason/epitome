@@ -1290,6 +1290,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 None => (pl.to_vec(), al.to_vec()),
             };
             if self.self_matches(pt, t) && self.args_unify(&pa, &aa) {
+                // What a bound binds may be a projection of its own
+                // (`type IntoIter: Iterator<Item = Self::Item>`): followed.
+                if matches!(tcx.kind(ty), TyKind::Projection(..)) {
+                    return Some(self.normalize(ty, depth + 1));
+                }
                 return Some(ty);
             }
             self.rollback(s);

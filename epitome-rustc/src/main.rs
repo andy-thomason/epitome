@@ -890,7 +890,7 @@ fn build(
 fn crate_name(root: &Path) -> String {
     let stem = root.file_stem().map_or(String::new(), |s| s.to_string_lossy().into_owned());
     if !matches!(stem.as_str(), "lib" | "main" | "mod") {
-        return stem;
+        return stem.replace('-', "_");
     }
     let mut dir = root.parent();
     if dir.is_some_and(|d| d.file_name().is_some_and(|n| n == "src")) {
@@ -993,5 +993,18 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
         } else if p.extension().is_some_and(|x| x == "rs") {
             out.push(p);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::crate_name;
+    use std::path::Path;
+
+    #[test]
+    fn crate_names_are_identifiers() {
+        assert_eq!(crate_name(Path::new("a/test-macros.rs")), "test_macros");
+        assert_eq!(crate_name(Path::new("my-crate/src/lib.rs")), "my_crate");
+        assert_eq!(crate_name(Path::new("hello.rs")), "hello");
     }
 }

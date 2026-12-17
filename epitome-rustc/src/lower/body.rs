@@ -2082,6 +2082,12 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
 
     fn literal(&mut self, n: NodeId) -> R<Operand> {
         let t = self.ty(n)?;
+        self.literal_of(n, t)
+    }
+
+    /// The literal token of `n` as a value of type `t` (a pattern's
+    /// literal has no type of its own recorded).
+    pub(super) fn literal_of(&mut self, n: NodeId, t: Ty) -> R<Operand> {
         let tok = self.body.ast.token(n).0;
         let tcx = self.cx.tcx;
         match tcx.kind(t) {

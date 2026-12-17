@@ -9,10 +9,14 @@
 //! - `--cfg name` or `--cfg 'name="value"'`: set a configuration option,
 //!   on top of the host's (`target_os`, `unix`, `debug_assertions`, ...).
 //! - `--no-cfg`: do not strip `cfg`; load every module whose file exists.
+//! - `--crate-type proc-macro`: build the crate (the last root file) into a
+//!   host executable at `-o PATH` (see `proc_macro::build_host`).
+//! - `--crate-edition name=year`: crate `name`'s own edition.
 //! - `--extern name=lib.so`: a proc-macro library (built by rustc) that the
 //!   crates use, as `name`.
 //! - `--crate-name NAME`: the name of the crate whose root file comes next
 //!   (by default the file's stem, with `-` as `_`).
+//!   `--extern name=macros.rs` (a source file) builds the host itself.
 //! - `--extern-host name=EXE`: a proc-macro crate built by Epitome itself,
 //!   as a host executable (see `proc_macro::host_source`), used as `name`.
 //! - `--proc-macro-server PATH`: the server that runs proc macros; by
@@ -145,6 +149,8 @@ fn main() -> ExitCode {
     let mut files = Vec::new();
     // `--crate-name N`: the name of the next file's crate.
     let mut pending_name: Option<String> = None;
+    let mut crate_editions: Vec<(String, Edition)> = Vec::new();
+    let mut proc_macro_crate = false;
     let mut crate_names: std::collections::HashMap<PathBuf, String> = std::collections::HashMap::new();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -279,6 +285,24 @@ fn main() -> ExitCode {
             }
             _ if arg.starts_with("--parse-tree") => tree = value("--parse-tree").map(PathBuf::from),
             _ if arg.starts_with("--crate-name") => pending_name = value("--crate-name"),
+            _ if arg.starts_with("--crate-edition") => {
+                let v = value("--crate-edition").unwrap_or_default();
+                match v.split_once('=') {
+                    Some((n, y)) if Edition::parse(y).is_some() => crate_editions.push((n.to_string(), Edition::parse(y).unwrap())),
+                    _ => {
+                        eprintln!("error: `--crate-edition` takes `name=year`, not `{v}`");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            _ if arg.starts_with("--crate-type") => {
+                let v = value("--crate-type").unwrap_or_default();
+                if v != "proc-macro" {
+                    eprintln!("error: `--crate-type` is only `proc-macro` (a host executable, with `-o`), not `{v}`");
+                    return ExitCode::FAILURE;
+                }
+                proc_macro_crate = true;
+            }
             _ if arg.starts_with("--extern-host") => {
                 let v = value("--extern-host").unwrap_or_default();
                 let Some((name, path)) = v.split_once('=') else {
@@ -355,7 +379,47 @@ fn main() -> ExitCode {
     if !no_cfg {
         options.cfg = Some(cfg);
     }
-    if !externs.is_empty() && options.proc_macro_server.is_none() {
+    // `--crate-type proc-macro`: the macro crate built into a host, at `-o`.
+    let compiler = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("epitome-rustc"));
+    if proc_macro_crate {
+        let (Some(src), Some(out)) = (files.last(), output.as_ref()) else {
+            eprintln!("error: `--crate-type proc-macro` takes the crate's root file and `-o PATH`");
+            return ExitCode::FAILURE;
+        };
+        let name = crate_names.get(src).cloned().unwrap_or_else(|| crate_name(src));
+        let e = crate_editions.iter().rev().find(|(n, _)| *n == name).map_or(edition, |(_, e)| *e);
+        return match epitome_rustc::proc_macro::build_host(&compiler, src, &name, e.year(), None) {
+            Ok(host) => match std::fs::copy(&host, out) {
+                Ok(_) => ExitCode::SUCCESS,
+                Err(err) => {
+                    eprintln!("error: cannot write `{}`: {err}", out.display());
+                    ExitCode::FAILURE
+                }
+            },
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    // `--extern name=macros.rs`: the proc-macro crate's source, built into a
+    // host here (and again only when it changes).
+    for (name, path) in externs.iter_mut() {
+        if path.extension().is_some_and(|e| e == "rs") {
+            let e = crate_editions.iter().rev().find(|(n, _)| n == name).map_or(edition, |(_, e)| *e);
+            match epitome_rustc::proc_macro::build_host(&compiler, path, name, e.year(), None) {
+                Ok(host) => {
+                    options.proc_macro_hosts.push(host.clone());
+                    *path = host;
+                }
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+    }
+    if !externs.is_empty() && options.proc_macro_server.is_none() && options.proc_macro_hosts.len() < externs.len() {
         options.proc_macro_server = epitome_rustc::proc_macro::Server::from_rustc();
     }
     let session = Session::new(options);
@@ -383,7 +447,9 @@ fn main() -> ExitCode {
         .into_iter()
         .chain(runtime)
         .chain(files.iter().map(|f| {
-            let mut root = CrateRoot::new(crate_names.get(f).cloned().unwrap_or_else(|| crate_name(f)), f).edition(edition);
+            let name = crate_names.get(f).cloned().unwrap_or_else(|| crate_name(f));
+            let e = crate_editions.iter().rev().find(|(n, _)| *n == name).map_or(edition, |(_, e)| *e);
+            let mut root = CrateRoot::new(name, f).edition(e);
             for (name, lib) in &externs {
                 root = root.proc_macro(name.clone(), lib.clone());
             }

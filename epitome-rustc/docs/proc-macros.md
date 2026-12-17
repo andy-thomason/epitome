@@ -77,16 +77,35 @@ item).
 
 ## Using it
 
+The compiler builds the host itself, once per macro crate and edition, and
+keeps it in `$TMPDIR/epitome-hosts/<hash>` (the hash covers the compiler,
+our `proc_macro` crate and the macro crate's files, so a changed crate is
+built again and an unchanged one is not):
+
+```sh
+# a crate that uses a macro crate, given as source
+epitome-rustc --extern hello=hello.rs use_hello.rs --pretty
+
+# the host as a file of its own
+epitome-rustc --crate-type proc-macro hello.rs -o hello-host
+epitome-rustc --extern-host hello=./hello-host use_hello.rs --pretty
+```
+
+`--crate-edition hello=2024` gives the macro crate its own edition (our
+`proc_macro` crate and the generated `main` are 2024). A macro crate with no
+`#[proc_macro]` function is an error. `proc_macro::build_host` is the same
+from a program.
+
+By hand, the three steps are:
+
 ```sh
 # 1. make the host's main
 #    (proc_macro::host_source("hello", &proc_macro::scan_macros(src)))
 # 2. build all three crates
 epitome-rustc --std --edition 2024 \
     epitome-rustc/proc_macro/proc_macro.rs hello.rs host.rs -o hello-host
-# 3. compile a crate that uses it
-epitome-rustc --extern-host hello=./hello-host use_hello.rs --pretty
 ```
 
-`tests/proc_macro_host.rs` does all three and checks that the expansion
-of `tests/proc_macro/use_hello.rs` is the one the server gives
+`tests/proc_macro_host.rs` does both and checks that the expansion of
+`tests/proc_macro/use_hello.rs` is the one the server gives
 (`tests/proc_macro_server.rs`).

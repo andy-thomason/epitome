@@ -1,0 +1,85 @@
+//! Builds `tests/proc_macro/hello.rs` with Epitome itself, against
+//! Epitome's own `proc_macro` crate (`proc_macro/proc_macro.rs`), into a
+//! host executable, and expands `tests/proc_macro/use_hello.rs` with it.
+//! The expansion must be the one the toolchain's proc-macro server gives
+//! (`tests/proc_macro_server.rs`). Skipped without rust-src.
+
+use epitome_rustc::cfg::CfgSet;
+use epitome_rustc::lexer::Edition;
+use epitome_rustc::pretty::pretty;
+use epitome_rustc::proc_macro::{ProcMacroKind, host_source, scan_macros};
+use epitome_rustc::session::{CrateRoot, Options, Session};
+use std::path::Path;
+use std::process::Command;
+
+#[test]
+fn scans_macros() {
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/proc_macro/hello.rs")).unwrap();
+    let found: Vec<(String, String, ProcMacroKind)> =
+        scan_macros(&src).into_iter().map(|m| (m.name, m.func, m.kind)).collect();
+    assert_eq!(
+        found,
+        vec![
+            ("Hello".into(), "hello".into(), ProcMacroKind::Derive),
+            ("echo".into(), "echo".into(), ProcMacroKind::FuncLike),
+            ("twice".into(), "twice".into(), ProcMacroKind::Attr),
+            ("show".into(), "show".into(), ProcMacroKind::FuncLike),
+        ]
+    );
+}
+
+#[test]
+fn host_built_by_epitome_expands_like_the_server() {
+    if epitome_rustc::sysroot::rust_src().is_none() {
+        return;
+    }
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = manifest.join("tests/proc_macro");
+    let out = std::env::temp_dir().join(format!("epitome-rustc-host-{}", std::process::id()));
+    std::fs::create_dir_all(&out).unwrap();
+
+    // The host's `main`, made from the macros the crate defines.
+    let src = std::fs::read_to_string(dir.join("hello.rs")).unwrap();
+    let host_rs = out.join("host.rs");
+    std::fs::write(&host_rs, host_source("hello", &scan_macros(&src))).unwrap();
+
+    // Epitome builds proc_macro, the macro crate and the host's main.
+    let exe = out.join("hello-host");
+    let status = Command::new(env!("CARGO_BIN_EXE_epitome-rustc"))
+        .current_dir(manifest)
+        .args(["--std", "--edition", "2024"])
+        .arg(manifest.join("proc_macro/proc_macro.rs"))
+        .arg(dir.join("hello.rs"))
+        .arg(&host_rs)
+        .arg("-o")
+        .arg(&exe)
+        .status()
+        .unwrap();
+    assert!(status.success(), "building the host failed");
+
+    let session = Session::new(Options {
+        threads: 2,
+        cfg: Some(CfgSet::host()),
+        proc_macro_hosts: vec![exe.clone()],
+        ..Default::default()
+    });
+    let root = CrateRoot::new("use_hello", dir.join("use_hello.rs")).edition(Edition::E2021).proc_macro("hello", &exe);
+    let mut crates = session.parse_crates(vec![root]);
+    let stats = session.expand(&mut crates);
+    let errors: Vec<String> = crates[0].errors.iter().map(|e| e.render_in(&session.sources)).collect();
+    assert!(errors.is_empty(), "{}", errors.join(""));
+    assert_eq!(stats.expanded, 6);
+    let text = pretty(&crates[0].files[0].ast);
+    for want in [
+        "impl Hello for Point {",
+        "impl ::core::clone::Clone for Point {",
+        "impl Hello for Shape {",
+        "(1 + 2) * 3",
+        "pub fn __again_once() -> u32",
+        r##"pub const SHOWN: &str = "a => b'x' + r#\"q\"#";"##,
+    ] {
+        assert!(text.contains(want), "no `{want}` in:\n{text}");
+    }
+    assert!(!text.contains("windows_only"));
+    let _ = std::fs::remove_dir_all(out);
+}

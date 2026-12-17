@@ -517,6 +517,11 @@ library ourselves, which we will do once we compile proc-macro crates
 
 ### 6.7 Loading proc-macro libraries ourselves (later)
 
+**Status (2026-12-17):** the first step is done. `proc_macro/proc_macro.rs`
+is our own `proc_macro` crate, and a macro crate built against it runs as
+a host executable, one process per expansion, with tokens passed as text
+(`docs/proc-macros.md`). Loading in-process and passing spans remain.
+
 Decided (2026-11-05): the server stays until `epitome-rustc` can
 compile proc-macro crates itself. Then we build both sides of the
 bridge: the macro library, and the `proc_macro` crate it links against.

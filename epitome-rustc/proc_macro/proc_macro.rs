@@ -5,8 +5,8 @@
 //! macro and runs it itself, so none of that is needed. Here a
 //! `TokenStream` is a plain `Vec<TokenTree>`, a `Span` is a number the
 //! compiler gave the token, and a stream enters and leaves a macro as
-//! source text (`FromStr` and `Display`); `docs/proc-macros.md` follows
-//! one through.
+//! a flat buffer (`__wire`), with each token's `Span` the number the
+//! compiler gave it; `docs/proc-macros.md` follows one through.
 //!
 //! The public API is the one macros are written against: `TokenStream`,
 //! `TokenTree`, `Group`, `Ident`, `Punct`, `Literal`, `Span`, `Delimiter`,
@@ -16,8 +16,9 @@ use std::fmt;
 use std::iter::FromIterator;
 use std::str::FromStr;
 
-/// Where a token came from: a number the compiler chose when it handed the
-/// token over. `Span::call_site()` is 0.
+/// Where a token came from: 0 for the call site (and for tokens made here),
+/// else the number the compiler gave a token it handed over (its place in
+/// the macro's input, from 1), which it maps back to the user's source.
 #[derive(Copy, Clone, PartialEq, Eq, Hash)]
 pub struct Span(u32);
 
@@ -164,7 +165,7 @@ impl std::error::Error for LexError {}
 impl FromStr for TokenStream {
     type Err = LexError;
     fn from_str(src: &str) -> Result<TokenStream, LexError> {
-        let mut lexer = Lexer { chars: src.chars().collect(), at: 0, line_spans: true };
+        let mut lexer = Lexer { chars: src.chars().collect(), at: 0 };
         let trees = lexer.trees(None)?;
         Ok(TokenStream { trees })
     }
@@ -253,12 +254,13 @@ impl IntoIterator for TokenStream {
 pub struct Group {
     delimiter: Delimiter,
     stream: TokenStream,
-    span: Span,
+    open: Span,
+    close: Span,
 }
 
 impl Group {
     pub fn new(delimiter: Delimiter, stream: TokenStream) -> Group {
-        Group { delimiter, stream, span: Span::call_site() }
+        Group { delimiter, stream, open: Span::call_site(), close: Span::call_site() }
     }
     pub fn delimiter(&self) -> Delimiter {
         self.delimiter
@@ -266,17 +268,20 @@ impl Group {
     pub fn stream(&self) -> TokenStream {
         self.stream.clone()
     }
+    /// The group's span: its open bracket's (the compiler keeps one place
+    /// for the whole group).
     pub fn span(&self) -> Span {
-        self.span
+        self.open
     }
     pub fn span_open(&self) -> Span {
-        self.span
+        self.open
     }
     pub fn span_close(&self) -> Span {
-        self.span
+        self.close
     }
     pub fn set_span(&mut self, span: Span) {
-        self.span = span;
+        self.open = span;
+        self.close = span;
     }
 }
 
@@ -303,7 +308,7 @@ impl fmt::Debug for Group {
         f.debug_struct("Group")
             .field("delimiter", &self.delimiter)
             .field("stream", &self.stream)
-            .field("span", &self.span)
+            .field("span", &self.open)
             .finish()
     }
 }
@@ -465,7 +470,7 @@ impl Literal {
 impl FromStr for Literal {
     type Err = LexError;
     fn from_str(src: &str) -> Result<Literal, LexError> {
-        let mut lexer = Lexer { chars: src.chars().collect(), at: 0, line_spans: false };
+        let mut lexer = Lexer { chars: src.chars().collect(), at: 0 };
         let mut trees = lexer.trees(None)?;
         match (trees.pop(), trees.is_empty()) {
             (Some(TokenTree::Literal(l)), true) => Ok(l),
@@ -486,11 +491,10 @@ impl fmt::Debug for Literal {
     }
 }
 
-/// Source text to trees. Spans are the token's number in the text, from 1.
+/// Source text to trees, every token at the call site.
 struct Lexer {
     chars: Vec<char>,
     at: usize,
-    line_spans: bool,
 }
 
 fn is_ident_start(c: char) -> bool {
@@ -564,7 +568,7 @@ impl Lexer {
                     Some(_) => self.error("unclosed delimiter"),
                 };
             };
-            let span = Span(if self.line_spans { self.at as u32 + 1 } else { 0 });
+            let span = Span::call_site();
             if Some(c) == close {
                 self.at += 1;
                 return Ok(out);
@@ -581,7 +585,7 @@ impl Lexer {
                 self.at += 1;
                 let inner = self.trees(Some(end))?;
                 let mut g = Group::new(delimiter, TokenStream { trees: inner });
-                g.span = span;
+                g.set_span(span);
                 out.push(TokenTree::Group(g));
                 continue;
             }
@@ -708,5 +712,122 @@ impl Lexer {
         }
         let text = self.text(start, self.at.min(self.chars.len()));
         Ok(Literal { text, span })
+    }
+}
+
+/// The buffers a stream crosses in: to a macro, the compiler's tokens; from
+/// it, its output. The same layout whether the macro runs in a host
+/// process (the buffers go through a pipe and a file) or in the compiler's
+/// own (they are passed as they are).
+///
+/// Little-endian `u32` words: the number of records `n`, the number of
+/// text bytes `m`; then `n` records of four words `[kind, span, a, b]`;
+/// then `m` bytes of text. A record is, by `kind`:
+///
+/// - 0, an open bracket: `a` is 0 (none), 1 `()`, 2 `{}` or 3 `[]`; `span`
+///   is the open bracket's.
+/// - 1, the close bracket of the nearest open one; `span` is its own.
+/// - 2, an identifier; 5, a raw one (`r#x`): `a`, `b` are the offset and
+///   length in the text of its name.
+/// - 3, a punctuation character: `a` is the character, `b` is 1 if it is
+///   joint with the next.
+/// - 4, a literal: `a`, `b` are the offset and length of its text as
+///   written, suffix and all.
+#[doc(hidden)]
+pub mod __wire {
+    use super::*;
+
+    fn word(bytes: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+    }
+
+    fn push(out: &mut Vec<u8>, w: u32) {
+        out.extend_from_slice(&w.to_le_bytes());
+    }
+
+    fn encode_into(ts: &TokenStream, recs: &mut Vec<u32>, text: &mut String) {
+        for t in &ts.trees {
+            match t {
+                TokenTree::Group(g) => {
+                    let code = match g.delimiter {
+                        Delimiter::None => 0,
+                        Delimiter::Parenthesis => 1,
+                        Delimiter::Brace => 2,
+                        Delimiter::Bracket => 3,
+                    };
+                    recs.extend_from_slice(&[0, g.open.0, code, 0]);
+                    encode_into(&g.stream, recs, text);
+                    recs.extend_from_slice(&[1, g.close.0, 0, 0]);
+                }
+                TokenTree::Ident(i) => {
+                    let at = text.len() as u32;
+                    text.push_str(&i.name);
+                    recs.extend_from_slice(&[if i.raw { 5 } else { 2 }, i.span.0, at, i.name.len() as u32]);
+                }
+                TokenTree::Punct(p) => {
+                    recs.extend_from_slice(&[3, p.span.0, p.ch as u32, (p.spacing == Spacing::Joint) as u32]);
+                }
+                TokenTree::Literal(l) => {
+                    let at = text.len() as u32;
+                    text.push_str(&l.text);
+                    recs.extend_from_slice(&[4, l.span.0, at, l.text.len() as u32]);
+                }
+            }
+        }
+    }
+
+    /// A stream as a buffer.
+    pub fn encode(ts: &TokenStream) -> Vec<u8> {
+        let mut recs = Vec::new();
+        let mut text = String::new();
+        encode_into(ts, &mut recs, &mut text);
+        let mut out = Vec::new();
+        push(&mut out, (recs.len() / 4) as u32);
+        push(&mut out, text.len() as u32);
+        for w in recs {
+            push(&mut out, w);
+        }
+        out.extend_from_slice(text.as_bytes());
+        out
+    }
+
+    /// A buffer as a stream.
+    pub fn decode(bytes: &[u8]) -> TokenStream {
+        let n = word(bytes, 0) as usize;
+        let text_at = 8 + n * 16;
+        let mut stack: Vec<(Delimiter, Span, Vec<TokenTree>)> = Vec::new();
+        let mut cur: Vec<TokenTree> = Vec::new();
+        for r in 0..n {
+            let at = 8 + r * 16;
+            let (kind, span, a, b) = (word(bytes, at), Span(word(bytes, at + 4)), word(bytes, at + 8), word(bytes, at + 12));
+            let name = |a: u32, b: u32| {
+                let start = text_at + a as usize;
+                String::from_utf8_lossy(&bytes[start..start + b as usize]).into_owned()
+            };
+            match kind {
+                0 => {
+                    let delimiter = match a {
+                        1 => Delimiter::Parenthesis,
+                        2 => Delimiter::Brace,
+                        3 => Delimiter::Bracket,
+                        _ => Delimiter::None,
+                    };
+                    stack.push((delimiter, span, std::mem::take(&mut cur)));
+                }
+                1 => {
+                    let (delimiter, open, mut outer) = stack.pop().unwrap();
+                    let stream = TokenStream { trees: std::mem::take(&mut cur) };
+                    outer.push(TokenTree::Group(Group { delimiter, stream, open, close: span }));
+                    cur = outer;
+                }
+                2 | 5 => cur.push(TokenTree::Ident(Ident { name: name(a, b), raw: kind == 5, span })),
+                3 => {
+                    let ch = char::from_u32(a).unwrap_or('?');
+                    cur.push(TokenTree::Punct(Punct { ch, spacing: if b == 1 { Spacing::Joint } else { Spacing::Alone }, span }));
+                }
+                _ => cur.push(TokenTree::Literal(Literal { text: name(a, b), span })),
+            }
+        }
+        TokenStream { trees: cur }
     }
 }

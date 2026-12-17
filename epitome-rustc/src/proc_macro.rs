@@ -220,15 +220,30 @@ pub fn scan_macros(src: &str) -> Vec<HostMacro> {
     out
 }
 
-/// The `main` of a host for macro crate `krate`: `host --list` prints
-/// `name<TAB>kind` lines; `host NAME RESULT` reads the input on stdin (the
-/// byte length of an attribute macro's arguments and a newline, the
-/// arguments, then the item) and writes the output to the file `RESULT`.
+/// The source of a host for macro crate `krate`: `expand(name, attr, body)`
+/// takes the buffers of `proc_macro::__wire` and gives the output's (the
+/// entry a compiler that loads the host into its own process calls), and
+/// `main` is the command line round it: `host --list` prints
+/// `name<TAB>kind` lines; `host NAME RESULT` reads from stdin the length
+/// of the attribute arguments' buffer (a `u32`), that buffer, and the
+/// item's, and writes the output's buffer to the file `RESULT`.
 pub fn host_source(krate: &str, macros: &[HostMacro]) -> String {
     let mut s = String::from(
-        "use proc_macro::TokenStream;\nuse std::io::Read;\n\nfn main() {\n    let args: Vec<String> = std::env::args().collect();\n",
+        "use proc_macro::TokenStream;\nuse std::io::Read;\n\n\
+         pub fn expand(name: &str, attr: &[u8], body: &[u8]) -> Vec<u8> {\n\
+         \x20   let attr: TokenStream = proc_macro::__wire::decode(attr);\n\
+         \x20   let body: TokenStream = proc_macro::__wire::decode(body);\n\
+         \x20   let out = ",
     );
-    s.push_str("    if args[1] == \"--list\" {\n");
+    for m in macros {
+        let call = match m.kind {
+            ProcMacroKind::Attr => format!("{krate}::{}(attr.clone(), body.clone())", m.func),
+            _ => format!("{krate}::{}(body.clone())", m.func),
+        };
+        s.push_str(&format!("if name == \"{}\" {{\n        {call}\n    }} else ", m.name));
+    }
+    s.push_str("{\n        panic!(\"no such macro\")\n    };\n    proc_macro::__wire::encode(&out)\n}\n\n");
+    s.push_str("fn main() {\n    let args: Vec<String> = std::env::args().collect();\n    if args[1] == \"--list\" {\n");
     for m in macros {
         let kind = match m.kind {
             ProcMacroKind::Derive => "CustomDerive",
@@ -237,35 +252,157 @@ pub fn host_source(krate: &str, macros: &[HostMacro]) -> String {
         };
         s.push_str(&format!("        println!(\"{}\\t{kind}\");\n", m.name));
     }
-    s.push_str("        return;\n    }\n");
-    s.push_str("    let mut input = String::new();\n    std::io::stdin().read_to_string(&mut input).unwrap();\n");
-    s.push_str("    let (len, rest) = input.split_once('\\n').unwrap();\n    let len: usize = len.parse().unwrap();\n    let (attr, body) = (rest[..len].to_string(), rest[len..].to_string());\n");
     s.push_str(
-        "    let attr: TokenStream = attr.parse().unwrap();\n    let body: TokenStream = body.parse().unwrap();\n",
+        "        return;\n    }\n    let mut input = Vec::new();\n    std::io::stdin().read_to_end(&mut input).unwrap();\n\
+         \x20   let len = u32::from_le_bytes([input[0], input[1], input[2], input[3]]) as usize;\n\
+         \x20   let out = expand(&args[1], &input[4..4 + len], &input[4 + len..]);\n\
+         \x20   std::fs::write(&args[2], out).unwrap();\n}\n",
     );
-    s.push_str("    let name = args[1].as_str();\n    let out = ");
-    for m in macros {
-        let call = match m.kind {
-            ProcMacroKind::Attr => format!("{krate}::{}(attr.clone(), body.clone())", m.func),
-            _ => format!("{krate}::{}(body.clone())", m.func),
-        };
-        s.push_str(&format!("if name == \"{}\" {{\n        {call}\n    }} else ", m.name));
-    }
-    s.push_str("{\n        panic!(\"no such macro\")\n    };\n    std::fs::write(&args[2], out.to_string()).unwrap();\n}\n");
     s
 }
 
-/// Tokens as source text for a host: a space between tokens, except where
-/// they touch in the source (so `>>` stays joint and `> >` does not).
-fn tokens_text(tokens: &[Token]) -> String {
-    let mut out = String::new();
+/// Tokens as a buffer of `proc_macro::__wire` for a host. A token's span
+/// is `base` plus its place in `tokens` (so 1 or more: 0 is the call site).
+fn to_wire(tokens: &[Token], base: u32) -> Vec<u8> {
+    let close = mbe_delims(tokens);
+    let mut recs: Vec<u32> = Vec::new();
+    let mut text = String::new();
+    let mut open: Vec<usize> = Vec::new();
+    let mut leaf = |recs: &mut Vec<u32>, kind: u32, span: u32, s: &str| {
+        recs.extend_from_slice(&[kind, span, text.len() as u32, s.len() as u32]);
+        text.push_str(s);
+    };
     for (i, t) in tokens.iter().enumerate() {
-        out.push_str(t.0);
-        if tokens.get(i + 1).is_none_or(|n| !t.touches(*n)) {
-            out.push(' ');
+        let span = base + i as u32;
+        let c = t.0.as_bytes()[0];
+        if matches!(c, b'(' | b'[' | b'{') && close[i] != usize::MAX {
+            let code = match c {
+                b'(' => 1,
+                b'{' => 2,
+                _ => 3,
+            };
+            recs.extend_from_slice(&[0, span, code, 0]);
+            open.push(close[i]);
+        } else if matches!(c, b')' | b']' | b'}') && open.last() == Some(&i) {
+            open.pop();
+            recs.extend_from_slice(&[1, span, 0, 0]);
+        } else if t.is_lifetime() {
+            recs.extend_from_slice(&[3, span, '\'' as u32, 1]);
+            let name = &t.0[1..];
+            match name.strip_prefix("r#") {
+                Some(n) => leaf(&mut recs, 5, span, n),
+                None => leaf(&mut recs, 2, span, name),
+            }
+        } else if t.is_literal() {
+            leaf(&mut recs, 4, span, t.0);
+        } else if t.is_ident() {
+            match t.0.strip_prefix("r#") {
+                Some(n) => leaf(&mut recs, 5, span, n),
+                None => leaf(&mut recs, 2, span, t.0),
+            }
+        } else {
+            // (A delimiter is not punctuation to a macro.)
+            let joint = tokens.get(i + 1).is_some_and(|n| {
+                n.is_punct() && !matches!(n.0, "(" | "[" | "{" | ")" | "]" | "}") && t.touches(*n)
+            });
+            recs.extend_from_slice(&[3, span, t.0.chars().next().unwrap() as u32, joint as u32]);
         }
     }
+    let mut out = Vec::new();
+    out.extend_from_slice(&((recs.len() / 4) as u32).to_le_bytes());
+    out.extend_from_slice(&(text.len() as u32).to_le_bytes());
+    for w in recs {
+        out.extend_from_slice(&w.to_le_bytes());
+    }
+    out.extend_from_slice(text.as_bytes());
     out
+}
+
+/// A host's output: source text, and for each token it lexes to, the span
+/// the macro gave it (0 for the call site or a token it made).
+pub struct Wire {
+    pub text: String,
+    pub spans: Vec<u32>,
+}
+
+/// A buffer of `proc_macro::__wire` as text for the lexer, with the spans.
+fn from_wire(bytes: &[u8]) -> Result<Wire, ErrorKind> {
+    let bad = || ErrorKind::BadTokenTree("wire");
+    let word = |at: usize| -> Result<u32, ErrorKind> {
+        let w = bytes.get(at..at + 4).ok_or_else(bad)?;
+        Ok(u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
+    };
+    let n = word(0)? as usize;
+    let text_at = 8 + n * 16;
+    let name = |a: u32, b: u32| -> Result<&str, ErrorKind> {
+        let start = text_at + a as usize;
+        std::str::from_utf8(bytes.get(start..start + b as usize).ok_or_else(bad)?).map_err(|_| bad())
+    };
+    let mut out = String::new();
+    let mut spans = Vec::new();
+    let mut stack: Vec<u32> = Vec::new();
+    let rec = |r: usize| -> Result<[u32; 4], ErrorKind> {
+        let at = 8 + r * 16;
+        Ok([word(at)?, word(at + 4)?, word(at + 8)?, word(at + 12)?])
+    };
+    let mut r = 0;
+    while r < n {
+        let [kind, span, a, b] = rec(r)?;
+        match kind {
+            0 => {
+                stack.push(a);
+                if a != 0 {
+                    out.push_str(["", "(", "{", "["][a as usize % 4]);
+                    out.push(' ');
+                    spans.push(span);
+                }
+            }
+            1 => {
+                let code = stack.pop().ok_or_else(bad)?;
+                if code != 0 {
+                    out.push_str(["", ")", "}", "]"][code as usize % 4]);
+                    out.push(' ');
+                    spans.push(span);
+                }
+            }
+            2 | 5 => {
+                if kind == 5 {
+                    out.push_str("r#");
+                }
+                out.push_str(name(a, b)?);
+                out.push(' ');
+                spans.push(span);
+            }
+            3 => {
+                let ch = char::from_u32(a).unwrap_or('?');
+                // A joint `'` before a name is a lifetime, one token.
+                if ch == '\'' && b == 1 && r + 1 < n && matches!(rec(r + 1)?[0], 2 | 5) {
+                    let [k2, span2, a2, b2] = rec(r + 1)?;
+                    out.push('\'');
+                    if k2 == 5 {
+                        out.push_str("r#");
+                    }
+                    out.push_str(name(a2, b2)?);
+                    out.push(' ');
+                    spans.push(span2);
+                    r += 2;
+                    continue;
+                }
+                out.push(ch);
+                if b == 0 {
+                    out.push(' ');
+                }
+                spans.push(span);
+            }
+            _ => {
+                out.push_str(name(a, b)?);
+                out.push(' ');
+                spans.push(span);
+            }
+        }
+        r += 1;
+    }
+    Ok(Wire { text: out.trim_end().to_string(), spans })
 }
 
 /// Running a host built by Epitome.
@@ -292,17 +429,16 @@ impl Host {
         Ok(list)
     }
 
-    /// Runs macro `name` of the host at `exe`, and returns its output as
-    /// source text.
-    pub fn expand(
-        exe: &Path,
-        name: &str,
-        body: &[Token],
-        attr: Option<&[Token]>,
-        dir: &Path,
-    ) -> Result<String, ErrorKind> {
-        let attr_text = attr.map(tokens_text).unwrap_or_default();
-        let input = format!("{}\n{}{}", attr_text.len(), attr_text, tokens_text(body));
+    /// Runs macro `name` of the host at `exe` on `body` (and an attribute
+    /// macro's arguments `attr`), and returns its output. Spans: `attr`'s
+    /// tokens are numbered from 1, `body`'s after them.
+    pub fn expand(exe: &Path, name: &str, body: &[Token], attr: Option<&[Token]>, dir: &Path) -> Result<Wire, ErrorKind> {
+        let attr_wire = attr.map_or_else(|| to_wire(&[], 1), |a| to_wire(a, 1));
+        let body_wire = to_wire(body, 1 + attr.map_or(0, |a| a.len()) as u32);
+        let mut input = Vec::new();
+        input.extend_from_slice(&(attr_wire.len() as u32).to_le_bytes());
+        input.extend_from_slice(&attr_wire);
+        input.extend_from_slice(&body_wire);
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
         let result = std::env::temp_dir()
             .join(format!("epitome-pm-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)));
@@ -315,14 +451,14 @@ impl Host {
             .map_err(|e| ErrorKind::ProcMacroStart { path: exe.display().to_string(), error: e.to_string() })?;
         let mut stdin = child.stdin.take().unwrap();
         let writer = std::thread::spawn(move || {
-            let _ = stdin.write_all(input.as_bytes());
+            let _ = stdin.write_all(&input);
         });
         let status = child.wait().map_err(|_| ErrorKind::ProcMacroStopped)?;
         let _ = writer.join();
-        let text = std::fs::read_to_string(&result);
+        let bytes = std::fs::read(&result);
         let _ = std::fs::remove_file(&result);
-        match (status.success(), text) {
-            (true, Ok(text)) => Ok(text.trim_end().to_string()),
+        match (status.success(), bytes) {
+            (true, Ok(bytes)) => from_wire(&bytes),
             _ => Err(ErrorKind::ProcMacroFailed(format!("the macro `{name}` failed ({status})"))),
         }
     }
@@ -713,6 +849,21 @@ mod tests {
             let (k, c, s) = literal_parts(t);
             assert_eq!(literal_text(k, c, s.unwrap_or("")), t);
         }
+    }
+
+    #[test]
+    fn wire_round_trip_keeps_spans() {
+        let src = "impl X for Y { fn f(&'a self) -> [u8; 2] { a >> b'x' + 1.0 } } r#match 'r#b";
+        let toks = lex(src).unwrap();
+        let wire = from_wire(&to_wire(&toks, 5)).unwrap();
+        let again: Vec<&str> = lex(&wire.text).unwrap().into_iter().map(|t| t.0).collect();
+        let orig: Vec<&str> = toks.iter().map(|t| t.0).collect();
+        assert_eq!(again, orig);
+        // Each token is numbered from the base, in order.
+        let want: Vec<u32> = (5..5 + toks.len() as u32).collect();
+        assert_eq!(wire.spans, want);
+        // `>>` is joint, so it prints as one run.
+        assert!(wire.text.contains(">> ") || wire.text.contains(">>b"), "{}", wire.text);
     }
 
     #[test]

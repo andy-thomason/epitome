@@ -328,6 +328,89 @@ impl Host {
     }
 }
 
+/// Epitome's own `proc_macro` crate, which hosts are built against.
+pub const PROC_MACRO_CRATE: &str = include_str!("../proc_macro/proc_macro.rs");
+
+/// The `.rs` files under `dir` (a few levels down, sorted), whose texts
+/// make a macro crate's modules.
+fn rs_files(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    entries.sort();
+    for p in entries {
+        if p.is_dir() && depth < 3 && out.len() < 200 {
+            rs_files(&p, depth + 1, out);
+        } else if p.extension().is_some_and(|e| e == "rs") {
+            out.push(p);
+        }
+    }
+}
+
+/// Builds the proc-macro crate whose root file is `src` (named `name`, in
+/// `edition`) into a host, by running `compiler` (an `epitome-rustc`) on
+/// our `proc_macro` crate, the macro crate and a generated `main`, in
+/// `cwd` (where rust-src is found from). The host is kept in a cache, named
+/// by a hash of everything that went into it, so a crate unchanged since
+/// last time is not built again.
+pub fn build_host(compiler: &Path, src: &Path, name: &str, edition: &str, cwd: Option<&Path>) -> Result<PathBuf, String> {
+    let text = std::fs::read_to_string(src).map_err(|e| format!("cannot read `{}`: {e}", src.display()))?;
+    let macros = scan_macros(&text);
+    if macros.is_empty() {
+        return Err(format!("`{}` defines no procedural macros", src.display()));
+    }
+    // What the host is made of: the compiler, our crate, and the macro
+    // crate's files.
+    let mut key = Vec::new();
+    key.extend_from_slice(PROC_MACRO_CRATE.as_bytes());
+    key.extend_from_slice(format!("\0{name}\0{edition}\0").as_bytes());
+    if let Ok(m) = std::fs::metadata(compiler) {
+        let age = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+        key.extend_from_slice(format!("{}:{age}\0", m.len()).as_bytes());
+    }
+    let mut files = Vec::new();
+    rs_files(src.parent().unwrap_or(Path::new(".")), 0, &mut files);
+    if !files.iter().any(|f| f == src) {
+        files.push(src.to_path_buf());
+    }
+    for f in &files {
+        key.extend_from_slice(f.to_string_lossy().as_bytes());
+        key.extend_from_slice(&std::fs::read(f).unwrap_or_default());
+    }
+    let dir = std::env::temp_dir().join("epitome-hosts").join(format!("{:016x}", crate::hash::fnv(&key)));
+    let exe = dir.join("host");
+    if exe.exists() {
+        return Ok(exe);
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make `{}`: {e}", dir.display()))?;
+    let pm = dir.join("proc_macro.rs");
+    let main = dir.join("host_main.rs");
+    std::fs::write(&pm, PROC_MACRO_CRATE).map_err(|e| e.to_string())?;
+    std::fs::write(&main, host_source(name, &macros)).map_err(|e| e.to_string())?;
+    // Built under another name and renamed, so that a host seen is a whole one.
+    let tmp = dir.join(format!("host.{}.tmp", std::process::id()));
+    let mut cmd = Command::new(compiler);
+    if let Some(c) = cwd {
+        cmd.current_dir(c);
+    }
+    let out = cmd
+        .args(["--std", "--edition", "2024", "--crate-edition"])
+        .arg(format!("{name}={edition}"))
+        .arg(&pm)
+        .args(["--crate-name", name])
+        .arg(src)
+        .arg(&main)
+        .arg("-o")
+        .arg(&tmp)
+        .output()
+        .map_err(|e| format!("cannot run `{}`: {e}", compiler.display()))?;
+    if !out.status.success() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("building the host of `{}` failed:\n{}", src.display(), String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    std::fs::rename(&tmp, &exe).map_err(|e| e.to_string())?;
+    Ok(exe)
+}
+
 /// A flat token tree being built.
 #[derive(Default)]
 struct Flat {

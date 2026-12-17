@@ -141,3 +141,46 @@ fn host_shares_stdout_and_keeps_the_result_apart() {
     assert!(stderr.contains("boom"), "{stderr}");
     let _ = std::fs::remove_dir_all(out);
 }
+
+/// The compiler builds the host itself: `--extern hello=hello.rs` takes the
+/// macro crate's source, and `--crate-type proc-macro` writes a host.
+#[test]
+fn compiler_builds_the_host() {
+    if epitome_rustc::sysroot::rust_src().is_none() {
+        return;
+    }
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = manifest.join("tests/proc_macro");
+    let run = |args: &[&std::ffi::OsStr]| {
+        Command::new(env!("CARGO_BIN_EXE_epitome-rustc")).current_dir(manifest).args(args).output().unwrap()
+    };
+    let hello = dir.join("hello.rs");
+    let uses = dir.join("use_hello.rs");
+    let out = run(&[
+        "--edition".as_ref(),
+        "2021".as_ref(),
+        "--crate-edition".as_ref(),
+        "hello=2024".as_ref(),
+        "--extern".as_ref(),
+        format!("hello={}", hello.display()).as_ref(),
+        uses.as_os_str(),
+        "--pretty".as_ref(),
+    ]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    for want in ["impl Hello for Point {", "impl Hello for Shape {", "(1 + 2) * 3", "pub fn __again_once() -> u32"] {
+        assert!(text.contains(want), "no `{want}` in:\n{text}");
+    }
+
+    let host = std::env::temp_dir().join(format!("epitome-rustc-crate-type-{}", std::process::id()));
+    let out = run(&["--crate-type".as_ref(), "proc-macro".as_ref(), hello.as_os_str(), "-o".as_ref(), host.as_os_str()]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let list = Command::new(&host).arg("--list").output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&list.stdout), "Hello\tCustomDerive\necho\tFuncLike\ntwice\tAttr\nshow\tFuncLike\n");
+    let _ = std::fs::remove_file(host);
+
+    // A file that defines no proc macros is an error, not an empty host.
+    let out = run(&["--extern".as_ref(), format!("x={}", uses.display()).as_ref(), uses.as_os_str()]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("defines no procedural macros"));
+}

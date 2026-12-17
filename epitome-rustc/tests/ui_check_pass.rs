@@ -599,30 +599,11 @@ fn use_hosts() -> bool {
     std::env::var_os("EPITOME_UI_HOSTS").is_some_and(|v| v != "0")
 }
 
-/// Builds the proc-macro crate at `path` into a host with Epitome: its own
-/// `proc_macro` crate, the macro crate (named `name`), and a generated
-/// `main` (`proc_macro::host_source`).
-fn build_host(path: &Path, name: &str, edition: Edition, dir: &Path) -> Option<PathBuf> {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let src = std::fs::read_to_string(path).ok()?;
-    let main_rs = dir.join("host_main.rs");
-    std::fs::write(&main_rs, epitome_rustc::proc_macro::host_source(name, &epitome_rustc::proc_macro::scan_macros(&src))).ok()?;
-    let exe = dir.join(format!("{name}-host"));
-    // (The compiler's edition is one for all three crates.)
-    let ok = Command::new(env!("CARGO_BIN_EXE_epitome-rustc"))
-        .current_dir(manifest)
-        .args(["--std", "--edition", year(edition)])
-        .arg(manifest.join("proc_macro/proc_macro.rs"))
-        .args(["--crate-name", name])
-        .arg(path)
-        .arg(&main_rs)
-        .arg("-o")
-        .arg(&exe)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
-    ok.then_some(exe)
+/// Builds the proc-macro crate at `path` into a host with Epitome (its
+/// cache keeps one built before).
+fn build_host(path: &Path, name: &str, edition: Edition) -> Option<PathBuf> {
+    let compiler = Path::new(env!("CARGO_BIN_EXE_epitome-rustc"));
+    epitome_rustc::proc_macro::build_host(compiler, path, name, year(edition), Some(Path::new(env!("CARGO_MANIFEST_DIR")))).ok()
 }
 
 /// Builds the proc-macro crate at `path` with rustc (once each), for its
@@ -638,7 +619,7 @@ fn build_proc_macro(path: &Path, name: &str, edition: Edition) -> Result<PathBuf
             let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ui_proc_macros/{n}"));
             std::fs::create_dir_all(&dir).ok()?;
             if use_hosts() {
-                return build_host(path, name, edition, &dir);
+                return build_host(path, name, edition);
             }
             let lib = dir.join(format!("lib{name}.{}", std::env::consts::DLL_EXTENSION));
             let ok = Command::new("rustc")

@@ -1013,7 +1013,7 @@ impl<'x, 's> Expander<'x, 's> {
     }
 
     /// Macro input with each doc comment as the attribute it stands for,
-    /// `#[doc = r"text"]` (or `#![doc = ...]`), as macros see it.
+    /// `#[doc = "text"]` (or `# ! [doc = ...]`), as macros see it.
     fn desugar_docs(&self, input: &[Token<'s>]) -> Vec<Token<'s>> {
         if !input.iter().any(|t| t.is_doc_comment()) {
             return input.to_vec();
@@ -1025,13 +1025,10 @@ impl<'x, 's> Expander<'x, 's> {
                 continue;
             }
             let (inner, body) = doc_text(t.0);
-            // A raw string with enough `#`s that the text cannot end it.
-            let mut hashes = String::from("#");
-            while body.contains(&format!("\"{hashes}")) {
-                hashes.push('#');
-            }
-            let bang = if inner { "!" } else { "" };
-            let text = format!("#{bang}[doc = r{hashes}\"{body}\"{hashes}]");
+            // An ordinary string, as rustc makes it; an inner comment's `#`
+            // and `!` are apart.
+            let bang = if inner { " !" } else { "" };
+            let text = format!("#{bang}[doc = {:?}]", body);
             match lex_text(self.session, "<doc comment>", text) {
                 Ok(ts) => out.extend(ts),
                 Err(_) => out.push(t),

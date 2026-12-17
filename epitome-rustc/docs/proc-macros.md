@@ -117,3 +117,40 @@ file.
   never touch, so a macro cannot join them.
 - **One process per call.** Until the JIT: no `quote!`, `Diagnostic` or
   `proc_macro::tracked_*` either.
+
+## Matching rustc's API
+
+The crate is checked against rustc itself. `tests/proc_macro/fidelity.rs` is
+a macro crate whose macros print what they are given: `Display`, `Debug` and
+a walk of the tokens; and what the API does: literal constructors,
+`FromStr`, groups, `extend` and `collect`. `use_fidelity.rs` calls them on a
+corpus of token streams. `tests/proc_macro_fidelity.rs` builds the macro
+crate with the toolchain's rustc, expands the corpus with rustc and with
+Epitome, and compares the output, spans apart (the test is skipped without a
+working `rustc`).
+
+What that fixed:
+
+- **`Display`.** rustc prints tokens with the spaces of the source where it
+  had none (`a+b` stays `a+b`) and Rust's usual layout where it had them: no
+  space before `,` or `;` or around a lone `.`, none inside `()` or `[]`,
+  `{ x }` with spaces and `{}` empty, `f(x)` but `if (x)`, `#[a]`, `$x`,
+  `x!`. Long streams are wrapped at 78 columns by a pretty-printer whose
+  blocks are the contents of a group, and a `{}` group's contents go on
+  lines of their own, indented four spaces. A token carries a bit saying
+  that the next token followed it with no space (bit 8 of its wire `kind`),
+  set by the compiler from the source and by `FromStr` from its text; a
+  macro that takes tokens out of a stream and puts them back, as `collect`
+  does, loses it, as in rustc.
+- **`Debug`.** `Literal` shows its `kind`, `symbol` and `suffix` (`Str`,
+  `StrRaw(1)`, `Integer` ..., `suffix: Some("u8")`), as rustc's does.
+- **Literals.** `Literal::byte_string` escapes as rustc does; the
+  float constructors print `1f32`, `1.5f64`; `Literal::from_str` takes a
+  leading `-`; the lexer's errors say what rustc's do. `Ident::new` and
+  `Punct::new` panic on bad input.
+- **Doc comments** reach a macro as `#[doc = "text"]`, with an ordinary
+  string.
+
+Not matched yet: `Display` of a doc comment a macro leaves alone (rustc
+prints it as `///`, Epitome as `#[doc = ..]`), `quote!`, `Diagnostic`,
+`tracked_*` and hygiene.

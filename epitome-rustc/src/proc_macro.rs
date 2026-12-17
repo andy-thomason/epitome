@@ -272,6 +272,8 @@ fn to_wire(tokens: &[Token], base: u32) -> Vec<u8> {
         recs.extend_from_slice(&[kind, span, text.len() as u32, s.len() as u32]);
         text.push_str(s);
     };
+    // Whether token `i` has the next one right after it in the source.
+    let glued = |i: usize| -> u32 { (tokens.get(i + 1).is_some_and(|n| tokens[i].touches(*n)) as u32) << 8 };
     for (i, t) in tokens.iter().enumerate() {
         let span = base + i as u32;
         let c = t.0.as_bytes()[0];
@@ -281,31 +283,31 @@ fn to_wire(tokens: &[Token], base: u32) -> Vec<u8> {
                 b'{' => 2,
                 _ => 3,
             };
-            recs.extend_from_slice(&[0, span, code, 0]);
+            recs.extend_from_slice(&[0 | glued(i), span, code, 0]);
             open.push(close[i]);
         } else if matches!(c, b')' | b']' | b'}') && open.last() == Some(&i) {
             open.pop();
-            recs.extend_from_slice(&[1, span, 0, 0]);
+            recs.extend_from_slice(&[1 | glued(i), span, 0, 0]);
         } else if t.is_lifetime() {
-            recs.extend_from_slice(&[3, span, '\'' as u32, 1]);
+            recs.extend_from_slice(&[3 | 256, span, '\'' as u32, 1]);
             let name = &t.0[1..];
             match name.strip_prefix("r#") {
-                Some(n) => leaf(&mut recs, 5, span, n),
-                None => leaf(&mut recs, 2, span, name),
+                Some(n) => leaf(&mut recs, 5 | glued(i), span, n),
+                None => leaf(&mut recs, 2 | glued(i), span, name),
             }
         } else if t.is_literal() {
-            leaf(&mut recs, 4, span, t.0);
+            leaf(&mut recs, 4 | glued(i), span, t.0);
         } else if t.is_ident() {
             match t.0.strip_prefix("r#") {
-                Some(n) => leaf(&mut recs, 5, span, n),
-                None => leaf(&mut recs, 2, span, t.0),
+                Some(n) => leaf(&mut recs, 5 | glued(i), span, n),
+                None => leaf(&mut recs, 2 | glued(i), span, t.0),
             }
         } else {
             // (A delimiter is not punctuation to a macro.)
             let joint = tokens.get(i + 1).is_some_and(|n| {
                 n.is_punct() && !matches!(n.0, "(" | "[" | "{" | ")" | "]" | "}") && t.touches(*n)
             });
-            recs.extend_from_slice(&[3, span, t.0.chars().next().unwrap() as u32, joint as u32]);
+            recs.extend_from_slice(&[3 | glued(i), span, t.0.chars().next().unwrap() as u32, joint as u32]);
         }
     }
     let mut out = Vec::new();
@@ -348,6 +350,7 @@ fn from_wire(bytes: &[u8]) -> Result<Wire, ErrorKind> {
     let mut r = 0;
     while r < n {
         let [kind, span, a, b] = rec(r)?;
+        let kind = kind & 0xff;
         match kind {
             0 => {
                 stack.push(a);
@@ -376,8 +379,9 @@ fn from_wire(bytes: &[u8]) -> Result<Wire, ErrorKind> {
             3 => {
                 let ch = char::from_u32(a).unwrap_or('?');
                 // A joint `'` before a name is a lifetime, one token.
-                if ch == '\'' && b == 1 && r + 1 < n && matches!(rec(r + 1)?[0], 2 | 5) {
+                if ch == '\'' && b == 1 && r + 1 < n && matches!(rec(r + 1)?[0] & 0xff, 2 | 5) {
                     let [k2, span2, a2, b2] = rec(r + 1)?;
+                    let k2 = k2 & 0xff;
                     out.push('\'');
                     if k2 == 5 {
                         out.push_str("r#");

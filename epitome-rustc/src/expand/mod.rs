@@ -852,8 +852,13 @@ impl<'x, 's> Expander<'x, 's> {
                         && spans.len() == t.len()
                     {
                         let input: Vec<Token<'s>> = attr.iter().flat_map(|a| a.iter()).chain(body.iter()).copied().collect();
+                        // The tokens with hygienic spans share a syntax
+                        // context of their own, for this expansion.
+                        let ctx = self.session.next_proc_ctx();
                         for (tok, span) in t.iter_mut().zip(spans) {
-                            if let Some(from) = (span as usize).checked_sub(1).and_then(|i| input.get(i))
+                            if span >> 30 != 0 {
+                                self.session.add_proc_hygiene(tok.0, ctx);
+                            } else if let Some(from) = (span as usize).checked_sub(1).and_then(|i| input.get(i))
                                 && from.0 == tok.0
                             {
                                 *tok = *from;

@@ -211,7 +211,14 @@ pub struct Resolver<'s> {
     /// The text built-in macros and derives wrote, sorted
     /// (`Session::builtin_texts`).
     pub builtin_texts: Vec<(usize, usize)>,
+    /// The tokens of procedural macros' output with hygienic spans, sorted,
+    /// each with its expansion's number (`Session::proc_hygiene`).
+    pub proc_hygiene: Vec<(usize, usize, u32)>,
 }
+
+/// The first syntax context of a procedural macro's expansion: the
+/// contexts `PROC_CTX + n` come after those of the macro bodies.
+pub const PROC_CTX: u32 = 1 << 24;
 
 /// How many paths resolved, for progress reports.
 #[derive(Default, Debug)]
@@ -408,6 +415,13 @@ impl<'s> Resolver<'s> {
     /// (rustc's hygiene for locals, in `macro_rules!` and macros 2.0).
     pub fn ctx_of(&self, t: &str) -> u32 {
         let p = t.as_ptr() as usize;
+        let h = self.proc_hygiene.partition_point(|r| r.0 <= p);
+        if let Some(&(s, e, id)) = h.checked_sub(1).map(|j| &self.proc_hygiene[j])
+            && p >= s
+            && p < e
+        {
+            return PROC_CTX + id;
+        }
         let i = self.macro_bodies.partition_point(|r| r.0 <= p);
         match i.checked_sub(1).map(|j| (j, self.macro_bodies[j])) {
             Some((j, (s, e))) if p >= s && p < e => j as u32 + 1,

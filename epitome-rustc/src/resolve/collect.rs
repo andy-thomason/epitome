@@ -10,6 +10,8 @@ use crate::session::{ParsedCrate, Session, has_attribute};
 pub(super) fn collect<'s>(session: &Session, crates: &[ParsedCrate<'s>]) -> Resolver<'s> {
     let mut builtin_texts = session.builtin_texts.lock().unwrap().clone();
     builtin_texts.sort();
+    let mut proc_hygiene = session.proc_hygiene.lock().unwrap().clone();
+    proc_hygiene.sort();
     let mut r = Resolver {
         defs: Vec::new(),
         modules: Vec::new(),
@@ -32,6 +34,7 @@ pub(super) fn collect<'s>(session: &Session, crates: &[ParsedCrate<'s>]) -> Reso
         opaque_bodies: Vec::new(),
         crate_namespaces: Vec::new(),
         builtin_texts,
+        proc_hygiene,
     };
     // Crate roots first, so that `extern crate` can name any of them.
     for (k, c) in crates.iter().enumerate() {

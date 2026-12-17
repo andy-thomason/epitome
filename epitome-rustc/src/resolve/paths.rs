@@ -111,7 +111,10 @@ impl<'w, 's> Walker<'w, 's> {
                             .map(|v| v.2.clone())
                     })
                 };
-                if let Some(res) = find(ctx).or_else(|| if ctx != 0 { find(0) } else { None }) {
+                // (A procedural macro's hygienic names have no definition
+                // site to see locals of.)
+                let fallback = ctx != 0 && ctx < super::PROC_CTX;
+                if let Some(res) = find(ctx).or_else(|| if fallback { find(0) } else { None }) {
                     return Some(res);
                 }
             } else if ns == Ns::Type {

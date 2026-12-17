@@ -177,6 +177,11 @@ pub struct Session {
     /// (`format_args!`'s too), whose `::core::x` names the crate `core`
     /// in a 2015 crate as in any other, as `$crate` would.
     pub builtin_texts: Mutex<Vec<(usize, usize)>>,
+    /// Tokens a procedural macro gave `Span::mixed_site()` (or `def_site`):
+    /// their start and end addresses, and the number of the expansion that
+    /// made them, the syntax context they share for local variables.
+    pub proc_hygiene: Mutex<Vec<(usize, usize, u32)>>,
+    proc_ctxs: std::sync::atomic::AtomicU32,
     /// Each crate's configuration where it has its own
     /// (`CrateRoot::cfg`), by index in `parse_crates`.
     crate_cfgs: Mutex<Vec<Option<Arc<CfgSet>>>>,
@@ -226,6 +231,8 @@ impl Session {
             included: Mutex::new(Vec::new()),
             format_texts: Mutex::new(Vec::new()),
             builtin_texts: Mutex::new(Vec::new()),
+            proc_hygiene: Mutex::new(Vec::new()),
+            proc_ctxs: std::sync::atomic::AtomicU32::new(0),
             crate_cfgs: Mutex::new(Vec::new()),
             session_cfg,
         }
@@ -239,6 +246,17 @@ impl Session {
     /// returns it for the life of the session.
     pub fn add_text(&self, name: &str, text: String) -> &str {
         &self.sources.add(Source::new(name, text)).text
+    }
+
+    /// Notes that `t` was written by procedural macro expansion `id` with
+    /// hygienic names (see `proc_hygiene`).
+    pub(crate) fn next_proc_ctx(&self) -> u32 {
+        self.proc_ctxs.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(crate) fn add_proc_hygiene(&self, t: &str, id: u32) {
+        let start = t.as_ptr() as usize;
+        self.proc_hygiene.lock().unwrap().push((start, start + t.len(), id));
     }
 
     /// Adds code a built-in macro or derive wrote (see `builtin_texts`).

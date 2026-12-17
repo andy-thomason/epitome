@@ -16,33 +16,44 @@ use std::fmt;
 use std::iter::FromIterator;
 use std::str::FromStr;
 
-/// Where a token came from: 0 for the call site (and for tokens made here),
-/// else the number the compiler gave a token it handed over (its place in
-/// the macro's input, from 1), which it maps back to the user's source.
+/// Where a token came from, and how its names resolve (its hygiene).
+///
+/// The low 30 bits are a place: 0 for tokens made here, else the number the
+/// compiler gave a token it handed over (its place in the macro's input,
+/// from 1), which it maps back to the user's source. The top two are the
+/// hygiene: 0 resolves like code written at the call site, 1 (`mixed_site`)
+/// like a `macro_rules!` body (a local the macro names is its own, whatever
+/// the user has called theirs; items are the user's), 2 (`def_site`, which
+/// rustc keeps unstable) as `mixed_site` for locals.
 #[derive(Copy, Clone, PartialEq, Eq, Hash)]
 pub struct Span(u32);
+
+const PLACE: u32 = (1 << 30) - 1;
+const HYGIENE: u32 = !PLACE;
 
 impl Span {
     pub fn call_site() -> Span {
         Span(0)
     }
     pub fn mixed_site() -> Span {
-        Span(0)
+        Span(1 << 30)
     }
     pub fn def_site() -> Span {
-        Span(0)
+        Span(2 << 30)
     }
-    pub fn resolved_at(&self, _other: Span) -> Span {
-        *self
+    /// A span with `other`'s hygiene and `self`'s place.
+    pub fn resolved_at(&self, other: Span) -> Span {
+        Span((other.0 & HYGIENE) | (self.0 & PLACE))
     }
+    /// A span with `self`'s hygiene and `other`'s place.
     pub fn located_at(&self, other: Span) -> Span {
-        other
+        Span((self.0 & HYGIENE) | (other.0 & PLACE))
     }
 }
 
 impl fmt::Debug for Span {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "#{}", self.0)
+        write!(f, "#{}", self.0 & PLACE)
     }
 }
 

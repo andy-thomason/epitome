@@ -152,5 +152,38 @@ What that fixed:
   string.
 
 Not matched yet: `Display` of a doc comment a macro leaves alone (rustc
-prints it as `///`, Epitome as `#[doc = ..]`), `quote!`, `Diagnostic`,
-`tracked_*` and hygiene.
+prints it as `///`, Epitome as `#[doc = ..]`), `quote!`, `Diagnostic` and
+`tracked_*`.
+
+## Hygiene
+
+A `Span` carries its hygiene in its top two bits (the place, the token's
+number in the macro's input, is the low 30): `Span::call_site()` is 0,
+`mixed_site()` is 1, `def_site()` is 2. `resolved_at(other)` is `other`'s
+hygiene at `self`'s place and `located_at(other)` is `self`'s hygiene at
+`other`'s place, as in rustc. The span crosses the wire whole.
+
+What the compiler does with it, when it reads a host's output:
+
+- A token with the call site's hygiene is written where the macro was
+  called: it sees the user's locals and the user's locals see it. If it
+  came from the input it is the input's own text again.
+- A token with `mixed_site` or `def_site` hygiene is given a syntax context
+  of its own, shared by all such tokens of one expansion
+  (`Session::proc_hygiene`, found by the token's address, as the contexts of
+  `macro_rules!` bodies are, `Resolver::ctx_of`). A local it binds is seen
+  only by names of the same expansion; and it sees none of the user's
+  locals (a `macro_rules!` body sees those before the macro, but a
+  procedural macro has no definition site among the user's code). Items
+  are still the user's: a `mixed_site` `helper()` calls the user's
+  `helper`. Two expansions do not share their locals.
+
+`tests/proc_macro_hygiene.rs` checks 13 cases against rustc: each is a
+function using the macros of `tests/proc_macro/hyg.rs`, and rustc and
+Epitome must agree whether it is accepted.
+
+Not done: `def_site` resolving items where the macro crate is (it is
+unstable in rustc, and has the mixed site's hygiene here), labels and
+lifetimes (the contexts apply to them as to locals, but I have not tested
+them), the server path (which carries no spans), and hygiene of the code
+`macro_rules!` makes out of a procedural macro's output.

@@ -34,6 +34,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// What kind of procedural macro.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -176,9 +177,10 @@ impl Server {
 // A host is an executable Epitome builds from three crates: its own
 // `proc_macro` (`proc_macro/proc_macro.rs`), the macro crate, and a `main`
 // made by `host_source`. The compiler runs it once per expansion: the
-// tokens go in as source text on stdin, the output comes back on stdout
-// after a `\u{1}` (whatever the macro prints before that is passed on to
-// our own stdout, as with rustc). `docs/proc-macros.md` follows one through.
+// tokens go in as source text on stdin, and the output comes back in a
+// temporary file whose path is an argument. The host shares our stdout and
+// stderr, so what a macro prints appears live and in order, as with rustc,
+// even if it then panics. `docs/proc-macros.md` follows one through.
 
 /// A procedural macro found in a macro crate's source.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -219,9 +221,9 @@ pub fn scan_macros(src: &str) -> Vec<HostMacro> {
 }
 
 /// The `main` of a host for macro crate `krate`: `host --list` prints
-/// `name<TAB>kind` lines; `host NAME` reads the input on stdin (an
-/// attribute macro's arguments, a `\u{1}`, then the item) and prints a
-/// `\u{1}` and the output.
+/// `name<TAB>kind` lines; `host NAME RESULT` reads the input on stdin (the
+/// byte length of an attribute macro's arguments and a newline, the
+/// arguments, then the item) and writes the output to the file `RESULT`.
 pub fn host_source(krate: &str, macros: &[HostMacro]) -> String {
     let mut s = String::from(
         "use proc_macro::TokenStream;\nuse std::io::Read;\n\nfn main() {\n    let args: Vec<String> = std::env::args().collect();\n",
@@ -237,7 +239,7 @@ pub fn host_source(krate: &str, macros: &[HostMacro]) -> String {
     }
     s.push_str("        return;\n    }\n");
     s.push_str("    let mut input = String::new();\n    std::io::stdin().read_to_string(&mut input).unwrap();\n");
-    s.push_str("    let (attr, body) = match input.split_once('\\u{1}') {\n        Some((a, b)) => (a.to_string(), b.to_string()),\n        None => (String::new(), input.clone()),\n    };\n");
+    s.push_str("    let (len, rest) = input.split_once('\\n').unwrap();\n    let len: usize = len.parse().unwrap();\n    let (attr, body) = (rest[..len].to_string(), rest[len..].to_string());\n");
     s.push_str(
         "    let attr: TokenStream = attr.parse().unwrap();\n    let body: TokenStream = body.parse().unwrap();\n",
     );
@@ -249,7 +251,7 @@ pub fn host_source(krate: &str, macros: &[HostMacro]) -> String {
         };
         s.push_str(&format!("if name == \"{}\" {{\n        {call}\n    }} else ", m.name));
     }
-    s.push_str("{\n        panic!(\"no such macro\")\n    };\n    println!(\"\\u{1}{}\", out);\n}\n");
+    s.push_str("{\n        panic!(\"no such macro\")\n    };\n    std::fs::write(&args[2], out.to_string()).unwrap();\n}\n");
     s
 }
 
@@ -299,33 +301,29 @@ impl Host {
         attr: Option<&[Token]>,
         dir: &Path,
     ) -> Result<String, ErrorKind> {
-        let mut input = String::new();
-        if let Some(a) = attr {
-            input.push_str(&tokens_text(a));
-            input.push('\u{1}');
-        }
-        input.push_str(&tokens_text(body));
+        let attr_text = attr.map(tokens_text).unwrap_or_default();
+        let input = format!("{}\n{}{}", attr_text.len(), attr_text, tokens_text(body));
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let result = std::env::temp_dir()
+            .join(format!("epitome-pm-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)));
         let mut child = Command::new(exe)
             .arg(name)
+            .arg(&result)
             .current_dir(dir)
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| ErrorKind::ProcMacroStart { path: exe.display().to_string(), error: e.to_string() })?;
         let mut stdin = child.stdin.take().unwrap();
         let writer = std::thread::spawn(move || {
             let _ = stdin.write_all(input.as_bytes());
         });
-        let out = child.wait_with_output().map_err(|_| ErrorKind::ProcMacroStopped)?;
+        let status = child.wait().map_err(|_| ErrorKind::ProcMacroStopped)?;
         let _ = writer.join();
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        match (out.status.success(), stdout.rfind('\u{1}')) {
-            (true, Some(i)) => {
-                print!("{}", &stdout[..i]);
-                Ok(stdout[i + 1..].trim_end().to_string())
-            }
-            _ => Err(ErrorKind::ProcMacroFailed(String::from_utf8_lossy(&out.stderr).trim().to_string())),
+        let text = std::fs::read_to_string(&result);
+        let _ = std::fs::remove_file(&result);
+        match (status.success(), text) {
+            (true, Ok(text)) => Ok(text.trim_end().to_string()),
+            _ => Err(ErrorKind::ProcMacroFailed(format!("the macro `{name}` failed ({status})"))),
         }
     }
 }

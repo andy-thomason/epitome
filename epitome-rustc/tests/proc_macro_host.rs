@@ -83,3 +83,61 @@ fn host_built_by_epitome_expands_like_the_server() {
     assert!(!text.contains("windows_only"));
     let _ = std::fs::remove_dir_all(out);
 }
+
+/// Builds `tests/proc_macro/noisy.rs` into a host, in `out`.
+fn build_noisy(out: &Path) -> Option<std::path::PathBuf> {
+    epitome_rustc::sysroot::rust_src()?;
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = manifest.join("tests/proc_macro");
+    std::fs::create_dir_all(out).unwrap();
+    let src = std::fs::read_to_string(dir.join("noisy.rs")).unwrap();
+    let host_rs = out.join("host.rs");
+    std::fs::write(&host_rs, host_source("noisy", &scan_macros(&src))).unwrap();
+    let exe = out.join("noisy-host");
+    let status = Command::new(env!("CARGO_BIN_EXE_epitome-rustc"))
+        .current_dir(manifest)
+        .args(["--std", "--edition", "2024"])
+        .arg(manifest.join("proc_macro/proc_macro.rs"))
+        .arg(dir.join("noisy.rs"))
+        .arg(&host_rs)
+        .arg("-o")
+        .arg(&exe)
+        .status()
+        .unwrap();
+    assert!(status.success(), "building the host failed");
+    Some(exe)
+}
+
+/// What a macro prints reaches our stdout and stderr as it runs, a result
+/// that holds the old marker character survives, and a macro that prints
+/// and then panics still shows what it printed, and is an error.
+#[test]
+fn host_shares_stdout_and_keeps_the_result_apart() {
+    let out = std::env::temp_dir().join(format!("epitome-rustc-noisy-{}", std::process::id()));
+    let Some(exe) = build_noisy(&out) else { return };
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/proc_macro");
+    let run = |file: &str| {
+        Command::new(env!("CARGO_BIN_EXE_epitome-rustc"))
+            .arg("--extern-host")
+            .arg(format!("noisy={}", exe.display()))
+            .args(["--edition", "2021", "--pretty"])
+            .arg(dir.join(file))
+            .output()
+            .unwrap()
+    };
+    let ok = run("use_noisy.rs");
+    let stdout = String::from_utf8_lossy(&ok.stdout);
+    let stderr = String::from_utf8_lossy(&ok.stderr);
+    assert!(ok.status.success(), "{stderr}");
+    assert!(stdout.contains("SHOUT \"a\""), "{stdout}");
+    assert!(stderr.contains("SHOUT-ERR"), "{stderr}");
+    assert!(stdout.contains("const B: &str = \"\u{1}\""), "{stdout:?}");
+
+    let bad = run("use_boom.rs");
+    let stdout = String::from_utf8_lossy(&bad.stdout);
+    let stderr = String::from_utf8_lossy(&bad.stderr);
+    assert!(!bad.status.success());
+    assert!(stdout.contains("BOOM 1 + 2"), "{stdout}");
+    assert!(stderr.contains("boom"), "{stderr}");
+    let _ = std::fs::remove_dir_all(out);
+}

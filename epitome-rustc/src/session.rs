@@ -43,9 +43,28 @@ pub struct Options {
     /// Proc-macro libraries that are hosts built by Epitome itself
     /// (`proc_macro::Host`), which need no server.
     pub proc_macro_hosts: Vec<PathBuf>,
+    /// Proc-macro crates compiled and loaded into this process
+    /// (`jit::JitHost`), by the path of their source.
+    pub proc_macro_jit: JitHosts,
     /// Environment variables `env!` and `option_env!` see before the
     /// process's own (`STD_ENV_ARCH`, which `std` reads).
     pub env: Vec<(String, String)>,
+}
+
+/// Macro crates loaded into the compiler, by the path of their source.
+#[derive(Clone, Default)]
+pub struct JitHosts(pub Vec<(PathBuf, Arc<crate::jit::JitHost>)>);
+
+impl JitHosts {
+    pub fn get(&self, lib: &Path) -> Option<&Arc<crate::jit::JitHost>> {
+        self.0.iter().find(|(p, _)| p == lib).map(|(_, h)| h)
+    }
+}
+
+impl std::fmt::Debug for JitHosts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.0.iter().map(|(p, _)| p)).finish()
+    }
 }
 
 /// A crate to load: its name, root file and edition.

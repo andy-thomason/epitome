@@ -344,14 +344,17 @@ impl Session {
         for c in crates.iter_mut() {
             let mut list = Vec::new();
             for (_, lib) in &c.proc_macros {
+                let jit = self.options.proc_macro_jit.get(lib);
                 let host = self.options.proc_macro_hosts.contains(lib);
                 let server = self.proc_macro_server.as_ref();
-                if server.is_none() && !host {
+                if server.is_none() && !host && jit.is_none() {
                     c.errors.push(Error::new("", ErrorKind::NoProcMacroServer));
                     break;
                 }
                 if !cache.contains_key(lib) {
-                    let listed = if host {
+                    let listed = if let Some(j) = jit {
+                        Ok(j.macros.iter().map(|m| (m.name.clone(), m.kind)).collect())
+                    } else if host {
                         crate::proc_macro::Host::list_macros(lib)
                     } else {
                         server.unwrap().list_macros(lib)
@@ -828,9 +831,10 @@ impl<'x, 's> Expander<'x, 's> {
         body: &[Token<'s>],
         attr: Option<&[Token<'s>]>,
     ) -> Option<Vec<Token<'s>>> {
+        let jit = self.session.options.proc_macro_jit.get(lib).cloned();
         let host = self.session.options.proc_macro_hosts.iter().any(|h| h == lib);
         let server = self.session.proc_macro_server.as_ref();
-        if server.is_none() && !host {
+        if server.is_none() && !host && jit.is_none() {
             return None;
         }
         let site = file.ast.token(at).0;
@@ -840,7 +844,9 @@ impl<'x, 's> Expander<'x, 's> {
         // What a macro gives is text to lex, and, from a host, the span each
         // token has: a token the macro took from its input is that token
         // again, at its place in the user's source.
-        let result = if host {
+        let result = if let Some(j) = &jit {
+            j.expand_tokens(name, &body, attr.as_deref()).map(|w| (w.text, Some(w.spans)))
+        } else if host {
             crate::proc_macro::Host::expand(lib, name, &body, attr.as_deref(), self.dir).map(|w| (w.text, Some(w.spans)))
         } else {
             server.unwrap().expand(lib, name, &body, attr.as_deref(), self.dir).map(|t| (t, None))

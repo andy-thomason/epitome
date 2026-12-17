@@ -273,7 +273,7 @@ pub fn roots(r: &Resolver, tcx: &TyCtxt, crates: &[ParsedCrate], k: u32, lib: bo
 
 /// What lowering's own checks call: `core`'s `panic_bounds_check` (an
 /// index out of bounds) and the `panic_const_*` of division.
-pub(crate) fn check_roots(r: &Resolver, tcx: &TyCtxt) -> Vec<Item> {
+pub fn check_roots(r: &Resolver, tcx: &TyCtxt) -> Vec<Item> {
     let empty = tcx.list(Vec::new());
     (0..r.defs.len() as u32)
         .map(DefId)

@@ -16,7 +16,10 @@
 //!   crates use, as `name`.
 //! - `--crate-name NAME`: the name of the crate whose root file comes next
 //!   (by default the file's stem, with `-` as `_`).
-//!   `--extern name=macros.rs` (a source file) builds the host itself.
+//!   `--extern name=macros.rs` (a source file) compiles the crate here and
+//!   loads it into this process (`jit`), where its macros run; with
+//!   `--proc-macro-exe`, builds a host executable instead, which runs for
+//!   each call.
 //! - `--extern-host name=EXE`: a proc-macro crate built by Epitome itself,
 //!   as a host executable (see `proc_macro::host_source`), used as `name`.
 //! - `--proc-macro-server PATH`: the server that runs proc macros; by
@@ -146,6 +149,7 @@ fn main() -> ExitCode {
     let mut externs: Vec<(String, PathBuf)> = Vec::new();
     let mut no_cfg = false;
     let mut with_std = false;
+    let mut proc_macro_exe = false;
     let mut files = Vec::new();
     // `--crate-name N`: the name of the next file's crate.
     let mut pending_name: Option<String> = None;
@@ -213,6 +217,7 @@ fn main() -> ExitCode {
             },
             "--lib" => lib = true,
             "--std" => with_std = true,
+            "--proc-macro-exe" => proc_macro_exe = true,
             "-o" => output = value("-o").map(PathBuf::from),
             "--lower-stats" => lower_stats = true,
             _ if arg.starts_with("-C") => {
@@ -402,24 +407,36 @@ fn main() -> ExitCode {
             }
         };
     }
-    // `--extern name=macros.rs`: the proc-macro crate's source, built into a
-    // host here (and again only when it changes).
+    // `--extern name=macros.rs`: the proc-macro crate's source, compiled and
+    // loaded into this process (`--proc-macro-exe`: built into a host
+    // executable, here and again only when it changes, and run for each
+    // call).
     for (name, path) in externs.iter_mut() {
         if path.extension().is_some_and(|e| e == "rs") {
             let e = crate_editions.iter().rev().find(|(n, _)| n == name).map_or(edition, |(_, e)| *e);
-            match epitome_rustc::proc_macro::build_host(&compiler, path, name, e.year(), None) {
-                Ok(host) => {
-                    options.proc_macro_hosts.push(host.clone());
-                    *path = host;
+            if proc_macro_exe {
+                match epitome_rustc::proc_macro::build_host(&compiler, path, name, e.year(), None) {
+                    Ok(host) => {
+                        options.proc_macro_hosts.push(host.clone());
+                        *path = host;
+                    }
+                    Err(err) => {
+                        eprintln!("error: {err}");
+                        return ExitCode::FAILURE;
+                    }
                 }
-                Err(err) => {
-                    eprintln!("error: {err}");
-                    return ExitCode::FAILURE;
+            } else {
+                match epitome_rustc::jit::JitHost::build(path, name, e.year()) {
+                    Ok(host) => options.proc_macro_jit.0.push((path.clone(), std::sync::Arc::new(host))),
+                    Err(err) => {
+                        eprintln!("error: building the proc macros of `{}` failed:\n{err}", path.display());
+                        return ExitCode::FAILURE;
+                    }
                 }
             }
         }
     }
-    if !externs.is_empty() && options.proc_macro_server.is_none() && options.proc_macro_hosts.len() < externs.len() {
+    if !externs.is_empty() && options.proc_macro_server.is_none() && options.proc_macro_hosts.len() + options.proc_macro_jit.0.len() < externs.len() {
         options.proc_macro_server = epitome_rustc::proc_macro::Server::from_rustc();
     }
     let session = Session::new(options);

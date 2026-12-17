@@ -517,10 +517,13 @@ library ourselves, which we will do once we compile proc-macro crates
 
 ### 6.7 Loading proc-macro libraries ourselves (later)
 
-**Status (2026-12-17):** the first step is done. `proc_macro/proc_macro.rs`
-is our own `proc_macro` crate, and a macro crate built against it runs as
-a host executable, one process per expansion, with tokens passed as text
-(`docs/proc-macros.md`). Loading in-process and passing spans remain.
+**Status (2026-12-17):** done for our own `proc_macro` crate: macro crates
+are compiled by `epitome-rustc` against it and loaded into the compiler
+(`jit.rs`: no process, no JSON, spans and hygiene kept), with a host
+executable (`--proc-macro-exe`) as the other way (`docs/proc-macros.md`).
+Macro crates still come from source (`--extern name=macros.rs`); loading
+the toolchain's prebuilt libraries, which are built against rustc's bridge,
+is not done and the server stays for them.
 
 Decided (2026-11-05): the server stays until `epitome-rustc` can
 compile proc-macro crates itself. Then we build both sides of the

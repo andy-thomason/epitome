@@ -504,3 +504,75 @@ fn file_timing() {
         c.funcs.len()
     );
 }
+
+// Thread-local variables, for code loaded into a process with threads: each
+// access calls `tls_call` with the address of the variable's initial value
+// (loaded as a template), and constructors run when asked.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+static TEMPLATE: std::sync::Mutex<(usize, usize)> = std::sync::Mutex::new((0, 0));
+
+thread_local! {
+    static COPIES: RefCell<HashMap<usize, Vec<u8>>> = RefCell::new(HashMap::new());
+}
+
+extern "C" fn tls_get(addr: *const u8) -> *mut u8 {
+    let (start, len) = *TEMPLATE.lock().unwrap();
+    let a = addr as usize;
+    assert!(a >= start && a < start + len, "{a:#x} is not in the template {start:#x}+{len}");
+    COPIES.with(|c| {
+        let mut c = c.borrow_mut();
+        let copy = c.entry(start).or_insert_with(|| unsafe { std::slice::from_raw_parts(start as *const u8, len) }.to_vec());
+        unsafe { copy.as_mut_ptr().add(a - start) }
+    })
+}
+
+const THREAD_LOCALS: &str = r#"
+@counter = thread_local global i64 5
+@boot = global i64 0
+declare ptr @llvm.threadlocal.address.p0(ptr)
+
+define void @init() {
+  store i64 42, ptr @boot
+  ret void
+}
+
+@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @init, ptr null }]
+
+define i64 @bump() {
+  %p = call ptr @llvm.threadlocal.address.p0(ptr @counter)
+  %v = load i64, ptr %p
+  %n = add i64 %v, 1
+  store i64 %n, ptr %p
+  ret i64 %n
+}
+
+define i64 @booted() {
+  %v = load i64, ptr @boot
+  ret i64 %v
+}
+"#;
+
+#[test]
+fn thread_locals_are_each_threads_own_and_constructors_run() {
+    let Some((t, triple)) = host() else { return };
+    let opts = Options { no_asm: true, tls_call: Some("tls_get".to_string()), ..Default::default() };
+    let c = compiled(&t, triple, THREAD_LOCALS, &opts);
+    // Without `tls`, a thread-local variable is refused.
+    let refused = load::load(&t, &c, load::process_symbol).err().expect("loaded a thread-local variable");
+    assert!(refused.contains("thread-local"), "{refused}");
+    let l = load::load_tls(&t, &c, |n| if n == "tls_get" { Some(tls_get as extern "C" fn(*const u8) -> *mut u8 as *const u8) } else { load::process_symbol(n) }).unwrap();
+    *TEMPLATE.lock().unwrap() = l.tls_template().expect("a template");
+    let bump: unsafe extern "C" fn() -> i64 = unsafe { l.function("bump") }.unwrap();
+    let booted: unsafe extern "C" fn() -> i64 = unsafe { l.function("booted") }.unwrap();
+    assert_eq!(unsafe { booted() }, 0, "before the constructors");
+    unsafe { l.run_constructors() };
+    assert_eq!(unsafe { booted() }, 42, "after them");
+    assert_eq!((unsafe { bump() }, unsafe { bump() }), (6, 7));
+    // Another thread starts from the initial value, and does not disturb this one.
+    let other = std::thread::spawn(move || unsafe { (bump(), bump(), bump()) }).join().unwrap();
+    assert_eq!(other, (6, 7, 8));
+    assert_eq!(unsafe { bump() }, 8);
+}

@@ -32,8 +32,11 @@ Take `hello::echo!(1 + 2)` in a crate being compiled, where `echo` is
    the source file). `tokens_text` writes them with a space between
    tokens, except where they touch in the source (so `>>` stays one joint
    pair and `> >` does not): `1 + 2 `.
-2. **It runs the host**: `hello-host echo`, with that text on stdin. An
-   attribute macro's arguments come first, then a `\u{1}`, then the item.
+2. **It runs the host**: `hello-host echo /tmp/epitome-pm-1234-0`, with
+   that text on stdin, after a first line giving the byte length of an
+   attribute macro's arguments (`0` here; an attribute macro's arguments
+   come first, then the item). The second argument is where the result
+   goes. The host shares the compiler's stdout and stderr.
 3. **The host's `main`** (made by `host_source`) reads stdin and calls
    `"1 + 2 ".parse::<TokenStream>()`. The crate's lexer gives three trees,
    each numbered by where it starts in the text (the number is its `Span`):
@@ -47,15 +50,18 @@ Take `hello::echo!(1 + 2)` in a crate being compiled, where `echo` is
    ```
 4. **The macro runs**: `hello::echo(body)`. It may build new trees
    (`Ident::new`, `Group::new`, `Literal::string`, ...), parse text
-   (`"fn f() {}".parse()`), or print: what it prints before the result goes
-   on to the compiler's stdout, as with rustc.
-5. **The host prints** `\u{1}` and the result's `Display`: `1 + 2`.
-6. **The compiler** takes everything after the last `\u{1}` and lexes it
-   with the ordinary lexer (`lex_text`). Those tokens replace the call,
+   (`"fn f() {}".parse()`), or print: what it prints appears at once on
+   the compiler's stdout or stderr, in order, even if the macro then
+   panics, as with rustc.
+5. **The host writes** the result's `Display`, `1 + 2`, to the result
+   file. Nothing a macro prints can be taken for it.
+6. **The compiler** reads the file, deletes it, and lexes the text with
+   the ordinary lexer (`lex_text`). Those tokens replace the call,
    and expansion goes on in them like any other macro's output.
 
 The same path carries a derive (the item is the input) and an attribute
-macro (`#[twice] fn f() {}`: arguments, `\u{1}`, the item).
+macro (`#[twice] fn f() {}`: the arguments' length, the arguments, the
+item).
 
 ## What is missing
 

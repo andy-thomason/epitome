@@ -184,3 +184,25 @@ fn compiler_builds_the_host() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("defines no procedural macros"));
 }
+
+/// A token a macro hands back is the user's own token: an error in it is
+/// at its place in the user's file, not in the macro's output.
+#[test]
+fn tokens_keep_their_places() {
+    if epitome_rustc::sysroot::rust_src().is_none() {
+        return;
+    }
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = manifest.join("tests/proc_macro");
+    let out = Command::new(env!("CARGO_BIN_EXE_epitome-rustc"))
+        .current_dir(manifest)
+        .args(["--edition", "2021", "--crate-edition", "hello=2024", "--extern"])
+        .arg(format!("hello={}", dir.join("hello.rs").display()))
+        .arg(dir.join("use_span.rs"))
+        .arg("--typeck")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+    // `missing_name` is on line 2, column 22 of the file.
+    assert!(text.contains("use_span.rs:2:22: error[E0425]"), "{text}");
+}

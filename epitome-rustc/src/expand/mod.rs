@@ -837,14 +837,31 @@ impl<'x, 's> Expander<'x, 's> {
         // A macro sees a doc comment as the attribute it stands for.
         let body = self.desugar_docs(body);
         let attr = attr.map(|a| self.desugar_docs(a));
+        // What a macro gives is text to lex, and, from a host, the span each
+        // token has: a token the macro took from its input is that token
+        // again, at its place in the user's source.
         let result = if host {
-            crate::proc_macro::Host::expand(lib, name, &body, attr.as_deref(), self.dir)
+            crate::proc_macro::Host::expand(lib, name, &body, attr.as_deref(), self.dir).map(|w| (w.text, Some(w.spans)))
         } else {
-            server.unwrap().expand(lib, name, &body, attr.as_deref(), self.dir)
+            server.unwrap().expand(lib, name, &body, attr.as_deref(), self.dir).map(|t| (t, None))
         };
         match result {
-            Ok(text) => match lex_text(self.session, &format!("<{name}!>"), text) {
-                Ok(t) => Some(t),
+            Ok((text, spans)) => match lex_text(self.session, &format!("<{name}!>"), text) {
+                Ok(mut t) => {
+                    if let Some(spans) = spans
+                        && spans.len() == t.len()
+                    {
+                        let input: Vec<Token<'s>> = attr.iter().flat_map(|a| a.iter()).chain(body.iter()).copied().collect();
+                        for (tok, span) in t.iter_mut().zip(spans) {
+                            if let Some(from) = (span as usize).checked_sub(1).and_then(|i| input.get(i))
+                                && from.0 == tok.0
+                            {
+                                *tok = *from;
+                            }
+                        }
+                    }
+                    Some(t)
+                }
                 Err(e) => {
                     self.result.errors.push(Error::new(site, ErrorKind::ProcMacroOutput { name: name.to_string(), inner: Box::new(e.kind) }));
                     None

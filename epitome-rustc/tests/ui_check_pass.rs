@@ -25,6 +25,11 @@
 //! a child process, so that a test that crashes or hangs the compiler is
 //! found (by halving) and fails on its own.
 //!
+//! Proc-macro crates are built by rustc and run by the toolchain's
+//! proc-macro server. With `EPITOME_UI_HOSTS=1` Epitome builds them
+//! itself, against its own `proc_macro` crate, into hosts that run them
+//! (`docs/proc-macros.md`); the lists of what fails are for the server.
+//!
 //! Batches run side by side, a quarter as many at once as there are
 //! hardware threads (`EPITOME_UI_JOBS` says otherwise).
 //!
@@ -588,8 +593,40 @@ fn aux_crates(
     Ok(pm)
 }
 
+/// Whether proc-macro crates are built by Epitome itself, into hosts
+/// (`EPITOME_UI_HOSTS=1`), in place of rustc and the toolchain's server.
+fn use_hosts() -> bool {
+    std::env::var_os("EPITOME_UI_HOSTS").is_some_and(|v| v != "0")
+}
+
+/// Builds the proc-macro crate at `path` into a host with Epitome: its own
+/// `proc_macro` crate, the macro crate (named `name`), and a generated
+/// `main` (`proc_macro::host_source`).
+fn build_host(path: &Path, name: &str, edition: Edition, dir: &Path) -> Option<PathBuf> {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let src = std::fs::read_to_string(path).ok()?;
+    let main_rs = dir.join("host_main.rs");
+    std::fs::write(&main_rs, epitome_rustc::proc_macro::host_source(name, &epitome_rustc::proc_macro::scan_macros(&src))).ok()?;
+    let exe = dir.join(format!("{name}-host"));
+    // (The compiler's edition is one for all three crates.)
+    let ok = Command::new(env!("CARGO_BIN_EXE_epitome-rustc"))
+        .current_dir(manifest)
+        .args(["--std", "--edition", year(edition)])
+        .arg(manifest.join("proc_macro/proc_macro.rs"))
+        .args(["--crate-name", name])
+        .arg(path)
+        .arg(&main_rs)
+        .arg("-o")
+        .arg(&exe)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    ok.then_some(exe)
+}
+
 /// Builds the proc-macro crate at `path` with rustc (once each), for its
-/// server to load.
+/// server to load; or, with `EPITOME_UI_HOSTS=1`, with Epitome, into a host.
 fn build_proc_macro(path: &Path, name: &str, edition: Edition) -> Result<PathBuf, &'static str> {
     static BUILT: std::sync::Mutex<BTreeMap<(PathBuf, &'static str), Option<PathBuf>>> =
         std::sync::Mutex::new(BTreeMap::new());
@@ -600,6 +637,9 @@ fn build_proc_macro(path: &Path, name: &str, edition: Edition) -> Result<PathBuf
         .or_insert_with(|| {
             let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ui_proc_macros/{n}"));
             std::fs::create_dir_all(&dir).ok()?;
+            if use_hosts() {
+                return build_host(path, name, edition, &dir);
+            }
             let lib = dir.join(format!("lib{name}.{}", std::env::consts::DLL_EXTENSION));
             let ok = Command::new("rustc")
                 .args(["--crate-type", "proc-macro", "--edition", year(edition), "--crate-name", name, "-o"])
@@ -612,7 +652,7 @@ fn build_proc_macro(path: &Path, name: &str, edition: Edition) -> Result<PathBuf
             ok.then_some(lib)
         })
         .clone()
-        .ok_or("proc-macro crates rustc cannot build")
+        .ok_or(if use_hosts() { "proc-macro crates Epitome cannot build" } else { "proc-macro crates rustc cannot build" })
 }
 
 /// Whether `ignore-x` / `only-x` names this host.
@@ -744,8 +784,14 @@ impl Stage {
 fn run(library: &Path, tests: &[&Test], want: Want) -> Vec<Option<String>> {
     // The toolchain's proc-macro server, if any crate uses proc macros.
     let uses_pm = tests.iter().any(|t| !t.pm.is_empty() || t.aux.iter().any(|a| !a.pm.is_empty()));
-    let server = if uses_pm { epitome_rustc::proc_macro::Server::from_rustc() } else { None };
-    let session = Session::new(Options { cfg: Some(CfgSet::host()), proc_macro_server: server, ..Default::default() });
+    let server = if uses_pm && !use_hosts() { epitome_rustc::proc_macro::Server::from_rustc() } else { None };
+    // With `EPITOME_UI_HOSTS=1` the proc-macro "libraries" are hosts.
+    let hosts: Vec<PathBuf> = if use_hosts() {
+        tests.iter().flat_map(|t| t.pm.iter().chain(t.aux.iter().flat_map(|a| a.pm.iter()))).map(|(_, p)| p.clone()).collect()
+    } else {
+        Vec::new()
+    };
+    let session = Session::new(Options { cfg: Some(CfgSet::host()), proc_macro_server: server, proc_macro_hosts: hosts, ..Default::default() });
     // Tests whose crates are all `#![no_core]` (over `minicore`) need no
     // standard library, which is most of a session's work: unless they
     // name `core` or derive (which writes `::core` paths), as rustc finds

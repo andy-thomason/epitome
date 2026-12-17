@@ -11,6 +11,8 @@
 //! - `--no-cfg`: do not strip `cfg`; load every module whose file exists.
 //! - `--extern name=lib.so`: a proc-macro library (built by rustc) that the
 //!   crates use, as `name`.
+//! - `--crate-name NAME`: the name of the crate whose root file comes next
+//!   (by default the file's stem, with `-` as `_`).
 //! - `--extern-host name=EXE`: a proc-macro crate built by Epitome itself,
 //!   as a host executable (see `proc_macro::host_source`), used as `name`.
 //! - `--proc-macro-server PATH`: the server that runs proc macros; by
@@ -141,6 +143,9 @@ fn main() -> ExitCode {
     let mut no_cfg = false;
     let mut with_std = false;
     let mut files = Vec::new();
+    // `--crate-name N`: the name of the next file's crate.
+    let mut pending_name: Option<String> = None;
+    let mut crate_names: std::collections::HashMap<PathBuf, String> = std::collections::HashMap::new();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = |name: &str| arg.strip_prefix(&format!("{name}=")).map(str::to_string).or_else(|| args.next());
@@ -273,6 +278,7 @@ fn main() -> ExitCode {
                 options.threads = n;
             }
             _ if arg.starts_with("--parse-tree") => tree = value("--parse-tree").map(PathBuf::from),
+            _ if arg.starts_with("--crate-name") => pending_name = value("--crate-name"),
             _ if arg.starts_with("--extern-host") => {
                 let v = value("--extern-host").unwrap_or_default();
                 let Some((name, path)) = v.split_once('=') else {
@@ -297,7 +303,13 @@ fn main() -> ExitCode {
                 eprintln!("error: unknown option `{arg}`");
                 return ExitCode::FAILURE;
             }
-            _ => files.push(PathBuf::from(arg)),
+            _ => {
+                let f = PathBuf::from(arg);
+                if let Some(n) = pending_name.take() {
+                    crate_names.insert(f.clone(), n);
+                }
+                files.push(f);
+            }
         }
     }
     if let Some(dir) = tree {
@@ -371,7 +383,7 @@ fn main() -> ExitCode {
         .into_iter()
         .chain(runtime)
         .chain(files.iter().map(|f| {
-            let mut root = CrateRoot::new(crate_name(f), f).edition(edition);
+            let mut root = CrateRoot::new(crate_names.get(f).cloned().unwrap_or_else(|| crate_name(f)), f).edition(edition);
             for (name, lib) in &externs {
                 root = root.proc_macro(name.clone(), lib.clone());
             }

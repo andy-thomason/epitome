@@ -16,13 +16,13 @@ use epitome_ir::types::{Type, TypeId};
 
 /// The shape of a vector type: its lane count and its lanes' type.
 #[derive(Clone, Copy)]
-struct Shape {
-    lanes: u32,
-    elem: Ty,
+pub(super) struct Shape {
+    pub(super) lanes: u32,
+    pub(super) elem: Ty,
     /// The IR type of a lane.
-    ety: TypeId,
+    pub(super) ety: TypeId,
     /// A lane's size in bytes.
-    esize: u64,
+    pub(super) esize: u64,
 }
 
 /// How a lane's type is worked on.
@@ -37,7 +37,7 @@ enum Kind {
 impl Fx<'_, '_, '_, '_> {
     /// The lane count and lane type of vector type `t`: the fields of a
     /// `repr(simd)` struct, or the elements of its one array field.
-    fn simd_shape(&mut self, t: Ty) -> R<Shape> {
+    pub(super) fn simd_shape(&mut self, t: Ty) -> R<Shape> {
         let tcx = self.cx.tcx;
         let TyKind::Adt(d, _) = tcx.kind(t) else {
             return Err(format!("a vector was wanted, not {}", tcx.display(self.cx.r, t)));
@@ -56,7 +56,7 @@ impl Fx<'_, '_, '_, '_> {
         Ok(Shape { lanes, elem, ety, esize })
     }
 
-    fn lane_kind(&self, elem: Ty) -> Kind {
+    pub(super) fn lane_kind(&self, elem: Ty) -> Kind {
         match self.cx.tcx.kind(elem) {
             TyKind::Int(_) => Kind::Signed,
             TyKind::Float(_) => Kind::Float,
@@ -65,18 +65,18 @@ impl Fx<'_, '_, '_, '_> {
         }
     }
 
-    fn lane_at(&mut self, base: Value, i: u32, s: &Shape) -> Value {
+    pub(super) fn lane_at(&mut self, base: Value, i: u32, s: &Shape) -> Value {
         let a = self.offset(base, i as u64 * s.esize);
         self.load_imm(s.ety, a, s.esize)
     }
 
-    fn set_lane(&mut self, v: Value, base: Value, i: u32, s: &Shape) {
+    pub(super) fn set_lane(&mut self, v: Value, base: Value, i: u32, s: &Shape) {
         let a = self.offset(base, i as u64 * s.esize);
         self.store_imm(v, a, s.esize);
     }
 
     /// The address of lane `i` (a value) of the vector at `base`.
-    fn lane_at_dyn(&mut self, base: Value, i: Value, s: &Shape) -> Value {
+    pub(super) fn lane_at_dyn(&mut self, base: Value, i: Value, s: &Shape) -> Value {
         let i64t = self.b.module().types.int(64);
         let i = self.int_to(i, i64t, false);
         let sz = self.b.const_int(i64t, s.esize as i64);
@@ -85,7 +85,7 @@ impl Fx<'_, '_, '_, '_> {
         self.b.gep(i8t, base, &[off])
     }
 
-    fn bits_of(&mut self, t: TypeId) -> u32 {
+    pub(super) fn bits_of(&mut self, t: TypeId) -> u32 {
         match self.b.module().types.get(t) {
             Type::Int(n) => *n,
             Type::Half => 16,
@@ -97,7 +97,7 @@ impl Fx<'_, '_, '_, '_> {
 
     /// A call of the LLVM intrinsic `llvm.<op>.<suffix>` on `vals` (of one
     /// type, the result's).
-    fn simd_call(&mut self, op: &str, ty: TypeId, vals: &[Value], extra: &[Value]) -> R<Value> {
+    pub(super) fn simd_call(&mut self, op: &str, ty: TypeId, vals: &[Value], extra: &[Value]) -> R<Value> {
         let suffix = match self.b.module().types.get(ty).clone() {
             Type::Int(n) => format!("i{n}"),
             Type::Half => "f16".to_string(),
@@ -233,14 +233,14 @@ impl Fx<'_, '_, '_, '_> {
     }
 
     /// Whether a mask lane is set: its top bit.
-    fn mask_lane(&mut self, m: Value) -> Value {
+    pub(super) fn mask_lane(&mut self, m: Value) -> Value {
         let t = self.b.type_of(m);
         let zero = self.b.const_int(t, 0);
         self.b.icmp(ICmpPred::Slt, m, zero)
     }
 
     /// The address of a scratch lane, for a masked-off access to land on.
-    fn scratch_lane(&mut self, s: &Shape) -> R<Value> {
+    pub(super) fn scratch_lane(&mut self, s: &Shape) -> R<Value> {
         let i8t = self.i8t();
         let arr = self.b.module().types.array(s.esize.max(1), i8t);
         let here = self.b.current_block();

@@ -343,6 +343,8 @@ pub(super) struct FnCtxt<'a, 's> {
     /// How deep impls' `where` clauses are checked in selection: shallow
     /// in bodies, deeper for concrete types after type checking.
     pub(super) where_depth: u32,
+    /// How many `select`s are open, one in another.
+    pub(super) select_nesting: u32,
     /// Selecting for a projection's trait: a bound that could be any of
     /// several is not taken (see `select`).
     pub(super) projecting: bool,
@@ -465,6 +467,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             hidden: Vec::new(),
             closures: Vec::new(),
             where_depth: 2,
+            select_nesting: 0,
             projecting: false,
             proj_nest: 0,
             skip_assumed: false,
@@ -2721,6 +2724,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 // An unknown receiver may be settled by what is pending (`T:
                 // Tr` with one impl for `Option<_>`).
                 if self.infer.var_kind(self.infer.shallow(recv)) == Some(VarKind::General) {
+                    self.process_pending();
+                } else if (!self.pending.is_empty() || !self.pending_traits.is_empty()) && {
+                    let r = self.infer.resolve(recv);
+                    tcx.has_infer(r)
+                } {
+                    // `RepInterp<?T>` with `?T` the item of an iterator whose
+                    // type is known: probing it with `?T` open takes the
+                    // by-value candidate whose bounds `?T` would fail.
                     self.process_pending();
                 }
                 let r = self.infer.shallow(recv);

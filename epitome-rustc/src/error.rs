@@ -262,6 +262,8 @@ pub enum ErrorKind {
     ProcMacroLoad { lib: String, error: String },
     /// A macro's own error (its panic message).
     ProcMacroFailed(String),
+    /// An error a macro emitted (`Diagnostic::emit`), as it wrote it.
+    ProcMacroDiagnostic(String),
     /// A token tree from the server without the part named.
     BadTokenTree(&'static str),
 
@@ -697,6 +699,7 @@ impl fmt::Display for ErrorKind {
             ProcMacroBadMacro => "bad macro in ListMacros",
             ProcMacroLoad { lib, error } => return write!(f, "cannot load `{lib}`: {error}"),
             ProcMacroFailed(m) => m,
+            ProcMacroDiagnostic(m) => m,
             BadTokenTree(what) => return write!(f, "bad token tree: no `{what}`"),
 
             CompileError(m) => m,

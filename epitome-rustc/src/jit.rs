@@ -16,7 +16,7 @@ use std::path::Path;
 use epitome_codegen::load::{self, Loaded};
 use epitome_codegen::target::Target;
 
-use crate::proc_macro::{HostMacro, PROC_MACRO_CRATE, host_source_with, scan_macros};
+use crate::proc_macro::{HostMacro, host_source_with, scan_macros};
 use crate::session::{CrateRoot, Options, Session};
 
 type Sink = extern "C" fn(*mut u8, *const u8, usize);
@@ -55,9 +55,8 @@ impl JitHost {
             None => {
                 let work = dir.join(format!("jit.{}", std::process::id()));
                 std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
-                let pm = work.join("proc_macro.rs");
                 let main = work.join("host_main.rs");
-                std::fs::write(&pm, PROC_MACRO_CRATE).map_err(|e| e.to_string())?;
+                let pm = crate::proc_macro::write_proc_macro_crate(&work)?;
                 std::fs::write(&main, host_source_with(name, &macros, false)).map_err(|e| e.to_string())?;
                 let result = compile(&pm, src, &main, name, edition);
                 let _ = std::fs::remove_dir_all(&work);
@@ -102,10 +101,11 @@ impl JitHost {
         name: &str,
         body: &[crate::lexer::Token],
         attr: Option<&[crate::lexer::Token]>,
+        map: &crate::source::SourceMap,
     ) -> Result<crate::proc_macro::Wire, crate::error::ErrorKind> {
         use crate::proc_macro::{from_wire, to_wire};
-        let attr_wire = attr.map_or_else(|| to_wire(&[], 1), |a| to_wire(a, 1));
-        let body_wire = to_wire(body, 1 + attr.map_or(0, |a| a.len()) as u32);
+        let attr_wire = attr.map_or_else(|| to_wire(&[], 1, Some(map)), |a| to_wire(a, 1, Some(map)));
+        let body_wire = to_wire(body, 1 + attr.map_or(0, |a| a.len()) as u32, Some(map));
         let bytes = self.expand(name, &attr_wire, &body_wire).map_err(crate::error::ErrorKind::ProcMacroFailed)?;
         from_wire(&bytes)
     }

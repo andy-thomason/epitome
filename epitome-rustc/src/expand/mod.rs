@@ -170,6 +170,7 @@ impl Session {
         // Calls that fail are tried again each round (a later round may
         // define what they need), so only the last round's errors count.
         let mut round_errors: Vec<(usize, Error<'s>)> = Vec::new();
+        let mut emitted_errors: Vec<(usize, Error<'s>)> = Vec::new();
         let procs = self.list_proc_macros(crates);
         for round in 0..MAX_ROUNDS {
             stats.rounds = round + 1;
@@ -229,6 +230,7 @@ impl Session {
                     *stats.found_by_name.entry(n.to_string()).or_default() += 1;
                 }
                 round_errors.extend(r.errors.into_iter().map(|e| (k, e)));
+                emitted_errors.extend(r.emitted.into_iter().map(|e| (k, e)));
             }
             stats.expanded += expanded;
             stats.per_round.push(expanded);
@@ -246,7 +248,7 @@ impl Session {
             stats.unresolved.clear();
             stats.unresolved_by_crate.clear();
         }
-        for (k, e) in round_errors {
+        for (k, e) in round_errors.into_iter().chain(emitted_errors) {
             crates[k].errors.push(e);
         }
         stats
@@ -515,6 +517,8 @@ struct FileResult<'s> {
     builtins_left: usize,
     unresolved: Vec<&'s str>,
     errors: Vec<Error<'s>>,
+    /// Errors that macros emitted as they ran: kept whatever the later rounds do.
+    emitted: Vec<Error<'s>>,
 }
 
 /// Where a call is, which decides what its expansion is parsed as.
@@ -847,13 +851,39 @@ impl<'x, 's> Expander<'x, 's> {
         // What a macro gives is text to lex, and, from a host, the span each
         // token has: a token the macro took from its input is that token
         // again, at its place in the user's source.
+        let mut diagnostics = Vec::new();
         let result = if let Some(j) = &jit {
-            j.expand_tokens(name, &body, attr.as_deref()).map(|w| (w.text, Some(w.spans)))
+            j.expand_tokens(name, &body, attr.as_deref(), &self.session.sources).map(|w| {
+                diagnostics = w.diagnostics;
+                (w.text, Some(w.spans))
+            })
         } else if host {
-            crate::proc_macro::Host::expand(lib, name, &body, attr.as_deref(), self.dir).map(|w| (w.text, Some(w.spans)))
+            crate::proc_macro::Host::expand(lib, name, &body, attr.as_deref(), self.dir).map(|w| {
+                diagnostics = w.diagnostics;
+                (w.text, Some(w.spans))
+            })
         } else {
             server.unwrap().expand(lib, name, &body, attr.as_deref(), self.dir).map(|t| (t, None))
         };
+        // What the macro emitted: an error is the compilation's; the rest is
+        // shown as rustc shows it.
+        for d in &diagnostics {
+            let mut message = d.message.clone();
+            for c in &d.children {
+                message.push_str(&format!("\n  = {}: {}", ["error", "warning", "note", "help"][c.level.min(3) as usize], c.message));
+            }
+            if d.level == 0 {
+                // At the first span it points at, if that is a token of the input.
+                let place = d.spans.first().map_or(0, |&s| (s & ((1 << 30) - 1)) as usize);
+                let at = place
+                    .checked_sub(1)
+                    .and_then(|i| attr.iter().flat_map(|a| a.iter()).chain(body.iter()).nth(i))
+                    .map_or(site, |t| t.0);
+                self.result.emitted.push(Error::new(at, ErrorKind::ProcMacroDiagnostic(message)));
+            } else {
+                eprintln!("{}: {message}", ["error", "warning", "note", "help"][d.level.min(3) as usize]);
+            }
+        }
         match result {
             Ok((text, spans)) => match lex_text(self.session, &format!("<{name}!>"), text) {
                 Ok(mut t) => {

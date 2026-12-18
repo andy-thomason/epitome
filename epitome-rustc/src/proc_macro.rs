@@ -237,6 +237,7 @@ pub fn host_source_with(krate: &str, macros: &[HostMacro], with_main: bool) -> S
     let mut s = String::from(
         "use proc_macro::TokenStream;\nuse std::io::Read;\n\n\
          pub fn expand(name: &str, attr: &[u8], body: &[u8]) -> Vec<u8> {\n\
+         \x20   proc_macro::__wire::begin();\n\
          \x20   let attr: TokenStream = proc_macro::__wire::decode(attr);\n\
          \x20   let body: TokenStream = proc_macro::__wire::decode(body);\n\
          \x20   let out = ",
@@ -288,7 +289,11 @@ pub fn host_source_with(krate: &str, macros: &[HostMacro], with_main: bool) -> S
 
 /// Tokens as a buffer of `proc_macro::__wire` for a host. A token's span
 /// is `base` plus its place in `tokens` (so 1 or more: 0 is the call site).
-pub fn to_wire(tokens: &[Token], base: u32) -> Vec<u8> {
+/// With `map`, a host in this process also gets where each token is (its
+/// file, as pointers to the name and text, and its bytes in it), so that
+/// `Span::line`, `source_text` and the rest can say; place 0 is the bytes
+/// the tokens cover.
+pub fn to_wire(tokens: &[Token], base: u32, map: Option<&crate::source::SourceMap>) -> Vec<u8> {
     let close = mbe_delims(tokens);
     let mut recs: Vec<u32> = Vec::new();
     let mut text = String::new();
@@ -342,6 +347,48 @@ pub fn to_wire(tokens: &[Token], base: u32) -> Vec<u8> {
         out.extend_from_slice(&w.to_le_bytes());
     }
     out.extend_from_slice(text.as_bytes());
+    if let Some(map) = map {
+        let mut files: Vec<&crate::source::Source> = Vec::new();
+        let mut places: Vec<[u32; 4]> = Vec::new();
+        let mut file_of = |src: &crate::source::Source, files: &mut Vec<&crate::source::Source>| -> u32 {
+            let found = files.iter().position(|f| std::ptr::eq(*f, src));
+            found.unwrap_or_else(|| {
+                files.push(unsafe { &*(src as *const crate::source::Source) });
+                files.len() - 1
+            }) as u32
+        };
+        for (i, t) in tokens.iter().enumerate() {
+            if let Some(src) = map.find(t.0) {
+                let f = file_of(src, &mut files);
+                let lo = src.offset_of(t.0) as u32;
+                places.push([base + i as u32, f, lo, lo + t.0.len() as u32]);
+            }
+        }
+        // The call site: the bytes of the tokens, if they are in one file.
+        if let (Some(first), Some(last)) = (places.first().copied(), places.last().copied())
+            && first[1] == last[1]
+        {
+            places.push([0, first[1], first[2], last[3]]);
+        }
+        if !places.is_empty() {
+            while out.len() % 4 != 0 {
+                out.push(0);
+            }
+            out.extend_from_slice(&0x5350_4e31u32.to_le_bytes());
+            out.extend_from_slice(&(files.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(places.len() as u32).to_le_bytes());
+            for f in &files {
+                for w in [f.name.as_ptr() as u64, f.name.len() as u64, f.text.as_ptr() as u64, f.text.len() as u64] {
+                    out.extend_from_slice(&w.to_le_bytes());
+                }
+            }
+            for p in places {
+                for w in p {
+                    out.extend_from_slice(&w.to_le_bytes());
+                }
+            }
+        }
+    }
     out
 }
 
@@ -350,6 +397,59 @@ pub fn to_wire(tokens: &[Token], base: u32) -> Vec<u8> {
 pub struct Wire {
     pub text: String,
     pub spans: Vec<u32>,
+    /// What the macro emitted (`Diagnostic::emit`).
+    pub diagnostics: Vec<WireDiagnostic>,
+}
+
+/// A diagnostic from a macro: its level (0 error, 1 warning, 2 note, 3
+/// help), message, the spans it points at, and its children.
+pub struct WireDiagnostic {
+    pub level: u32,
+    pub message: String,
+    pub spans: Vec<u32>,
+    pub children: Vec<WireDiagnostic>,
+}
+
+/// The diagnostics after a buffer's text, if there are any.
+fn read_diagnostics(bytes: &[u8], at: usize) -> Vec<WireDiagnostic> {
+    let at = at.next_multiple_of(4);
+    let word = |at: usize| bytes.get(at..at + 4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]));
+    if word(at) != Some(0x4449_4147) {
+        return Vec::new();
+    }
+    fn one(bytes: &[u8], p: &mut usize) -> Option<WireDiagnostic> {
+        let word = |p: &mut usize| -> Option<u32> {
+            let w = bytes.get(*p..*p + 4)?;
+            *p += 4;
+            Some(u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
+        };
+        let level = word(p)?;
+        let len = word(p)? as usize;
+        let message = String::from_utf8_lossy(bytes.get(*p..*p + len)?).into_owned();
+        *p = (*p + len).next_multiple_of(4);
+        let n = word(p)? as usize;
+        let mut spans = Vec::new();
+        for _ in 0..n {
+            spans.push(word(p)?);
+        }
+        let n = word(p)? as usize;
+        let mut children = Vec::new();
+        for _ in 0..n {
+            children.push(one(bytes, p)?);
+        }
+        Some(WireDiagnostic { level, message, spans, children })
+    }
+    let mut p = at + 4;
+    let n = word(p).unwrap_or(0) as usize;
+    p += 4;
+    let mut out = Vec::new();
+    for _ in 0..n {
+        match one(bytes, &mut p) {
+            Some(d) => out.push(d),
+            None => break,
+        }
+    }
+    out
 }
 
 /// A buffer of `proc_macro::__wire` as text for the lexer, with the spans.
@@ -431,7 +531,8 @@ pub fn from_wire(bytes: &[u8]) -> Result<Wire, ErrorKind> {
         }
         r += 1;
     }
-    Ok(Wire { text: out.trim_end().to_string(), spans })
+    let text_len = word(4)? as usize;
+    Ok(Wire { text: out.trim_end().to_string(), spans, diagnostics: read_diagnostics(bytes, text_at + text_len) })
 }
 
 /// Running a host built by Epitome.
@@ -462,8 +563,8 @@ impl Host {
     /// macro's arguments `attr`), and returns its output. Spans: `attr`'s
     /// tokens are numbered from 1, `body`'s after them.
     pub fn expand(exe: &Path, name: &str, body: &[Token], attr: Option<&[Token]>, dir: &Path) -> Result<Wire, ErrorKind> {
-        let attr_wire = attr.map_or_else(|| to_wire(&[], 1), |a| to_wire(a, 1));
-        let body_wire = to_wire(body, 1 + attr.map_or(0, |a| a.len()) as u32);
+        let attr_wire = attr.map_or_else(|| to_wire(&[], 1, None), |a| to_wire(a, 1, None));
+        let body_wire = to_wire(body, 1 + attr.map_or(0, |a| a.len()) as u32, None);
         let mut input = Vec::new();
         input.extend_from_slice(&(attr_wire.len() as u32).to_le_bytes());
         input.extend_from_slice(&attr_wire);
@@ -495,6 +596,20 @@ impl Host {
 
 /// Epitome's own `proc_macro` crate, which hosts are built against.
 pub const PROC_MACRO_CRATE: &str = include_str!("../proc_macro/proc_macro.rs");
+
+/// The files the crate's `mod`s are in (NFC, for `Ident`), next to it.
+pub const PROC_MACRO_FILES: [(&str, &str); 2] =
+    [("nfc.rs", include_str!("../proc_macro/nfc.rs")), ("nfc_tables.rs", include_str!("../proc_macro/nfc_tables.rs"))];
+
+/// Writes the crate, `proc_macro.rs`, and its other files into `dir`.
+pub fn write_proc_macro_crate(dir: &Path) -> Result<PathBuf, String> {
+    let pm = dir.join("proc_macro.rs");
+    std::fs::write(&pm, PROC_MACRO_CRATE).map_err(|e| e.to_string())?;
+    for (name, text) in PROC_MACRO_FILES {
+        std::fs::write(dir.join(name), text).map_err(|e| e.to_string())?;
+    }
+    Ok(pm)
+}
 
 /// The `.rs` files under `dir` (a few levels down, sorted), whose texts
 /// make a macro crate's modules.
@@ -530,6 +645,9 @@ fn host_dir_for(compiler: &Path, src: &Path, name: &str, edition: &str) -> Resul
     // crate's files.
     let mut key = Vec::new();
     key.extend_from_slice(PROC_MACRO_CRATE.as_bytes());
+    for (_, text) in PROC_MACRO_FILES {
+        key.extend_from_slice(text.as_bytes());
+    }
     key.extend_from_slice(format!("\0{name}\0{edition}\0").as_bytes());
     if let Ok(m) = std::fs::metadata(compiler) {
         let age = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
@@ -561,9 +679,8 @@ pub fn build_host(compiler: &Path, src: &Path, name: &str, edition: &str, cwd: O
         return Ok(exe);
     }
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make `{}`: {e}", dir.display()))?;
-    let pm = dir.join("proc_macro.rs");
+    let pm = write_proc_macro_crate(&dir)?;
     let main = dir.join("host_main.rs");
-    std::fs::write(&pm, PROC_MACRO_CRATE).map_err(|e| e.to_string())?;
     std::fs::write(&main, host_source(name, &macros)).map_err(|e| e.to_string())?;
     // Built under another name and renamed, so that a host seen is a whole one.
     let tmp = dir.join(format!("host.{}.tmp", std::process::id()));
@@ -898,7 +1015,7 @@ mod tests {
     fn wire_round_trip_keeps_spans() {
         let src = "impl X for Y { fn f(&'a self) -> [u8; 2] { a >> b'x' + 1.0 } } r#match 'r#b";
         let toks = lex(src).unwrap();
-        let wire = from_wire(&to_wire(&toks, 5)).unwrap();
+        let wire = from_wire(&to_wire(&toks, 5, None)).unwrap();
         let again: Vec<&str> = lex(&wire.text).unwrap().into_iter().map(|t| t.0).collect();
         let orig: Vec<&str> = toks.iter().map(|t| t.0).collect();
         assert_eq!(again, orig);

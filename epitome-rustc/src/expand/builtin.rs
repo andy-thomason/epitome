@@ -170,22 +170,21 @@ fn joined(input: &[Token]) -> String {
 
 /// `proc_macro::quote!`: an expression that builds the `TokenStream` of
 /// `input`, where `$name` is the tokens of the value `name` (a `ToTokens`)
-/// and `$$` is a `$`. (Repetitions, `$( .. ) sep *`, are not done yet: they
-/// panic when the macro runs.)
+/// and `$$` is a `$`; `$( .. ) sep *` repeats over the names in it.
 fn quote_stream(input: &[Token]) -> Result<String, &'static str> {
     if input.is_empty() {
         return Ok("::proc_macro::TokenStream::new()".to_string());
     }
-    let mut out = String::from("{ let mut ts = ::proc_macro::TokenStream::new(); ");
+    let mut out = String::from("{ let mut __quote_ts = ::proc_macro::TokenStream::new(); ");
     quote_tokens(input, &mut out)?;
-    out.push_str(" ts }");
+    out.push_str(" __quote_ts }");
     Ok(out)
 }
 
 fn quote_tokens(input: &[Token], out: &mut String) -> Result<(), &'static str> {
     let mut i = 0;
     let push = |out: &mut String, tree: &str| {
-        out.push_str(&format!("::proc_macro::ToTokens::to_tokens(&{tree}, &mut ts); "));
+        out.push_str(&format!("::proc_macro::ToTokens::to_tokens(&{tree}, &mut __quote_ts); "));
     };
     while i < input.len() {
         let t = input[i];
@@ -197,9 +196,9 @@ fn quote_tokens(input: &[Token], out: &mut String) -> Result<(), &'static str> {
                 "[" => "Bracket",
                 _ => "Brace",
             };
-            let mut inner = String::from("{ let mut ts = ::proc_macro::TokenStream::new(); ");
+            let mut inner = String::from("{ let mut __quote_ts = ::proc_macro::TokenStream::new(); ");
             quote_tokens(&input[i + 1..close], &mut inner)?;
-            inner.push_str(" ts }");
+            inner.push_str(" __quote_ts }");
             push(out, &format!("::proc_macro::TokenTree::Group(::proc_macro::Group::new(::proc_macro::Delimiter::{delim}, {inner}))"));
             i = close + 1;
             continue;
@@ -215,13 +214,46 @@ fn quote_tokens(input: &[Token], out: &mut String) -> Result<(), &'static str> {
                 push(out, next.0);
                 // (Only the ident: `$x.y` is `x`'s tokens, then `.y`.)
             } else if next.0 == "(" {
-                out.push_str("panic!(\"repetitions in `quote!` are not supported yet\"); ");
-                i = matching(input, i + 1).ok_or("an unclosed delimiter in `quote!`")?;
-                // The separator and `*`.
-                while input.get(i + 1).is_some_and(|t| t.is_punct() && !matches!(t.0, "(" | "[" | "{")) && input[i].0 != "*" {
-                    i += 1;
+                // `$( CONTENTS ) SEP_OPT *`, as the library expands it.
+                let close = matching(input, i + 1).ok_or("an unclosed delimiter in `quote!`")?;
+                let contents = &input[i + 2..close];
+                let (sep, end) = match (input.get(close + 1), input.get(close + 2)) {
+                    (Some(s), Some(star)) if s.is_punct() && !matches!(s.0, "(" | "[" | "{") && star.0 == "*" && s.touches(*star) => {
+                        (Some(s.0.chars().next().unwrap()), close + 2)
+                    }
+                    (Some(star), _) if star.0 == "*" => (None, close + 1),
+                    _ => return Err("`$(...)` must be followed by `*` in `quote!`"),
+                };
+                // The names interpolated in it, in order (repeats too).
+                let mut vars: Vec<&str> = Vec::new();
+                for (k, t) in contents.iter().enumerate() {
+                    if t.0 == "$"
+                        && let Some(n) = contents.get(k + 1)
+                        && n.is_ident()
+                    {
+                        vars.push(n.0);
+                    }
                 }
-                i += 1;
+                out.push_str("{ use ::proc_macro::ext::*; ");
+                if sep.is_some() {
+                    out.push_str("let mut __quote_i = 0usize; ");
+                }
+                out.push_str("let __quote_has = ::proc_macro::ThereIsNoIteratorInRepetition; ");
+                for v in &vars {
+                    out.push_str(&format!("#[allow(unused_mut)] let (mut {v}, __quote_j) = {v}.quote_into_iter(); let __quote_has = __quote_has | __quote_j; "));
+                }
+                out.push_str("let _: ::proc_macro::HasIterator = __quote_has; while true { ");
+                for v in &vars {
+                    out.push_str(&format!("let {v} = match {v}.next() {{ Some(__quote_x) => ::proc_macro::RepInterp(__quote_x), None => break }}; "));
+                }
+                if let Some(c) = sep {
+                    out.push_str(&format!(
+                        "if __quote_i > 0 {{ ::proc_macro::ToTokens::to_tokens(&::proc_macro::TokenTree::Punct(::proc_macro::Punct::new({c:?}, ::proc_macro::Spacing::Alone)), &mut __quote_ts); }} __quote_i += 1; "
+                    ));
+                }
+                quote_tokens(contents, out)?;
+                out.push_str("} } ");
+                i = end + 1;
                 continue;
             } else {
                 return Err("`$` must be followed by an ident, `$` or a repetition in `quote!`");

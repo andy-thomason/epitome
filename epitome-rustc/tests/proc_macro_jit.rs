@@ -14,7 +14,7 @@ fn a_macro_runs_in_this_process() {
     assert!(host.macros.iter().any(|m| m.name == "echo"));
     let src = "1 + 2";
     let tokens = lex(src).unwrap();
-    let out = host.expand("echo", &to_wire(&[], 1), &to_wire(&tokens, 1)).unwrap();
+    let out = host.expand("echo", &to_wire(&[], 1, None), &to_wire(&tokens, 1, None)).unwrap();
     let wire = from_wire(&out).unwrap();
     assert_eq!(wire.text.split_whitespace().collect::<Vec<_>>().join(" "), "1 + 2");
 }
@@ -33,18 +33,18 @@ fn a_panicking_macro_is_an_error_not_a_crash() {
         return;
     }
     let host = JitHost::build(Path::new("tests/proc_macro/noisy.rs"), "noisy", "2024").unwrap();
-    let body = to_wire(&lex("1 + 2").unwrap(), 1);
-    let err = host.expand("boom", &to_wire(&[], 1), &body).unwrap_err();
+    let body = to_wire(&lex("1 + 2").unwrap(), 1, None);
+    let err = host.expand("boom", &to_wire(&[], 1, None), &body).unwrap_err();
     assert!(err.contains("panicked"), "{err}");
     // The compiler is still here, and so is the host: the next macro runs.
-    let out = host.expand("shout", &to_wire(&[], 1), &body).unwrap();
+    let out = host.expand("shout", &to_wire(&[], 1, None), &body).unwrap();
     assert!(from_wire(&out).unwrap().text.contains("1 + 2"));
     // And from several threads at once.
     std::thread::scope(|s| {
         for _ in 0..4 {
             s.spawn(|| {
                 for _ in 0..5 {
-                    let out = host.expand("marker", &to_wire(&[], 1), &body).unwrap();
+                    let out = host.expand("marker", &to_wire(&[], 1, None), &body).unwrap();
                     assert_eq!(from_wire(&out).unwrap().text, "\"\u{1}\"");
                 }
             });
@@ -93,13 +93,12 @@ fn code_that_cannot_be_compiled_is_a_macro_error() {
     if rustc_src_missing() {
         return;
     }
-    // `Literal::c_string`, which `proc_macro_api` tests call, is not in our
-    // `proc_macro` crate yet: a macro that reaches a function with a trap
-    // for a body fails; the compiler does not.
+    // A macro that reaches a function with a trap for a body fails; the
+    // compiler does not.
     let host = JitHost::build(Path::new("tests/proc_macro/trap.rs"), "trap", "2024").unwrap();
-    let body = to_wire(&lex("1").unwrap(), 1);
-    let err = host.expand("reach", &to_wire(&[], 1), &body).unwrap_err();
+    let body = to_wire(&lex("1").unwrap(), 1, None);
+    let err = host.expand("reach", &to_wire(&[], 1, None), &body).unwrap_err();
     assert!(err.contains("cannot compile"), "{err}");
-    let out = host.expand("fine", &to_wire(&[], 1), &body).unwrap();
+    let out = host.expand("fine", &to_wire(&[], 1, None), &body).unwrap();
     assert_eq!(from_wire(&out).unwrap().text.trim(), "1");
 }

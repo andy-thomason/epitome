@@ -2306,7 +2306,7 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
         if let Some(img) = image
             && !self.cx.const_eval
             && self.layout(t)?.size > 0
-            && let Some(g) = self.image_global(&format!("epitome.value.{}.{:?}", item.0.0, item.1), &img, t)?
+            && let Some(g) = self.image_global(&format!("epitome.value.{}.{:?}", item.0.0, item.1).replace(['(', ')'], "_"), &img, t)?
         {
             let addr = self.b.module().global_value(g);
             let p = self.temp(t)?;
@@ -3540,6 +3540,17 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             return Ok(Pv::Val(self.unit()));
         }
         let resolved = crate::mono::instance(r, self.cx.crates, tcx, &mut self.solver, d, targs.clone());
+        // A target's vector intrinsic (`core::arch`'s `llvm.x86.*`), which
+        // takes vectors as values: lowered here, lane by lane.
+        if let Resolved::Item(Item::Foreign(f)) = resolved {
+            let name = self.cx.symbol(f, tcx.list(Vec::new()));
+            if name.starts_with("llvm.x86.") {
+                let (_, output, _, _) = self.cx.signature(&mut self.solver, f, &[])?;
+                if let Some(pv) = self.target_intrinsic(&name, &args, output)? {
+                    return Ok(pv);
+                }
+            }
+        }
         match resolved {
             // With `panic = "immediate-abort"`, a panic function aborts
             // first: the call is the abort, and the message it would have

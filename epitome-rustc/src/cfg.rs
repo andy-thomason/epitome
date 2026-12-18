@@ -177,6 +177,15 @@ impl CfgSet {
             "aes" "crc" "dit" "dotprod" "dpb" "dpb2" "fcma" "fhm" "flagm" "fp16" "frintts" "jsconv" "lor"
             "lse" "neon" "paca" "pacg" "pan" "pmuv3" "ras" "rcpc" "rcpc2" "rdm" "sb" "sha2" "sha3" "ssbs" "vh"
         );
+        // For trying the Arm intrinsics on another machine (their lowering
+        // does not depend on the machine's code): the library is told it
+        // is built for AArch64, with the features its vector code needs.
+        if std::env::var("EPITOME_TEST_ARCH").as_deref() == Ok("aarch64") {
+            s.replace_value("target_arch", "aarch64");
+            for f in ["neon", "aes", "sha2", "sha3", "crc", "dotprod", "rdm", "fp16", "fcma", "lse", "i8mm", "bf16", "sm4"] {
+                s.set_value("target_feature", f);
+            }
+        }
         s
     }
 

@@ -163,7 +163,7 @@ impl Fx<'_, '_, '_, '_> {
     /// A call of a target intrinsic: `None` if this is not one that is
     /// lowered here.
     pub fn target_intrinsic(&mut self, name: &str, args: &[Operand], output: Ty) -> R<Option<Pv>> {
-        let Some(rest) = name.strip_prefix("llvm.x86.") else { return Ok(None) };
+        let Some(rest) = name.strip_prefix("llvm.x86.") else { return self.target_arm(name, args, output) };
         let mut parts: Vec<&str> = rest.split('.').collect();
         // The family (`sse2`, `avx2`...) and the width (`128`...) are the
         // same operation at another size.

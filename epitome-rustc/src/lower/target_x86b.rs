@@ -25,7 +25,7 @@ fn gf_mul(mut a: u8, mut b: u8) -> u8 {
 
 /// AES's substitution box: the inverse in GF(2^8) (zero for zero), then an
 /// affine map.
-fn sbox() -> [u8; 256] {
+pub(super) fn sbox() -> [u8; 256] {
     let mut t = [0u8; 256];
     for x in 0..256usize {
         let mut inv = 0u8;
@@ -42,7 +42,7 @@ fn sbox() -> [u8; 256] {
     t
 }
 
-fn inverse_sbox() -> [u8; 256] {
+pub(super) fn inverse_sbox() -> [u8; 256] {
     let s = sbox();
     let mut t = [0u8; 256];
     for (x, &y) in s.iter().enumerate() {
@@ -53,7 +53,7 @@ fn inverse_sbox() -> [u8; 256] {
 
 impl Fx<'_, '_, '_, '_> {
     /// The address of a constant table of bytes, made once.
-    fn byte_table(&mut self, name: &str, bytes: &[u8]) -> Value {
+    pub(super) fn byte_table(&mut self, name: &str, bytes: &[u8]) -> Value {
         let m = self.b.module();
         if let Some(g) = m.find_global(name) {
             return m.global_value(g);
@@ -76,7 +76,7 @@ impl Fx<'_, '_, '_, '_> {
     }
 
     /// `x * c` in GF(2^8), for a constant `c`.
-    fn gf_const_mul(&mut self, x: Value, c: u8) -> Value {
+    pub(super) fn gf_const_mul(&mut self, x: Value, c: u8) -> Value {
         let mut acc: Option<Value> = None;
         let mut p = x;
         for bit in 0..8 {
@@ -94,7 +94,7 @@ impl Fx<'_, '_, '_, '_> {
     }
 
     /// The 16 bytes at `base`, as values.
-    fn load_bytes(&mut self, base: Value) -> Vec<Value> {
+    pub(super) fn load_bytes(&mut self, base: Value) -> Vec<Value> {
         let i8t = self.int_t(8);
         (0..16).map(|i| {
             let at = self.offset(base, i);
@@ -103,7 +103,7 @@ impl Fx<'_, '_, '_, '_> {
     }
 
     /// `table[x]` for a byte `x`.
-    fn table_lookup(&mut self, table: Value, x: Value) -> Value {
+    pub(super) fn table_lookup(&mut self, table: Value, x: Value) -> Value {
         let i8t = self.int_t(8);
         let i64t = self.int_t(64);
         let idx = self.b.zext(x, i64t);

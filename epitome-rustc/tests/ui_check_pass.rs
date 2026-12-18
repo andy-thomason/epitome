@@ -25,11 +25,12 @@
 //! a child process, so that a test that crashes or hangs the compiler is
 //! found (by halving) and fails on its own.
 //!
-//! Proc-macro crates are built by rustc and run by the toolchain's
-//! proc-macro server. With `EPITOME_UI_HOSTS=1` Epitome builds them (and loads them, here;
-//! `EPITOME_UI_HOSTS=exe`: builds executables to run)
-//! itself, against its own `proc_macro` crate, into hosts that run them
-//! (`docs/proc-macros.md`); the lists of what fails are for the server.
+//! Proc-macro crates are built by Epitome itself, against its own
+//! `proc_macro` crate, and loaded into the test's process
+//! (`docs/proc-macros.md`). `EPITOME_UI_HOSTS=exe` builds executables to
+//! run instead, and `EPITOME_UI_HOSTS=server` has rustc build them and the
+//! toolchain's proc-macro server run them (the lists of what fails are for
+//! the default).
 //!
 //! Batches run side by side, a quarter as many at once as there are
 //! hardware threads (`EPITOME_UI_JOBS` says otherwise).
@@ -641,14 +642,15 @@ fn aux_crates(
     Ok(pm)
 }
 
-/// Whether proc-macro crates are built by Epitome itself, into hosts
-/// (`EPITOME_UI_HOSTS=1`), in place of rustc and the toolchain's server.
+/// Whether proc-macro crates are built by Epitome itself, into hosts (the
+/// default), in place of rustc and the toolchain's server
+/// (`EPITOME_UI_HOSTS=server`).
 fn use_hosts() -> bool {
-    std::env::var_os("EPITOME_UI_HOSTS").is_some_and(|v| v != "0")
+    !std::env::var_os("EPITOME_UI_HOSTS").is_some_and(|v| v == "server" || v == "0")
 }
 
 /// Whether those hosts are executables (`EPITOME_UI_HOSTS=exe`), not code
-/// loaded into the test (`EPITOME_UI_HOSTS=1`).
+/// loaded into the test (the default).
 fn exe_hosts() -> bool {
     std::env::var_os("EPITOME_UI_HOSTS").is_some_and(|v| v == "exe")
 }
@@ -662,11 +664,36 @@ static JITS: std::sync::Mutex<BTreeMap<PathBuf, std::sync::Arc<epitome_rustc::ji
 /// (its cache keeps one built before), or compiled and loaded here, where it
 /// is known by its source's path.
 fn build_host(path: &Path, name: &str, edition: Edition) -> Option<PathBuf> {
+    // A few at a time, however many threads (of however many suites) ask: a
+    // build is a compile of the macro crate and the library it uses, and
+    // all of them at once ran the machine out of memory.
+    static GATE: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+    struct Open;
+    impl Drop for Open {
+        fn drop(&mut self) {
+            *GATE.0.lock().unwrap() -= 1;
+            GATE.1.notify_one();
+        }
+    }
+    {
+        let mut running = GATE.0.lock().unwrap();
+        while *running >= (jobs() / 2).max(1) {
+            running = GATE.1.wait(running).unwrap();
+        }
+        *running += 1;
+    }
+    let _open = Open;
     if exe_hosts() {
         let compiler = Path::new(env!("CARGO_BIN_EXE_epitome-rustc"));
         return epitome_rustc::proc_macro::build_host(compiler, path, name, year(edition), Some(Path::new(env!("CARGO_MANIFEST_DIR")))).ok();
     }
-    let host = epitome_rustc::jit::JitHost::build(path, name, year(edition)).ok()?;
+    let host = match epitome_rustc::jit::JitHost::build(path, name, year(edition)) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("cannot build the proc-macro crate {}: {e}", path.display());
+            return None;
+        }
+    };
     let key = PathBuf::from(format!("{}#{}", path.display(), year(edition)));
     JITS.lock().unwrap().insert(key.clone(), std::sync::Arc::new(host));
     Some(key)
@@ -675,13 +702,15 @@ fn build_host(path: &Path, name: &str, edition: Edition) -> Option<PathBuf> {
 /// Builds the proc-macro crate at `path` with rustc (once each), for its
 /// server to load; or, with `EPITOME_UI_HOSTS=1`, with Epitome, into a host.
 fn build_proc_macro(path: &Path, name: &str, edition: Edition) -> Result<PathBuf, &'static str> {
-    static BUILT: std::sync::Mutex<BTreeMap<(PathBuf, &'static str), Option<PathBuf>>> =
-        std::sync::Mutex::new(BTreeMap::new());
-    let mut built = BUILT.lock().unwrap();
-    let n = built.len();
-    built
-        .entry((path.to_path_buf(), year(edition)))
-        .or_insert_with(|| {
+    // Each crate once, however many threads ask for it at the same time
+    // (the others wait for its builder), and different crates side by side.
+    type Cell = std::sync::Arc<std::sync::OnceLock<Option<PathBuf>>>;
+    static BUILT: std::sync::Mutex<BTreeMap<(PathBuf, &'static str), Cell>> = std::sync::Mutex::new(BTreeMap::new());
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    let cell: Cell = BUILT.lock().unwrap().entry((path.to_path_buf(), year(edition))).or_default().clone();
+    let n = COUNT.fetch_add(1, Ordering::Relaxed);
+    cell
+        .get_or_init(|| {
             let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ui_proc_macros/{n}"));
             std::fs::create_dir_all(&dir).ok()?;
             if use_hosts() {
@@ -1351,11 +1380,30 @@ fn drive(want: Want) {
     let mut todo: BTreeMap<String, String> = BTreeMap::new();
     let mut left_out: BTreeMap<&str, usize> = BTreeMap::new();
     let mut ignored = 0;
-    for f in &files {
-        if !f.to_string_lossy().contains(&filter) {
-            continue;
-        }
-        for (name, what) in select(&ui, f, want) {
+    // The files side by side (a file with a proc-macro crate builds it
+    // here, which is most of the time of a run whose cache is cold), the
+    // results taken in the files' order.
+    let wanted: Vec<&PathBuf> = files.iter().filter(|f| f.to_string_lossy().contains(&filter)).collect();
+    let selected: Vec<Vec<(String, Selected)>> = {
+        let next = AtomicUsize::new(0);
+        let slots: Mutex<Vec<Option<Vec<(String, Selected)>>>> = Mutex::new((0..wanted.len()).map(|_| None).collect());
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| {
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(&f) = wanted.get(i) else { break };
+                        let found = select(&ui, f, want);
+                        slots.lock().unwrap()[i] = Some(found);
+                    }
+                });
+            }
+        });
+        slots.into_inner().unwrap().into_iter().map(Option::unwrap).collect()
+    };
+    for found in selected {
+        for (name, what) in found {
             match what {
                 Selected::Run(t) => tests.push(t),
                 Selected::Ignored => ignored += 1,

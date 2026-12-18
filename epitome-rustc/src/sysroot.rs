@@ -10,10 +10,17 @@ use std::path::{Path, PathBuf};
 
 /// `library/` of the toolchain's rust-src, if it is installed.
 pub fn rust_src() -> Option<PathBuf> {
-    let out = std::process::Command::new("rustc").args(["--print", "sysroot"]).output().ok()?;
-    let root = PathBuf::from(String::from_utf8(out.stdout).ok()?.trim());
-    let lib = root.join("lib/rustlib/src/rust/library");
-    lib.join("std/src/lib.rs").exists().then_some(lib)
+    // Asked once: `rustc` (a rustup proxy) can fail to start when many
+    // threads start it at the same time, and a compile asks for each host.
+    static FOUND: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    FOUND
+        .get_or_init(|| {
+            let out = std::process::Command::new("rustc").args(["--print", "sysroot"]).output().ok()?;
+            let root = PathBuf::from(String::from_utf8(out.stdout).ok()?.trim());
+            let lib = root.join("lib/rustlib/src/rust/library");
+            lib.join("std/src/lib.rs").exists().then_some(lib)
+        })
+        .clone()
 }
 
 /// How rustc names a file of rust-src in panic locations: its prebuilt

@@ -50,7 +50,9 @@ pub fn library_crate(library: &Path, name: &str) -> CrateRoot {
 
 /// The crates `std` needs, each before those that use it, from
 /// `library` (rust-src's `library/`).
-pub fn std_crates(library: &Path) -> Result<Vec<CrateRoot>, String> {
+/// `unwind`: the panic runtime is `panic_unwind` (panics unwind), else
+/// `panic_abort`.
+pub fn std_crates(library: &Path, unwind: bool) -> Result<Vec<CrateRoot>, String> {
     let mut out = Vec::new();
     let mut add = |name: &str, dir: PathBuf| {
         let edition = edition(&dir.join("Cargo.toml"));
@@ -61,19 +63,20 @@ pub fn std_crates(library: &Path) -> Result<Vec<CrateRoot>, String> {
     for (name, dir) in [("libc", "libc"), ("cfg_if", "cfg-if"), ("hashbrown", "hashbrown"), ("rustc_demangle", "rustc-demangle")] {
         add(name, vendored(library, dir)?);
     }
-    for name in ["std_detect", "unwind", "panic_abort", "std"] {
+    for name in ["std_detect", "unwind", if unwind { "panic_unwind" } else { "panic_abort" }, "std"] {
         add(name, library.join(name));
     }
     Ok(out)
 }
 
-/// The `cfg` options `std`'s crates are built with, as a name and, for
+/// The `cfg` options `std`'s crates are built with (`rustc-dep-of-std` and
+/// the features it turns on in `hashbrown`), as a name and, for
 /// `name = value`, its value: the vendored crates' `rustc-dep-of-std`
 /// feature, and `backtrace_in_libstd`, which `std`'s build script sets
 /// (without `std`'s `backtrace` feature, its copy of `backtrace` then
 /// symbolizes nothing, rather than through crates it does not have).
 pub fn std_cfg() -> Vec<(&'static str, Option<&'static str>)> {
-    vec![("feature", Some("rustc-dep-of-std")), ("backtrace_in_libstd", None)]
+    vec![("feature", Some("rustc-dep-of-std")), ("feature", Some("nightly")), ("feature", Some("rustc-internal-api")), ("feature", Some("core")), ("feature", Some("alloc")), ("backtrace_in_libstd", None)]
 }
 
 /// The environment `std`'s sources read with `env!`, for a target whose

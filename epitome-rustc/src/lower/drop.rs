@@ -289,6 +289,102 @@ impl Fx<'_, '_, '_, '_> {
         Ok(())
     }
 
+    // ---- unwinding ----
+
+    /// The call just emitted, if panics unwind and something is left to drop
+    /// when one does (or a `catch_unwind` handles it), becomes an `invoke`:
+    /// to the cleanup that drops every root made so far (each only if its
+    /// flag says it holds a value), or to the handler. Code goes on in the
+    /// block it returns to.
+    pub fn unwind_edge(&mut self) {
+        if !self.cx.unwinds || self.in_pad || self.terminated() {
+            return;
+        }
+        let pad = match self.catch_pad {
+            Some(p) => p,
+            None => {
+                let key: Vec<usize> = self.drops.scopes.iter().flat_map(|s| s.roots.iter().copied()).collect();
+                if key.is_empty() {
+                    return;
+                }
+                self.pad_for(key)
+            }
+        };
+        let Some(bb) = self.b.current_block() else { return };
+        let last = *self.b.function().blocks[bb.index()].insts.last().expect("the call");
+        if !matches!(self.b.function().insts[last.index()].op, Op::Call(_)) {
+            return;
+        }
+        let cont = self.new_block("invoke.cont");
+        let f = self.b.function_mut();
+        let Op::Call(c) = std::mem::replace(&mut f.insts[last.index()].op, Op::Unreachable) else { unreachable!() };
+        f.insts[last.index()].op = Op::Invoke { call: c, normal: cont, unwind: pad };
+        self.b.at(cont);
+        self.has_handler = true;
+    }
+
+    /// The cleanup block for the roots `key`: one for each set.
+    fn pad_for(&mut self, key: Vec<usize>) -> BlockId {
+        if let Some(&b) = self.pads.get(&key) {
+            return b;
+        }
+        let b = self.new_block("cleanup");
+        self.pads.insert(key.clone(), b);
+        self.pad_queue.push((b, key));
+        b
+    }
+
+    /// The function's personality routine, `eh_personality`.
+    pub fn set_personality(&mut self) -> R<()> {
+        let tcx = self.cx.tcx;
+        let d = *tcx.lang.get("eh_personality").ok_or("no `eh_personality`")?;
+        let empty = tcx.list(Vec::new());
+        let g = self.cx.fns.get(&Item::Fn(d, empty)).ok_or("the personality routine was not declared")?.g;
+        if let epitome_ir::module::Value::Const(c) = self.b.module().global_value(g) {
+            self.b.function_mut().personality = Some(c);
+        }
+        Ok(())
+    }
+
+    /// The cleanups and the drops left for the end, each making more of the
+    /// other (a drop that unwinds goes to a cleanup; a cleanup drops), until
+    /// there are none.
+    pub fn finish_cleanups(&mut self) -> R<()> {
+        loop {
+            self.fill_pads()?;
+            if self.drops.sites.is_empty() && self.pad_queue.is_empty() {
+                return Ok(());
+            }
+            self.finish_drops()?;
+        }
+    }
+
+    /// Fills in the cleanups: each lands, drops what its roots hold, and
+    /// resumes unwinding.
+    pub fn fill_pads(&mut self) -> R<()> {
+        if self.pad_queue.is_empty() && !self.has_handler {
+            return Ok(());
+        }
+        self.set_personality()?;
+        self.in_pad = true;
+        let queue = std::mem::take(&mut self.pad_queue);
+        for (blk, key) in queue {
+            self.b.at(blk);
+            let ptr = self.ptr_t();
+            let i32t = self.b.module().types.int(32);
+            let sty = self.b.module().types.struct_of(&[ptr, i32t]);
+            let lp = self.b.push(Op::LandingPad { cleanup: true, clauses: Box::new([]) }, Some(sty)).unwrap();
+            for &r in key.iter().rev() {
+                self.drop_root(r)?;
+            }
+            if !self.terminated() {
+                self.b.push(Op::Resume(lp), None);
+            }
+        }
+        self.in_pad = false;
+        Ok(())
+    }
+
     /// Drops root `r` if its flag is set.
     pub fn drop_root(&mut self, r: usize) -> R<()> {
         self.drop_part(&MovePath { root: r, path: Vec::new() })
@@ -305,10 +401,10 @@ impl Fx<'_, '_, '_, '_> {
         }
         let root = &self.drops.roots[mp.root];
         let (place, flag) = (root.place, root.flag);
+        // (Cleared first: a drop that unwinds is not run again.)
         self.if_flag(flag, |fx| {
-            fx.drop_place(place)?;
             fx.set_flag(flag, false);
-            Ok(())
+            fx.drop_place(place)
         })
     }
 
@@ -355,11 +451,10 @@ impl Fx<'_, '_, '_, '_> {
                 }
                 let path = s.path.clone();
                 self.if_flag(flag, |fx| {
-                    fx.drop_path(p, s.root, &path)?;
                     if path.is_empty() {
                         fx.set_flag(flag, false);
                     }
-                    Ok(())
+                    fx.drop_path(p, s.root, &path)
                 })?;
             } else {
                 if s.path.is_empty() {

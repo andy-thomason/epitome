@@ -1928,6 +1928,16 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 self.rollback(s);
                 continue;
             }
+            // A trait with `Sized` as a supertrait (`TryInto`, `Into`) is not a
+            // method of a slice, `str` or `dyn` (its receiver is then
+            // borrowed: `s[..4].try_into()` is `(&s[..4]).try_into()`).
+            if let Some(sized) = self.lang("sized")
+                && tcx.traits.get(&tr).is_some_and(|td| td.supertraits.iter().any(|s| s.def == sized))
+                && matches!(tcx.kind(self.infer.shallow(self_ty)), TyKind::Slice(_) | TyKind::Str | TyKind::Dyn(_))
+            {
+                self.rollback(s);
+                continue;
+            }
             // A blanket impl's bounds checked deeper than other places do
             // (`impl<T: ToTokens> Ext for T` on `W<&Vec<u8>>` fails three
             // impls down), as a candidate that cannot apply is not the method.

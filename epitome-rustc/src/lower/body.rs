@@ -138,6 +138,17 @@ pub(crate) struct Fx<'c, 'a, 's, 'm> {
     pub dest: Option<(NodeId, Place)>,
     /// How many constants' initialisers are being inlined.
     const_depth: u32,
+    /// Panics unwind: the cleanup each set of live roots has (see `unwind_edge`),
+    /// and those still to be filled in.
+    pub pads: FastMap<Vec<usize>, BlockId>,
+    pub pad_queue: Vec<(BlockId, Vec<usize>)>,
+    /// Lowering a cleanup: its calls have none of their own.
+    pub in_pad: bool,
+    /// Where calls unwind to instead: a `catch_unwind`'s handler.
+    pub catch_pad: Option<BlockId>,
+    /// Whether the function has a call that unwinds to a handler of its own
+    /// (so it needs its personality routine).
+    pub has_handler: bool,
 }
 
 /// Source comments for `--dump-ir`: block, position in the block, text.
@@ -514,6 +525,11 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             site: None,
             dest: None,
             const_depth: 0,
+            pads: FastMap::default(),
+            pad_queue: Vec::new(),
+            in_pad: false,
+            catch_pad: None,
+            has_handler: false,
         };
         fx.entry = fx.b.block("start");
         let first = fx.b.new_block("body");
@@ -551,7 +567,7 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
     /// Finishes the function: the drops left for the end, an end to every
     /// block, and the entry block (its stack slots) going on to `first`.
     pub fn finish(mut self, first: BlockId) -> R<()> {
-        self.finish_drops()?;
+        self.finish_cleanups()?;
         self.close_open_blocks();
         let entry = self.entry;
         self.b.at(entry);
@@ -1270,6 +1286,8 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
                         let once = (cx.r.defs[method.0 as usize].name == "call_once").then(|| it.and_then(|i| cx.once.get(&i))).flatten();
                         once.or_else(|| it.and_then(|i| cx.fns.get(&i))).map(|d| d.g)
                     }
+                    // A function item's: its shim.
+                    TyKind::FnDef(..) => cx.fnshim.get(&t).map(|d| d.g),
                     _ => None,
                 },
                 _ => None,
@@ -3834,6 +3852,7 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             }
         }
         let tcx = self.cx.tcx;
+        self.unwind_edge();
         if self.layout(abi.output)?.is_uninhabited() {
             self.b.unreachable();
             self.dead();

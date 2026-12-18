@@ -141,7 +141,7 @@ fn compile(pm: &Path, src: &Path, main: &Path, name: &str, edition: &str) -> Res
     };
     use crate::lexer::Edition;
     let lib = crate::sysroot::rust_src().ok_or("no rust-src: `rustup component add rust-src`")?;
-    let std_roots = crate::sysroot::std_crates(&lib)?;
+    let std_roots = crate::sysroot::std_crates(&lib, false)?;
     let mut cfg = crate::cfg::CfgSet::host();
     for (n, v) in crate::sysroot::std_cfg() {
         match v {

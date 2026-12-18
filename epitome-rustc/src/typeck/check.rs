@@ -1585,6 +1585,21 @@ impl<'a, 's> FnCtxt<'a, 's> {
     fn branch_to_expected(&mut self, n: NodeId, t: Ty, expect: Option<Ty>) -> Ty {
         let tcx = self.tcx;
         let Some(e) = expect.map(|e| self.infer.shallow(e)) else { return t };
+        // A box of something where a `Box<dyn Trait>` is wanted: each arm
+        // is unsized to it (`Hook::Default => Box::new(default_hook)`).
+        if let (TyKind::Adt(a, x), TyKind::Adt(b, y)) = (tcx.kind(self.infer.shallow(t)), tcx.kind(e))
+            && a == b
+            && Some(a) == self.lang("owned_box")
+            && matches!(tcx.kind(self.infer.shallow(tcx.tys(y)[0])), TyKind::Dyn(_))
+            && !matches!(tcx.kind(self.infer.shallow(tcx.tys(x)[0])), TyKind::Dyn(_) | TyKind::Infer(_))
+        {
+            let p = self.probe();
+            if self.coerce(n, t, e) {
+                return e;
+            }
+            self.rollback(p);
+            return t;
+        }
         let (TyKind::Ref(..), TyKind::Ref(_, x)) = (tcx.kind(self.infer.shallow(t)), tcx.kind(e)) else { return t };
         if tcx.has_infer(self.infer.resolve(x)) {
             return t;
@@ -2539,8 +2554,18 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     // `*mut` to `*const`: `(self, &[], &[])` as `(&[T],
                     // &[U], &[T])`), or it is `!`.
                     let pointer = |t: Ty| matches!(tcx.kind(self.infer.shallow(t)), TyKind::Ref(..) | TyKind::Ptr(..));
+                    // A box of something where a `Box<dyn Trait>` is wanted
+                    // is unsized (`vec![("a", Box::new(|| 1))]`).
+                    let owned_box = self.lang("owned_box");
+                    let boxed_dyn = |s: &Self, t: Ty, w: Ty| {
+                        matches!((tcx.kind(s.infer.shallow(t)), tcx.kind(s.infer.shallow(w))),
+                            (TyKind::Adt(a, x), TyKind::Adt(b, y))
+                                if a == b && Some(a) == owned_box
+                                    && matches!(tcx.kind(s.infer.shallow(tcx.tys(y)[0])), TyKind::Dyn(_))
+                                    && !matches!(tcx.kind(s.infer.shallow(tcx.tys(x)[0])), TyKind::Dyn(_) | TyKind::Infer(_)))
+                    };
                     if let Some(w) = w
-                        && (pointer(t) && pointer(w) || tcx.kind(self.infer.shallow(t)) == TyKind::Never)
+                        && (pointer(t) && pointer(w) || boxed_dyn(self, t, w) || tcx.kind(self.infer.shallow(t)) == TyKind::Never)
                         && self.coerce(e, t, w)
                     {
                         tys.push(w);
@@ -2584,7 +2609,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let lt = self.expr(kids[1], Some(usize_));
                 self.coerce(kids[1], lt, usize_);
                 let mut l = Lower { tcx, env: &self.env, expanding: FastSet::default(), impl_self: None, holes: true, k: self.k, file: self.file, owner: self.owner, failed: false };
-                let c = l.konst(kids[1]);
+                // `[e; _]`: the length is whatever the type expected says.
+                let hole = (ast.text(kids[1]).trim() == "_").then(|| self.infer.fresh()).and_then(|f| match tcx.kind(f) {
+                    TyKind::Infer(v) => Some(tcx.konst(Const::Infer(v))),
+                    _ => None,
+                });
+                let c = hole.unwrap_or_else(|| l.konst(kids[1]));
                 let constant = ast.kind(kids[0]) == Kind::PathExpr
                     && matches!(self.res(kids[0]), Some(Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Const | DefKind::AssocConst));
                 if !matches!(ast.text(kids[1]).trim(), "0" | "1")

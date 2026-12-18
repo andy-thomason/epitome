@@ -281,6 +281,7 @@ pub fn check_roots(r: &Resolver, tcx: &TyCtxt) -> Vec<Item> {
             let def = &r.defs[d.0 as usize];
             def.kind == DefKind::Fn
                 && (def.name == "panic_bounds_check" && tcx.lang.get("panic_bounds_check") == Some(&d)
+                    || tcx.lang.get("eh_personality") == Some(&d)
                     || PANIC_CONSTS.contains(&def.name) && r.def_path(d).starts_with("core::panicking::panic_const::"))
         })
         .map(|d| Item::Fn(d, empty))
@@ -664,6 +665,10 @@ impl<'a, 's> Walk<'a, 's> {
         let entries = vtable_entries(self.r, self.tcx, hidden, &mut self.solver, t, tr, &self.tcx.tys(args));
         for (method, args) in entries {
             self.call(method, args);
+        }
+        // A function item as `dyn Fn…`: the function it names.
+        if let TyKind::FnDef(d, l) = self.tcx.kind(t) {
+            self.call(d, self.tcx.tys(l));
         }
         if self.needs_drop(t) {
             self.found.push(Item::DropGlue(t));

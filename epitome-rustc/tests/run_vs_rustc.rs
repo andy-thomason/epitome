@@ -92,8 +92,11 @@ fn programs_match_rustc() {
         // `RUSTC_BOOTSTRAP` lets this stable rustc take the features a
         // program uses (`f16`).
         let mut rustc = Command::new("rustc");
-        rustc.env("RUSTC_BOOTSTRAP", "1").args(["--edition", "2024", "-C", "panic=abort"]);
+        rustc.env("RUSTC_BOOTSTRAP", "1").args(["--edition", "2024"]);
+        // `std` programs unwind, as epitome-rustc's do; a `#![no_std]` one
+        // has no way to (no `eh_personality`).
         if !with_std {
+            rustc.args(["-C", "panic=abort"]);
             rustc.args(["-C", "link-arg=-lc", "-C", "link-arg=-lm"]).arg(format!("-Clink-arg={}", eh.display()));
         }
         let built = rustc.arg(p).arg("-o").arg(&rc).output().unwrap();

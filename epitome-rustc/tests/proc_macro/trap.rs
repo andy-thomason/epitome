@@ -9,16 +9,14 @@ pub fn fine(input: TokenStream) -> TokenStream {
     input
 }
 
-/// `Literal::c_string`-like: a function with no body here (a type the
-/// lowering cannot work out), so a trap.
+/// `Path::components` reaches a function of `std` that Epitome cannot
+/// lower yet (`parse_single_component`: a literal pattern of a type in
+/// memory), so a trap. (When that is lowered, find another.)
 #[proc_macro]
 pub fn reach(input: TokenStream) -> TokenStream {
     let n: usize = input.to_string().len();
-    // (An array whose length is a const the evaluator cannot work out.)
-    let v = [0u8; { core::mem::size_of::<usize>() * 0 + 1 }];
-    let _ = v;
     if n < 100 {
-        proc_macro::Literal::c_string(c"x");
+        let _ = std::path::Path::new("a/b").components().count();
     }
     input
 }

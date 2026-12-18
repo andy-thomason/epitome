@@ -82,7 +82,12 @@ fn is_ident_start(c: char) -> bool {
 }
 
 fn is_ident_continue(c: char) -> bool {
-    c == '_' || c.is_alphanumeric() || !c.is_ascii() && crate::unicode::combining_class(c) != 0
+    // (Other_ID_Continue: the middle dot, the Greek ano teleia, and the
+    // Ethiopic and Khmer digits' kin.)
+    c == '_'
+        || c.is_alphanumeric()
+        || matches!(c, '\u{b7}' | '\u{387}' | '\u{1369}'..='\u{1371}' | '\u{19da}')
+        || !c.is_ascii() && crate::unicode::combining_class(c) != 0
 }
 
 /// `src` with its names in Normalization Form C, which is what makes two

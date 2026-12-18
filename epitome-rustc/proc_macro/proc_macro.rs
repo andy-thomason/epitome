@@ -13,6 +13,12 @@
 //! `Spacing` and `LexError`.
 
 use std::fmt;
+use std::cell::RefCell;
+use std::ops::{Range, RangeBounds};
+use std::path::PathBuf;
+
+#[path = "nfc.rs"]
+mod nfc;
 use std::iter::FromIterator;
 use std::str::FromStr;
 
@@ -51,6 +57,225 @@ impl Span {
     }
 }
 
+/// Spans a macro makes (`join`, `start`, `subspan`...) are numbered from here
+/// in `State::extra`; they leave a macro as the span they came from.
+const EXTRA: u32 = 1 << 29;
+
+/// What a macro knows of where its input is: the files, the place of each
+/// input token in them, and what the macro has made since.
+#[derive(Default)]
+struct State {
+    /// A file's name and text, as pointers and lengths (the compiler's, in the
+    /// same process; a host run by itself has none).
+    files: Vec<(usize, usize, usize, usize)>,
+    /// A place's file, and its bytes in it.
+    places: std::collections::BTreeMap<u32, (u32, u32, u32)>,
+    /// A made span: the place it came from, its file and its bytes.
+    extra: Vec<(u32, u32, u32, u32)>,
+    saved: Vec<Span>,
+    diagnostics: Vec<Diagnostic>,
+}
+
+// A reference, leaked: a thread-local that needs dropping registers a
+// destructor at thread exit, and in a macro run inside the compiler that
+// destructor is in code that may be gone by then.
+thread_local! {
+    static STATE: &'static RefCell<State> = Box::leak(Box::new(RefCell::new(State::default())));
+}
+
+/// A span's file and bytes in it, if the compiler told the macro.
+struct Where {
+    file: u32,
+    lo: usize,
+    hi: usize,
+}
+
+impl Span {
+    fn place(&self) -> u32 {
+        self.0 & PLACE
+    }
+
+    fn where_(&self) -> Option<Where> {
+        let place = self.place();
+        STATE.with(|st| {
+            let st = st.borrow();
+            let (file, lo, hi) = if place >= EXTRA {
+                let e = st.extra.get((place - EXTRA) as usize)?;
+                (e.1, e.2, e.3)
+            } else {
+                *st.places.get(&place)?
+            };
+            Some(Where { file, lo: lo as usize, hi: hi as usize })
+        })
+    }
+
+    /// A span of bytes `lo..hi` of `file`, resolving as `self` does.
+    fn made(&self, file: u32, lo: usize, hi: usize) -> Span {
+        let parent = if self.place() >= EXTRA { STATE.with(|st| st.borrow().extra[(self.place() - EXTRA) as usize].0) } else { self.place() };
+        let at = STATE.with(|st| {
+            let mut st = st.borrow_mut();
+            st.extra.push((parent, file, lo as u32, hi as u32));
+            st.extra.len() as u32 - 1
+        });
+        Span((self.0 & HYGIENE) | (EXTRA + at))
+    }
+
+    /// The text of file `file`.
+    fn file_text(file: u32) -> &'static str {
+        STATE.with(|st| match st.borrow().files.get(file as usize) {
+            // SAFETY: the compiler's source text, which it keeps alive for the run.
+            Some(&(_, _, ptr, len)) => unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(ptr as *const u8, len)) },
+            None => "",
+        })
+    }
+
+    fn file_name(file: u32) -> &'static str {
+        STATE.with(|st| match st.borrow().files.get(file as usize) {
+            // SAFETY: as `file_text`.
+            Some(&(ptr, len, _, _)) => unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(ptr as *const u8, len)) },
+            None => "",
+        })
+    }
+
+    /// The span of the first byte of `self`.
+    pub fn start(&self) -> Span {
+        match self.where_() {
+            Some(w) => self.made(w.file, w.lo, w.lo),
+            None => *self,
+        }
+    }
+
+    /// The span just after the last byte of `self`.
+    pub fn end(&self) -> Span {
+        match self.where_() {
+            Some(w) => self.made(w.file, w.hi, w.hi),
+            None => *self,
+        }
+    }
+
+    /// The 1-based line of `self`'s first byte (1 if not known).
+    pub fn line(&self) -> usize {
+        match self.where_() {
+            Some(w) => {
+                let text = Span::file_text(w.file);
+                text.as_bytes()[..w.lo.min(text.len())].iter().filter(|&&b| b == b'\n').count() + 1
+            }
+            None => 1,
+        }
+    }
+
+    /// The 1-based column, in characters, of `self`'s first byte (1 if not known).
+    pub fn column(&self) -> usize {
+        match self.where_() {
+            Some(w) => {
+                let text = Span::file_text(w.file);
+                let before = &text[..w.lo.min(text.len())];
+                let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+                let mut n = 1;
+                for _ in before[line_start..].chars() {
+                    n += 1;
+                }
+                n
+            }
+            None => 1,
+        }
+    }
+
+    /// The name of the file `self` is in (empty if not known).
+    pub fn file(&self) -> String {
+        match self.where_() {
+            Some(w) => Span::file_name(w.file).to_string(),
+            None => String::new(),
+        }
+    }
+
+    /// The path of the file, if it is a file of the disk.
+    pub fn local_file(&self) -> Option<PathBuf> {
+        let name = self.where_().map(|w| Span::file_name(w.file))?;
+        if name.is_empty() || name.starts_with('<') { None } else { Some(PathBuf::from(name)) }
+    }
+
+    /// The bytes `self` covers in its file.
+    pub fn byte_range(&self) -> Range<usize> {
+        match self.where_() {
+            Some(w) => w.lo..w.hi,
+            None => 0..0,
+        }
+    }
+
+    /// The source text of `self`, if it is of a file.
+    pub fn source_text(&self) -> Option<String> {
+        let w = self.where_()?;
+        Span::file_text(w.file).get(w.lo..w.hi).map(|t| t.to_string())
+    }
+
+    /// The span of the macro call that made `self`, if it is from a macro.
+    pub fn parent(&self) -> Option<Span> {
+        None
+    }
+
+    /// The span in the source `self` came from.
+    pub fn source(&self) -> Span {
+        *self
+    }
+
+    /// A span covering `self` and `other`, if they are in one file.
+    pub fn join(&self, other: Span) -> Option<Span> {
+        let (a, b) = (self.where_()?, other.where_()?);
+        if a.file != b.file {
+            return None;
+        }
+        Some(self.made(a.file, a.lo.min(b.lo), a.hi.max(b.hi)))
+    }
+
+    /// Whether `self` and `other` are the same span.
+    pub fn eq(&self, other: &Span) -> bool {
+        match (self.where_(), other.where_()) {
+            (Some(a), Some(b)) => a.file == b.file && a.lo == b.lo && a.hi == b.hi && (self.0 & HYGIENE) == (other.0 & HYGIENE),
+            _ => self.0 == other.0,
+        }
+    }
+
+    /// A number that gives `self` back (`recover_proc_macro_span`).
+    pub fn save_span(&self) -> usize {
+        STATE.with(|st| {
+            let mut st = st.borrow_mut();
+            st.saved.push(*self);
+            st.saved.len() - 1
+        })
+    }
+
+    pub fn recover_proc_macro_span(id: usize) -> Span {
+        STATE.with(|st| st.borrow().saved.get(id).copied()).unwrap_or_else(|| panic!("proc_macro::Span::recover_proc_macro_span: no span {id}"))
+    }
+
+    /// A diagnostic at `self`.
+    pub fn error<T: Into<String>>(self, message: T) -> Diagnostic {
+        Diagnostic::spanned(self, Level::Error, message)
+    }
+    pub fn warning<T: Into<String>>(self, message: T) -> Diagnostic {
+        Diagnostic::spanned(self, Level::Warning, message)
+    }
+    pub fn note<T: Into<String>>(self, message: T) -> Diagnostic {
+        Diagnostic::spanned(self, Level::Note, message)
+    }
+    pub fn help<T: Into<String>>(self, message: T) -> Diagnostic {
+        Diagnostic::spanned(self, Level::Help, message)
+    }
+}
+
+/// The place of `span` as the compiler knows it: a span made in the macro is
+/// the one it came from.
+fn export(span: Span) -> u32 {
+    let place = span.place();
+    if place >= EXTRA {
+        let parent = STATE.with(|st| st.borrow().extra[(place - EXTRA) as usize].0);
+        (span.0 & HYGIENE) | parent
+    } else {
+        span.0
+    }
+}
+
 impl fmt::Debug for Span {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "#{}", self.0 & PLACE)
@@ -68,13 +293,118 @@ pub macro quote($($t:tt)*) {
 /// What `quote!` can put in a stream.
 pub trait ToTokens {
     fn to_tokens(&self, tokens: &mut TokenStream);
+    fn to_token_stream(&self) -> TokenStream {
+        let mut ts = TokenStream::new();
+        self.to_tokens(&mut ts);
+        ts
+    }
     fn into_token_stream(self) -> TokenStream
     where
         Self: Sized,
     {
-        let mut ts = TokenStream::new();
-        self.to_tokens(&mut ts);
-        ts
+        self.to_token_stream()
+    }
+}
+
+impl ToTokens for u8 {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        Literal::u8_suffixed(*self).to_tokens(tokens);
+    }
+}
+impl ToTokens for u16 {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        Literal::u16_suffixed(*self).to_tokens(tokens);
+    }
+}
+impl ToTokens for u32 {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        Literal::u32_suffixed(*self).to_tokens(tokens);
+    }
+}
+impl ToTokens for u64 {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        Literal::u64_suffixed(*self).to_tokens(tokens);
+    }
+}
+impl ToTokens for u128 {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        Literal::u128_suffixed(*self).to_tokens(tokens);
+    }
+}
+impl ToTokens for usize {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        Literal::usize_suffixed(*self).to_tokens(tokens);
+    }
+}
+impl ToTokens for i8 {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        Literal::i8_suffixed(*self).to_tokens(tokens);
+    }
+}
+impl ToTokens for i16 {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        Literal::i16_suffixed(*self).to_tokens(tokens);
+    }
+}
+impl ToTokens for i32 {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        Literal::i32_suffixed(*self).to_tokens(tokens);
+    }
+}
+impl ToTokens for i64 {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        Literal::i64_suffixed(*self).to_tokens(tokens);
+    }
+}
+impl ToTokens for i128 {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        Literal::i128_suffixed(*self).to_tokens(tokens);
+    }
+}
+impl ToTokens for isize {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        Literal::isize_suffixed(*self).to_tokens(tokens);
+    }
+}
+impl ToTokens for f32 {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        Literal::f32_suffixed(*self).to_tokens(tokens);
+    }
+}
+impl ToTokens for f64 {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        Literal::f64_suffixed(*self).to_tokens(tokens);
+    }
+}
+
+impl<T: ToTokens + ?Sized> ToTokens for &mut T {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        (**self).to_tokens(tokens);
+    }
+}
+impl<T: ToTokens + ?Sized> ToTokens for Box<T> {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        (**self).to_tokens(tokens);
+    }
+}
+impl<T: ToTokens + ?Sized> ToTokens for std::rc::Rc<T> {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        (**self).to_tokens(tokens);
+    }
+}
+impl<T: ToTokens + ToOwned + ?Sized> ToTokens for std::borrow::Cow<'_, T> {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        (**self).to_tokens(tokens);
+    }
+}
+impl ToTokens for std::ffi::CStr {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        Literal::c_string(self).to_tokens(tokens);
+    }
+}
+impl ToTokens for std::ffi::CString {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        Literal::c_string(self).to_tokens(tokens);
     }
 }
 
@@ -140,17 +470,251 @@ impl ToTokens for bool {
         Ident::new(if *self { "true" } else { "false" }, Span::call_site()).to_tokens(tokens);
     }
 }
-macro_rules! int_to_tokens {
-    ($($t:ident $f:ident),*) => {$(
-        impl ToTokens for $t {
-            fn to_tokens(&self, tokens: &mut TokenStream) {
-                Literal::$f(*self).to_tokens(tokens);
-            }
-        }
-    )*};
+/// Whether a repetition in `quote!` has a name to repeat over (`quote!`'s
+/// internals, as the library's).
+#[doc(hidden)]
+#[derive(Copy, Clone)]
+pub struct HasIterator;
+#[doc(hidden)]
+#[derive(Copy, Clone)]
+pub struct ThereIsNoIteratorInRepetition;
+
+impl std::ops::BitOr<ThereIsNoIteratorInRepetition> for ThereIsNoIteratorInRepetition {
+    type Output = ThereIsNoIteratorInRepetition;
+    fn bitor(self, _rhs: ThereIsNoIteratorInRepetition) -> ThereIsNoIteratorInRepetition {
+        ThereIsNoIteratorInRepetition
+    }
 }
-int_to_tokens!(u8 u8_suffixed, u16 u16_suffixed, u32 u32_suffixed, u64 u64_suffixed, usize usize_suffixed,
-    i8 i8_suffixed, i16 i16_suffixed, i32 i32_suffixed, i64 i64_suffixed, isize isize_suffixed);
+impl std::ops::BitOr<ThereIsNoIteratorInRepetition> for HasIterator {
+    type Output = HasIterator;
+    fn bitor(self, _rhs: ThereIsNoIteratorInRepetition) -> HasIterator {
+        HasIterator
+    }
+}
+impl std::ops::BitOr<HasIterator> for ThereIsNoIteratorInRepetition {
+    type Output = HasIterator;
+    fn bitor(self, _rhs: HasIterator) -> HasIterator {
+        HasIterator
+    }
+}
+impl std::ops::BitOr<HasIterator> for HasIterator {
+    type Output = HasIterator;
+    fn bitor(self, _rhs: HasIterator) -> HasIterator {
+        HasIterator
+    }
+}
+
+/// What `quote!` interpolates in a repetition: the name's value, which
+/// repeats as its own iterator does (`quote!`'s internals).
+#[doc(hidden)]
+#[derive(Copy, Clone)]
+pub struct RepInterp<T>(pub T);
+
+impl<T> RepInterp<T> {
+    pub fn next(self) -> Option<T> {
+        Some(self.0)
+    }
+}
+impl<T: Iterator> Iterator for RepInterp<T> {
+    type Item = T::Item;
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next()
+    }
+}
+impl<T: ToTokens> ToTokens for RepInterp<T> {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        self.0.to_tokens(tokens);
+    }
+}
+
+/// The traits `quote!`'s repetitions call (`quote_into_iter`), as the
+/// library has them.
+#[doc(hidden)]
+pub mod ext {
+    use super::{HasIterator as HasIter, RepInterp, ThereIsNoIteratorInRepetition as DoesNotHaveIter, ToTokens};
+    use std::collections::btree_set::{self, BTreeSet};
+    use std::slice;
+
+    pub trait RepIteratorExt: Iterator + Sized {
+        fn quote_into_iter(self) -> (Self, HasIter) {
+            (self, HasIter)
+        }
+    }
+    impl<T: Iterator> RepIteratorExt for T {}
+
+    pub trait RepToTokensExt {
+        fn next(&self) -> Option<&Self> {
+            Some(self)
+        }
+        fn quote_into_iter(&self) -> (&Self, DoesNotHaveIter) {
+            (self, DoesNotHaveIter)
+        }
+    }
+    impl<T: ToTokens + ?Sized> RepToTokensExt for T {}
+
+    pub trait RepAsIteratorExt<'q> {
+        type Iter: Iterator;
+        fn quote_into_iter(&'q self) -> (Self::Iter, HasIter);
+    }
+    impl<'q, T: RepAsIteratorExt<'q> + ?Sized> RepAsIteratorExt<'q> for &T {
+        type Iter = T::Iter;
+        fn quote_into_iter(&'q self) -> (Self::Iter, HasIter) {
+            <T as RepAsIteratorExt>::quote_into_iter(*self)
+        }
+    }
+    impl<'q, T: RepAsIteratorExt<'q> + ?Sized> RepAsIteratorExt<'q> for &mut T {
+        type Iter = T::Iter;
+        fn quote_into_iter(&'q self) -> (Self::Iter, HasIter) {
+            <T as RepAsIteratorExt>::quote_into_iter(*self)
+        }
+    }
+    impl<'q, T: 'q> RepAsIteratorExt<'q> for [T] {
+        type Iter = slice::Iter<'q, T>;
+        fn quote_into_iter(&'q self) -> (Self::Iter, HasIter) {
+            (self.iter(), HasIter)
+        }
+    }
+    impl<'q, T: 'q, const N: usize> RepAsIteratorExt<'q> for [T; N] {
+        type Iter = slice::Iter<'q, T>;
+        fn quote_into_iter(&'q self) -> (Self::Iter, HasIter) {
+            (self.iter(), HasIter)
+        }
+    }
+    impl<'q, T: 'q> RepAsIteratorExt<'q> for Vec<T> {
+        type Iter = slice::Iter<'q, T>;
+        fn quote_into_iter(&'q self) -> (Self::Iter, HasIter) {
+            (self.iter(), HasIter)
+        }
+    }
+    impl<'q, T: 'q> RepAsIteratorExt<'q> for BTreeSet<T> {
+        type Iter = btree_set::Iter<'q, T>;
+        fn quote_into_iter(&'q self) -> (Self::Iter, HasIter) {
+            (self.iter(), HasIter)
+        }
+    }
+    impl<'q, T: RepAsIteratorExt<'q>> RepAsIteratorExt<'q> for RepInterp<T> {
+        type Iter = T::Iter;
+        fn quote_into_iter(&'q self) -> (Self::Iter, HasIter) {
+            self.0.quote_into_iter()
+        }
+    }
+}
+
+/// Quote a `Span` into a `TokenStream`: the tokens that give it back (`quote!`
+/// uses it for each token). This is needed to implement a custom quoter.
+pub fn quote_span(proc_macro_crate: TokenStream, span: Span) -> TokenStream {
+    let id = span.save_span();
+    let mut out = proc_macro_crate;
+    out.extend(format!("::Span::recover_proc_macro_span({id})").parse::<TokenStream>().unwrap());
+    out
+}
+
+/// The expression that builds `stream` (what `quote!` expands to): `$name`
+/// is the tokens of the value `name`, `$$` a `$`, and `$( .. ) sep *` repeats
+/// over the names in it.
+pub fn quote(stream: TokenStream) -> TokenStream {
+    if stream.is_empty() {
+        return "::proc_macro::TokenStream::new()".parse().unwrap();
+    }
+    let mut out = String::from("{ let mut __quote_ts = ::proc_macro::TokenStream::new(); ");
+    quote_trees(stream, &mut out);
+    out.push_str(" __quote_ts }");
+    out.parse().unwrap()
+}
+
+fn quote_trees(stream: TokenStream, out: &mut String) {
+    let push = |out: &mut String, tree: &str| {
+        out.push_str(&format!("::proc_macro::ToTokens::to_tokens(&{tree}, &mut __quote_ts); "));
+    };
+    let mut iter = stream.into_iter().peekable();
+    while let Some(tree) = iter.next() {
+        match tree {
+            TokenTree::Punct(p) if p.as_char() == '$' => match iter.next() {
+                Some(TokenTree::Group(g)) => {
+                    // `$( CONTENTS ) SEP_OPT *`.
+                    let contents = g.stream();
+                    let sep: Option<char> = match (iter.next(), iter.peek()) {
+                        (Some(TokenTree::Punct(sep)), Some(TokenTree::Punct(star)))
+                            if sep.spacing() == Spacing::Joint && star.as_char() == '*' =>
+                        {
+                            iter.next();
+                            Some(sep.as_char())
+                        }
+                        (Some(TokenTree::Punct(star)), _) if star.as_char() == '*' => None,
+                        _ => panic!("`$(...)` must be followed by `*` in `quote!`"),
+                    };
+                    let mut vars = Vec::new();
+                    collect_meta_vars(contents.clone(), &mut vars);
+                    out.push_str("{ use ::proc_macro::ext::*; ");
+                    if sep.is_some() {
+                        out.push_str("let mut __quote_i = 0usize; ");
+                    }
+                    out.push_str("let __quote_has = ::proc_macro::ThereIsNoIteratorInRepetition; ");
+                    for v in &vars {
+                        out.push_str(&format!("#[allow(unused_mut)] let (mut {v}, __quote_j) = {v}.quote_into_iter(); let __quote_has = __quote_has | __quote_j; "));
+                    }
+                    out.push_str("let _: ::proc_macro::HasIterator = __quote_has; while true { ");
+                    for v in &vars {
+                        out.push_str(&format!("let {v} = match {v}.next() {{ Some(__quote_x) => ::proc_macro::RepInterp(__quote_x), None => break }}; "));
+                    }
+                    if let Some(c) = sep {
+                        out.push_str(&format!(
+                            "if __quote_i > 0 {{ ::proc_macro::ToTokens::to_tokens(&::proc_macro::TokenTree::Punct(::proc_macro::Punct::new({c:?}, ::proc_macro::Spacing::Alone)), &mut __quote_ts); }} __quote_i += 1; "
+                        ));
+                    }
+                    quote_trees(contents, out);
+                    out.push_str("} } ");
+                }
+                Some(TokenTree::Ident(id)) => out.push_str(&format!("::proc_macro::ToTokens::to_tokens(&{id}, &mut __quote_ts); ")),
+                Some(TokenTree::Punct(q)) if q.as_char() == '$' => {
+                    push(out, "::proc_macro::TokenTree::Punct(::proc_macro::Punct::new('$', ::proc_macro::Spacing::Alone))")
+                }
+                _ => panic!("`$` must be followed by an ident or `$` or a repetition group in `quote!`"),
+            },
+            TokenTree::Punct(p) => {
+                let spacing = if p.spacing() == Spacing::Joint { "Joint" } else { "Alone" };
+                push(out, &format!("::proc_macro::TokenTree::Punct(::proc_macro::Punct::new({:?}, ::proc_macro::Spacing::{spacing}))", p.as_char()));
+            }
+            TokenTree::Group(g) => {
+                let delim = match g.delimiter() {
+                    Delimiter::Parenthesis => "Parenthesis",
+                    Delimiter::Brace => "Brace",
+                    Delimiter::Bracket => "Bracket",
+                    Delimiter::None => "None",
+                };
+                let mut inner = String::from("{ let mut __quote_ts = ::proc_macro::TokenStream::new(); ");
+                quote_trees(g.stream(), &mut inner);
+                inner.push_str(" __quote_ts }");
+                push(out, &format!("::proc_macro::TokenTree::Group(::proc_macro::Group::new(::proc_macro::Delimiter::{delim}, {inner}))"));
+            }
+            TokenTree::Ident(id) => {
+                let text = id.to_string();
+                match text.strip_prefix("r#") {
+                    Some(n) => push(out, &format!("::proc_macro::TokenTree::Ident(::proc_macro::Ident::new_raw({n:?}, ::proc_macro::Span::def_site()))")),
+                    None => push(out, &format!("::proc_macro::TokenTree::Ident(::proc_macro::Ident::new({text:?}, ::proc_macro::Span::def_site()))")),
+                }
+            }
+            TokenTree::Literal(l) => push(out, &format!("::proc_macro::__quote_literal({:?})", l.to_string())),
+        }
+    }
+}
+
+/// The names after a `$` in `stream`, groups included, in order.
+fn collect_meta_vars(stream: TokenStream, out: &mut Vec<Ident>) {
+    let mut iter = stream.into_iter().peekable();
+    while let Some(tree) = iter.next() {
+        match &tree {
+            TokenTree::Punct(p) if p.as_char() == '$' => {
+                if let Some(TokenTree::Ident(id)) = iter.peek() {
+                    out.push(id.clone());
+                    iter.next();
+                }
+            }
+            TokenTree::Group(g) => collect_meta_vars(g.stream(), out),
+            _ => {}
+        }
+    }
+}
 
 /// A literal as it is written, for `quote!`.
 #[doc(hidden)]
@@ -278,6 +842,58 @@ impl TokenStream {
     }
     pub fn is_empty(&self) -> bool {
         self.trees.is_empty()
+    }
+}
+
+impl TokenStream {
+    /// The stream as the expression it expands to. A literal expands to itself;
+    /// a macro call in the stream is not expanded here (the compiler is not
+    /// asked), which is an `Err`, as rustc's is for what it cannot expand.
+    pub fn expand_expr(&self) -> Result<TokenStream, ExpandError> {
+        let mut trees = self.trees.iter();
+        match (trees.next(), trees.next()) {
+            (Some(TokenTree::Literal(l)), None) => Ok(TokenTree::Literal(l.clone()).into()),
+            (Some(TokenTree::Group(g)), None) if g.delimiter == Delimiter::None => g.stream.expand_expr(),
+            _ => Err(ExpandError),
+        }
+    }
+}
+
+/// The error of `TokenStream::expand_expr`.
+#[derive(Debug)]
+pub struct ExpandError;
+
+impl fmt::Display for ExpandError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("macro expansion failed")
+    }
+}
+
+impl std::error::Error for ExpandError {}
+
+/// Whether the crate is running inside a macro (it always is here).
+pub fn is_available() -> bool {
+    true
+}
+
+/// The stream's iterator, as rustc names it.
+pub mod token_stream {
+    pub use super::IntoIter;
+}
+
+/// Reading what a macro depends on. The compiler runs once, so these only read.
+pub mod tracked {
+    use std::env::VarError;
+    use std::ffi::OsStr;
+    use std::path::Path;
+
+    pub fn env_var<K: AsRef<OsStr> + AsRef<str>>(key: K) -> Result<String, VarError> {
+        let key: &str = key.as_ref();
+        std::env::var(key)
+    }
+
+    pub fn path<P: AsRef<Path>>(path: P) {
+        let _ = path.as_ref();
     }
 }
 
@@ -448,7 +1064,7 @@ pub struct Ident {
 fn check_ident(string: &str) {
     let mut chars = string.chars();
     let ok = match chars.next() {
-        Some(c) => (c == '_' || c.is_alphabetic()) && chars.all(|c| c == '_' || c.is_alphanumeric()),
+        Some(c) => (c == '_' || c.is_alphabetic()) && chars.all(|c| c == '_' || c.is_alphanumeric() || matches!(c, '\u{b7}' | '\u{387}' | '\u{1369}'..='\u{1371}' | '\u{19da}') || !c.is_ascii() && nfc::combining_class(c) != 0),
         None => false,
     };
     if !ok {
@@ -459,11 +1075,11 @@ fn check_ident(string: &str) {
 impl Ident {
     pub fn new(string: &str, span: Span) -> Ident {
         check_ident(string);
-        Ident { name: string.to_string(), raw: false, span, glued: false }
+        Ident { name: nfc::nfc(string), raw: false, span, glued: false }
     }
     pub fn new_raw(string: &str, span: Span) -> Ident {
         check_ident(string);
-        Ident { name: string.to_string(), raw: true, span, glued: false }
+        Ident { name: nfc::nfc(string), raw: true, span, glued: false }
     }
     pub fn span(&self) -> Span {
         self.span
@@ -534,12 +1150,164 @@ impl fmt::Debug for Punct {
     }
 }
 
+/// A diagnostic's level.
+#[derive(Copy, Clone, Debug)]
+#[non_exhaustive]
+pub enum Level {
+    Error,
+    Warning,
+    Note,
+    Help,
+}
+
+/// What can be the spans of a diagnostic.
+pub trait MultiSpan {
+    fn into_spans(self) -> Vec<Span>;
+}
+
+impl MultiSpan for Span {
+    fn into_spans(self) -> Vec<Span> {
+        vec![self]
+    }
+}
+
+impl MultiSpan for Vec<Span> {
+    fn into_spans(self) -> Vec<Span> {
+        self
+    }
+}
+
+impl<'a> MultiSpan for &'a [Span] {
+    fn into_spans(self) -> Vec<Span> {
+        self.to_vec()
+    }
+}
+
+/// A diagnostic a macro gives the compiler to show.
+#[derive(Clone, Debug)]
+pub struct Diagnostic {
+    level: Level,
+    message: String,
+    spans: Vec<Span>,
+    children: Vec<Diagnostic>,
+}
+
+macro_rules! diagnostic_child_methods {
+    ($spanned:ident, $regular:ident, $level:expr) => {
+        pub fn $spanned<S, T>(mut self, spans: S, message: T) -> Diagnostic
+        where
+            S: MultiSpan,
+            T: Into<String>,
+        {
+            self.children.push(Diagnostic::spanned(spans, $level, message));
+            self
+        }
+        pub fn $regular<T: Into<String>>(mut self, message: T) -> Diagnostic {
+            self.children.push(Diagnostic::new($level, message));
+            self
+        }
+    };
+}
+
+/// An iterator over a diagnostic's children.
+#[derive(Debug, Clone)]
+pub struct Children<'a>(std::slice::Iter<'a, Diagnostic>);
+
+impl<'a> Iterator for Children<'a> {
+    type Item = &'a Diagnostic;
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next()
+    }
+}
+
+impl Diagnostic {
+    pub fn new<T: Into<String>>(level: Level, message: T) -> Diagnostic {
+        Diagnostic { level, message: message.into(), spans: vec![], children: vec![] }
+    }
+
+    pub fn spanned<S, T>(spans: S, level: Level, message: T) -> Diagnostic
+    where
+        S: MultiSpan,
+        T: Into<String>,
+    {
+        Diagnostic { level, message: message.into(), spans: spans.into_spans(), children: vec![] }
+    }
+
+    diagnostic_child_methods!(span_error, error, Level::Error);
+    diagnostic_child_methods!(span_warning, warning, Level::Warning);
+    diagnostic_child_methods!(span_note, note, Level::Note);
+    diagnostic_child_methods!(span_help, help, Level::Help);
+
+    pub fn level(&self) -> Level {
+        self.level
+    }
+    pub fn set_level(&mut self, level: Level) {
+        self.level = level;
+    }
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+    pub fn set_message<T: Into<String>>(&mut self, message: T) {
+        self.message = message.into();
+    }
+    pub fn spans(&self) -> &[Span] {
+        &self.spans
+    }
+    pub fn set_spans<S: MultiSpan>(&mut self, spans: S) {
+        self.spans = spans.into_spans();
+    }
+    pub fn children(&self) -> Children<'_> {
+        Children(self.children.iter())
+    }
+
+    /// Gives the diagnostic to the compiler, which shows it when the macro is done.
+    pub fn emit(self) {
+        STATE.with(|st| st.borrow_mut().diagnostics.push(self));
+    }
+}
+
 /// A literal: its source text, as written.
 #[derive(Clone)]
 pub struct Literal {
     text: String,
     span: Span,
     glued: bool,
+}
+
+macro_rules! integer_values {
+    ($($nb:ident => $fn_name:ident,)+) => {$(
+        pub fn $fn_name(&self) -> Result<$nb, ConversionErrorKind> {
+            let (kind, symbol, suffix) = split_literal(&self.text);
+            if !matches!(kind, LitKind::Integer) {
+                return Err(ConversionErrorKind::InvalidLiteralKind);
+            }
+            match suffix {
+                None | Some(stringify!($nb)) => {
+                    let (number, radix) = Literal::number(symbol);
+                    $nb::from_str_radix(&number, radix).map_err(|_| ConversionErrorKind::InvalidLiteralKind)
+                }
+                _ => Err(ConversionErrorKind::InvalidLiteralKind),
+            }
+        }
+    )+};
+}
+
+macro_rules! float_values {
+    ($($nb:ident => $fn_name:ident,)+) => {$(
+        pub fn $fn_name(&self) -> Result<$nb, ConversionErrorKind> {
+            let (kind, symbol, suffix) = split_literal(&self.text);
+            if !matches!(kind, LitKind::Float) {
+                return Err(ConversionErrorKind::InvalidLiteralKind);
+            }
+            match suffix {
+                None | Some(stringify!($nb)) => {
+                    let number: String = symbol.chars().filter(|&c| c != '_').collect();
+                    number.parse::<$nb>().map_err(|_| ConversionErrorKind::InvalidLiteralKind)
+                }
+                _ => Err(ConversionErrorKind::InvalidLiteralKind),
+            }
+        }
+    )+};
 }
 
 macro_rules! suffixed_int {
@@ -571,16 +1339,36 @@ impl Literal {
     );
 
     pub fn f32_suffixed(n: f32) -> Literal {
+        if !n.is_finite() {
+            panic!("Invalid float literal {n}");
+        }
         Literal { text: format!("{}f32", n), span: Span::call_site(), glued: false }
     }
     pub fn f64_suffixed(n: f64) -> Literal {
+        if !n.is_finite() {
+            panic!("Invalid float literal {n}");
+        }
         Literal { text: format!("{}f64", n), span: Span::call_site(), glued: false }
     }
     pub fn f32_unsuffixed(n: f32) -> Literal {
-        Literal { text: format!("{:?}", n), span: Span::call_site(), glued: false }
+        if !n.is_finite() {
+            panic!("Invalid float literal {n}");
+        }
+        let mut text = n.to_string();
+        if !text.contains('.') {
+            text.push_str(".0");
+        }
+        Literal { text, span: Span::call_site(), glued: false }
     }
     pub fn f64_unsuffixed(n: f64) -> Literal {
-        Literal { text: format!("{:?}", n), span: Span::call_site(), glued: false }
+        if !n.is_finite() {
+            panic!("Invalid float literal {n}");
+        }
+        let mut text = n.to_string();
+        if !text.contains('.') {
+            text.push_str(".0");
+        }
+        Literal { text, span: Span::call_site(), glued: false }
     }
     pub fn string(s: &str) -> Literal {
         Literal { text: format!("{:?}", s), span: Span::call_site(), glued: false }
@@ -596,8 +1384,8 @@ impl Literal {
                 b'\r' => text.push_str("\\r"),
                 b'\n' => text.push_str("\\n"),
                 b'\\' => text.push_str("\\\\"),
-                b'\'' => text.push_str("\\'"),
                 b'"' => text.push_str("\\\""),
+                0 => text.push_str("\\0"),
                 0x20..=0x7e => text.push(b as char),
                 _ => text.push_str(&format!("\\x{:02x}", b)),
             }
@@ -610,6 +1398,363 @@ impl Literal {
     }
     pub fn set_span(&mut self, span: Span) {
         self.span = span;
+    }
+
+    /// The span of bytes `range` of the literal's text, if it has them.
+    pub fn subspan<R: RangeBounds<usize>>(&self, range: R) -> Option<Span> {
+        let w = self.span.where_()?;
+        let len = self.text.len();
+        let start = match range.start_bound() {
+            std::ops::Bound::Included(&n) => n,
+            std::ops::Bound::Excluded(&n) => n + 1,
+            std::ops::Bound::Unbounded => 0,
+        };
+        let end = match range.end_bound() {
+            std::ops::Bound::Included(&n) => n + 1,
+            std::ops::Bound::Excluded(&n) => n,
+            std::ops::Bound::Unbounded => len,
+        };
+        if start > end || end > len || w.lo + end > w.hi {
+            return None;
+        }
+        Some(self.span.made(w.file, w.lo + start, w.lo + end))
+    }
+
+    /// A byte character literal, `b'x'`.
+    pub fn byte_character(byte: u8) -> Literal {
+        let mut text = String::from("b'");
+        match byte {
+            b'\t' => text.push_str("\\t"),
+            b'\r' => text.push_str("\\r"),
+            b'\n' => text.push_str("\\n"),
+            b'\\' => text.push_str("\\\\"),
+            b'\'' => text.push_str("\\'"),
+            0 => text.push_str("\\0"),
+            0x20..=0x7e => text.push(byte as char),
+            _ => text.push_str(&format!("\\x{:02x}", byte)),
+        }
+        text.push('\'');
+        Literal { text, span: Span::call_site(), glued: false }
+    }
+
+    /// A C string literal: valid UTF-8 as itself (escaping what Debug
+    /// would, but not `'`), other bytes as `\x..`.
+    pub fn c_string(string: &core::ffi::CStr) -> Literal {
+        let mut text = String::from("c\"");
+        for chunk in string.to_bytes().utf8_chunks() {
+            for c in chunk.valid().chars() {
+                match c {
+                    '\'' => text.push('\''),
+                    '"' => text.push_str("\\\""),
+                    c => text.extend(c.escape_debug()),
+                }
+            }
+            for &b in chunk.invalid() {
+                text.push_str(&format!("\\x{:02x}", b));
+            }
+        }
+        text.push('"');
+        Literal { text, span: Span::call_site(), glued: false }
+    }
+
+    /// The text of an integer: its digits (no underscores) and radix.
+    fn number(symbol: &str) -> (String, u32) {
+        let (neg, rest) = match symbol.strip_prefix('-') {
+            Some(r) => (true, r),
+            None => (false, symbol),
+        };
+        let rest: String = rest.chars().filter(|&c| c != '_').collect();
+        let (digits, radix) = match rest.get(..2) {
+            Some("0x") => (&rest[2..], 16),
+            Some("0o") => (&rest[2..], 8),
+            Some("0b") => (&rest[2..], 2),
+            _ => (&rest[..], 10),
+        };
+        (if neg { format!("-{}", digits) } else { digits.to_string() }, radix)
+    }
+
+    pub fn byte_character_value(&self) -> Result<u8, ConversionErrorKind> {
+        let (kind, symbol, _) = split_literal(&self.text);
+        match kind {
+            LitKind::Byte => {
+                let units = unescape(symbol, true, false).map_err(ConversionErrorKind::FailedToUnescape)?;
+                match units.as_slice() {
+                    [Unit::Byte(b)] => Ok(*b),
+                    [Unit::Char(c)] if (*c as u32) < 0x80 => Ok(*c as u8),
+                    [] => Err(ConversionErrorKind::FailedToUnescape(EscapeError::ZeroChars)),
+                    _ => Err(ConversionErrorKind::FailedToUnescape(EscapeError::MoreThanOneChar)),
+                }
+            }
+            _ => Err(ConversionErrorKind::InvalidLiteralKind),
+        }
+    }
+
+    pub fn character_value(&self) -> Result<char, ConversionErrorKind> {
+        let (kind, symbol, _) = split_literal(&self.text);
+        match kind {
+            LitKind::Char => {
+                let units = unescape(symbol, false, false).map_err(ConversionErrorKind::FailedToUnescape)?;
+                match units.as_slice() {
+                    [Unit::Char(c)] => Ok(*c),
+                    [] => Err(ConversionErrorKind::FailedToUnescape(EscapeError::ZeroChars)),
+                    _ => Err(ConversionErrorKind::FailedToUnescape(EscapeError::MoreThanOneChar)),
+                }
+            }
+            _ => Err(ConversionErrorKind::InvalidLiteralKind),
+        }
+    }
+
+    pub fn str_value(&self) -> Result<String, ConversionErrorKind> {
+        let (kind, symbol, _) = split_literal(&self.text);
+        match kind {
+            LitKind::Str => {
+                let mut out = String::new();
+                for u in unescape(symbol, false, false).map_err(ConversionErrorKind::FailedToUnescape)? {
+                    if let Unit::Char(c) = u {
+                        out.push(c);
+                    }
+                }
+                Ok(out)
+            }
+            LitKind::StrRaw(_) => Ok(symbol.to_string()),
+            _ => Err(ConversionErrorKind::InvalidLiteralKind),
+        }
+    }
+
+    pub fn cstr_value(&self) -> Result<Vec<u8>, ConversionErrorKind> {
+        let (kind, symbol, _) = split_literal(&self.text);
+        match kind {
+            LitKind::CStr => {
+                let mut buf = Vec::new();
+                for u in unescape(symbol, false, true).map_err(ConversionErrorKind::FailedToUnescape)? {
+                    match u {
+                        Unit::Char(c) => buf.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
+                        Unit::Byte(b) => buf.push(b),
+                    }
+                }
+                buf.push(0);
+                Ok(buf)
+            }
+            LitKind::CStrRaw(_) => {
+                let mut buf = symbol.as_bytes().to_vec();
+                buf.push(0);
+                Ok(buf)
+            }
+            _ => Err(ConversionErrorKind::InvalidLiteralKind),
+        }
+    }
+
+    pub fn byte_str_value(&self) -> Result<Vec<u8>, ConversionErrorKind> {
+        let (kind, symbol, _) = split_literal(&self.text);
+        match kind {
+            LitKind::ByteStr => {
+                let mut buf = Vec::new();
+                for u in unescape(symbol, true, false).map_err(ConversionErrorKind::FailedToUnescape)? {
+                    match u {
+                        Unit::Byte(b) => buf.push(b),
+                        Unit::Char(c) => buf.push(c as u8),
+                    }
+                }
+                Ok(buf)
+            }
+            LitKind::ByteStrRaw(_) => Ok(symbol.as_bytes().to_vec()),
+            _ => Err(ConversionErrorKind::InvalidLiteralKind),
+        }
+    }
+
+    integer_values! {
+        u8 => u8_value, u16 => u16_value, u32 => u32_value, u64 => u64_value, u128 => u128_value,
+        i8 => i8_value, i16 => i16_value, i32 => i32_value, i64 => i64_value, i128 => i128_value,
+    }
+
+    float_values! {
+        f16 => f16_value, f32 => f32_value, f64 => f64_value,
+    }
+}
+
+/// Why a literal's value could not be had.
+#[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ConversionErrorKind {
+    /// An escape that is not one.
+    FailedToUnescape(EscapeError),
+    /// The literal is of another kind.
+    InvalidLiteralKind,
+}
+
+/// What is wrong with an escape.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+#[non_exhaustive]
+pub enum EscapeError {
+    ZeroChars,
+    MoreThanOneChar,
+    LoneSlash,
+    InvalidEscape,
+    BareCarriageReturn,
+    EscapeOnlyChar,
+    TooShortHexEscape,
+    InvalidCharInHexEscape,
+    OutOfRangeHexEscape,
+    NoBraceInUnicodeEscape,
+    InvalidCharInUnicodeEscape,
+    EmptyUnicodeEscape,
+    UnclosedUnicodeEscape,
+    LeadingUnderscoreUnicodeEscape,
+    OverlongUnicodeEscape,
+    LoneSurrogateUnicodeEscape,
+    OutOfRangeUnicodeEscape,
+    UnicodeEscapeInByte,
+    NonAsciiCharInByte,
+    NulInCStr,
+}
+
+impl fmt::Display for EscapeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            EscapeError::ZeroChars => "empty literal",
+            EscapeError::MoreThanOneChar => "more than one character in a character literal",
+            EscapeError::LoneSlash => "a `\\` at the end",
+            EscapeError::InvalidEscape => "unknown character escape",
+            EscapeError::BareCarriageReturn => "a bare carriage return (not followed by a line feed)",
+            EscapeError::EscapeOnlyChar => "a character that must be escaped",
+            EscapeError::TooShortHexEscape => "numeric character escape is too short",
+            EscapeError::InvalidCharInHexEscape => "invalid character in numeric character escape",
+            EscapeError::OutOfRangeHexEscape => "out of range hex escape",
+            EscapeError::NoBraceInUnicodeEscape => "incorrect unicode escape sequence",
+            EscapeError::InvalidCharInUnicodeEscape => "invalid character in a unicode escape",
+            EscapeError::EmptyUnicodeEscape => "empty unicode escape",
+            EscapeError::UnclosedUnicodeEscape => "unterminated unicode escape",
+            EscapeError::LeadingUnderscoreUnicodeEscape => "invalid start of a unicode escape",
+            EscapeError::OverlongUnicodeEscape => "overlong unicode escape",
+            EscapeError::LoneSurrogateUnicodeEscape => "invalid unicode character escape (a surrogate)",
+            EscapeError::OutOfRangeUnicodeEscape => "invalid unicode character escape (out of range)",
+            EscapeError::UnicodeEscapeInByte => "unicode escape in byte string",
+            EscapeError::NonAsciiCharInByte => "non-ASCII character in byte literal",
+            EscapeError::NulInCStr => "null characters in C string literals are not supported",
+        })
+    }
+}
+
+impl std::error::Error for EscapeError {}
+
+/// A unit of an unescaped literal.
+enum Unit {
+    Char(char),
+    Byte(u8),
+}
+
+/// The units of `text` with its escapes undone. `bytes`: a byte or byte
+/// string (no `\u`, and `\x` is any byte); `c_str`: a C string (`\x` is a
+/// byte, `\u` a char). Otherwise `\x` is at most 0x7f.
+fn unescape(text: &str, bytes: bool, c_str: bool) -> Result<Vec<Unit>, EscapeError> {
+    let mut out = Vec::new();
+    let mut it = text.chars().peekable();
+    while let Some(c) = it.next() {
+        if c != '\\' {
+            if bytes && !c.is_ascii() {
+                return Err(EscapeError::NonAsciiCharInByte);
+            }
+            if c == '\r' {
+                return Err(EscapeError::BareCarriageReturn);
+            }
+            out.push(Unit::Char(c));
+            continue;
+        }
+        let Some(e) = it.next() else { return Err(EscapeError::LoneSlash) };
+        match e {
+            'n' => out.push(Unit::Char('\n')),
+            'r' => out.push(Unit::Char('\r')),
+            't' => out.push(Unit::Char('\t')),
+            '\\' => out.push(Unit::Char('\\')),
+            '0' => {
+                if c_str {
+                    return Err(EscapeError::NulInCStr);
+                }
+                out.push(Unit::Char('\0'))
+            }
+            '\'' => out.push(Unit::Char('\'')),
+            '"' => out.push(Unit::Char('"')),
+            'x' => {
+                let (Some(h), Some(l)) = (it.next(), it.next()) else { return Err(EscapeError::TooShortHexEscape) };
+                let (Some(h), Some(l)) = (h.to_digit(16), l.to_digit(16)) else { return Err(EscapeError::InvalidCharInHexEscape) };
+                let v = (h * 16 + l) as u8;
+                if bytes || c_str {
+                    if c_str && v == 0 {
+                        return Err(EscapeError::NulInCStr);
+                    }
+                    out.push(Unit::Byte(v));
+                } else if v > 0x7f {
+                    return Err(EscapeError::OutOfRangeHexEscape);
+                } else {
+                    out.push(Unit::Char(v as char));
+                }
+            }
+            'u' => {
+                if bytes {
+                    return Err(EscapeError::UnicodeEscapeInByte);
+                }
+                if it.next() != Some('{') {
+                    return Err(EscapeError::NoBraceInUnicodeEscape);
+                }
+                let mut digits = 0;
+                let mut v: u32 = 0;
+                let mut closed = false;
+                while let Some(d) = it.next() {
+                    if d == '}' {
+                        closed = true;
+                        break;
+                    }
+                    if d == '_' {
+                        if digits == 0 {
+                            return Err(EscapeError::LeadingUnderscoreUnicodeEscape);
+                        }
+                        continue;
+                    }
+                    let Some(n) = d.to_digit(16) else { return Err(EscapeError::InvalidCharInUnicodeEscape) };
+                    digits += 1;
+                    if digits > 6 {
+                        return Err(EscapeError::OverlongUnicodeEscape);
+                    }
+                    v = v * 16 + n;
+                }
+                if !closed {
+                    return Err(EscapeError::UnclosedUnicodeEscape);
+                }
+                if digits == 0 {
+                    return Err(EscapeError::EmptyUnicodeEscape);
+                }
+                match char::from_u32(v) {
+                    Some(ch) => {
+                        if c_str && ch == '\0' {
+                            return Err(EscapeError::NulInCStr);
+                        }
+                        out.push(Unit::Char(ch))
+                    }
+                    None if (0xd800..0xe000).contains(&v) => return Err(EscapeError::LoneSurrogateUnicodeEscape),
+                    None => return Err(EscapeError::OutOfRangeUnicodeEscape),
+                }
+            }
+            '\n' => {
+                // A line continuation: the whitespace after it is skipped.
+                while matches!(it.peek(), Some(' ' | '\t' | '\n' | '\r')) {
+                    it.next();
+                }
+            }
+            _ => return Err(EscapeError::InvalidEscape),
+        }
+    }
+    Ok(out)
+}
+
+impl PartialEq<char> for Punct {
+    fn eq(&self, rhs: &char) -> bool {
+        self.as_char() == *rhs
+    }
+}
+
+impl PartialEq<Punct> for char {
+    fn eq(&self, rhs: &Punct) -> bool {
+        *self == rhs.as_char()
     }
 }
 
@@ -634,6 +1779,8 @@ impl FromStr for Literal {
             return err("comment or whitespace around literal");
         }
         match trees.pop() {
+            // (Whitespace or a comment around the literal is not part of it.)
+            Some(TokenTree::Literal(l)) if l.text != rest => err("comment or whitespace around literal"),
             Some(TokenTree::Literal(mut l)) if !(neg && !l.text.starts_with(|c: char| c.is_ascii_digit())) => {
                 if neg {
                     l.text.insert(0, '-');
@@ -1080,6 +2227,11 @@ impl Lexer {
 pub mod __wire {
     use super::*;
 
+    /// Forgets what the last macro knew; a host calls this before decoding.
+    pub fn begin() {
+        STATE.with(|st| *st.borrow_mut() = State::default());
+    }
+
     fn word(bytes: &[u8], at: usize) -> u32 {
         u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
     }
@@ -1098,22 +2250,22 @@ pub mod __wire {
                         Delimiter::Brace => 2,
                         Delimiter::Bracket => 3,
                     };
-                    recs.extend_from_slice(&[0 | (g.open_glued as u32) << 8, g.open.0, code, 0]);
+                    recs.extend_from_slice(&[0 | (g.open_glued as u32) << 8, export(g.open), code, 0]);
                     encode_into(&g.stream, recs, text);
-                    recs.extend_from_slice(&[1 | (g.glued as u32) << 8, g.close.0, 0, 0]);
+                    recs.extend_from_slice(&[1 | (g.glued as u32) << 8, export(g.close), 0, 0]);
                 }
                 TokenTree::Ident(i) => {
                     let at = text.len() as u32;
                     text.push_str(&i.name);
-                    recs.extend_from_slice(&[(if i.raw { 5 } else { 2 }) | (i.glued as u32) << 8, i.span.0, at, i.name.len() as u32]);
+                    recs.extend_from_slice(&[(if i.raw { 5 } else { 2 }) | (i.glued as u32) << 8, export(i.span), at, i.name.len() as u32]);
                 }
                 TokenTree::Punct(p) => {
-                    recs.extend_from_slice(&[3 | (p.glued as u32) << 8, p.span.0, p.ch as u32, (p.spacing == Spacing::Joint) as u32]);
+                    recs.extend_from_slice(&[3 | (p.glued as u32) << 8, export(p.span), p.ch as u32, (p.spacing == Spacing::Joint) as u32]);
                 }
                 TokenTree::Literal(l) => {
                     let at = text.len() as u32;
                     text.push_str(&l.text);
-                    recs.extend_from_slice(&[4 | (l.glued as u32) << 8, l.span.0, at, l.text.len() as u32]);
+                    recs.extend_from_slice(&[4 | (l.glued as u32) << 8, export(l.span), at, l.text.len() as u32]);
                 }
             }
         }
@@ -1131,6 +2283,18 @@ pub mod __wire {
             push(&mut out, w);
         }
         out.extend_from_slice(text.as_bytes());
+        // The diagnostics the macro emitted, for the compiler to show.
+        let diagnostics = STATE.with(|st| std::mem::take(&mut st.borrow_mut().diagnostics));
+        if !diagnostics.is_empty() {
+            while out.len() % 4 != 0 {
+                out.push(0);
+            }
+            push(&mut out, 0x4449_4147);
+            push(&mut out, diagnostics.len() as u32);
+            for d in &diagnostics {
+                put_diagnostic(&mut out, d);
+            }
+        }
         out
     }
 
@@ -1173,7 +2337,54 @@ pub mod __wire {
                 _ => cur.push(TokenTree::Literal(Literal { text: name(a, b), span, glued })),
             }
         }
+        read_places(bytes, text_at + word(bytes, 4) as usize);
         TokenStream { trees: cur }
+    }
+
+    fn long(bytes: &[u8], at: usize) -> usize {
+        let mut b = [0u8; 8];
+        b.copy_from_slice(&bytes[at..at + 8]);
+        u64::from_le_bytes(b) as usize
+    }
+
+    /// The trailer of an input buffer: files and the places of its tokens.
+    fn read_places(bytes: &[u8], at: usize) {
+        let at = (at + 3) & !3;
+        if bytes.len() < at + 12 || word(bytes, at) != 0x5350_4e31 {
+            return;
+        }
+        let (nfiles, nrecs) = (word(bytes, at + 4) as usize, word(bytes, at + 8) as usize);
+        let mut p = at + 12;
+        STATE.with(|st| {
+            let mut st = st.borrow_mut();
+            let first = st.files.len() as u32;
+            for _ in 0..nfiles {
+                st.files.push((long(bytes, p), long(bytes, p + 8), long(bytes, p + 16), long(bytes, p + 24)));
+                p += 32;
+            }
+            for _ in 0..nrecs {
+                let (place, file, lo, hi) = (word(bytes, p), word(bytes, p + 4), word(bytes, p + 8), word(bytes, p + 12));
+                st.places.insert(place, (first + file, lo, hi));
+                p += 16;
+            }
+        });
+    }
+
+    fn put_diagnostic(out: &mut Vec<u8>, d: &Diagnostic) {
+        push(out, d.level as u32);
+        push(out, d.message.len() as u32);
+        out.extend_from_slice(d.message.as_bytes());
+        while out.len() % 4 != 0 {
+            out.push(0);
+        }
+        push(out, d.spans.len() as u32);
+        for s in &d.spans {
+            push(out, export(*s));
+        }
+        push(out, d.children.len() as u32);
+        for c in &d.children {
+            put_diagnostic(out, c);
+        }
     }
 }
 

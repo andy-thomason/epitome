@@ -297,6 +297,34 @@ impl Eval<'_, '_, '_> {
             // `u32::MAX` and the like, and other associated constants of a
             // primitive type (`char::MAX_LEN_UTF8`).
             Res::Partial(base, 1) => {
+                // `Self::N` or `Type::N`: an associated constant of an
+                // inherent impl of the type.
+                let adt = match *base {
+                    Res::SelfTy(f, node) => {
+                        let imp = cx.tcx.impls.iter().find(|i| {
+                            let d = &cx.r.defs[i.def.0 as usize];
+                            d.file == f && d.node == node
+                        });
+                        match imp.map(|i| cx.tcx.kind(i.self_ty)) {
+                            Some(TyKind::Adt(d, _)) => Some(d),
+                            // `Self` in the type's own definition.
+                            _ => cx.r.defs.iter().position(|d| d.file == f && d.node == node && d.krate == self.k).map(|i| DefId(i as u32)),
+                        }
+                    }
+                    Res::Def(d) => Some(d),
+                    _ => None,
+                };
+                if let Some(adt) = adt {
+                    let last = self.ast.children(path).iter().rev().find(|&&s| self.ast.kind(s) == Kind::Segment)?;
+                    let name = self.ast.token(*last).0;
+                    return cx.tcx.impls.iter().filter(|i| i.trait_ref.is_none() && matches!(cx.tcx.kind(i.self_ty), TyKind::Adt(d, _) if d == adt)).find_map(|i| {
+                        let m = cx.r.defs[i.def.0 as usize].module?;
+                        match cx.r.modules[m.0 as usize].names.get(&(name, crate::resolve::Ns::Value)).map(|b| &b.res) {
+                            Some(Res::Def(d)) if cx.r.defs[d.0 as usize].kind == DefKind::AssocConst => cx.eval_item(*d),
+                            _ => None,
+                        }
+                    });
+                }
                 let Res::PrimTy(name) = *base else { return None };
                 let t = prim_named(name)?;
                 let Some((bits, signed)) = int_bits(t, cx.ptr_bits()) else {

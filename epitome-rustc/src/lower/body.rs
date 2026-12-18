@@ -3279,9 +3279,24 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
     fn call_value(&mut self, callee: Pv, margs: Vec<Ty>, args: Vec<Operand>, method: Option<DefId>) -> R<Pv> {
         let tcx = self.cx.tcx;
         let mut place = self.place_of(callee)?;
+        let outer = place;
         while let TyKind::Ref(..) = tcx.kind(place.ty) {
             let o = self.load(place)?;
             place = self.deref(o)?;
+        }
+        // A reference to a type with its own `Fn` impls (`&mut LinesMap`):
+        // the blanket impl for references is the method the program
+        // reached (and was collected), not the type's own method.
+        if let Some(m) = method
+            && margs.len() == 2
+            && outer.ty != place.ty
+            && !matches!(tcx.kind(place.ty), TyKind::FnDef(..) | TyKind::FnPtr(_) | TyKind::Closure(..) | TyKind::Dyn(_))
+            && matches!(
+                crate::mono::instance(self.cx.r, self.cx.crates, tcx, &mut self.solver, m, vec![outer.ty, margs[1]]),
+                Resolved::Item(Item::Fn(..))
+            )
+        {
+            place = outer;
         }
         match tcx.kind(place.ty) {
             // A tuple struct's or variant's constructor (`map_break(ControlFlow::Break)`):

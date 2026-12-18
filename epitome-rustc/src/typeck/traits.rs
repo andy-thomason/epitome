@@ -632,6 +632,18 @@ impl<'a, 's> FnCtxt<'a, 's> {
 
     /// Whether, and how, `t: tr<targs>`.
     pub(super) fn select(&mut self, t: Ty, tr: DefId, targs: &[Ty], depth: u32) -> Select {
+        // Selecting that normalizes that selects (a projection in a bound
+        // restarts the depth): no answer, not a stack overflow.
+        if self.select_nesting > 48 {
+            return Select::Ambiguous;
+        }
+        self.select_nesting += 1;
+        let sel = self.select_inner(t, tr, targs, depth);
+        self.select_nesting -= 1;
+        sel
+    }
+
+    fn select_inner(&mut self, t: Ty, tr: DefId, targs: &[Ty], depth: u32) -> Select {
         let tcx = self.tcx;
         // (Only for this call, not the `where` clauses it checks.)
         let skip_assumed = std::mem::take(&mut self.skip_assumed);
@@ -1916,7 +1928,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 self.rollback(s);
                 continue;
             }
-            match self.select(self_ty, tr, &targs, 0) {
+            // A blanket impl's bounds checked deeper than other places do
+            // (`impl<T: ToTokens> Ext for T` on `W<&Vec<u8>>` fails three
+            // impls down), as a candidate that cannot apply is not the method.
+            let deeper = self.where_depth.max(DEEP_WHERE);
+            let saved_depth = std::mem::replace(&mut self.where_depth, deeper);
+            let picked = self.select(self_ty, tr, &targs, 0);
+            self.where_depth = saved_depth;
+            match picked {
                 Select::No => {
                     self.rollback(s);
                     continue;

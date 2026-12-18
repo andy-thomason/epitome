@@ -806,7 +806,7 @@ impl Fx<'_, '_, '_, '_> {
                 }
                 Ok(Some(Pv::Place(out)))
             }
-            _ => Ok(None),
+            _ => self.target_intrinsic_avx512(key, args, output),
         }
     }
 }

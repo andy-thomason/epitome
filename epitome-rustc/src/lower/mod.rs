@@ -59,6 +59,7 @@ pub(crate) use pat::{is_expr, is_pattern, is_type};
 mod quad;
 mod simd;
 mod target_arm;
+mod target_avx512;
 mod target_simd;
 mod target_x86b;
 

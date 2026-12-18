@@ -21,7 +21,7 @@ use super::body::{Fx, Operand, Place, Pv, R, Val};
 use crate::ast::NodeId;
 use crate::expand::asm::{Dir, parse};
 use crate::ty::TyKind;
-use epitome_ir::module::{ConstKind, Constant, InlineAsm, Value};
+use epitome_ir::module::{ConstKind, Constant, ICmpPred, InlineAsm, Value};
 use epitome_ir::types::TypeId;
 
 /// An output of the call: its constraint, IR type, and where it goes.
@@ -32,6 +32,115 @@ struct Out {
 }
 
 impl Fx<'_, '_, '_, '_> {
+    /// `asm!` that moves a vector without a register of the IR's: the
+    /// non-temporal stores and loads (plain ones here, as the hint is only
+    /// a hint), and AVX-512's masked scalar loads and stores. `Some(None)`:
+    /// done, nothing to give.
+    fn vector_asm(
+        &mut self,
+        template: &str,
+        asm: &crate::expand::asm::Asm<'_, '_>,
+        node_of: &std::collections::HashMap<(usize, usize), NodeId>,
+    ) -> R<Option<Option<Pv>>> {
+        let mnemonic = template.split_whitespace().next().unwrap_or("");
+        let named = |name: &str| asm.operands.iter().position(|o| o.name == Some(name));
+        let byte_copy = |fx: &mut Self, from: Value, to: Value, size: u64| {
+            let i8t = fx.b.module().types.int(8);
+            let i64t = fx.b.module().types.int(64);
+            let mut at = 0;
+            while at < size {
+                let (t, n) = if size - at >= 8 { (i64t, 8) } else { (i8t, 1) };
+                let src = fx.offset(from, at);
+                let v = fx.load_imm(t, src, 1);
+                let dst = fx.offset(to, at);
+                fx.store_imm(v, dst, 1);
+                at += n;
+            }
+        };
+        match mnemonic {
+            // A store of the whole vector, or of its lowest lane.
+            "movntps" | "movntpd" | "movntdq" | "vmovntps" | "vmovntpd" | "vmovntdq" | "movntss" | "movntsd" => {
+                let (Some(pi), Some(ai)) = (named("p"), named("a")) else { return Ok(None) };
+                let p = self.operand(node_of[&(pi, 0)])?;
+                let p = self.imm(p)?;
+                let a = self.operand(node_of[&(ai, 0)])?;
+                let size = match mnemonic {
+                    "movntss" => 4,
+                    "movntsd" => 8,
+                    _ => self.layout(a.ty)?.size,
+                };
+                let from = self.mem(a)?;
+                byte_copy(self, from, p, size);
+                Ok(Some(None))
+            }
+            // A load of a whole vector.
+            "movntdqa" | "vmovntdqa" => {
+                let (Some(pi), Some(ai)) = (named("p"), named("a")) else { return Ok(None) };
+                let p = self.operand(node_of[&(pi, 0)])?;
+                let p = self.imm(p)?;
+                let place = self.place(node_of[&(ai, if asm.operands[ai].exprs.len() == 2 { 1 } else { 0 })])?;
+                let size = self.layout(place.ty)?.size;
+                byte_copy(self, p, place.addr, size);
+                Ok(Some(None))
+            }
+            // Scalar loads under a mask: lane 0 loaded, or kept (or zeroed),
+            // and the others zero.
+            "vmovss" | "vmovsd" if template.contains("[{p}]") && named("dst").is_some() => {
+                let (Some(pi), Some(ki), Some(di)) = (named("p"), named("k"), named("dst")) else { return Ok(None) };
+                let zeroing = template.contains("{{z}}");
+                let p = self.operand(node_of[&(pi, 0)])?;
+                let p = self.imm(p)?;
+                let k = self.operand(node_of[&(ki, 0)])?;
+                let k = self.imm(k)?;
+                let place = self.place(node_of[&(di, if asm.operands[di].exprs.len() == 2 { 1 } else { 0 })])?;
+                let size = if mnemonic == "vmovss" { 4u64 } else { 8 };
+                let ft = if size == 4 { self.b.module().types.float() } else { self.b.module().types.double() };
+                let kt = self.b.type_of(k);
+                let one = self.b.const_int(kt, 1);
+                let bit = self.b.and(k, one);
+                let zero = self.b.const_int(kt, 0);
+                let set = self.b.icmp(ICmpPred::Ne, bit, zero);
+                let mem = self.load_imm(ft, p, size);
+                let old = self.load_imm(ft, place.addr, size);
+                let zf = self.b.const_float(ft, 0.0);
+                let kept = if zeroing { zf } else { old };
+                let v = self.b.select(set, mem, kept);
+                let total = self.layout(place.ty)?.size;
+                self.store_imm(v, place.addr, size);
+                let it = self.b.module().types.int(8);
+                let z8 = self.b.const_int(it, 0);
+                for off in size..total {
+                    let at = self.offset(place.addr, off);
+                    self.store_imm(z8, at, 1);
+                }
+                Ok(Some(None))
+            }
+            // Scalar stores under a mask.
+            "vmovss" | "vmovsd" if template.contains("{{{k}}}") && named("a").is_some() => {
+                let (Some(pi), Some(ki), Some(ai)) = (named("p"), named("k"), named("a")) else { return Ok(None) };
+                let p = self.operand(node_of[&(pi, 0)])?;
+                let p = self.imm(p)?;
+                let k = self.operand(node_of[&(ki, 0)])?;
+                let k = self.imm(k)?;
+                let a = self.operand(node_of[&(ai, 0)])?;
+                let size = if mnemonic == "vmovss" { 4u64 } else { 8 };
+                let ft = if size == 4 { self.b.module().types.float() } else { self.b.module().types.double() };
+                let kt = self.b.type_of(k);
+                let one = self.b.const_int(kt, 1);
+                let bit = self.b.and(k, one);
+                let zero = self.b.const_int(kt, 0);
+                let set = self.b.icmp(ICmpPred::Ne, bit, zero);
+                let from = self.mem(a)?;
+                let new = self.load_imm(ft, from, size);
+                let old = self.load_imm(ft, p, size);
+                let v = self.b.select(set, new, old);
+                self.store_imm(v, p, size);
+                Ok(Some(None))
+            }
+            _ => Ok(None),
+        }
+    }
+
     pub fn inline_asm(&mut self, n: NodeId, kids: &[NodeId]) -> R<Pv> {
         let ast = self.body.ast;
         let tokens = ast.tokens_of(kids[1]);
@@ -54,6 +163,13 @@ impl Fx<'_, '_, '_, '_> {
         let mut node_of = std::collections::HashMap::new();
         for (k, (i, j)) in asm.exprs().enumerate() {
             node_of.insert((i, j), extra[nt + k]);
+        }
+
+        // The few instructions whose operands are vectors, which an IR
+        // call cannot carry, are done as what they mean.
+        if let Some(done) = self.vector_asm(&template, &asm, &node_of)? {
+            let t = self.ty(n)?;
+            return Ok(done.unwrap_or(Pv::Val(Operand { ty: t, v: Val::Zst })));
         }
 
         // Outputs first, in order, then inputs.

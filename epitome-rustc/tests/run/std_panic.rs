@@ -1,6 +1,7 @@
 //! A panic with `std`: an index out of bounds, after some output. The
 //! panic hook prints the message and where it happened to stderr, and the
-//! process aborts. Before it, a `RefCell` borrowed twice and a division by
+//! process exits with 101 (see `std_unwind.rs` for what is caught on the
+//! way). Before it, a `RefCell` borrowed twice and a division by
 //! zero are checked, and `catch_unwind` runs its closure.
 
 use std::cell::RefCell;

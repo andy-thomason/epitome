@@ -357,7 +357,7 @@ fn main() -> ExitCode {
     if with_std {
         let roots = epitome_rustc::sysroot::rust_src()
             .ok_or_else(|| "no rust-src: `rustup component add rust-src`".to_string())
-            .and_then(|lib| epitome_rustc::sysroot::std_crates(&lib));
+            .and_then(|lib| epitome_rustc::sysroot::std_crates(&lib, cfg.has_value("panic", "unwind")));
         match roots {
             Ok(r) => std_roots = r,
             Err(e) => {

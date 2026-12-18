@@ -417,7 +417,6 @@ unboxed-closures/unboxed-closures-failed-recursive-fn-1.rs: no diagnostics (miss
 union/union-borrow-move-parent-sibling.rs: no diagnostics (missing E0502@54 E0502@68 E0502@82)
 unsafe-binders/moves.rs: wrong diagnostics (missing E0382@35; extra E0382@33)
 unsized-locals/unsized-exprs2.rs: no diagnostics (missing E0508@19)
-use/use-after-move-implicity-coerced-object.rs: before borrowck: type check: method not found
 wf/wf-in-where-clause-static.rs#current: no diagnostics (missing E0716@18)
 wf/wf-in-where-clause-static.rs#next: no diagnostics (missing E0716@18)
 wf/wf-misc-methods-issue-28609.rs: wrong diagnostics (missing E0515@22 E0515@36 E0515@43 E0515@53 E0515@58 E0515@63; extra E0597@35 E0597@36 E0597@43)

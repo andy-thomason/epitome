@@ -4,7 +4,7 @@
 use super::Repr;
 use super::body::{Fx, Operand, Place, Pv, R, Val};
 use crate::resolve::DefId;
-use crate::ty::{Ty, TyKind};
+use crate::ty::{Mutbl, Ty, TyKind};
 use epitome_ir::module::{BinOp, Ordering, Value};
 
 impl Fx<'_, '_, '_, '_> {
@@ -101,11 +101,48 @@ impl Fx<'_, '_, '_, '_> {
             }
             // Panics abort, so nothing unwinds to be caught: `try_fn(data)`,
             // and no panic (0).
-            "catch_unwind" => {
+            "catch_unwind" if !self.cx.unwinds => {
                 self.call_fn_ptr(args[0], vec![args[1]])?;
-                let i32t = self.b.module().types.int(32);
-                let z = self.b.const_int(i32t, 0);
+                let i8t = self.i8t();
+                let z = self.b.const_int(i8t, 0);
                 imm(z)
+            }
+            // `try_fn(data)`, called so that an unwind lands at a handler
+            // that calls `catch_fn(data, exception)`; 1 if one was caught.
+            "catch_unwind" => {
+                let tcx = self.cx.tcx;
+                let pad = self.new_block("catch");
+                let join = self.new_block("catch.done");
+                let slot = self.temp(output)?;
+                let i8t = self.i8t();
+                self.catch_pad = Some(pad);
+                let called = self.call_fn_ptr(args[0], vec![args[1]]);
+                self.catch_pad = None;
+                called?;
+                let zero = self.b.const_int(i8t, 0);
+                self.store(Operand { ty: output, v: Val::Imm(zero) }, slot)?;
+                self.goto(join);
+                self.b.at(pad);
+                let ptr = self.ptr_t();
+                let i32t = self.b.module().types.int(32);
+                let sty = self.b.module().types.struct_of(&[ptr, i32t]);
+                let null = self.b.module().const_zero(ptr);
+                let lp = self
+                    .b
+                    .push(epitome_ir::module::Op::LandingPad { cleanup: false, clauses: Box::new([epitome_ir::module::Clause::Catch(null)]) }, Some(sty))
+                    .unwrap();
+                let ex = self.b.extract_value(lp, &[0]);
+                let u8t = tcx.mk(TyKind::Uint(crate::ty::UintTy::U8));
+                let exty = tcx.mk(TyKind::Ptr(Mutbl::Mut, u8t));
+                let was = std::mem::replace(&mut self.in_pad, true);
+                let handled = self.call_fn_ptr(args[2], vec![args[1], Operand { ty: exty, v: Val::Imm(ex) }]);
+                self.in_pad = was;
+                handled?;
+                let one = self.b.const_int(i8t, 1);
+                self.store(Operand { ty: output, v: Val::Imm(one) }, slot)?;
+                self.goto(join);
+                self.b.at(join);
+                Ok(Pv::Val(Operand { ty: output, v: Val::Mem(slot.addr) }))
             }
             "abort" => {
                 self.trap();

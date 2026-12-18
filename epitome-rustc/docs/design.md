@@ -1033,8 +1033,7 @@ any other; then each is defined.
     value expression (`*Box::new(x)`) is a temporary, so it is freed.
   - **Not yet:** moving out of a closure's capture in its body, or out
     of an array by a pattern (`let [a, b] = arr;`), or-patterns that
-    move what they bind, and unwinding (panics abort, so nothing is
-    dropped on the way out).
+    move what they bind. (A panic unwinds: see 8.5, "Unwinding".)
 - **`Box` and allocation** are `alloc`'s own code, compiled from
   rust-src with `core` (a program with `extern crate alloc;` and a
   `#[global_allocator]`): `Box`, `Vec`, `String` and `Box<dyn Trait>`
@@ -1404,7 +1403,7 @@ The programs, which each print what rustc's build prints:
 
 `--std` compiles a program with `std` from the toolchain's rust-src
 (`src/sysroot.rs`): `core`, `alloc`, `std`, and the crates `std` is built
-from (`std_detect`, `unwind`, `panic_abort`, and from `library/vendor/`
+from (`std_detect`, `unwind`, `panic_unwind` (`panic_abort` for `-C panic=abort`), and from `library/vendor/`
 `libc`, `cfg-if`, `hashbrown` and `rustc-demangle`), each named and in the
 edition its `Cargo.toml` gives, with what rustc's bootstrap gives them:
 the `rustc-dep-of-std` feature (for every crate, as `cfg` is one set
@@ -1478,11 +1477,47 @@ What a program with `std` needs beyond its code:
 - **Weak symbols.** `#[linkage = "extern_weak"] static f: Option<fn ...>`
   (`std`'s `weak!`, for `gettid`) is the address of the symbol `f`, null
   if nothing defines it, not a load from it.
-- **Panics** print and abort as rustc's `panic=abort` build does (exit
-  status 134); `std` is built with `backtrace_in_libstd`, as its build
-  script sets, so that without its `backtrace` feature it symbolizes
-  nothing (and there is no `RUST_BACKTRACE` note). `catch_unwind` (with
-  nothing to unwind) calls its function and gives 0.
+- **Panics** unwind, as rustc's default build does (see "Unwinding"):
+  an uncaught one in `main` exits with status 101, and with `-C
+  panic=abort` it aborts (134). `std` is built with `backtrace_in_libstd`,
+  as its build script sets, so that without its `backtrace` feature it
+  symbolizes nothing (and there is no `RUST_BACKTRACE` note).
+- **Unwinding.** `std` gets `panic_unwind`, which raises the exception
+  with `_Unwind_RaiseException` and finds the handlers with `std`'s own
+  `rust_eh_personality` (pure Rust, reading the tables the code generator
+  writes: the Itanium LSDA of `codegen/src/eh.rs` and the CFI of
+  `unwind.rs`). In the lowering (`lower/drop.rs`, "unwinding"):
+  - Every call made with something to drop is an `invoke` whose unwind
+    edge is a *cleanup pad*: one per set of live roots, which lands, drops
+    the roots (each behind its drop flag, cleared before the drop runs so
+    that a drop that unwinds is not run again), and resumes. A pad is made
+    lazily; the deferred drops at the end of a function make more of them,
+    so `finish_cleanups` repeats until neither queue has work.
+  - A call made in a pad (a destructor that panics while a panic unwinds)
+    goes to a *terminate pad*, which calls core's `panic_in_cleanup`: the
+    message and the abort are rustc's. So does every call in an `extern
+    "C"` function (`"C-unwind"` is its own `Abi::CUnwind` and lets a panic
+    through), with `panic_cannot_unwind`.
+  - Drop glue runs on after a panic: each step (`Drop::drop`, each field,
+    each variant's fields, a box's contents) has a cleanup that runs the
+    steps after it (`protected`), and an array or slice's elements a
+    cleanup loop over the rest (`elem_loop`); a panic in those aborts.
+  - `catch_unwind` (the intrinsic) is an `invoke` of its function whose pad
+    is a landing pad catching everything, which calls the catch function
+    with the exception.
+  - The proc-macro JIT hosts unwind too, on x86-64 Linux: the loader
+    (`codegen/src/load.rs`) loads the unwind and exception tables and
+    registers them with libgcc's `__register_frame`, the host is built
+    with `panic_unwind`, and its entry point catches a panic and returns a
+    status (the macro is then an error, its guards dropped). Elsewhere a
+    macro that panics is abandoned where it is.
+  - A backtrace is the frames' addresses (`std`'s `backtrace` and
+    `backtrace-trace-only` features, `sysroot::std_cfg`): the unwinder walks
+    the generated code. There are no names or lines (`std`'s symbolizer,
+    `addr2line` and `object`, is not built, and the code has no DWARF), so
+    the harness leaves a backtrace's frames out of the comparison. Not
+    done: those, and the lowering of the symbolizer's own code (the `{error}`
+    entries `--lower-stats` lists).
 - **Closures as function pointers.** One that captures nothing (as
   `thread_local!`'s are) becomes a function of its signature that calls
   it with no captures.
@@ -1545,7 +1580,7 @@ macOS's `std` also needed the `ptr_mask` intrinsic, and an `if` whose
 branches are two different functions (`RwLock`'s `write_lock` and
 `read_lock`) made a function pointer.
 
-Not yet: unwinding, backtraces, and the rest of what `std`
+Not yet: backtraces, and the rest of what `std`
 reaches. On
 mandelbrot, `tests/run/std_hello.rs` (formatting, `Vec`, iterators,
 `String`, `Box<dyn Trait>`, drops and `env::args`) prints what rustc's

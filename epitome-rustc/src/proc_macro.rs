@@ -256,7 +256,7 @@ pub fn host_source_with(krate: &str, macros: &[HostMacro], with_main: bool) -> S
     s.push_str(
         "#[unsafe(no_mangle)]\npub extern \"C\" fn epitome_pm_expand(\n\
          \x20   name: *const u8, name_len: usize, attr: *const u8, attr_len: usize, body: *const u8, body_len: usize,\n\
-         \x20   sink: extern \"C\" fn(*mut u8, *const u8, usize), ctx: *mut u8,\n) {\n\
+         \x20   sink: extern \"C\" fn(*mut u8, *const u8, usize), ctx: *mut u8,\n) -> u32 {\n\
          \x20   let (name, attr, body) = unsafe {\n\
          \x20       (\n\
          \x20           std::str::from_utf8_unchecked(std::slice::from_raw_parts(name, name_len)),\n\
@@ -264,8 +264,15 @@ pub fn host_source_with(krate: &str, macros: &[HostMacro], with_main: bool) -> S
          \x20           std::slice::from_raw_parts(body, body_len),\n\
          \x20       )\n\
          \x20   };\n\
-         \x20   let out = expand(name, attr, body);\n\
-         \x20   sink(ctx, out.as_ptr(), out.len());\n}\n\n",
+         \x20   // A panic is caught here, not let out of an `extern \"C\"` function\n\
+         \x20   // (its message has been printed): the status says.\n\
+         \x20   match std::panic::catch_unwind(|| expand(name, attr, body)) {\n\
+         \x20       Ok(out) => {\n\
+         \x20           sink(ctx, out.as_ptr(), out.len());\n\
+         \x20           0\n\
+         \x20       }\n\
+         \x20       Err(_) => 1,\n\
+         \x20   }\n}\n\n",
     );
     if with_main {
         s.push_str("fn main() {\n    let args: Vec<String> = std::env::args().collect();\n    if args[1] == \"--list\" {\n");

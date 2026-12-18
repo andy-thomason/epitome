@@ -168,7 +168,7 @@ impl Fx<'_, '_, '_, '_> {
         // The family (`sse2`, `avx2`...) and the width (`128`...) are the
         // same operation at another size.
         if parts.len() > 1
-            && matches!(parts[0], "sse" | "sse2" | "sse3" | "ssse3" | "sse41" | "sse42" | "avx" | "avx2" | "aesni" | "bmi")
+            && (matches!(parts[0], "sse" | "sse2" | "sse3" | "ssse3" | "sse41" | "sse42" | "avx" | "avx2" | "aesni" | "bmi") || parts[0].starts_with("avx512"))
         {
             parts.remove(0);
         }

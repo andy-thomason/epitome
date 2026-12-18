@@ -316,10 +316,16 @@ pub(crate) struct Cx<'a, 's> {
     /// there: it calls the closure, then drops its captures (unless the
     /// closure does).
     pub once: FastMap<Item, Decl>,
+    /// A function item in a vtable of the `Fn` traits: a function taking
+    /// the (empty) receiver first, which calls it.
+    pub fnshim: FastMap<Ty, Decl>,
     pub target: Target,
     /// Whether `core` and `std` are built with `panic = "immediate-abort"`,
     /// where each of their panic functions aborts before anything else.
     pub immediate_abort: bool,
+    /// Whether panics unwind: calls that can leave a body with something to
+    /// drop are `invoke`s, with a cleanup that drops it.
+    pub unwinds: bool,
     /// Lowering for the compile-time evaluator.
     pub(crate) const_eval: bool,
     /// ... and the crates whose arithmetic is then checked.
@@ -666,7 +672,7 @@ impl<'a, 's> Cx<'a, 's> {
         let sub = |solver: &mut Solver, t: Ty| crate::mono::sub(self.tcx, &self.typeck.hidden, solver, t, &params, args);
         let inputs: Vec<Ty> = self.tcx.tys(sig.inputs).into_iter().map(|t| sub(solver, t)).collect();
         let output = sub(solver, sig.output);
-        Ok((inputs, output, sig.abi == crate::ty::Abi::C, sig.variadic))
+        Ok((inputs, output, matches!(sig.abi, crate::ty::Abi::C | crate::ty::Abi::CUnwind), sig.variadic))
     }
 
     /// The type of closure `c` in its owner `d` at `l`.
@@ -948,8 +954,11 @@ impl Session {
         };
         let drops = crate::drops::DropInfo::new(tcx);
         let mut cx =
-            Cx { tcx, r, crates, typeck, index, lcx, fns: FastMap::default(), statics: FastMap::default(), drops, owning: Default::default(), fnptr: FastMap::default(), once: FastMap::default(), immediate_abort: false, target, const_eval: !evals.is_empty(), checked: evals.iter().map(|e| e.k).collect() };
+            Cx { tcx, r, crates, typeck, index, lcx, fns: FastMap::default(), statics: FastMap::default(), drops, owning: Default::default(), fnptr: FastMap::default(), once: FastMap::default(), fnshim: FastMap::default(), immediate_abort: false, unwinds: false, target, const_eval: !evals.is_empty(), checked: evals.iter().map(|e| e.k).collect() };
         cx.immediate_abort = self.cfg_of(0).is_some_and(|c| c.has_value("panic", "immediate-abort"));
+        cx.unwinds = self.cfg_of(0).is_some_and(|c| c.has_value("panic", "unwind"))
+            && tcx.lang.contains_key("eh_personality")
+            && cx.crates.iter().any(|c| c.name == "panic_unwind");
         let mut failures = Vec::new();
         let mut solver = cx.solver();
 
@@ -1114,6 +1123,27 @@ impl Session {
             let g = spec.declare(&mut m);
             cx.once.insert(closure, Decl { g, abi: decl.abi.clone(), name });
         }
+        // Each function item in a vtable of the `Fn` traits: a shim with
+        // the receiver's address first, as a closure's function has.
+        for &it in &mono.items {
+            let Item::VTable(t, tr, _) = it else { continue };
+            let TyKind::FnDef(d, l) = tcx.kind(t) else { continue };
+            if !fn_traits.contains(&tr) || cx.fnshim.contains_key(&t) {
+                continue;
+            }
+            let Ok((mut inputs, output, c, variadic)) = cx.signature(&mut solver, d, &tcx.tys(l)) else { continue };
+            let thin = tcx.mk(TyKind::Ptr(crate::ty::Mutbl::Not, tcx.mk(TyKind::Uint(crate::ty::UintTy::U8))));
+            inputs.insert(0, thin);
+            let Ok(abi) = cx.abi(&mut m, inputs, output, variadic, c) else { continue };
+            let name = format!("{}.fnshim", crate::hash::fnv(tcx.display(r, t).as_bytes()));
+            let (ret, params) = Cx::ir_fn_type(&mut m, &abi);
+            let mut spec = IrFunction::builder(&name).returns(ret).linkage(Linkage::Internal);
+            for p in params {
+                spec = spec.param("", p);
+            }
+            let g = spec.declare(&mut m);
+            cx.fnshim.insert(t, Decl { g, abi, name });
+        }
 
         let mut notes = FastMap::default();
         let mut titles = FastMap::default();
@@ -1160,6 +1190,18 @@ impl Session {
                 _ => None,
             };
             once_shim(&mut m, &shim, &closure, drop.as_ref());
+        }
+        // Function items in vtables: each calls its function.
+        let mut shims: Vec<(Ty, Decl)> = cx.fnshim.iter().map(|(&t, d)| (t, d.clone())).collect();
+        shims.sort_by(|a, b| a.1.name.cmp(&b.1.name));
+        for (t, shim) in shims {
+            let TyKind::FnDef(d, l) = tcx.kind(t) else { continue };
+            let target = match crate::mono::instance(r, crates, tcx, &mut solver, d, tcx.tys(l)) {
+                crate::mono::Resolved::Item(it) => cx.fns.get(&it).cloned(),
+                _ => None,
+            };
+            let Some(target) = target else { continue };
+            fndef_shim(&mut m, &shim, &target);
         }
         // Closures as function pointers: each calls its closure, with no
         // captures.
@@ -1291,6 +1333,27 @@ impl Session {
 /// Defines `shim`, closure `closure`'s `call_once` in a vtable: it calls
 /// the closure with its own arguments, then drops the captures (through
 /// `drop`, the closure's drop glue, if it does not drop them itself).
+/// Defines `shim`, which takes a function item's receiver (nothing to
+/// look at) and its arguments, and calls `target` with the arguments.
+fn fndef_shim(m: &mut Module, shim: &Decl, target: &Decl) {
+    let (ret, params) = Cx::ir_fn_type(m, &shim.abi);
+    let mut spec = IrFunction::builder(&shim.name).returns(ret).linkage(Linkage::Internal);
+    for &p in &params {
+        spec = spec.param("", p);
+    }
+    let mut b = spec.begin(m);
+    b.block("start");
+    let mut args: Vec<_> = (0..params.len()).map(|i| b.param(i)).collect();
+    // The receiver is after the result's address, if it is returned in memory.
+    args.remove(shim.abi.sret() as usize);
+    let r = b.call(target.g, &args);
+    match r {
+        Some(v) if matches!(shim.abi.ret, Repr::Imm(_)) => b.ret(v),
+        _ => b.ret_void(),
+    }
+    let _ = b.finish();
+}
+
 fn once_shim(m: &mut Module, shim: &Decl, closure: &Decl, drop: Option<&Decl>) {
     let (ret, params) = Cx::ir_fn_type(m, &shim.abi);
     let mut spec = IrFunction::builder(&shim.name).returns(ret).linkage(Linkage::Internal);
@@ -1725,7 +1788,7 @@ mod tests {
             let text = std::fs::read_to_string(&file).unwrap();
             let with_std = !text.contains("#![no_std]");
             let mut roots = if with_std {
-                crate::sysroot::std_crates(core.ancestors().nth(3).unwrap()).unwrap()
+                crate::sysroot::std_crates(core.ancestors().nth(3).unwrap(), false).unwrap()
             } else {
                 vec![CrateRoot::new("core", &core)]
             };
@@ -1751,8 +1814,10 @@ mod tests {
                     let d = match f.item {
                         Item::Fn(d, _) | Item::Closure(_, d, _) | Item::Static(d) | Item::Foreign(d) | Item::Intrinsic(d, _) | Item::Const(d, _) => d,
                         Item::VTable(..) | Item::ConstExpr(..) => return false,
-                        // Drop glue the program needs, of whatever type.
-                        Item::DropGlue(_) => return true,
+                        // Drop glue the program needs, of whatever type
+                        // (but for what `std`'s backtrace symbolizer holds:
+                        // its crates, `addr2line` and `object`, are not built).
+                        Item::DropGlue(_) => return !f.why.contains("{error}"),
                     };
                     r.defs[d.0 as usize].krate == program
                 })

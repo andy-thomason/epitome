@@ -344,6 +344,11 @@ pub fn fold_float(op: BinOp, kind: FloatKind, a: u128, b: u128) -> Option<u128> 
                 BinOp::FRem => x % y,
                 _ => return None,
             };
+            // A NaN made from numbers is the positive quiet one, as an
+            // exact evaluator gives (the host's `0.0 / 0.0` is negative).
+            if r.is_nan() && !x.is_nan() && !y.is_nan() {
+                return Some(0x7fc0_0000);
+            }
             Some(r.to_bits() as u128)
         }
         FloatKind::Double => {
@@ -356,6 +361,9 @@ pub fn fold_float(op: BinOp, kind: FloatKind, a: u128, b: u128) -> Option<u128> 
                 BinOp::FRem => x % y,
                 _ => return None,
             };
+            if r.is_nan() && !x.is_nan() && !y.is_nan() {
+                return Some(0x7ff8_0000_0000_0000);
+            }
             Some(r.to_bits() as u128)
         }
         _ => None,

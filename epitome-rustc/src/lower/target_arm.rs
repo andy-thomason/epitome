@@ -32,7 +32,7 @@ impl Fx<'_, '_, '_, '_> {
         self.to64(x, signed)
     }
 
-    fn to64(&mut self, x: Value, signed: bool) -> Value {
+    pub(super) fn to64(&mut self, x: Value, signed: bool) -> Value {
         let t = self.int_t(64);
         if self.b.type_of(x) == t {
             x
@@ -568,14 +568,14 @@ impl Fx<'_, '_, '_, '_> {
     }
 
     /// `x` rotated left by a constant.
-    fn rol32(&mut self, x: Value, n: i64) -> Value {
+    pub(super) fn rol32(&mut self, x: Value, n: i64) -> Value {
         let t = self.int_t(32);
         let (l, r) = (self.b.const_int(t, n), self.b.const_int(t, 32 - n));
         let (a, b) = (self.b.shl(x, l), self.b.lshr(x, r));
         self.b.or(a, b)
     }
 
-    fn ror32(&mut self, x: Value, n: i64) -> Value {
+    pub(super) fn ror32(&mut self, x: Value, n: i64) -> Value {
         self.rol32(x, 32 - n)
     }
 

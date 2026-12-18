@@ -18,7 +18,7 @@ use epitome_ir::types::TypeId;
 const CRC32C: i64 = 0x82F6_3B78;
 
 /// The predicate `cmpps` and its kin make of their immediate.
-fn cmp_predicate(imm: u64) -> FCmpPred {
+pub(super) fn cmp_predicate(imm: u64) -> FCmpPred {
     match imm & 31 {
         0 | 16 => FCmpPred::Oeq,
         1 | 17 => FCmpPred::Olt,

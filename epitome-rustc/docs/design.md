@@ -1139,7 +1139,7 @@ reasons: `Option`s with no layout (34), arrays whose length the evaluator
 cannot work out (20 of `[u8; _]`, 13 for `DecimalSeq`), and
 `array::try_from_fn` with a type type checking left unknown (16).
 
-#### Vector intrinsics (`lower/simd.rs`, `target_simd.rs`, `target_x86b.rs`, `target_arm.rs`)
+#### Vector intrinsics (`lower/simd.rs`, `target_simd.rs`, `target_x86b.rs`, `target_avx512.rs`, `target_arm.rs`)
 
 A `repr(simd)` struct is kept in memory, and every vector operation is
 worked out lane by lane from scalar IR (the optimiser and the code
@@ -1155,6 +1155,17 @@ generator see no vector instructions):
   shifts by a vector, `cmp`, rounding, conversions, `pshufb`, `ptest`,
   `movmsk`), CRC32C, AES, `pclmulqdq`, `dpps`, string compares
   (`pcmpestri` and kin), BMI2 `pdep`/`pext`, gathers and masked moves.
+- AVX-512 and the later extensions are in `target_avx512.rs` (the `avx512`
+  family prefix is taken off as well). Its integer masks are one bit a
+  lane, and a lane whose bit is clear keeps the lane of `src`. Covered:
+  compares into masks, compress and expand (and their stores and loads),
+  the narrowing moves (`pmov`, `pmovs`, `pmovus`), the masked float and
+  integer conversions with their rounding modes, `getexp`, `scalef`,
+  `rcp14` and `rsqrt14` (exact, where the hardware gives an
+  approximation), `permvar` and `vpermi2var`, VNNI, IFMA, BF16, GFNI,
+  `conflict`, `multishift`, SHA-1 and SHA-256, SSE4A, `addcarry`,
+  `subborrow` and `rdtscp`. The `asm!` streaming moves and masked scalar
+  moves are done as the plain moves they mean (`asm.rs`).
 - `llvm.aarch64.*` and the generic vector ones (`llvm.roundeven`,
   `llvm.fptosi.sat`) are in `target_arm.rs`: NEON arithmetic with
   saturation and rounding, widening and narrowing, pairwise and
@@ -1189,7 +1200,10 @@ RUSTC_BOOTSTRAP=1 rustc --edition 2024 --target aarch64-unknown-linux-musl \
 qemu-aarch64 -cpu max ./prog_a64 > prog.expected
 ```
 
-Not done: AVX-512 and the SHA extensions on x86; on Arm, SVE and SME
+Not done: on x86, AVX-512 FP16, AMX, Key Locker, SHA-512, SM3, SM4,
+`rdrand` and `rdseed` (there is no source of entropy to lower them to),
+and the AVX-VNNI-INT8 and INT16 forms (no machine here to check them
+on); on Arm, SVE and SME
 (scalable vectors, which have no lane count to work out), the 32-bit
 `llvm.arm.*` names, SHA-512, SM3, SM4, the half-precision widening
 multiply-adds (`fmlal`), memory tagging, `urecpe` and `ursqrte`, and the

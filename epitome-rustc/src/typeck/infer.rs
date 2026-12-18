@@ -147,6 +147,9 @@ impl<'t, 's> Infer<'t, 's> {
         match tcx.const_of(c) {
             Const::Infer(v) => match tcx.kind(self.shallow(tcx.mk(TyKind::Infer(v)))) {
                 TyKind::ConstArg(d) => self.resolve_const(d),
+                // A const parameter of the item itself (`Self: Tr<N>` in a
+                // default method).
+                TyKind::Param(p) => tcx.konst(Const::Param(p)),
                 _ => c,
             },
             Const::SizeOf(t) => tcx.konst(Const::SizeOf(self.resolve(t))),

@@ -57,6 +57,7 @@ mod pat;
 pub(crate) use body::{parse_char, parse_int};
 pub(crate) use pat::{is_expr, is_pattern, is_type};
 mod quad;
+mod simd;
 
 use crate::hash::{FastMap, FastSet};
 use crate::layout::{Abi, Layout, LayoutCx, Prim, TargetData};

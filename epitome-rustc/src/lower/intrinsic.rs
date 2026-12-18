@@ -607,6 +607,7 @@ impl Fx<'_, '_, '_, '_> {
                 let r = self.b.call(g, &vals).unwrap();
                 imm(r)
             }
+            n if n.starts_with("simd_") => self.simd(n, &targs, args, output),
             _ => Err(format!("intrinsic `{name}` is not supported yet")),
         }
     }

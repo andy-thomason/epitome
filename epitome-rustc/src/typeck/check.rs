@@ -146,6 +146,12 @@ pub(super) fn check_body<'s>(
                 _ => sig.output,
             };
             let out = cx.fill_holes(out);
+            // `Self::Mask` of a supertrait's impl, whose value names more
+            // projections: followed, so the body sees the type it returns.
+            // (Not into an opaque type: only the item that defines it may
+            // return its hidden type.)
+            let normalized = cx.normalize(out, 0);
+            let out = if has_opaque(cx.tcx, normalized) && !has_opaque(cx.tcx, out) { out } else { normalized };
             // `impl Trait`: a variable bound by its bounds, so that a
             // closure returned gets its signature from them.
             cx.ret = cx.opaque_vars(out, true);
@@ -2075,6 +2081,17 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     let mut args = impl_args;
                     let fresh = (0..own).map(|_| self.infer.fresh()).collect::<Vec<_>>();
                     args.extend(fresh);
+                    if self.r.defs[item.0 as usize].kind == DefKind::AssocConst {
+                        // `Self::Scalar::NAN`: a constant, of its type.
+                        return match tcx.type_of(item) {
+                            Some(t) => {
+                                self.consts.push((n, item, args.clone()));
+                                let t = subst(tcx, t, &tcx.all_params(item), &args);
+                                self.normalize(t, 0)
+                            }
+                            None => self.err(n, ErrorKind::ConstWithoutType),
+                        };
+                    }
                     self.wanted.push((n, item, args.clone()));
                     let t = self.mk(TyKind::FnDef(item, tcx.list(args)));
                     return self.path_turbofish(path, t);

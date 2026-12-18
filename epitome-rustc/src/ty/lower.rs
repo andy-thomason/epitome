@@ -447,6 +447,7 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                         // The impl's own definition, if it has one.
                         if let Some(m) = self.env.r.defs[d.0 as usize].module.or_else(|| self.impl_module(d))
                             && let Some(Res::Def(a)) = self.env.r.lookup(m, name, Ns::Type, m)
+                            && self.env.r.defs[a.0 as usize].parent == Some(m)
                         {
                             let t = super::collect::alias_ty(self.tcx, self.env, &mut self.expanding, a);
                             // `Self::Assoc<u8>`: its own parameters too.
@@ -463,7 +464,28 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                             return t;
                         }
                         match self.tcx.impl_index.get(&d).map(|&i| self.tcx.impls[i].trait_ref.clone()) {
-                            Some(Some(t)) => self.projection(self_ty, &t, name),
+                            Some(Some(t)) => {
+                                // A supertrait's type whose impl has parameters:
+                                // the projection is on that supertrait.
+                                if let Some((_, owner)) = super::collect::find_assoc(self.env, t.def, name)
+                                    && owner != t.def
+                                    && let Some(st) =
+                                        self.tcx.traits.get(&t.def).and_then(|td| td.supertraits.iter().find(|s| s.def == owner)).cloned()
+                                {
+                                    let params = self.tcx.all_params(t.def);
+                                    let mut args = vec![self_ty];
+                                    args.extend(self.tcx.tys(t.args));
+                                    let sargs: Vec<Ty> = self
+                                        .tcx
+                                        .tys(st.args)
+                                        .into_iter()
+                                        .map(|a| super::collect::subst(self.tcx, a, &params, &args))
+                                        .collect();
+                                    let st = TraitRef { args: self.tcx.list(sargs), ..st };
+                                    return self.projection(self_ty, &st, name);
+                                }
+                                self.projection(self_ty, &t, name)
+                            }
                             _ => self.err(ErrorKind::InherentAssocType),
                         }
                     }

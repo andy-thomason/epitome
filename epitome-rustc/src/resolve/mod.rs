@@ -171,6 +171,13 @@ pub struct Resolver<'s> {
     pub roots: Vec<ModId>,
     /// Crate names, for the extern prelude.
     pub crate_names: Vec<String>,
+    /// Each crate name's first crate (for `crate_root`, which a session of
+    /// thousands of crates asks very often).
+    pub crate_index: std::collections::HashMap<String, usize>,
+    /// The crates with a macro of each name at their root.
+    pub root_macros: crate::hash::FastMap<&'s str, Vec<u32>>,
+    /// The crates whose root has a glob import.
+    pub root_globs: std::collections::BTreeSet<u32>,
     /// For namespaced crates (`my_api::utils`, `-Z namespaced-crates`):
     /// the modules standing for their leading names (`my_api`), each
     /// holding the next.
@@ -471,7 +478,19 @@ impl<'s> Resolver<'s> {
                 // (A helper of a `local_inner_macros` macro: at the
                 // root of a crate this one can name.)
                 .or_else(|| {
-                    self.crate_names.iter().find_map(|c| self.lookup(self.extern_prelude(krate, c)?, name, Ns::Macro, m))
+                    // The crates whose root could have it: with a macro of
+                    // the name there, or with globs (most names asked for
+                    // here are attributes, `inline` or `doc`, which no crate
+                    // has a macro of; and a session of thousands of crates
+                    // must not look in all of them).
+                    let mut ks: Vec<u32> = self.root_macros.get(name).cloned().unwrap_or_default();
+                    ks.extend(self.root_globs.iter().copied());
+                    ks.sort_unstable();
+                    ks.dedup();
+                    ks.into_iter().find_map(|k| {
+                        let c = &self.crate_names[k as usize];
+                        self.lookup(self.extern_prelude(krate, c)?, name, Ns::Macro, m)
+                    })
                 })
                 .or_else(|| self.lookup(self.roots[krate as usize], name, Ns::Macro, m))?
         } else {

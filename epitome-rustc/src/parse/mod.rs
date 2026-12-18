@@ -58,6 +58,8 @@ pub fn parse_str(src: &str, edition: Edition) -> Result<Ast<'_>, Error<'_>> {
 pub enum Fragment {
     Expr,
     Type,
+    /// A generic argument: a type, or a constant (`{ N }`, `3`, `-1`).
+    GenericArg,
     Pattern,
     Item,
     Stmts,
@@ -106,6 +108,10 @@ pub fn parse_fragment<'a>(
         }
         Fragment::Type => {
             p.ty()?;
+            p.top()
+        }
+        Fragment::GenericArg => {
+            p.generic_arg_value()?;
             p.top()
         }
         Fragment::Pattern => {

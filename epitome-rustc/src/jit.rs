@@ -149,6 +149,11 @@ fn compile(pm: &Path, src: &Path, main: &Path, name: &str, edition: &str) -> Res
             None => cfg.set(n),
         };
     }
+    // The vector intrinsics core's SSE2 paths use (`str::contains`, `is_ascii`)
+    // are not compiled yet: the library takes its portable paths.
+    for f in ["sse", "sse2", "sse3", "ssse3", "sse4.1", "sse4.2", "avx", "avx2", "fxsr"] {
+        cfg.unset_value("target_feature", f);
+    }
     let mut options = Options { threads: crate::pool::default_threads(), ..Options::default() };
     options.env.extend(crate::sysroot::std_env(std::env::consts::ARCH));
     let mut library_cfg = cfg.clone();

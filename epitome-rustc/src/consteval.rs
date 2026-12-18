@@ -414,6 +414,16 @@ impl Eval<'_, '_, '_> {
         let ast = self.ast;
         let name = ast.token(*ast.children(kids[1]).first()?).0;
         if name == "len" {
+            // An array written out (`[3, 2, 1, 0].len()`, as `simd_swizzle!`
+            // makes).
+            match ast.kind(kids[0]) {
+                Kind::Array => return Some(Value::Int(self.kids(kids[0]).len() as i128)),
+                Kind::ArrayRepeat => {
+                    let parts = self.kids(kids[0]);
+                    return Some(Value::Int(self.expr(*parts.get(1)?)?.int()?));
+                }
+                _ => {}
+            }
             return self.str_len(kids[0]).map(|n| Value::Int(n as i128));
         }
         let (bits, signed) = self.int_type(kids[0]).unwrap_or((128, true));

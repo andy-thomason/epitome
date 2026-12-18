@@ -210,6 +210,8 @@ pub enum LayoutError {
 struct Repr {
     c: bool,
     transparent: bool,
+    /// `repr(simd)`: a vector of its fields (or of its one array field).
+    simd: bool,
     /// `packed(n)`.
     pack: Option<u64>,
     /// `align(n)`.
@@ -601,6 +603,7 @@ impl<'a, 's> LayoutCx<'a, 's> {
                         match word.trim() {
                             "C" => repr.c = true,
                             "transparent" => repr.transparent = true,
+                            "simd" => repr.simd = true,
                             "packed" => repr.pack = Some(arg.unwrap_or(1)),
                             "align" => repr.align = arg,
                             w => repr.int = repr.int.or(crate::consteval::prim_named(w)),
@@ -627,7 +630,17 @@ impl<'a, 's> LayoutCx<'a, 's> {
         match adt.kind {
             AdtKind::Struct => {
                 let fields = field_layouts(&adt.variants[0])?;
-                let mut l = self.univariant(&fields, repr, 0, false)?;
+                let mut l = self.univariant(&fields, repr, 0, repr.simd)?;
+                if repr.simd {
+                    // A vector: its lanes one after another, kept in memory,
+                    // aligned to its size (rounded up to a power of two).
+                    let size = fields.iter().map(|f| f.size).sum::<u64>();
+                    let align = size.next_power_of_two().max(fields.iter().map(|f| f.align).max().unwrap_or(1));
+                    l.size = round_up(size, align);
+                    l.align = align;
+                    l.abi = Abi::Aggregate { sized: true };
+                    l.niche = None;
+                }
                 // What may be changed or aliased inside these hides no
                 // value from them.
                 if ["unsafe_cell", "unsafe_pinned"].iter().any(|n| tcx.lang.get(n) == Some(&d)) {

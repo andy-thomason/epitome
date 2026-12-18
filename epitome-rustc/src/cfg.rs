@@ -52,12 +52,6 @@ impl CfgSet {
         self
     }
 
-    /// Takes away one value of `name`: `target_feature = "sse2"`.
-    pub fn unset_value(&mut self, name: &str, value: &str) -> &mut Self {
-        self.pairs.retain(|(n, v)| !(n == name && v == value));
-        self
-    }
-
     /// Sets `name`'s one value, in place of any it had: `panic = "abort"`.
     pub fn replace_value(&mut self, name: &str, value: &str) -> &mut Self {
         self.pairs.retain(|(n, _)| n != name);

@@ -52,6 +52,26 @@ fn a_panicking_macro_is_an_error_not_a_crash() {
     });
 }
 
+/// A panic unwinds through the loaded code (on x86-64 Linux): `catch_unwind`
+/// in a macro catches it, and the values it held are dropped, caught or not.
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn a_panic_unwinds_through_loaded_code() {
+    if rustc_src_missing() {
+        return;
+    }
+    let host = JitHost::build(Path::new("tests/proc_macro/noisy.rs"), "noisy", "2024").unwrap();
+    let body = to_wire(&lex("x").unwrap(), 1, None);
+    let none = to_wire(&[], 1, None);
+    let text = |name: &str| from_wire(&host.expand(name, &none, &body).unwrap()).unwrap().text;
+    assert_eq!(text("caught"), "\"caught=true drops=3\"");
+    let before: usize = text("drops").trim_matches('"').parse().unwrap();
+    let err = host.expand("boom_guard", &none, &body).unwrap_err();
+    assert!(err.contains("panicked"), "{err}");
+    let after: usize = text("drops").trim_matches('"').parse().unwrap();
+    assert_eq!(after, before + 1, "the guard of a macro that panics is dropped");
+}
+
 /// Runs the compiler on `use_hello.rs` with `extra` options, its temporary
 /// files in `tmp`.
 fn compile_use_hello(tmp: &Path, extra: &[&str]) -> std::process::Output {

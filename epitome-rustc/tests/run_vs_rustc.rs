@@ -3,7 +3,8 @@
 //! and without the optimiser) and by rustc, and run: the outputs and exit
 //! statuses must be the same, and so must what they write to stderr (a
 //! panic's message and place), but for the thread's id and the note about
-//! `RUST_BACKTRACE` (`std` from rust-src is built without backtraces).
+//! `RUST_BACKTRACE`, and a backtrace's frames (`std` from rust-src is built
+//! without symbolization: its frames are addresses).
 //!
 //! A program without `#![no_std]` uses `std` (with `--std`, `std` from
 //! rust-src). The others are `#![no_std]` with a C `main`, and write through
@@ -34,7 +35,16 @@ fn run(exe: &Path) -> (String, Option<i32>, String) {
 /// note about `RUST_BACKTRACE`.
 fn stderr(text: &str) -> String {
     let mut out = String::new();
-    for line in text.lines().filter(|l| !l.starts_with("note: run with `RUST_BACKTRACE")) {
+    // (A backtrace's frames are the machine's and the toolchain's own: its
+    // lines, `   3: 0x...` and `        at file:line`, are left out.)
+    let frame = |l: &str| {
+        let t = l.trim_start();
+        t.starts_with("at ") && l.starts_with("  ") || t.split_once(':').is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) && l.starts_with(' ')
+    };
+    for line in text
+        .lines()
+        .filter(|l| !l.starts_with("note: run with `RUST_BACKTRACE") && !l.starts_with("note: Some details are omitted") && !frame(l))
+    {
         let mut rest = line;
         while let Some(i) = rest.find(" (") {
             out.push_str(&rest[..i + 2]);

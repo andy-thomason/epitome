@@ -1814,8 +1814,10 @@ mod tests {
                     let d = match f.item {
                         Item::Fn(d, _) | Item::Closure(_, d, _) | Item::Static(d) | Item::Foreign(d) | Item::Intrinsic(d, _) | Item::Const(d, _) => d,
                         Item::VTable(..) | Item::ConstExpr(..) => return false,
-                        // Drop glue the program needs, of whatever type.
-                        Item::DropGlue(_) => return true,
+                        // Drop glue the program needs, of whatever type
+                        // (but for what `std`'s backtrace symbolizer holds:
+                        // its crates, `addr2line` and `object`, are not built).
+                        Item::DropGlue(_) => return !f.why.contains("{error}"),
                     };
                     r.defs[d.0 as usize].krate == program
                 })

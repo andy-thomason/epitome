@@ -240,35 +240,55 @@ pub fn roots(r: &Resolver, tcx: &TyCtxt, crates: &[ParsedCrate], k: u32, lib: bo
                 // nothing names is left out, as a linker would leave it:
                 // `std`'s `__isPlatformVersionAtLeast`, for C code's
                 // `@available`.
-                let mut named: FastSet<String> = crate::lower::DEFAULT_ALLOCATOR.iter().map(|&(_, t)| t.to_string()).collect();
-                for def in &r.defs {
-                    if matches!(def.kind, DefKind::ForeignFn | DefKind::ForeignStatic) {
-                        named.insert(def.name.to_string());
-                        let ast = &crates[def.krate as usize].files[def.file as usize].ast;
-                        if let Some(l) = crate::session::attribute_value(ast, def.node, "link_name") {
-                            named.insert(l);
-                        }
-                    }
-                }
-                v.extend(
-                    (0..r.defs.len() as u32)
-                        .map(DefId)
-                        .filter(|&d| {
-                            let def = &r.defs[d.0 as usize];
-                            def.krate != k
-                                && def.kind == DefKind::Fn
-                                && named.contains(def.name)
-                                && defined(d)
-                                && crate::session::has_attribute(&crates[def.krate as usize].files[def.file as usize].ast, def.node, "rustc_std_internal_symbol")
-                        })
-                        .map(|d| Item::Fn(d, empty)),
-                );
+                v.extend(internal_roots(r, tcx, crates, k, &defined));
             }
             v.extend(fns.iter().filter(|&&d| d != m && exported(d)).map(|&d| Item::Fn(d, empty)));
             v
         }
-        None => fns.into_iter().map(|d| Item::Fn(d, empty)).collect(),
+        None => {
+            // A library with `std` (a proc macro's host): its panic runtime
+            // and the rest are named by `std`.
+            let mut v: Vec<Item> = fns.into_iter().map(|d| Item::Fn(d, empty)).collect();
+            if tcx.lang.contains_key("start") {
+                v.extend(internal_roots(r, tcx, crates, k, &defined));
+            }
+            v
+        }
     }
+}
+
+/// What the standard library's crates define for each other by name
+/// (`#[rustc_std_internal_symbol]`: `std`'s own allocator, `__rust_start_panic`
+/// and the rest), where something declares it or the allocator shim calls
+/// it. One nothing names is left out, as a linker would leave it: `std`'s
+/// `__isPlatformVersionAtLeast`, for C code's `@available`.
+fn internal_roots(r: &Resolver, tcx: &TyCtxt, crates: &[ParsedCrate], k: u32, defined: &dyn Fn(DefId) -> bool) -> Vec<Item> {
+    let empty = tcx.list(Vec::new());
+    let mut out = Vec::new();
+    let mut named: FastSet<String> = crate::lower::DEFAULT_ALLOCATOR.iter().map(|&(_, t)| t.to_string()).collect();
+    for def in &r.defs {
+        if matches!(def.kind, DefKind::ForeignFn | DefKind::ForeignStatic) {
+            named.insert(def.name.to_string());
+            let ast = &crates[def.krate as usize].files[def.file as usize].ast;
+            if let Some(l) = crate::session::attribute_value(ast, def.node, "link_name") {
+                named.insert(l);
+            }
+        }
+    }
+    out.extend(
+        (0..r.defs.len() as u32)
+            .map(DefId)
+            .filter(|&d| {
+                let def = &r.defs[d.0 as usize];
+                def.krate != k
+                    && def.kind == DefKind::Fn
+                    && named.contains(def.name)
+                    && defined(d)
+                    && crate::session::has_attribute(&crates[def.krate as usize].files[def.file as usize].ast, def.node, "rustc_std_internal_symbol")
+            })
+            .map(|d| Item::Fn(d, empty)),
+    );
+    out
 }
 
 /// What lowering's own checks call: `core`'s `panic_bounds_check` (an

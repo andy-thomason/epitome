@@ -21,9 +21,11 @@
 //!   Calls to them go through a stub of this file's own, next to the code,
 //!   which jumps to wherever the symbol is: a call's field reaches only so
 //!   far.
-//! - Unwind and exception tables are not loaded: nothing unwinds through
-//!   the code (no exceptions thrown through it, no backtraces). Thread-local
-//!   variables cannot be loaded.
+//! - Unwind and exception tables are loaded on x86-64 Linux, and the unwind
+//!   tables registered with the C++/Rust unwinder (`__register_frame`), so
+//!   that a panic (an exception) can unwind through the code and a
+//!   backtrace can walk it. Elsewhere they are not: nothing unwinds through
+//!   the code. Thread-local variables cannot be loaded.
 //!
 //! On an AArch64 Mac the code is on `MAP_JIT` pages, written with this
 //! thread's write protection off (`pthread_jit_write_protect_np`) and the
@@ -53,6 +55,8 @@ pub struct Loaded {
     tls: Option<(usize, usize)>,
     /// The constructors' lists (`.init_array`): start and length.
     init_arrays: Vec<(usize, usize)>,
+    /// The unwind tables registered with the unwinder, by address.
+    frames: Vec<usize>,
 }
 
 // The code and read-only data are never written again; writable data is
@@ -127,6 +131,9 @@ impl Loaded {
 
 impl Drop for Loaded {
     fn drop(&mut self) {
+        for &f in &self.frames {
+            sys::deregister_frame(f);
+        }
         unsafe { sys::munmap(self.base as *mut c_void, self.size) };
     }
 }
@@ -166,8 +173,15 @@ enum Region {
     Tls,
 }
 
-fn region(kind: SectionKind, tls: bool) -> Option<Region> {
+/// Whether the unwind and exception tables are loaded (see the top of the
+/// file).
+fn loads_unwind(syntax: Syntax) -> bool {
+    cfg!(all(target_os = "linux", target_arch = "x86_64")) && syntax == Syntax::Elf
+}
+
+fn region(kind: SectionKind, tls: bool, unwind: bool) -> Option<Region> {
     match kind {
+        SectionKind::EhFrame | SectionKind::ExceptTable if unwind => Some(Region::ReadOnly),
         SectionKind::Text => Some(Region::Code),
         SectionKind::ReadOnly | SectionKind::RelRo => Some(Region::ReadOnly),
         SectionKind::Data | SectionKind::Bss => Some(Region::Data),
@@ -231,7 +245,8 @@ pub fn load_object_with(
         }
     }
     let page = sys::page_size();
-    let loaded = |s: usize| region(obj.sections[s].kind, tls).is_some();
+    let unwind = loads_unwind(syntax);
+    let loaded = |s: usize| region(obj.sections[s].kind, tls, unwind).is_some();
     // What the loaded sections refer to that the object does not define,
     // and which of those calls reach (through stubs) or the GOT holds.
     let mut externs: HashMap<usize, usize> = HashMap::new();
@@ -269,10 +284,14 @@ pub fn load_object_with(
     for (r, region_kind) in [Region::Code, Region::ReadOnly, Region::Data, Region::Tls].into_iter().enumerate() {
         let mut end = if r == 0 { 0 } else { ends[r - 1].next_multiple_of(page) };
         for (k, s) in obj.sections.iter().enumerate() {
-            if region(s.kind, tls) == Some(region_kind) {
+            if region(s.kind, tls, unwind) == Some(region_kind) {
                 end = end.next_multiple_of(s.align.max(1) as usize);
                 at[k] = end;
                 end += s.size() as usize;
+                // (The unwinder looks for a table's end: four bytes of zeros.)
+                if s.kind == SectionKind::EhFrame {
+                    end += 4;
+                }
             }
         }
         match region_kind {
@@ -301,6 +320,7 @@ pub fn load_object_with(
         syntax,
         tls: (tls && tls_len > 0).then_some((tls_at, tls_len)),
         init_arrays: Vec::new(),
+        frames: Vec::new(),
     };
     // Writes to the code are allowed until this goes.
     let writing = sys::Writing::start();
@@ -419,6 +439,14 @@ pub fn load_object_with(
             image.init_arrays.push((base as usize + at[k], s.data.len()));
         }
     }
+    for (k, s) in obj.sections.iter().enumerate() {
+        if unwind && s.kind == SectionKind::EhFrame && !s.data.is_empty() {
+            let at = base as usize + at[k];
+            if sys::register_frame(at) {
+                image.frames.push(at);
+            }
+        }
+    }
     drop(writing);
     sys::invalidate(base, code_size);
     sys::protect(base, code_size, sys::PROT_READ | sys::PROT_EXEC)?;
@@ -527,6 +555,26 @@ mod sys {
         fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
         fn getpagesize() -> c_int;
         pub fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+
+    /// Tells the unwinder (libgcc's) about the unwind tables at `at`: false
+    /// if this process has none to tell.
+    pub fn register_frame(at: usize) -> bool {
+        let f = unsafe { dlsym(RTLD_DEFAULT, c"__register_frame".as_ptr()) };
+        if f.is_null() {
+            return false;
+        }
+        let f: extern "C" fn(*const u8) = unsafe { std::mem::transmute(f) };
+        f(at as *const u8);
+        true
+    }
+
+    pub fn deregister_frame(at: usize) {
+        let f = unsafe { dlsym(RTLD_DEFAULT, c"__deregister_frame".as_ptr()) };
+        if !f.is_null() {
+            let f: extern "C" fn(*const u8) = unsafe { std::mem::transmute(f) };
+            f(at as *const u8);
+        }
     }
 
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

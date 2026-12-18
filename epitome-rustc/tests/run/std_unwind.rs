@@ -195,6 +195,48 @@ fn main() {
     });
     println!("  caught {}", payload_text(&r.unwrap_err()));
 
+    println!("9b. a drop that panics: the rest is still dropped");
+    struct Loud(&'static str, bool);
+    impl Drop for Loud {
+        fn drop(&mut self) {
+            println!("  drop {}", self.0);
+            if self.1 {
+                panic!("{} panicked", self.0);
+            }
+        }
+    }
+    struct Holder {
+        first: Loud,
+        second: Loud,
+        third: Loud,
+    }
+    let r = panic::catch_unwind(|| {
+        let _h = Holder { first: Loud("first", false), second: Loud("second", true), third: Loud("third", false) };
+    });
+    println!("  caught {}", payload_text(&r.unwrap_err()));
+    let r = panic::catch_unwind(|| {
+        let _t = (Loud("t0", true), Loud("t1", false), Loud("t2", false));
+    });
+    println!("  caught {}", payload_text(&r.unwrap_err()));
+    let r = panic::catch_unwind(|| {
+        let _v = vec![Loud("e0", false), Loud("e1", true), Loud("e2", false), Loud("e3", false)];
+    });
+    println!("  caught {}", payload_text(&r.unwrap_err()));
+    let r = panic::catch_unwind(|| {
+        let _b: Box<[Loud]> = vec![Loud("b0", true), Loud("b1", false)].into_boxed_slice();
+        let _o = Some(Loud("opt", false));
+    });
+    println!("  caught {}", payload_text(&r.unwrap_err()));
+    enum E {
+        One(Loud, Loud),
+        Two,
+    }
+    let r = panic::catch_unwind(|| {
+        let _e = E::One(Loud("e.0", true), Loud("e.1", false));
+        let _two = E::Two;
+    });
+    println!("  caught {}", payload_text(&r.unwrap_err()));
+
     println!("10. not caught");
     let _main_guard = D("main's guard");
     let _ = panic::take_hook();

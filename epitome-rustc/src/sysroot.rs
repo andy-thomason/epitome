@@ -76,7 +76,7 @@ pub fn std_crates(library: &Path, unwind: bool) -> Result<Vec<CrateRoot>, String
 /// (without `std`'s `backtrace` feature, its copy of `backtrace` then
 /// symbolizes nothing, rather than through crates it does not have).
 pub fn std_cfg() -> Vec<(&'static str, Option<&'static str>)> {
-    vec![("feature", Some("rustc-dep-of-std")), ("feature", Some("nightly")), ("feature", Some("rustc-internal-api")), ("feature", Some("core")), ("feature", Some("alloc")), ("backtrace_in_libstd", None)]
+    vec![("feature", Some("rustc-dep-of-std")), ("feature", Some("nightly")), ("feature", Some("rustc-internal-api")), ("feature", Some("backtrace")), ("feature", Some("backtrace-trace-only")), ("feature", Some("core")), ("feature", Some("alloc")), ("backtrace_in_libstd", None)]
 }
 
 /// The environment `std`'s sources read with `env!`, for a target whose

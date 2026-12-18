@@ -988,24 +988,32 @@ impl Fx<'_, '_, '_, '_> {
         Ok(())
     }
 
-    /// Drops `len` elements of type `e` from `addr`, in order.
+    /// Drops `len` elements of type `e` from `addr`, in order. If one panics,
+    /// the ones after it are still dropped (a cleanup loop, in which another
+    /// panic aborts).
     fn drop_elements(&mut self, addr: Value, e: Ty, len: Value) -> R<()> {
         if !self.needs_drop(e) {
             return Ok(());
         }
-        let stride = self.layout(e)?.size;
         let usize_t = self.cx.tcx.mk(TyKind::Uint(crate::ty::UintTy::Usize));
         let i = self.temp(usize_t)?;
-        let isz = self.isize_t();
         let ps = self.cx.lcx.target.ptr_size;
         let zero = self.usize_const(0);
         self.store_imm(zero, i.addr, ps);
+        self.elem_loop(addr, e, len, i.addr, !self.in_pad && self.cx.unwinds)
+    }
+
+    /// The loop of `drop_elements`, from the element `islot` holds.
+    fn elem_loop(&mut self, addr: Value, e: Ty, len: Value, islot: Value, protect: bool) -> R<()> {
+        let stride = self.layout(e)?.size;
+        let isz = self.isize_t();
+        let ps = self.cx.lcx.target.ptr_size;
         let head = self.new_block("drop.elems");
         let body = self.new_block("drop.elem");
         let done = self.new_block("drop.elems.end");
         self.b.br(head);
         self.b.at(head);
-        let iv = self.load_imm(isz, i.addr, ps);
+        let iv = self.load_imm(isz, islot, ps);
         let more = self.b.icmp(ICmpPred::Ult, iv, len);
         self.b.cond_br(more, body, done);
         self.b.at(body);
@@ -1013,11 +1021,35 @@ impl Fx<'_, '_, '_, '_> {
         let off = self.b.mul(iv, s);
         let i8t = self.i8t();
         let ea = self.b.gep(i8t, addr, &[off]);
-        self.drop_place(Place { addr: ea, meta: None, ty: e })?;
+        let pad = protect.then(|| self.new_block("elems.cleanup"));
+        let was = self.catch_pad;
+        if pad.is_some() {
+            self.catch_pad = pad;
+        }
+        let r = self.drop_place(Place { addr: ea, meta: None, ty: e });
+        self.catch_pad = was;
+        r?;
         let one = self.usize_const(1);
         let next = self.b.add(iv, one);
-        self.store_imm(next, i.addr, ps);
+        self.store_imm(next, islot, ps);
         self.b.br(head);
+        if let Some(pad) = pad {
+            // Landed from element `i`'s drop: the elements after it.
+            self.has_handler = true;
+            self.b.at(pad);
+            let ptr = self.ptr_t();
+            let i32t = self.b.module().types.int(32);
+            let sty = self.b.module().types.struct_of(&[ptr, i32t]);
+            let lp = self.b.push(Op::LandingPad { cleanup: true, clauses: Box::new([]) }, Some(sty)).unwrap();
+            self.in_pad = true;
+            let cur = self.load_imm(isz, islot, ps);
+            let one = self.usize_const(1);
+            let after = self.b.add(cur, one);
+            self.store_imm(after, islot, ps);
+            self.elem_loop(addr, e, len, islot, false)?;
+            self.in_pad = false;
+            self.b.push(Op::Resume(lp), None);
+        }
         self.b.at(done);
         Ok(())
     }

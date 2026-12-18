@@ -20,7 +20,10 @@ use crate::proc_macro::{HostMacro, host_source_with, scan_macros};
 use crate::session::{CrateRoot, Options, Session};
 
 type Sink = extern "C" fn(*mut u8, *const u8, usize);
-type ExpandFn = unsafe extern "C" fn(*const u8, usize, *const u8, usize, *const u8, usize, Sink, *mut u8);
+/// Whether loaded code can be unwound through (see `epitome_codegen::load`).
+const UNWINDS: bool = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+
+type ExpandFn = unsafe extern "C" fn(*const u8, usize, *const u8, usize, *const u8, usize, Sink, *mut u8) -> u32;
 
 /// A macro crate, compiled and loaded.
 pub struct JitHost {
@@ -76,19 +79,22 @@ impl JitHost {
     /// Runs macro `name` on the buffers of `proc_macro::__wire`, on the
     /// calling thread (a pool worker's, in a session's expansion) but on a
     /// stack of its own. A macro that panics (its message is on standard
-    /// error, as rustc shows it) is abandoned where it is: there are no
-    /// unwind tables in loaded code to unwind through.
+    /// error, as rustc shows it) unwinds out of the macro (on x86-64
+    /// Linux, where loaded code has its unwind tables registered), dropping
+    /// what it holds, and is an error; elsewhere it is abandoned where it
+    /// is.
     pub fn expand(&self, name: &str, attr: &[u8], body: &[u8]) -> Result<Vec<u8>, String> {
         let f = self.expand as usize;
         let (name, attr, body) = (name.to_string(), attr.to_vec(), body.to_vec());
         isolated(move || {
             let f: ExpandFn = unsafe { std::mem::transmute(f) };
             let mut out: Vec<u8> = Vec::new();
-            unsafe {
-                f(name.as_ptr(), name.len(), attr.as_ptr(), attr.len(), body.as_ptr(), body.len(), collect, &mut out as *mut Vec<u8> as *mut u8);
-            }
-            out
+            let status = unsafe {
+                f(name.as_ptr(), name.len(), attr.as_ptr(), attr.len(), body.as_ptr(), body.len(), collect, &mut out as *mut Vec<u8> as *mut u8)
+            };
+            (status, out)
         })
+        .and_then(|(status, out)| if status == 0 { Ok(out) } else { Err("the macro panicked".to_string()) })
     }
 }
 
@@ -141,7 +147,7 @@ fn compile(pm: &Path, src: &Path, main: &Path, name: &str, edition: &str) -> Res
     };
     use crate::lexer::Edition;
     let lib = crate::sysroot::rust_src().ok_or("no rust-src: `rustup component add rust-src`")?;
-    let std_roots = crate::sysroot::std_crates(&lib, false)?;
+    let std_roots = crate::sysroot::std_crates(&lib, UNWINDS)?;
     let mut cfg = crate::cfg::CfgSet::host();
     for (n, v) in crate::sysroot::std_cfg() {
         match v {

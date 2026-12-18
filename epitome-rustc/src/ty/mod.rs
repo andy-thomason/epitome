@@ -153,6 +153,9 @@ pub enum Const {
 pub enum Abi {
     Rust,
     C,
+    /// `"C-unwind"` (and `"system-unwind"`): C's convention, and a panic may
+    /// unwind through it, which `C` does not allow.
+    CUnwind,
     Other,
 }
 
@@ -161,7 +164,8 @@ impl Abi {
     /// supported (`"system"` is `"C"` but on 32-bit Windows).
     pub fn named(s: &str) -> Abi {
         match s {
-            "C" | "C-unwind" | "system" | "system-unwind" => Abi::C,
+            "C" | "system" => Abi::C,
+            "C-unwind" | "system-unwind" => Abi::CUnwind,
             _ => Abi::Other,
         }
     }

@@ -282,6 +282,8 @@ pub fn check_roots(r: &Resolver, tcx: &TyCtxt) -> Vec<Item> {
             def.kind == DefKind::Fn
                 && (def.name == "panic_bounds_check" && tcx.lang.get("panic_bounds_check") == Some(&d)
                     || tcx.lang.get("eh_personality") == Some(&d)
+                    || tcx.lang.get("panic_in_cleanup") == Some(&d)
+                    || tcx.lang.get("panic_cannot_unwind") == Some(&d)
                     || PANIC_CONSTS.contains(&def.name) && r.def_path(d).starts_with("core::panicking::panic_const::"))
         })
         .map(|d| Item::Fn(d, empty))

@@ -144,6 +144,15 @@ pub(crate) struct Fx<'c, 'a, 's, 'm> {
     pub pad_queue: Vec<(BlockId, Vec<usize>)>,
     /// Lowering a cleanup: its calls have none of their own.
     pub in_pad: bool,
+    /// The function cannot unwind (`extern "C"`): its calls go to a pad that
+    /// aborts.
+    pub nounwind: bool,
+    /// The pads that abort: for a panic in a destructor during cleanup (0),
+    /// and in a function that cannot unwind (1); whether each is filled in.
+    pub terms: [Option<BlockId>; 2],
+    pub terms_done: [bool; 2],
+    /// Lowering one of those: its call has no pad.
+    pub in_term: bool,
     /// Where calls unwind to instead: a `catch_unwind`'s handler.
     pub catch_pad: Option<BlockId>,
     /// Whether the function has a call that unwinds to a handler of its own
@@ -196,6 +205,8 @@ pub(crate) fn lower_fn(cx: &Cx, m: &mut Module, it: Item, decl: &Decl, owns_env:
         args: tcx.tys(l),
     };
     let mut fx = Fx::new(cx, b, body, decl.abi.output, &decl.name);
+    fx.nounwind = closure.is_none()
+        && tcx.fn_sig[owner.0 as usize].is_some_and(|s| tcx.sig_of(s).abi == crate::ty::Abi::C);
     if decl.abi.caller {
         let n = fx.b.function().params.len();
         fx.caller = Some(fx.b.param(n - 1));
@@ -528,6 +539,10 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             pads: FastMap::default(),
             pad_queue: Vec::new(),
             in_pad: false,
+            nounwind: false,
+            terms: [None; 2],
+            terms_done: [false; 2],
+            in_term: false,
             catch_pad: None,
             has_handler: false,
         };
@@ -3409,7 +3424,7 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
         let TyKind::FnPtr(s) = tcx.kind(callee.ty) else { return Err("not a function pointer".into()) };
         let sig = tcx.sig_of(s);
         let inputs: Vec<Ty> = tcx.tys(sig.inputs);
-        let abi = self.cx.abi(self.b.module(), inputs, sig.output, sig.variadic, sig.abi == crate::ty::Abi::C)?;
+        let abi = self.cx.abi(self.b.module(), inputs, sig.output, sig.variadic, matches!(sig.abi, crate::ty::Abi::C | crate::ty::Abi::CUnwind))?;
         let (ret, params) = Cx::ir_fn_type(self.b.module(), &abi);
         let fty = self.b.module().types.function(ret, &params, abi.variadic);
         let target = self.imm(callee)?;

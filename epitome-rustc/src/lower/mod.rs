@@ -672,7 +672,7 @@ impl<'a, 's> Cx<'a, 's> {
         let sub = |solver: &mut Solver, t: Ty| crate::mono::sub(self.tcx, &self.typeck.hidden, solver, t, &params, args);
         let inputs: Vec<Ty> = self.tcx.tys(sig.inputs).into_iter().map(|t| sub(solver, t)).collect();
         let output = sub(solver, sig.output);
-        Ok((inputs, output, sig.abi == crate::ty::Abi::C, sig.variadic))
+        Ok((inputs, output, matches!(sig.abi, crate::ty::Abi::C | crate::ty::Abi::CUnwind), sig.variadic))
     }
 
     /// The type of closure `c` in its owner `d` at `l`.

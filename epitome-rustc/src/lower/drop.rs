@@ -297,17 +297,24 @@ impl Fx<'_, '_, '_, '_> {
     /// flag says it holds a value), or to the handler. Code goes on in the
     /// block it returns to.
     pub fn unwind_edge(&mut self) {
-        if !self.cx.unwinds || self.in_pad || self.terminated() {
+        if !self.cx.unwinds || self.in_term || self.terminated() {
             return;
         }
-        let pad = match self.catch_pad {
-            Some(p) => p,
-            None => {
-                let key: Vec<usize> = self.drops.scopes.iter().flat_map(|s| s.roots.iter().copied()).collect();
-                if key.is_empty() {
-                    return;
+        let pad = if self.in_pad {
+            // A panic while cleaning up: abort.
+            self.terminate_pad(0)
+        } else if self.nounwind {
+            self.terminate_pad(1)
+        } else {
+            match self.catch_pad {
+                Some(p) => p,
+                None => {
+                    let key: Vec<usize> = self.drops.scopes.iter().flat_map(|s| s.roots.iter().copied()).collect();
+                    if key.is_empty() {
+                        return;
+                    }
+                    self.pad_for(key)
                 }
-                self.pad_for(key)
             }
         };
         let Some(bb) = self.b.current_block() else { return };
@@ -321,6 +328,17 @@ impl Fx<'_, '_, '_, '_> {
         f.insts[last.index()].op = Op::Invoke { call: c, normal: cont, unwind: pad };
         self.b.at(cont);
         self.has_handler = true;
+    }
+
+    /// The block that aborts, for `kind` (0: a panic in a destructor during
+    /// cleanup; 1: a panic in a function that cannot unwind).
+    fn terminate_pad(&mut self, kind: usize) -> BlockId {
+        if let Some(b) = self.terms[kind] {
+            return b;
+        }
+        let b = self.new_block("terminate");
+        self.terms[kind] = Some(b);
+        b
     }
 
     /// The cleanup block for the roots `key`: one for each set.
@@ -352,7 +370,7 @@ impl Fx<'_, '_, '_, '_> {
     pub fn finish_cleanups(&mut self) -> R<()> {
         loop {
             self.fill_pads()?;
-            if self.drops.sites.is_empty() && self.pad_queue.is_empty() {
+            if self.drops.sites.is_empty() && self.pad_queue.is_empty() && (0..2).all(|k| self.terms[k].is_none() || self.terms_done[k]) {
                 return Ok(());
             }
             self.finish_drops()?;
@@ -362,7 +380,7 @@ impl Fx<'_, '_, '_, '_> {
     /// Fills in the cleanups: each lands, drops what its roots hold, and
     /// resumes unwinding.
     pub fn fill_pads(&mut self) -> R<()> {
-        if self.pad_queue.is_empty() && !self.has_handler {
+        if self.pad_queue.is_empty() && !self.has_handler && self.terms.iter().all(|t| t.is_none()) {
             return Ok(());
         }
         self.set_personality()?;
@@ -382,6 +400,26 @@ impl Fx<'_, '_, '_, '_> {
             }
         }
         self.in_pad = false;
+        // The pads that abort: each lands, and calls the function core
+        // has for it (which prints the reason and aborts).
+        for kind in 0..2 {
+            let Some(blk) = self.terms[kind] else { continue };
+            if self.terms_done[kind] {
+                continue;
+            }
+            self.terms_done[kind] = true;
+            let tcx = self.cx.tcx;
+            let name = ["panic_in_cleanup", "panic_cannot_unwind"][kind];
+            let d = *tcx.lang.get(name).ok_or_else(|| format!("no `{name}`"))?;
+            let g = self.cx.fns.get(&Item::Fn(d, tcx.list(Vec::new()))).ok_or_else(|| format!("`{name}` was not declared"))?.g;
+            self.b.at(blk);
+            let ptr = self.ptr_t();
+            let i32t = self.b.module().types.int(32);
+            let sty = self.b.module().types.struct_of(&[ptr, i32t]);
+            self.b.push(Op::LandingPad { cleanup: true, clauses: Box::new([]) }, Some(sty));
+            self.b.call(g, &[]);
+            self.b.push(Op::Unreachable, None);
+        }
         Ok(())
     }
 
@@ -785,90 +823,157 @@ impl Fx<'_, '_, '_, '_> {
     // ---- drop glue ----
 
     /// The body of the drop glue of the value at `p`: its `Drop::drop`,
-    /// then each part it holds, in order.
+    /// then each part it holds, in order. If a step panics, the ones after
+    /// it are still run (see `protected`).
     fn glue_body(&mut self, p: Place) -> R<()> {
         let tcx = self.cx.tcx;
         let t = p.ty;
         let is_box = matches!(tcx.kind(t), TyKind::Adt(d, _) if tcx.lang.get("owned_box") == Some(&d));
+        type Step<'s> = Box<dyn Fn(&mut Fx<'_, '_, '_, '_>) -> R<()> + 's>;
+        let mut steps: Vec<Step> = Vec::new();
         if is_box {
             // What the box holds, before the box's own `Drop` frees it.
-            let o = self.load(p)?;
-            let inner = self.deref(o)?;
-            self.drop_place(inner)?;
+            steps.push(Box::new(move |fx| {
+                let o = fx.load(p)?;
+                let inner = fx.deref(o)?;
+                fx.drop_place(inner)
+            }));
         }
         if let TyKind::Adt(d, _) = tcx.kind(t)
             && self.cx.drops.has_impl(d)
         {
-            let tr = *tcx.lang.get("drop").ok_or("no `Drop`")?;
-            let m = self.trait_method(tr, "drop").ok_or("no `Drop::drop`")?;
-            let rt = tcx.mk(TyKind::Ref(Mutbl::Mut, t));
-            let recv = self.addr_of(p, rt)?;
-            self.call_def(m, vec![t], vec![recv], None)?;
+            steps.push(Box::new(move |fx| {
+                let tcx = fx.cx.tcx;
+                let tr = *tcx.lang.get("drop").ok_or("no `Drop`")?;
+                let m = fx.trait_method(tr, "drop").ok_or("no `Drop::drop`")?;
+                let rt = tcx.mk(TyKind::Ref(Mutbl::Mut, t));
+                let recv = fx.addr_of(p, rt)?;
+                fx.call_def(m, vec![t], vec![recv], None)?;
+                Ok(())
+            }));
         }
+        // The fields of variant `v` (the value is known to be it, or
+        // `variant` says to test).
+        let mut fields = |fx: &mut Self, steps: &mut Vec<Step>, v: u32, n: usize, variant: bool| -> R<()> {
+            for i in 0..n {
+                let ft = fx.field_ty(p.ty, v, i)?;
+                if fx.needs_drop(ft) {
+                    steps.push(Box::new(move |fx| {
+                        if variant {
+                            let is = fx.test_variant(p, v)?;
+                            let then = fx.new_block("variant");
+                            let next = fx.new_block("variant.next");
+                            fx.b.cond_br(is, then, next);
+                            fx.b.at(then);
+                            let fp = fx.field(p, v, i)?;
+                            fx.drop_place(fp)?;
+                            fx.goto(next);
+                            fx.b.at(next);
+                            Ok(())
+                        } else {
+                            let fp = fx.field(p, v, i)?;
+                            fx.drop_place(fp)
+                        }
+                    }));
+                }
+            }
+            Ok(())
+        };
         match tcx.kind(t) {
-            TyKind::Tuple(l) => self.drop_fields(p, 0, tcx.tys(l).len()),
+            TyKind::Tuple(l) => fields(self, &mut steps, 0, tcx.tys(l).len(), false)?,
             TyKind::Closure(c, _, l) => {
                 let n = self.cx.lcx.upvar_tys(c, l).map_or(0, |v| v.len());
-                self.drop_fields(p, 0, n)
+                fields(self, &mut steps, 0, n, false)?
             }
             TyKind::Adt(d, _) if is_box => {
                 let n = tcx.adts.get(&d).map_or(0, |a| a.variants[0].fields.len());
-                self.drop_fields(p, 0, n)
+                fields(self, &mut steps, 0, n, false)?
             }
             TyKind::Adt(d, _) => {
                 let adt = tcx.adts.get(&d).ok_or("not an ADT")?;
                 let counts: Vec<usize> = adt.variants.iter().map(|v| v.fields.len()).collect();
                 match adt.kind {
-                    AdtKind::Union => Ok(()),
-                    AdtKind::Struct => self.drop_fields(p, 0, counts[0]),
+                    AdtKind::Union => {}
+                    AdtKind::Struct => fields(self, &mut steps, 0, counts[0], false)?,
                     AdtKind::Enum => {
                         for (v, &n) in counts.iter().enumerate() {
-                            let any = (0..n).map(|i| self.field_ty(t, v as u32, i)).collect::<R<Vec<Ty>>>()?;
-                            if !any.into_iter().any(|ft| self.needs_drop(ft)) {
-                                continue;
-                            }
-                            let is = self.test_variant(p, v as u32)?;
-                            let then = self.new_block("variant");
-                            let next = self.new_block("variant.next");
-                            self.b.cond_br(is, then, next);
-                            self.b.at(then);
-                            self.drop_fields(p, v as u32, n)?;
-                            self.goto(next);
-                            self.b.at(next);
+                            fields(self, &mut steps, v as u32, n, true)?;
                         }
-                        Ok(())
                     }
                 }
             }
             TyKind::Array(e, c) => {
                 let n = self.cx.lcx.eval_const(c, &Default::default()).ok_or("array length not known")? as u64;
-                let len = self.usize_const(n);
-                self.drop_elements(p.addr, e, len)
+                steps.push(Box::new(move |fx| {
+                    let len = fx.usize_const(n);
+                    fx.drop_elements(p.addr, e, len)
+                }));
             }
             TyKind::Slice(e) => {
                 let len = p.meta.ok_or("slice without a length")?;
-                self.drop_elements(p.addr, e, len)
+                steps.push(Box::new(move |fx| fx.drop_elements(p.addr, e, len)));
             }
             TyKind::Dyn(_) => {
                 // The vtable's first entry, unless null.
                 let vt = p.meta.ok_or("`dyn` without a vtable")?;
-                let ptr = self.ptr_t();
-                let f = self.load_imm(ptr, vt, self.cx.lcx.target.ptr_size);
-                let null = self.b.module().const_zero(ptr);
-                let some = self.b.icmp(ICmpPred::Ne, f, null);
-                let then = self.new_block("dyn.drop");
-                let next = self.new_block("dyn.drop.next");
-                self.b.cond_br(some, then, next);
-                self.b.at(then);
-                let void = self.b.module().types.void();
-                let fty = self.b.module().types.function(void, &[ptr], false);
-                self.b.call_indirect(fty, f, &[p.addr]);
-                self.b.br(next);
-                self.b.at(next);
-                Ok(())
+                steps.push(Box::new(move |fx| {
+                    let ptr = fx.ptr_t();
+                    let f = fx.load_imm(ptr, vt, fx.cx.lcx.target.ptr_size);
+                    let null = fx.b.module().const_zero(ptr);
+                    let some = fx.b.icmp(ICmpPred::Ne, f, null);
+                    let then = fx.new_block("dyn.drop");
+                    let next = fx.new_block("dyn.drop.next");
+                    fx.b.cond_br(some, then, next);
+                    fx.b.at(then);
+                    let void = fx.b.module().types.void();
+                    let fty = fx.b.module().types.function(void, &[ptr], false);
+                    fx.b.call_indirect(fty, f, &[p.addr]);
+                    fx.b.br(next);
+                    fx.b.at(next);
+                    Ok(())
+                }));
             }
-            _ => Ok(()),
+            _ => {}
         }
+        let refs: Vec<&dyn Fn(&mut Fx<'_, '_, '_, '_>) -> R<()>> = steps.iter().map(|s| &**s as _).collect();
+        self.protected(&refs)
+    }
+
+    /// Runs `steps` in order; if one panics, the ones after it are still
+    /// run (a cleanup of their own, in which another panic aborts), and the
+    /// panic goes on.
+    fn protected(&mut self, steps: &[&dyn Fn(&mut Self) -> R<()>]) -> R<()> {
+        let n = steps.len();
+        for i in 0..n {
+            if i + 1 == n || !self.cx.unwinds || self.in_pad {
+                steps[i](self)?;
+                continue;
+            }
+            let pad = self.new_block("glue.cleanup");
+            let was = self.catch_pad.replace(pad);
+            let r = steps[i](self);
+            self.catch_pad = was;
+            r?;
+            self.has_handler = true;
+            let cont = self.b.current_block();
+            self.b.at(pad);
+            let ptr = self.ptr_t();
+            let i32t = self.b.module().types.int(32);
+            let sty = self.b.module().types.struct_of(&[ptr, i32t]);
+            let lp = self.b.push(Op::LandingPad { cleanup: true, clauses: Box::new([]) }, Some(sty)).unwrap();
+            self.in_pad = true;
+            for s in &steps[i + 1..] {
+                s(self)?;
+            }
+            self.in_pad = false;
+            if !self.terminated() {
+                self.b.push(Op::Resume(lp), None);
+            }
+            if let Some(c) = cont {
+                self.b.at(c);
+            }
+        }
+        Ok(())
     }
 
     /// Drops fields `0..n` of variant `v` of the value at `p`, in order.

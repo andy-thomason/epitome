@@ -27,7 +27,7 @@ pub(super) struct Shape {
 
 /// How a lane's type is worked on.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
     Signed,
     Unsigned,
     Float,
@@ -117,7 +117,7 @@ impl Fx<'_, '_, '_, '_> {
     }
 
     /// The value of `name` on one lane of each operand.
-    fn lane_op(&mut self, name: &str, s: &Shape, k: Kind, v: &[Value]) -> R<Value> {
+    pub(super) fn lane_op(&mut self, name: &str, s: &Shape, k: Kind, v: &[Value]) -> R<Value> {
         let float = k == Kind::Float;
         let signed = k == Kind::Signed;
         Ok(match name {
@@ -159,6 +159,8 @@ impl Fx<'_, '_, '_, '_> {
                 };
                 self.simd_call(op, s.ety, &[v[0]], &[])?
             }
+            "fmax" => self.simd_call("maxnum", s.ety, &[v[0], v[1]], &[])?,
+            "fmin" => self.simd_call("minnum", s.ety, &[v[0], v[1]], &[])?,
             "round_ties_even" => self.simd_call("roundeven", s.ety, &[v[0]], &[])?,
             "fma" | "relaxed_fma" => self.simd_call("fma", s.ety, &[v[0], v[1], v[2]], &[])?,
             "minimum_number_nsz" => self.simd_call("minnum", s.ety, &[v[0], v[1]], &[])?,
@@ -273,7 +275,7 @@ impl Fx<'_, '_, '_, '_> {
             // One value from each operand's lane i, of the result's shape.
             "add" | "sub" | "mul" | "div" | "rem" | "shl" | "shr" | "and" | "or" | "xor" | "neg" | "fabs" | "fsqrt" | "floor" | "ceil"
             | "trunc" | "round" | "round_ties_even" | "fsin" | "fcos" | "fexp" | "fexp2" | "flog" | "flog2" | "flog10" | "fma"
-            | "relaxed_fma" | "minimum_number_nsz" | "maximum_number_nsz" | "saturating_add" | "saturating_sub" | "bswap"
+            | "relaxed_fma" | "fmax" | "fmin" | "minimum_number_nsz" | "maximum_number_nsz" | "saturating_add" | "saturating_sub" | "bswap"
             | "bitreverse" | "ctpop" | "ctlz" | "cttz" | "funnel_shl" | "funnel_shr" | "carryless_mul" => {
                 let s = self.simd_shape(output)?;
                 let k = self.lane_kind(s.elem);

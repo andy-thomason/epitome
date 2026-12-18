@@ -1139,6 +1139,62 @@ reasons: `Option`s with no layout (34), arrays whose length the evaluator
 cannot work out (20 of `[u8; _]`, 13 for `DecimalSeq`), and
 `array::try_from_fn` with a type type checking left unknown (16).
 
+#### Vector intrinsics (`lower/simd.rs`, `target_simd.rs`, `target_x86b.rs`, `target_arm.rs`)
+
+A `repr(simd)` struct is kept in memory, and every vector operation is
+worked out lane by lane from scalar IR (the optimiser and the code
+generator see no vector instructions):
+
+- `simd_*` (`core::simd`, and the generic half of `core::arch`) are in
+  `simd.rs`.
+- `llvm.x86.*` (`core::arch::x86_64`) are in `target_simd.rs` and
+  `target_x86b.rs`. The family (`sse2`, `avx2`...) and the width (`128`,
+  `256`) are taken off the name, as they are the same operation at
+  another size. Covered: the integer and float arithmetic that is more
+  than one lane-wise operation (`pmadd`, `pmulhrs`, `psadbw`, packs,
+  shifts by a vector, `cmp`, rounding, conversions, `pshufb`, `ptest`,
+  `movmsk`), CRC32C, AES, `pclmulqdq`, `dpps`, string compares
+  (`pcmpestri` and kin), BMI2 `pdep`/`pext`, gathers and masked moves.
+- `llvm.aarch64.*` and the generic vector ones (`llvm.roundeven`,
+  `llvm.fptosi.sat`) are in `target_arm.rs`: NEON arithmetic with
+  saturation and rounding, widening and narrowing, pairwise and
+  across-vector reductions, table lookups, structure loads and stores
+  (`ld2`...`st4`), fixed point conversions, complex numbers, the
+  reciprocal and square root estimates (the architecture's tables, not
+  an approximation), dot products and matrix multiplies, AES, SHA-1,
+  SHA-256, the SHA-3 operations, CRC32.
+
+An intrinsic's immediate operands are read through the casts that made
+them (`const_arg`), so a `const IMM: i32` reaches the lowering as a
+number.
+
+The results are checked against the machines they are for. The x86 ones
+by `tests/run/x86_*.rs`, which `run_vs_rustc` runs under rustc and
+epitome-rustc and compares. The Arm ones by `tests/arm_intrinsics.rs`:
+`tests/arm/*.rs` are built with `EPITOME_TEST_ARCH=aarch64`, which makes
+the library's `cfg` say AArch64 (so `core::arch::aarch64` is used)
+while the code is still made for this machine, and the output is
+compared with `*.expected`. Those files are the output of the same
+program built by rustc for `aarch64-unknown-linux-musl` and run under
+`qemu-aarch64 -cpu max`, so the lanes are compared with the
+architecture's, not with this compiler's idea of it. To make one:
+
+```
+rustup target add aarch64-unknown-linux-musl
+SC=$(rustc --print sysroot)/lib/rustlib/aarch64-unknown-linux-musl/lib/self-contained
+RUSTC_BOOTSTRAP=1 rustc --edition 2024 --target aarch64-unknown-linux-musl \
+  -C panic=abort -C linker=rust-lld -C link-self-contained=yes \
+  -C link-arg=-L$SC -C link-arg=-lc -C link-arg=--defsym=rust_eh_personality=0 \
+  prog.rs -o prog_a64
+qemu-aarch64 -cpu max ./prog_a64 > prog.expected
+```
+
+Not done: AVX-512 and the SHA extensions on x86; on Arm, SVE and SME
+(scalable vectors, which have no lane count to work out), the 32-bit
+`llvm.arm.*` names, SHA-512, SM3, SM4, the half-precision widening
+multiply-adds (`fmlal`), memory tagging, `urecpe` and `ursqrte`, and the
+look-up table instructions (`luti`).
+
 The counts, the list and the IR are the same for any number of threads.
 Results do not depend on the order in which bodies are checked and
 lowered, though types are interned in that order: caches shared between

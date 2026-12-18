@@ -58,6 +58,7 @@ pub(crate) use body::{parse_char, parse_int};
 pub(crate) use pat::{is_expr, is_pattern, is_type};
 mod quad;
 mod simd;
+mod target_arm;
 mod target_simd;
 mod target_x86b;
 

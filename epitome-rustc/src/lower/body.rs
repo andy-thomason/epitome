@@ -3544,7 +3544,7 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
         // takes vectors as values: lowered here, lane by lane.
         if let Resolved::Item(Item::Foreign(f)) = resolved {
             let name = self.cx.symbol(f, tcx.list(Vec::new()));
-            if name.starts_with("llvm.x86.") {
+            if name.starts_with("llvm.x86.") || name.starts_with("llvm.aarch64.") || name.starts_with("llvm.arm.") || name.split('.').any(|t| t.len() > 1 && t.starts_with('v') && t[1..].starts_with(|c: char| c.is_ascii_digit())) {
                 let (_, output, _, _) = self.cx.signature(&mut self.solver, f, &[])?;
                 if let Some(pv) = self.target_intrinsic(&name, &args, output)? {
                     return Ok(pv);

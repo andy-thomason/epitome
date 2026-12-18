@@ -525,6 +525,8 @@ enum Place {
     Stmts(bool),
     Expr,
     Type,
+    /// A type in a generic argument list, where a constant can stand too.
+    GenericArg,
     Pattern,
 }
 
@@ -674,6 +676,7 @@ impl<'x, 's> Expander<'x, 's> {
     /// and what its expansion is parsed as.
     fn place_of(&self, ast: &Ast<'s>, parent: Kind, k: NodeId) -> Option<(NodeId, Place)> {
         match ast.kind(k) {
+            Kind::TypeMacro if parent == Kind::GenericArgs => Some((k, Place::GenericArg)),
             Kind::TypeMacro => Some((k, Place::Type)),
             Kind::PatMacro => Some((k, Place::Pattern)),
             Kind::MacroCall => Some((
@@ -1264,6 +1267,7 @@ impl<'x, 's> Expander<'x, 's> {
             Place::Stmts(_) => Fragment::Stmts,
             Place::Expr => Fragment::Expr,
             Place::Type => Fragment::Type,
+            Place::GenericArg => Fragment::GenericArg,
             Place::Pattern => Fragment::Pattern,
         };
         let eof = tokens.last().map_or(Token(""), |t| Token(&t.0[t.0.len()..]));
@@ -1322,7 +1326,7 @@ impl<'x, 's> Expander<'x, 's> {
                     vec![ast.push(Kind::Paren, n.first as usize, n.end as usize, &[root])]
                 }
             }
-            Place::Type | Place::Pattern => vec![root],
+            Place::Type | Place::GenericArg | Place::Pattern => vec![root],
         }
     }
 

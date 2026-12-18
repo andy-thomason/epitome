@@ -225,8 +225,9 @@ impl Eval<'_, '_, '_> {
                 }
             }
             // A constant given as a generic argument reads as a type:
-            // `as_chunks::<CHUNK>()`.
+            // `as_chunks::<CHUNK>()` (a bare path, there).
             Kind::PathExpr | Kind::PathType => self.path(kids[0]),
+            Kind::Path => self.path(n),
             Kind::Call => self.call(&kids),
             Kind::MethodCall => self.method(&kids),
             _ => None,

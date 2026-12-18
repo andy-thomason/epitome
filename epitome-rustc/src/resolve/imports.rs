@@ -41,10 +41,9 @@ pub(super) fn resolve_imports(r: &mut Resolver) {
 impl<'s> Resolver<'s> {
     /// The crate root module of a crate named `name` in the session.
     pub(super) fn crate_root(&self, name: &str) -> Option<ModId> {
-        self.crate_names
-            .iter()
-            .position(|c| c == name)
-            .map(|k| self.roots[k])
+        self.crate_index
+            .get(name)
+            .map(|&k| self.roots[k])
             .or_else(|| self.crate_namespaces.iter().find(|n| n.0 == name).map(|n| n.1))
     }
 
@@ -140,7 +139,11 @@ fn try_import(r: &mut Resolver, i: usize) -> Outcome {
         ImportKind::Glob => {
             let Some((start, used)) = r.path_start(&path, rooted, m, krate, edition) else { return Outcome::Wait };
             let Some(target) = r.follow(start, &path[used..], m) else { return Outcome::Wait };
-            let globs = &mut r.modules[m.0 as usize].globs;
+            let module = &mut r.modules[m.0 as usize];
+            if module.parent.is_none() && !module.block {
+                r.root_globs.insert(module.krate);
+            }
+            let globs = &mut module.globs;
             if target != m {
                 match globs.iter_mut().find(|g| g.0 == target) {
                     // `use inner::*; pub use inner::*;`: the wider one.

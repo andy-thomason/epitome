@@ -17,6 +17,15 @@ pub(super) fn collect<'s>(session: &Session, crates: &[ParsedCrate<'s>]) -> Reso
         modules: Vec::new(),
         roots: Vec::new(),
         crate_names: crates.iter().map(|c| c.name.clone()).collect(),
+        root_macros: Default::default(),
+        root_globs: Default::default(),
+        crate_index: {
+            let mut m = std::collections::HashMap::new();
+            for (k, c) in crates.iter().enumerate() {
+                m.entry(c.name.clone()).or_insert(k);
+            }
+            m
+        },
         crate_deps: crates.iter().map(|c| c.deps.clone()).collect(),
         crate_proc_macros: crates.iter().map(|c| c.proc_macros.iter().map(|p| p.0.clone()).collect()).collect(),
         editions: crates.iter().map(|c| c.edition).collect(),
@@ -163,9 +172,17 @@ impl<'s> Resolver<'s> {
         if name == "_" || name.is_empty() {
             return;
         }
-        let names = &mut self.modules[m.0 as usize].names;
+        let module = &mut self.modules[m.0 as usize];
+        let (is_root, krate) = (module.parent.is_none() && !module.block, module.krate);
+        let names = &mut module.names;
         if ns == Ns::Macro {
             names.insert((name, ns), Binding { res, vis });
+            if is_root {
+                let list = self.root_macros.entry(name).or_default();
+                if list.last() != Some(&krate) {
+                    list.push(krate);
+                }
+            }
         } else {
             names.entry((name, ns)).or_insert(Binding { res, vis });
         }

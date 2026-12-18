@@ -233,6 +233,53 @@ const STD: [&str; 4] = ["core", "alloc", "std", "proc_macro"];
 /// How many tests a child process takes at a time.
 const BATCH: usize = 250;
 
+/// Tests to a batch: `BATCH`, or `EPITOME_UI_BATCH_SIZE` (all in one
+/// process: a very large number).
+fn batch_size() -> usize {
+    std::env::var("EPITOME_UI_BATCH_SIZE").ok().and_then(|n| n.parse().ok()).unwrap_or(BATCH)
+}
+
+/// Prints how long each stage of a child takes and how many cores it kept
+/// busy (`EPITOME_UI_PROFILE=file`, appended to): the process's CPU time over wall time.
+struct Profile {
+    on: bool,
+    wall: std::time::Instant,
+    cpu: f64,
+}
+
+impl Profile {
+    fn new() -> Profile {
+        Profile { on: std::env::var_os("EPITOME_UI_PROFILE").is_some(), wall: std::time::Instant::now(), cpu: cpu_seconds() }
+    }
+
+    fn lap(&mut self, stage: &str) {
+        if !self.on {
+            return;
+        }
+        let (w, c) = (self.wall.elapsed().as_secs_f64(), cpu_seconds());
+        let busy = if w > 0.0 { (c - self.cpu) / w } else { 0.0 };
+        let line = format!("{stage:<14} {w:8.2} s  {:8.2} cpu s  {busy:5.1} cores busy\n", c - self.cpu);
+        if let Some(path) = std::env::var_os("EPITOME_UI_PROFILE") {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                let _ = f.write_all(line.as_bytes());
+            }
+        }
+        self.wall = std::time::Instant::now();
+        self.cpu = c;
+    }
+}
+
+/// This process's user and system CPU time (all threads), in seconds.
+fn cpu_seconds() -> f64 {
+    let Ok(text) = std::fs::read_to_string("/proc/self/stat") else { return 0.0 };
+    // After the `(name)`: fields 14 and 15 of the line are user and system ticks.
+    let rest = text.rsplit_once(')').map_or("", |(_, r)| r);
+    let f: Vec<&str> = rest.split_whitespace().collect();
+    let ticks = |i: usize| f.get(i).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+    (ticks(11) + ticks(12)) / 100.0
+}
+
 fn year(e: Edition) -> &'static str {
     match e {
         Edition::E2015 => "2015",
@@ -853,16 +900,22 @@ fn run(library: &Path, tests: &[&Test], want: Want) -> Vec<Option<String>> {
             .enumerate()
             .map(|(i, t)| crate_root(format!("__ui_test_{i}"), &t.path, t.edition, &t.cfg, &t.deps, &t.pm)),
     );
+    let mut prof = Profile::new();
     let mut crates = session.parse_crates(roots);
+    prof.lap("parse");
     // `-Zparse-crate-root-only`: the test is of the parser only.
     let parse_errors: Vec<Option<String>> = crates
         .iter()
         .map(|c| c.errors.first().map(|e| e.render_in(&session.sources).lines().next().unwrap_or("").to_string()))
         .collect();
     let expanded = session.expand(&mut crates);
+    prof.lap("expand");
     let r = session.resolve(&crates);
+    prof.lap("resolve");
     let tcx = session.collect_types(&crates, &r);
+    prof.lap("collect types");
     let mut res = session.typeck(&crates, &r, &tcx);
+    prof.lap("typeck");
     // The borrow checker, over the tests' crates.
     // (Also for a `check-pass` test, where it must find nothing.)
     let only: Vec<u32> = (first as u32..crates.len() as u32).collect();
@@ -892,6 +945,7 @@ fn run(library: &Path, tests: &[&Test], want: Want) -> Vec<Option<String>> {
             v
         }
     };
+    prof.lap("diagnostics");
     let dumped = if want == Want::Variance { session.dump_variances(&crates, &r, &tcx, &only) } else { Vec::new() };
     // How far rustc goes: `-Zunpretty=expanded` stops after expansion,
     // `-Zunpretty=hir` after name resolution (see `Stage`).
@@ -1158,7 +1212,7 @@ fn batches(tests: &[Test]) -> Vec<Vec<usize>> {
             continue;
         }
         let fits = |(b, names): &(Vec<usize>, BTreeMap<&str, &Aux>)| {
-            b.len() < BATCH && !t.aux.iter().any(|a| names.get(a.name.as_str()).is_some_and(|b| *b != a))
+            b.len() < batch_size() && !t.aux.iter().any(|a| names.get(a.name.as_str()).is_some_and(|b| *b != a))
         };
         let k = batches.iter().position(fits).unwrap_or_else(|| {
             batches.push(Default::default());

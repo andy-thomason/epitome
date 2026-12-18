@@ -171,7 +171,7 @@ impl<'a> Parser<'a> {
     }
 
     /// A type or a constant argument.
-    fn generic_arg_value(&mut self) -> PResult<'a> {
+    pub(crate) fn generic_arg_value(&mut self) -> PResult<'a> {
         if self.at("{") {
             self.block_expr()
         } else if self.at("const") && self.at_n(1, "{") {

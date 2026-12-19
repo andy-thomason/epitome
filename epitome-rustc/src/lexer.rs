@@ -231,7 +231,18 @@ pub fn split_pre_2021(tokens: Vec<Token<'_>>) -> Vec<Token<'_>> {
 }
 
 pub fn lex(src: &str) -> Result<Vec<Token<'_>>, Error<'_>> {
-    let mut lexer = Lexer::new(src);
+    lex_from(Lexer::new(src))
+}
+
+/// `lex` of a file `include!`d: its leading `---` lines are tokens, not a
+/// frontmatter.
+pub fn lex_included(src: &str) -> Result<Vec<Token<'_>>, Error<'_>> {
+    let mut lexer = Lexer { src, pos: 0, prev: [Token(""), Token("")] };
+    lexer.skip_shebang();
+    lex_from(lexer)
+}
+
+fn lex_from<'a>(mut lexer: Lexer<'a>) -> Result<Vec<Token<'a>>, Error<'a>> {
     let mut tokens = Vec::new();
     loop {
         let t = lexer.next_token()?;

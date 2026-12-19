@@ -1445,6 +1445,12 @@ pub(crate) fn lex_text<'s>(session: &'s Session, name: &str, text: String) -> Re
     lex(text)
 }
 
+/// `lex_text` for a file `include!`d.
+pub(crate) fn lex_included_text<'s>(session: &'s Session, name: &str, text: String) -> Result<Vec<Token<'s>>, Error<'s>> {
+    let text = session.add_text(name, text);
+    crate::lexer::lex_included(text)
+}
+
 /// `lex_text` for code a built-in macro or derive wrote
 /// (`Session::builtin_texts`).
 pub(crate) fn lex_builtin_text<'s>(

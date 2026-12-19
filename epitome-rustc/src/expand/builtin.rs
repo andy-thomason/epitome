@@ -576,5 +576,5 @@ fn include<'s>(cx: &Context<'_, 's>, input: &[Token<'s>]) -> Result<Option<Vec<T
         std::fs::read_to_string(&path).map_err(|e| cx.error(ErrorKind::CannotRead { path: path.display().to_string(), error: e.to_string() }))?;
     cx.session.included.lock().unwrap().push(path.clone());
     // Source like the including file's, not code of the macro's own.
-    lex_text(cx.session, &path.display().to_string(), text).map(Some)
+    super::lex_included_text(cx.session, &path.display().to_string(), text).map(Some)
 }

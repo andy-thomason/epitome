@@ -4121,6 +4121,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }),
             None => None,
         };
+        // What the closure takes may wait on a projection (`<I as
+        // Iterator>::Item`): known by now if its `I` is.
+        if !self.pending.is_empty()
+            && expected_inputs.as_ref().is_some_and(|v| v.iter().any(|&t| self.infer.var_kind(self.infer.shallow(t)).is_some()))
+        {
+            self.process_pending();
+        }
         let params = kids.iter().copied().find(|&c| ast.kind(c) == Kind::ClosureParams).map(|p| self.kids(p)).unwrap_or_default();
         let mut inputs = Vec::new();
         for (i, &p) in params.iter().enumerate() {

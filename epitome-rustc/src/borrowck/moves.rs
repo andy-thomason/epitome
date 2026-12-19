@@ -493,7 +493,20 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
                         _ => self.operand(o, node, st),
                     }
                 }
-                for a in args {
+                for (i, a) in args.iter().enumerate() {
+                    // A `&mut` passed where the parameter is a type parameter
+                    // is moved (it is reborrowed only where a `&mut` is
+                    // written).
+                    if let (Operand::Use(p), Callee::Fn(d, _)) = (a, func)
+                        && matches!(self.tcx.kind(p.ty), TyKind::Ref(crate::ty::Mutbl::Mut, _))
+                        && !self.solver.may_be_copy(p.ty)
+                        && let Some(Some(sig)) = self.tcx.fn_sig.get(d.0 as usize)
+                        && let Some(&decl) = self.tcx.tys(self.tcx.sig_of(*sig).inputs).get(i)
+                        && matches!(self.tcx.kind(decl), TyKind::Param(_))
+                    {
+                        self.mov(p, node, st);
+                        continue;
+                    }
                     self.operand(a, node, st);
                 }
                 self.assign(dest, node, st);

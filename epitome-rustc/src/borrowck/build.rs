@@ -1166,7 +1166,19 @@ impl<'a, 's> Builder<'a, 's> {
                 }
                 b => return Err(format!("`builtin # {b}`")),
             },
-            Kind::Await => return Err("`.await`".into()),
+            // `fut.await`: the future is used up, and a value of its output comes.
+            Kind::Await => {
+                let ft = self.ty(kids[0])?;
+                let fut = self.temp(ft, n);
+                self.expr_into(kids[0], &fut)?;
+                let spent = self.temp(ft, n);
+                self.next_moved = true;
+                self.assign(&spent, Rvalue::Use(Operand::Use(fut)), n);
+                let t = self.ty(n)?;
+                self.assign(dest, Rvalue::Use(Operand::Const("await".into(), t)), n);
+            }
+            // `move(x)`: x is moved (into the closure, and from there).
+            Kind::MoveExpr => self.expr_into(kids[0], dest)?,
             k => return Err(format!("{k:?} `{}`", self.text(n).chars().take(50).collect::<String>())),
         }
         Ok(())

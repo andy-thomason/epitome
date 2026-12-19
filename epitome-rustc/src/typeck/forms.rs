@@ -773,6 +773,29 @@ fn plain(tcx: &TyCtxt, t: Ty, depth: u32) -> bool {
         }
 }
 
+/// Whether two types are made by different constructors (`Option<_>` and
+/// `Result<_, _>`, a struct and an integer), whatever is inside them.
+fn heads_differ(tcx: &TyCtxt, x: Ty, y: Ty) -> bool {
+    let head = |t: Ty| -> Option<(u8, u32)> {
+        Some(match tcx.kind(t) {
+            TyKind::Adt(d, _) => (0, d.0),
+            TyKind::Tuple(l) => (1, tcx.tys(l).len() as u32),
+            TyKind::Ref(..) => (2, 0),
+            TyKind::Ptr(..) => (3, 0),
+            TyKind::Slice(_) => (4, 0),
+            TyKind::Array(..) => (5, 0),
+            TyKind::Str => (6, 0),
+            TyKind::Bool => (7, 0),
+            TyKind::Char => (8, 0),
+            TyKind::Int(_) => (9, 0),
+            TyKind::Uint(_) => (10, 0),
+            TyKind::Float(_) => (11, 0),
+            _ => return None,
+        })
+    };
+    matches!((head(x), head(y)), (Some(a), Some(b)) if a != b)
+}
+
 /// A type with nothing left to find out about it.
 fn written(tcx: &TyCtxt, t: Ty) -> bool {
     !tcx.has_infer(t) && plain(tcx, t, 0)
@@ -811,6 +834,25 @@ impl Session {
                 let at = ast.children(def.node).iter().copied().filter(|&c| crate::lower::is_type(ast.kind(c))).last().unwrap_or(def.node);
                 out.push(self.diagnostic_at(ast, at, def.krate, ErrorKind::SizeUnknown));
             }
+            // A generic associated type's const parameters have the types the trait gives.
+            for &m in ast.children(def.node) {
+                if ast.kind(m) != Kind::TypeAlias {
+                    continue;
+                }
+                let Some(&mine) = defs.get(&(def.krate, def.file, m)) else { continue };
+                let Some(&their) = theirs.get(r.defs[mine.0 as usize].name) else { continue };
+                let consts = |a: &Ast, n: NodeId| -> Vec<(NodeId, String)> {
+                    a.child(n, Kind::Generics)
+                        .map(|g| a.children(g).iter().copied().filter(|&p| a.kind(p) == Kind::ConstParam).map(|p| (p, a.children(p).iter().copied().find(|&t| crate::lower::is_type(a.kind(t))).map(|t| a.text(t).to_string()).unwrap_or_default())).collect())
+                        .unwrap_or_default()
+                };
+                let (mine_c, their_c) = (consts(ast, m), consts(other, r.defs[their.0 as usize].node));
+                if mine_c.len() == their_c.len()
+                    && let Some(i) = mine_c.iter().zip(&their_c).position(|(a, b)| a.1 != b.1)
+                {
+                    out.push(self.diagnostic_at(ast, mine_c[i].0, def.krate, ErrorKind::MethodTypeDiffers));
+                }
+            }
             for &m in ast.children(def.node) {
                 if ast.kind(m) != Kind::Fn {
                     continue;
@@ -835,7 +877,7 @@ impl Session {
                 }
                 let differs = |x: Ty, y: Ty| {
                     let y = crate::ty::collect::subst(tcx, y, &params, &args);
-                    x != y && plain(tcx, x, 0) && plain(tcx, y, 0)
+                    x != y && (plain(tcx, x, 0) && plain(tcx, y, 0) || heads_differ(tcx, x, y))
                 };
                 let written: Vec<NodeId> = ast.child(m, Kind::Params).map(|p| ast.children(p).iter().copied().filter(|&c| matches!(ast.kind(c), Kind::Param | Kind::SelfParam)).collect()).unwrap_or_default();
                 let at = ia.iter().zip(&ib).position(|(&x, &y)| differs(x, y)).and_then(|n| written.get(n).copied()).or_else(|| differs(a.output, b.output).then(|| ast.child(m, Kind::RetType).unwrap_or(m)));

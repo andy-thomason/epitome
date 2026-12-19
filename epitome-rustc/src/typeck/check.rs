@@ -374,6 +374,8 @@ pub(super) struct FnCtxt<'a, 's> {
     hidden: Vec<(crate::ty::OpaqueId, Ty)>,
     /// The closures written in this body.
     pub(super) closures: Vec<crate::ty::ClosureId>,
+    /// Closures coerced to function pointers, with where.
+    pub(super) fn_ptr_closures: Vec<(NodeId, crate::ty::ClosureId)>,
     pub(super) ret: Ty,
     /// In a coroutine: its resume and yield types, for `yield`.
     coroutine: Option<(Ty, Ty)>,
@@ -468,6 +470,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             implicit: FastMap::default(),
             hidden: Vec::new(),
             closures: Vec::new(),
+            fn_ptr_closures: Vec::new(),
             where_depth: 2,
             select_nesting: 0,
             projecting: false,
@@ -928,6 +931,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
         self.check_sized_locals();
         let captures: Vec<(crate::ty::ClosureId, Vec<super::Capture>)> =
             self.closures.clone().into_iter().map(|c| (c, self.captures(c))).collect();
+        // A closure that captures cannot be a function pointer.
+        for (n, c) in std::mem::take(&mut self.fn_ptr_closures) {
+            if captures.iter().any(|(x, v)| *x == c && !v.is_empty()) {
+                let at = self.value_node(n);
+                self.err(at, ErrorKind::MismatchedTypes);
+            }
+        }
         let mut types = Vec::with_capacity(self.types.len());
         let (mut error_nodes, mut unknown_nodes) = (0, 0);
         let mut nodes: Vec<(NodeId, Ty)> = self.types.iter().map(|(&n, &t)| (n, t)).collect();
@@ -1453,11 +1463,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     return true;
                 }
             }
-            (TyKind::Closure(_, cs, _), TyKind::FnPtr(s)) => {
+            (TyKind::Closure(cid, cs, _), TyKind::FnPtr(s)) => {
                 let (c, s) = (tcx.sig_of(cs), tcx.sig_of(s));
                 let ok = self.infer.unify(self.mk(TyKind::FnPtr(tcx.sig(crate::ty::FnSig { unsafety: s.unsafety, abi: s.abi, ..c }))), w);
                 if ok {
                     self.adjust(n, vec![Adjust::ClosureFnPointer], w);
+                    self.fn_ptr_closures.push((n, cid));
                 }
                 return ok;
             }
@@ -4748,7 +4759,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     self.err(p, ErrorKind::AssocItemNotFound);
                 }
                 let (adt, fields) = self.named_fields(kids[0], t);
-                let _ = adt;
+                // A pattern of one struct against a value of another.
+                if !tcx.has_error(adt) && !tcx.has_error(self.infer.resolve(t)) {
+                    let probe = self.probe();
+                    if !self.infer.unify(adt, t) {
+                        self.rollback(probe);
+                        self.err(p, ErrorKind::MismatchedTypes);
+                    }
+                }
                 for &f in &kids[1..] {
                     if ast.kind(f) != Kind::FieldPat {
                         continue;

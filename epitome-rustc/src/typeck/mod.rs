@@ -556,9 +556,17 @@ impl Session {
         out.sort_by(|a, b| (a.krate, &a.file, a.line, a.col, a.code).cmp(&(b.krate, &b.file, b.line, b.col, b.code)));
         out.dedup();
         // A bound judged where a type is already wrong says nothing new.
-        let wrong: FastSet<(u32, String, usize)> =
-            out.iter().filter(|d| d.kind == ErrorKind::MismatchedTypes).map(|d| (d.krate, d.file.clone(), d.line)).collect();
-        out.retain(|d| !matches!(d.kind, ErrorKind::TraitNotImplemented | ErrorKind::TraitAlsoNotImplemented(_)) || !wrong.contains(&(d.krate, d.file.clone(), d.line)));
+        // (Where the bound is judged before it, as a binding's type is
+        // before its value's, it is a fault of its own.)
+        let mut wrong: crate::hash::FastMap<(u32, String, usize), usize> = Default::default();
+        for d in out.iter().filter(|d| d.kind == ErrorKind::MismatchedTypes) {
+            let e = wrong.entry((d.krate, d.file.clone(), d.line)).or_insert(usize::MAX);
+            *e = (*e).min(d.col as usize);
+        }
+        out.retain(|d| {
+            !matches!(d.kind, ErrorKind::TraitNotImplemented | ErrorKind::TraitAlsoNotImplemented(_))
+                || wrong.get(&(d.krate, d.file.clone(), d.line)).is_none_or(|&c| (d.col as usize) < c)
+        });
         // Nor does one at an operator already refused.
         let refused: FastSet<(u32, String, usize, usize)> =
             out.iter().filter(|d| d.code == Code::E0369).map(|d| (d.krate, d.file.clone(), d.line, d.col as usize)).collect();

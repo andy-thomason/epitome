@@ -599,6 +599,28 @@ impl<'a, 's> Builder<'a, 's> {
     // ---- calls ----
 
     fn call_into(&mut self, func: Callee, args: Vec<Operand>, dest: &Place, node: NodeId) {
+        // A function written with its type arguments (`drop::<&mut U>(x)`)
+        // has the type its `&mut` argument is passed as: reborrowed.
+        let turbofish = self.ast.kind(node) == Kind::Call
+            && self.kids(node).first().is_some_and(|&c| self.text(c).contains("::<"));
+        let args = if turbofish {
+            args.into_iter()
+                .map(|a| match a {
+                    Operand::Use(p) if matches!(self.tcx().kind(p.ty), TyKind::Ref(Mutbl::Mut, _)) => match self.deref(&p) {
+                        Ok(inner) => {
+                            let t = self.tcx().mk(TyKind::Ref(Mutbl::Mut, inner.ty));
+                            let tmp = self.temp(t, node);
+                            self.assign(&tmp, Rvalue::Ref(Mutbl::Mut, inner), node);
+                            Operand::Use(tmp)
+                        }
+                        Err(_) => Operand::Use(p),
+                    },
+                    o => o,
+                })
+                .collect()
+        } else {
+            args
+        };
         // It does not return if it is to a `!` (not only if where it goes
         // is: a diverging call's value is made `()` or anything).
         let returns_never = match &func {

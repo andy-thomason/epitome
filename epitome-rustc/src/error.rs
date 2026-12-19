@@ -84,6 +84,10 @@ pub enum ErrorKind {
     AssignOpNotImplemented,
     ClosureArgCount,
     ReturnOutside,
+    /// A program with no `main`.
+    MainNotFound,
+    /// `return;` where a value is wanted.
+    ReturnWithoutValue,
     PatternMissesField,
     RangeNotOrdered,
     EmptyRange,
@@ -484,6 +488,8 @@ impl ErrorKind {
             AssignOpNotImplemented => Code::E0368,
             ClosureArgCount => Code::E0057,
             ReturnOutside => Code::E0572,
+            MainNotFound => Code::E0601,
+            ReturnWithoutValue => Code::E0069,
             PatternMissesField => Code::E0027,
             RangeNotOrdered => Code::E0029,
             EmptyRange => Code::E0030,
@@ -621,6 +627,8 @@ impl fmt::Display for ErrorKind {
             AssignOpNotImplemented => "a binary assignment operation cannot be applied",
             ClosureArgCount => "the wrong number of arguments",
             ReturnOutside => "return outside of a function body",
+            MainNotFound => "`main` function not found in the crate",
+            ReturnWithoutValue => "`return;` in a function whose return type is not `()`",
             PatternMissesField => "a pattern does not mention a field",
             RangeNotOrdered => "only `char` and numeric types are allowed in range patterns",
             EmptyRange => "an empty range pattern",

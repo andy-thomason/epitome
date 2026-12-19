@@ -962,6 +962,7 @@ fn run(library: &Path, tests: &[&Test], want: Want) -> Vec<Option<String>> {
             v.extend(session.gate_diagnostics(&crates, &r, &tcx, &res, &only));
             v.extend(session.privacy_diagnostics(&crates, &r, &tcx, &res, &only));
             v.extend(session.constant_diagnostics(&crates, &r, &tcx, &mut res, &only));
+            v.extend(session.main_diagnostics(&crates, &r, &only));
             epitome_rustc::typeck::quiet_ambiguity(&mut v);
             // (A binding that may not be one says nothing of coverage.)
             let shadowing: std::collections::HashSet<_> = v.iter().filter(|d| d.code == epitome_rustc::error::Code::E0530).map(|d| (d.file.clone(), d.line)).collect();

@@ -1191,7 +1191,7 @@ impl<'x, 's> Expander<'x, 's> {
                     } else {
                         inner.to_vec()
                     };
-                    let cx = builtin::Context { session: self.session, file, call, crate_name: self.crate_name, krate: self.krate, edition: self.edition };
+                    let cx = builtin::Context { session: self.session, file, call, crate_name: self.crate_name, krate: self.krate, edition: self.edition, items: false };
                     builtin::expand(&cx, b, &inner).ok()??
                 }
                 MacroKind::Proc(..) => return None,
@@ -1202,7 +1202,7 @@ impl<'x, 's> Expander<'x, 's> {
                 } else {
                     inner.to_vec()
                 };
-                let cx = builtin::Context { session: self.session, file, call, crate_name: self.crate_name, krate: self.krate, edition: self.edition };
+                let cx = builtin::Context { session: self.session, file, call, crate_name: self.crate_name, krate: self.krate, edition: self.edition, items: false };
                 builtin::expand(&cx, name, &inner).ok()??
             }
             None => return None,
@@ -1264,8 +1264,7 @@ impl<'x, 's> Expander<'x, 's> {
         input: &[Token<'s>],
         place: Place,
     ) -> Option<Vec<Token<'s>>> {
-        let _ = place;
-        let cx = builtin::Context { session: self.session, file, call, crate_name: self.crate_name, krate: self.krate, edition: self.edition };
+                let cx = builtin::Context { session: self.session, file, call, crate_name: self.crate_name, krate: self.krate, edition: self.edition, items: matches!(place, Place::Items) };
         match builtin::expand(&cx, name, input) {
             Ok(Some(t)) => Some(t),
             Ok(None) => {
@@ -1443,6 +1442,12 @@ fn is_item(k: Kind) -> bool {
 pub(crate) fn lex_text<'s>(session: &'s Session, name: &str, text: String) -> Result<Vec<Token<'s>>, Error<'s>> {
     let text = session.add_text(name, text);
     lex(text)
+}
+
+/// `lex_text` for a file `include!`d.
+pub(crate) fn lex_included_text<'s>(session: &'s Session, name: &str, text: String) -> Result<Vec<Token<'s>>, Error<'s>> {
+    let text = session.add_text(name, text);
+    crate::lexer::lex_included(text)
 }
 
 /// `lex_text` for code a built-in macro or derive wrote

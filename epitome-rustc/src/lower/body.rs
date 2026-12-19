@@ -1727,6 +1727,9 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
                 b => Err(format!("`builtin # {b}` is not supported")),
             },
             Kind::Let => Err("`let` outside a condition".into()),
+            // What a macro that makes statements (`panic!("p")`) is where an
+            // expression is wanted (an array length): its expression.
+            Kind::ExprStmt if let Some(&e) = kids.last() => self.expr(e),
             k => Err(format!("{k:?} is not supported yet")),
         }
     }
@@ -3305,7 +3308,19 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             // an `FnMut` changes stays changed.
             TyKind::Closure(..) | TyKind::Ref(..) => {
                 let callee = self.expr(kids[0])?;
-                self.call_value(callee, Vec::new(), args, None)
+                let r = self.call_value(callee, Vec::new(), args, None)?;
+                // A closure that owns its captures when it is called (one
+                // that moves one out) is consumed by the call: it is not
+                // dropped again by the one that called it.
+                if let Pv::Place(p) = callee
+                    && matches!(tcx.kind(p.ty), TyKind::Closure(..))
+                    && self.closure_owns_env(p.ty)
+                {
+                    let r = self.keep(r)?;
+                    self.move_out(kids[0], p)?;
+                    return Ok(r);
+                }
+                Ok(r)
             }
             _ => Err(format!("call of {}", tcx.display(self.cx.r, ct))),
         }

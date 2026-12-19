@@ -315,6 +315,9 @@ pub enum ErrorKind {
     RecursiveTypeAlias,
     AwaitNotFuture,
     TraitNotImplemented,
+    /// `usize + u16`: no such impl of the operator's trait (the wrong
+    /// operand's type is said as well, at its own place).
+    OperandNotImplemented,
     /// A further unmet bound at a place that has one already, numbered so
     /// that each is reported, as rustc does.
     TraitAlsoNotImplemented(u32),
@@ -502,7 +505,7 @@ impl ErrorKind {
             AssocTypeNotInBounds | AssocTypeNotInTrait | AssocTypeNotFound => Code::E0220,
             AssocTypeWithoutSelf => Code::E0223,
             DynWithoutTrait => Code::E0224,
-            AwaitNotFuture | TryNotTry | NotIntoIterator | TraitNotImplemented | TraitAlsoNotImplemented(_) | NotTransmutable => Code::E0277,
+            AwaitNotFuture | TryNotTry | NotIntoIterator | TraitNotImplemented | OperandNotImplemented | TraitAlsoNotImplemented(_) | NotTransmutable => Code::E0277,
             FieldOfUnknown | IndexOfUnknown | TupleRestOfUnknown | TypeLeftUnknown => Code::E0282,
             MismatchedTypes | PatternOfOtherType | RefPatternNotRef => Code::E0308,
             BinaryOpNotImplemented => Code::E0369,
@@ -743,6 +746,7 @@ impl fmt::Display for ErrorKind {
             ImplOfNonTrait => "impl of something that is not a trait",
             RecursiveTypeAlias => "type alias that refers to itself",
             TraitNotImplemented | TraitAlsoNotImplemented(_) | NotTransmutable => "a trait bound is not satisfied",
+            OperandNotImplemented => "cannot apply the operator to operands of these types",
             AwaitNotFuture => "`.await` on something that is not a future",
             TryNotTry => "`?` on something other than `Option` or `Result` (needs `Try`)",
             ArgumentsNotFound => "`Arguments` not found",

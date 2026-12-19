@@ -191,10 +191,6 @@ impl<'s> Check<'_, 's> {
                 }
             }
         }
-        // (`impl Trait` parameters are not written as arguments.)
-        if def.kind == DefKind::Fn && ast.child(def.node, Kind::Params).is_some_and(|p| ast.tokens_of(p).iter().any(|t| t.0 == "impl")) {
-            c.required = 0;
-        }
         Some(c)
     }
 

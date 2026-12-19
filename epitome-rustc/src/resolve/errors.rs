@@ -16,10 +16,29 @@ impl Session {
     /// checking makes of that line is not reported.
     pub fn with_name_diagnostics(&self, mut found: Vec<Diagnostic>, crates: &[ParsedCrate<'_>], r: &Resolver<'_>, only: &[u32]) -> Vec<Diagnostic> {
         let names = self.name_diagnostics(crates, r, only);
-        let lines: FastSet<(u32, &str, usize)> = names.iter().map(|d| (d.krate, d.file.as_str(), d.line)).collect();
+        // The last column of a name that fails on each line: what type checking
+        // finds from there on (the arguments of a call to it) stands.
+        let mut last: FastMap<(u32, &str, usize), usize> = FastMap::default();
+        for d in &names {
+            let e = last.entry((d.krate, d.file.as_str(), d.line)).or_insert(0);
+            *e = (*e).max(d.col as usize);
+        }
         // (And it is the resolver that says what does not resolve.)
-        found.retain(|d| d.kind != ErrorKind::UnresolvedPath && !lines.contains(&(d.krate, d.file.as_str(), d.line)));
+        found.retain(|d| {
+            d.kind != ErrorKind::UnresolvedPath
+                && last.get(&(d.krate, d.file.as_str(), d.line)).is_none_or(|&c| d.code == crate::error::Code::E0061 || d.code == crate::error::Code::E0308 && d.col as usize > c + 3)
+        });
+        let named: FastSet<u32> = names.iter().map(|d| d.krate).collect();
         found.extend(names);
+        // "Type annotations needed" is not said once something else is
+        // wrong: a name that does not resolve (found before any body is
+        // checked), or an error earlier in the file.
+        let others: Vec<(u32, String, usize, u32)> =
+            found.iter().filter(|d| d.code != crate::error::Code::E0282).map(|d| (d.krate, d.file.clone(), d.line, d.col as u32)).collect();
+        found.retain(|d| {
+            d.code != crate::error::Code::E0282
+                || !named.contains(&d.krate) && !others.iter().any(|o| o.0 == d.krate && o.1 == d.file && (o.2, o.3) <= (d.line, d.col as u32))
+        });
         found
     }
 
@@ -48,14 +67,17 @@ impl Session {
                     continue;
                 }
                 // `use y::x` where `y`'s own import of `x` failed.
-                let through = imp.path.len() > 1
-                    && failed.iter().any(|&j| {
-                        let other = &r.imports[j];
-                        let module = r.modules[other.module.0 as usize].def;
-                        j != i
-                            && matches!(other.kind, ImportKind::Single(n) if Some(&n) == imp.path.last())
-                            && module.is_some_and(|d| r.defs[d.0 as usize].name == imp.path[imp.path.len() - 2])
-                    });
+                // (`a` and `b` importing each other's `x` is a cycle: said
+                // once, of the first.)
+                let goes_through = |i: usize, j: usize| {
+                    let (imp, other) = (&r.imports[i], &r.imports[j]);
+                    let module = r.modules[other.module.0 as usize].def;
+                    imp.path.len() > 1
+                        && j != i
+                        && matches!(other.kind, ImportKind::Single(n) if Some(&n) == imp.path.last())
+                        && module.is_some_and(|d| r.defs[d.0 as usize].name == imp.path[imp.path.len() - 2])
+                };
+                let through = failed.iter().any(|&j| goes_through(i, j) && (j < i || !goes_through(j, i)));
                 if through {
                     continue;
                 }
@@ -67,7 +89,8 @@ impl Session {
                     m = r.modules[id.0 as usize].parent;
                 }
                 let supers = imp.path.iter().take_while(|&&s| s == "super" || s == "self").filter(|&&s| s == "super").count();
-                let misplaced = imp.path.iter().skip_while(|&&s| s == "super" || s == "self").any(|&s| s == "super" || s == "crate");
+                let lead = usize::from(imp.path.first() == Some(&"crate"));
+                let misplaced = imp.path.iter().skip(lead).skip_while(|&&s| s == "super" || s == "self").any(|&s| s == "super" || s == "crate");
                 let unknown = imp.path.len() > 2
                     && !matches!(first, "crate" | "self" | "super" | "Self")
                     && r.path_start(&imp.path, imp.rooted, imp.module, k, imp.edition).is_none()
@@ -87,6 +110,24 @@ impl Session {
                 let mut missing = Vec::new();
                 let top = r.file_modules[k as usize][f];
                 find(r, ast, (k, f as u32), ast.root, top, &mut missing);
+                // `S { y }` with no `y` in scope.
+                let mut stack = vec![ast.root];
+                while let Some(n) = stack.pop() {
+                    let kind = ast.kind(n);
+                    if matches!(kind, Kind::Use | Kind::Visibility | Kind::Attribute | Kind::InnerAttribute | Kind::TokenTree | Kind::MacroRules | Kind::MacroDef) {
+                        continue;
+                    }
+                    if kind == Kind::FieldInit && ast.is_original(n) {
+                        let kids: Vec<NodeId> = ast.children(n).iter().copied().filter(|&c| !matches!(ast.kind(c), Kind::Attribute | Kind::DocComment)).collect();
+                        if let [name] = kids[..]
+                            && ast.kind(name) == Kind::Name
+                            && r.res_of(k as usize, f, name).is_none()
+                        {
+                            out.push(self.diagnostic_at(ast, name, k, ErrorKind::UnresolvedPath));
+                        }
+                    }
+                    stack.extend_from_slice(ast.children(n));
+                }
                 let mut parents = FastMap::default();
                 let mut stack = vec![ast.root];
                 while let Some(n) = stack.pop() {

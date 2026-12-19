@@ -397,6 +397,8 @@ pub(super) struct FnCtxt<'a, 's> {
     pub(super) located: Vec<(NodeId, ErrorKind)>,
     /// Nodes already counted as errors.
     reported: FastSet<NodeId>,
+    /// Checking the ends of a range pattern.
+    in_range_pat: bool,
     /// What the body may assume (`traits.rs`).
     pub(super) env_preds: Vec<Pred>,
     /// While ranking specialising impls: a generic parameter has only the
@@ -482,6 +484,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             errors: FastMap::default(),
             located: Vec::new(),
             reported: FastSet::default(),
+            in_range_pat: false,
             env_preds: Vec::new(),
             params_strict: false,
             obligations: Vec::new(),
@@ -597,6 +600,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // of finding it.)
         let by_path = wanted.len();
         wanted.extend(self.methods.iter().cloned());
+        // (And a trait's constant has its trait asked of its `Self`.)
+        let trait_consts: Vec<_> = self.consts.iter().filter(|c| self.trait_of(c.1).is_some()).cloned().collect();
+        wanted.extend(trait_consts);
         for (i, (n, d, args)) in wanted.into_iter().enumerate() {
             let params = tcx.all_params(d);
             if params.len() != args.len() || skip.contains(&n) {
@@ -671,12 +677,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let asked = match self.select(a, tr, &[b], 0) {
             super::traits::Select::No => {
                 self.rollback(p);
-                return depth > 0 || matches!(tcx.kind(self.infer.shallow(a)), TyKind::Adt(..));
+                return depth > 0 || matches!(tcx.kind(self.infer.shallow(a)), TyKind::Adt(..) | TyKind::Array(..) | TyKind::Tuple(_));
             }
             super::traits::Select::Yes(super::traits::Source::Impl(i, args)) => {
                 let def = tcx.impls[i].def;
                 let params = tcx.all_params(def);
-                let mut asked = Vec::new();
+                                let mut asked = Vec::new();
                 for p in &tcx.predicates[def.0 as usize] {
                     if let Pred::Trait(t, r) = p
                         && r.def == tr
@@ -751,7 +757,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
             && let Some(tr) = self.lang("termination")
         {
             let defined = self.defined.values().next().map(|&(v, _)| v);
-            let t = defined.unwrap_or(self.ret);
+            // (An `impl Trait` written is judged as that, not as what it
+            // is.)
+            let t = if self.ast.kind(at) == Kind::ImplTraitType { self.written_ty(at) } else { defined.unwrap_or(self.ret) };
             self.require(at, t, tr, Vec::new());
         }
         // The arguments of a call through an `Fn` trait are a tuple.
@@ -1544,6 +1552,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let Some(g) = ast.child(seg, Kind::GenericArgs) else { return };
         let written: Vec<NodeId> = ast.children(g).iter().copied().filter(|&a| is_generic_arg(ast.kind(a))).collect();
         let own = self.tcx.generics[item.0 as usize].own.len();
+        // `recv.f::<A, B>()`: as many arguments as the method has parameters
+        // that are written (not those an `impl Trait` stands for).
+        let declared = self.tcx.generics[item.0 as usize].own.iter().filter(|&&p| self.tcx.params[p.0 as usize].name != "impl").count();
+        let types = written.iter().filter(|&&a| ast.kind(a) != Kind::Lifetime).count();
+        if types != 0 && types != declared {
+            self.err(n, ErrorKind::GenericCount);
+        }
         let Some(args) = self.methods.iter().rev().find(|m| m.0 == n).map(|m| m.2.clone()) else { return };
         let start = args.len().saturating_sub(own);
         for (i, a) in written.into_iter().enumerate() {
@@ -1974,6 +1989,21 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         let args = self.item_args(d, path);
                         let kind = tcx.adts.get(&d).and_then(|a| a.variants.first()).map(|v| v.kind);
                         self.construct(n, d, &args);
+                        // A tuple struct's constructor takes its fields by
+                        // value: they are sized (`struct S([i32])`'s is not
+                        // callable).
+                        if kind == Some(CtorKind::Tuple)
+                            && let Some(v) = tcx.adts.get(&d).and_then(|a| a.variants.first())
+                        {
+                            let params = tcx.all_params(d);
+                            for f in &v.fields {
+                                let t = subst(tcx, f.ty, &params, &args);
+                                if !tcx.has_infer(self.infer.resolve(t)) && super::wf::is_unsized(tcx, &self.env, self.owner, t, 0) {
+                                    self.err(n, ErrorKind::TraitNotImplemented);
+                                    break;
+                                }
+                            }
+                        }
                         match kind {
                             Some(CtorKind::Tuple) => self.mk(TyKind::FnDef(d, tcx.list(args))),
                             Some(CtorKind::Unit) => self.mk(TyKind::Adt(d, tcx.list(args))),
@@ -2531,6 +2561,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
         match ast.kind(n) {
             Kind::Literal => self.literal(n, expect),
             Kind::PathExpr => self.path_value(n, kids[0]),
+            // A macro that makes a statement (`panic!("p")`) where an
+            // expression is wanted (an array length): its expression.
+            Kind::ExprStmt if let Some(&e) = kids.last() => self.expr(e, expect),
             Kind::Paren | Kind::AttrExpr => {
                 let e = *kids.last().unwrap();
                 // `#[coroutine] || ...`.
@@ -2646,6 +2679,20 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     _ => None,
                 });
                 let t = self.expr(e, inner_expect);
+                // `&{ tail }` where a sized `&T` is wanted: the block's tail
+                // is coerced to `T` (`&{ Box<i32> }` is not a `&i32`).
+                if !raw
+                    && ast.kind(e) == Kind::Block
+                    && let Some(ie) = inner_expect
+                {
+                    let ie = self.infer.resolve(ie);
+                    if !tcx.has_infer(ie) && !matches!(tcx.kind(ie), TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(_) | TyKind::Never) {
+                        let bt = self.infer.resolve(t);
+                        if !tcx.has_infer(bt) && !matches!(tcx.kind(bt), TyKind::Never) {
+                            self.coerce(e, bt, ie);
+                        }
+                    }
+                }
                 if raw {
                     self.mk(TyKind::Ptr(mutbl, t))
                 } else if kids.iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == "pin") {
@@ -2975,6 +3022,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
             Kind::Return => {
                 let ret = self.ret;
                 match kids.first() {
+                    // (A `return` in a constant says E0572, not also this.)
+                    Some(&e) if !matches!(self.r.defs[self.owner.0 as usize].kind, DefKind::Fn | DefKind::AssocFn) => {
+                        self.expr(e, None);
+                    }
                     Some(&e) => {
                         let t = self.expr(e, Some(ret));
                         self.coerce(e, t, ret);
@@ -3300,7 +3351,19 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
         if both_prim || self.infer.var_kind(sa).is_some() && self.infer.var_kind(sb).is_some() {
             if !shift {
-                self.coerce(kids[2], b, a);
+                let (ra, rb) = (self.infer.resolve(sa), self.infer.resolve(sb));
+                let numeric = |t: Ty| matches!(tcx.kind(t), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_));
+                // `i32 * f32`: only that no `Mul<f32>` is implemented for
+                // `i32` is said, not also that the types differ.
+                let float = |t: Ty| matches!(tcx.kind(t), TyKind::Float(_));
+                if !(numeric(ra) && numeric(rb) && float(ra) != float(rb)) {
+                    self.coerce(kids[2], b, a);
+                }
+                // `usize + u16`: besides the right side's type being wrong,
+                // no `Add<u16>` is implemented for `usize`.
+                if numeric(ra) && numeric(rb) && ra != rb {
+                    self.err(n, ErrorKind::OperandNotImplemented);
+                }
             }
             return if assign { self.unit() } else { a };
         }
@@ -4078,6 +4141,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }),
             None => None,
         };
+        // What the closure takes may wait on a projection (`<I as
+        // Iterator>::Item`): known by now if its `I` is.
+        if !self.pending.is_empty()
+            && expected_inputs.as_ref().is_some_and(|v| v.iter().any(|&t| self.infer.var_kind(self.infer.shallow(t)).is_some()))
+        {
+            self.process_pending();
+        }
         let params = kids.iter().copied().find(|&c| ast.kind(c) == Kind::ClosureParams).map(|p| self.kids(p)).unwrap_or_default();
         let mut inputs = Vec::new();
         for (i, &p) in params.iter().enumerate() {
@@ -4379,7 +4449,15 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     let ty = match rest.first() {
                         Some(&t) if is_type(ast.kind(t)) => {
                             rest = &rest[1..];
-                            Some(self.written_ty(t))
+                            // `let x: impl Trait`: not allowed (E0562, said
+                            // elsewhere); what the value is stands.
+                            let mut stack = vec![t];
+                            let mut opaque = false;
+                            while let Some(c) = stack.pop() {
+                                opaque |= ast.kind(c) == Kind::ImplTraitType;
+                                stack.extend_from_slice(ast.children(c));
+                            }
+                            if opaque { Some(self.infer.fresh()) } else { Some(self.written_ty(t)) }
                         }
                         _ => None,
                     };
@@ -4614,6 +4692,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 self.positional(pats, &fields, rest, bm, by_ref);
             }
             Kind::StructPat => {
+                // `S::B {}` where the enum `S` has no variant `B`.
+                if let Some(Res::Partial(base, 1)) = self.res(kids[0])
+                    && matches!(**base, Res::Def(d) if self.r.defs[d.0 as usize].kind == DefKind::Enum)
+                {
+                    self.err(p, ErrorKind::AssocItemNotFound);
+                }
                 let (adt, fields) = self.named_fields(kids[0], t);
                 let _ = adt;
                 for &f in &kids[1..] {
@@ -4635,7 +4719,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             Kind::PathPat => {
                 let vt = self.path_value(p, kids[0]);
                 // (A unit struct's, its arguments written or not.)
-                let unit = matches!(self.res(kids[0]), Some(Res::Def(d)) if self.r.defs[d.0 as usize].kind == DefKind::Struct);
+                let unit = matches!(self.res(kids[0]), Some(Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Variant));
                 if !self.infer.unify(vt, t) && unit {
                     self.err(p, ErrorKind::MismatchedTypes);
                 }
@@ -4645,7 +4729,24 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     match ast.kind(k) {
                         Kind::Literal => {
                             let lt = self.literal(k, Some(t));
-                            self.infer.unify(lt, t);
+                            let shallow = self.infer.shallow(t);
+                            // A string literal is a reference: it is matched
+                            // against the one reference that was looked
+                            // through, not more (`&&str`) or fewer (`String`).
+                            if let TyKind::Ref(_, inner) = tcx.kind(lt)
+                                && !matches!(tcx.kind(shallow), TyKind::Infer(_))
+                            {
+                                let derefs = self.pat_derefs.get(&p).copied().unwrap_or(0);
+                                let bytes = ast.text(k).starts_with('b');
+                                let slice = bytes && matches!(tcx.kind(shallow), TyKind::Slice(_));
+                                let fits = slice || self.infer.unify(inner, t);
+                                if kind == Kind::LitPat && !self.in_range_pat && (!fits || derefs != 1) && !tcx.has_error(self.infer.resolve(t)) {
+                                    self.err(k, ErrorKind::MismatchedTypes);
+                                }
+                            } else if !self.infer.unify(lt, t) && kind == Kind::LitPat && !tcx.has_error(self.infer.resolve(t)) {
+                                // (`let true = 22;`: a literal of another type.)
+                                self.err(k, ErrorKind::MismatchedTypes);
+                            }
                         }
                         Kind::Unary => {
                             let e = self.ast.children(k)[1];
@@ -4656,7 +4757,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                                 self.err(k, ErrorKind::TraitNotImplemented);
                             }
                         }
-                        Kind::LitPat | Kind::PathPat => self.pat(k, t, bm, by_ref),
+                        Kind::LitPat | Kind::PathPat => {
+                            let before = std::mem::replace(&mut self.in_range_pat, kind == Kind::RangePat);
+                            self.pat(k, t, bm, by_ref);
+                            self.in_range_pat = before;
+                        }
                         _ => {}
                     }
                 }

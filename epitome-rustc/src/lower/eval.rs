@@ -41,7 +41,16 @@ pub(super) fn run(cx: &Cx, m: &mut Module, i: usize, e: &Target, pending: &FastS
             Some((d, l)) => (cx.tcx.all_params(d), cx.tcx.tys(l)),
             None => (Vec::new(), Vec::new()),
         };
-        let f = body::lower_value_init(cx, m, (e.k, e.f, e.init), (params, args), e.ty, g, &format!("epitome.const.{i}.init")).ok()?;
+        let f = match body::lower_value_init(cx, m, (e.k, e.f, e.init), (params, args), e.ty, g, &format!("epitome.const.{i}.init")) {
+            Ok(f) => f,
+            Err(why) => {
+                // `EPITOME_CONST_WHY` set: why a constant was not run.
+                if std::env::var_os("EPITOME_CONST_WHY").is_some() {
+                    eprintln!("constant not run: {why}");
+                }
+                return None;
+            }
+        };
         Some(image::run(m, image::Job { init: f, target: g, size, pending, portable: Some(statics) }))
     }));
     got.ok().flatten().unwrap_or(Err(image::Stop::Unsupported))

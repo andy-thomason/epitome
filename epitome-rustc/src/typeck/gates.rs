@@ -281,10 +281,20 @@ struct Walk<'a, 's> {
 impl Walk<'_, '_> {
     /// The feature library item `d`, of another crate, waits for.
     fn waits(&mut self, d: DefId) -> Option<String> {
+        if let Some(w) = self.unstable.get(&d) {
+            return w.clone();
+        }
+        let w = self.waits_of(d, 0);
+        self.unstable.insert(d, w.clone());
+        w
+    }
+
+    /// As `waits`; an item with no word of its own on its stability takes
+    /// its module's.
+    fn waits_of(&mut self, d: DefId, depth: u32) -> Option<String> {
         let (r, crates, k) = (self.r, self.crates, self.k);
-        self.unstable
-            .entry(d)
-            .or_insert_with(|| {
+        {
+            {
                 let def = &r.defs[d.0 as usize];
                 if def.krate == k {
                     return None;
@@ -294,19 +304,31 @@ impl Walk<'_, '_> {
                 let (ast, a) = match attributes(ast, def.node).find(|(n, _)| n == "unstable") {
                     Some((_, a)) => (ast, a),
                     None => {
-                        let m = def.module.filter(|_| def.kind == DefKind::Mod)?;
-                        let file = r.file_modules[def.krate as usize].iter().position(|&x| x == m)?;
-                        let inside = &crates[def.krate as usize].files[file].ast;
-                        let a = inside.children(inside.root).iter().copied().find(|&a| {
-                            inside.kind(a) == Kind::InnerAttribute && inside.child(a, Kind::Path).is_some_and(|p| inside.text(p) == "unstable")
-                        })?;
-                        (inside, a)
+                        let said = attributes(ast, def.node).any(|(n, _)| n == "stable" || n == "rustc_const_stable" || n == "rustc_const_unstable");
+                        let inner = def.module.filter(|_| def.kind == DefKind::Mod).and_then(|m| {
+                            let file = r.file_modules[def.krate as usize].iter().position(|&x| x == m)?;
+                            let inside = &crates[def.krate as usize].files[file].ast;
+                            let a = inside.children(inside.root).iter().copied().find(|&a| {
+                                inside.kind(a) == Kind::InnerAttribute && inside.child(a, Kind::Path).is_some_and(|p| inside.text(p) == "unstable")
+                            })?;
+                            Some((inside, a))
+                        });
+                        match inner {
+                            Some(x) => x,
+                            None => {
+                                if said || depth >= 6 {
+                                    return None;
+                                }
+                                let up = def.parent.and_then(|m| r.modules[m.0 as usize].def);
+                                return up.and_then(|u| self.waits_of(u, depth + 1));
+                            }
+                        }
                     }
                 };
                 let mut it = words(ast, a).skip_while(|&w| w != "feature");
                 it.nth(2).map(|w| w.trim_matches('"').to_string())
-            })
-            .clone()
+            }
+        }
     }
 
     fn walk(&mut self, n: NodeId, parent: Kind) {

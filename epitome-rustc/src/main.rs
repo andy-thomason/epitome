@@ -794,6 +794,7 @@ fn main() -> ExitCode {
             if diags.is_empty() {
                 diags = session.constant_diagnostics(&crates, &r, &tcx, &mut res, &only);
             }
+            epitome_rustc::typeck::quiet_ambiguity(&mut diags);
             for d in &diags {
                 println!("{d}");
             }

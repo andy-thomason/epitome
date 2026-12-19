@@ -639,7 +639,14 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
             // What a closure moves out of a variable it has by reference is
             // not an error of the closure's: how it captured it is typeck's
             // guess.
-            if !self.in_closure_env(p) || self.repeats {
+            // (The one deref a variable held by reference has is the capture's;
+            // another, through a reference the variable is, is a real one.)
+            let derefs = p.proj.iter().enumerate().filter(|(i, pr)| **pr == Proj::Deref && !self.is_box(self.type_before(p, *i))).count();
+            let captured = match p.proj.first() {
+                Some(Proj::Field(i, _)) if self.in_closure_env(p) => usize::from(!self.cfg.upvars.get(*i as usize).is_some_and(|u| u.1)),
+                _ => 0,
+            };
+            if !self.in_closure_env(p) || self.repeats || derefs > captured {
                 self.err(ErrorKind::MoveOutOfBorrow, node, None);
             }
             return;

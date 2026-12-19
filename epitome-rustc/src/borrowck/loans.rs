@@ -1934,6 +1934,16 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 }
                 let (reads, writes) = self.accesses(solver, s, (b.0, i as u32));
                 let own = self.loan_at.get(&(b.0, i as u32)).copied();
+                // (Its own loan is not in its way, unless something other than
+                // what is assigned holds it: the loan of an earlier turn of a
+                // loop.)
+                let own = own.filter(|&l| match &s.kind {
+                    StmtKind::Assign(d, _) => {
+                        let nl = self.cfg.locals.len() as u32;
+                        !st.held.iter().any(|(&h, slots)| h != d.local.0 && (live[i].get(nl + h) || live[i].get(h)) && slots.iter().any(|sl| sl.contains(&l)))
+                    }
+                    _ => true,
+                });
                 let returns = st.held.get(&0).map(|v| v.iter().flatten().copied().collect::<Set>()).map(|mut v| {
                     v.sort_unstable();
                     v.dedup();

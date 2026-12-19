@@ -328,6 +328,12 @@ impl<'t, 's> Infer<'t, 's> {
             Const::Expr(k, f, n) => self.tcx.evaluated.lock().unwrap().get(&(k, f, n)).copied(),
             _ => None,
         };
+        // Two const parameters of the body (`N` and `M`) are not the same.
+        if let (Const::Param(p), Const::Param(q)) = (self.tcx.const_of(c), self.tcx.const_of(d))
+            && p != q
+        {
+            return false;
+        }
         match (value(c), value(d)) {
             (Some(a), Some(b)) => a == b,
             // A const parameter's value is not inferred yet: two of them

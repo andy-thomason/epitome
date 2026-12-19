@@ -4645,7 +4645,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             Kind::PathPat => {
                 let vt = self.path_value(p, kids[0]);
                 // (A unit struct's, its arguments written or not.)
-                let unit = matches!(self.res(kids[0]), Some(Res::Def(d)) if self.r.defs[d.0 as usize].kind == DefKind::Struct);
+                let unit = matches!(self.res(kids[0]), Some(Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Variant));
                 if !self.infer.unify(vt, t) && unit {
                     self.err(p, ErrorKind::MismatchedTypes);
                 }
@@ -4655,7 +4655,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     match ast.kind(k) {
                         Kind::Literal => {
                             let lt = self.literal(k, Some(t));
-                            self.infer.unify(lt, t);
+                            // (`let true = 22;`: a literal of another type.)
+                            if !self.infer.unify(lt, t) && kind == Kind::LitPat && !tcx.has_error(self.infer.resolve(t)) {
+                                self.err(k, ErrorKind::MismatchedTypes);
+                            }
                         }
                         Kind::Unary => {
                             let e = self.ast.children(k)[1];

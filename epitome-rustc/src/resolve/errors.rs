@@ -101,6 +101,24 @@ impl Session {
                 let mut missing = Vec::new();
                 let top = r.file_modules[k as usize][f];
                 find(r, ast, (k, f as u32), ast.root, top, &mut missing);
+                // `S { y }` with no `y` in scope.
+                let mut stack = vec![ast.root];
+                while let Some(n) = stack.pop() {
+                    let kind = ast.kind(n);
+                    if matches!(kind, Kind::Use | Kind::Visibility | Kind::Attribute | Kind::InnerAttribute | Kind::TokenTree | Kind::MacroRules | Kind::MacroDef) {
+                        continue;
+                    }
+                    if kind == Kind::FieldInit && ast.is_original(n) {
+                        let kids: Vec<NodeId> = ast.children(n).iter().copied().filter(|&c| !matches!(ast.kind(c), Kind::Attribute | Kind::DocComment)).collect();
+                        if let [name] = kids[..]
+                            && ast.kind(name) == Kind::Name
+                            && r.res_of(k as usize, f, name).is_none()
+                        {
+                            out.push(self.diagnostic_at(ast, name, k, ErrorKind::UnresolvedPath));
+                        }
+                    }
+                    stack.extend_from_slice(ast.children(n));
+                }
                 let mut parents = FastMap::default();
                 let mut stack = vec![ast.root];
                 while let Some(n) = stack.pop() {

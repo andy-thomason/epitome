@@ -1098,8 +1098,12 @@ fn run(library: &Path, tests: &[&Test], want: Want) -> Vec<Option<String>> {
                 diagnostics.iter().filter(|d| d.krate as usize == first + i).map(|d| (d.code.to_string(), d.line)).collect();
             expected.sort();
             got.sort();
-            if std::env::var_os("EPITOME_UI_SHOW").is_some() {
-                eprintln!("{}: expected {expected:?}; got {got:?}", t.path.display());
+            // `EPITOME_UI_SHOW=file` appends what each test expected and got (children say nothing on stderr).
+            if let Some(f) = std::env::var_os("EPITOME_UI_SHOW") {
+                use std::io::Write;
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(f) {
+                    let _ = writeln!(f, "{}: expected {expected:?}; got {got:?}", t.path.display());
+                }
             }
             if expected == got {
                 return None;

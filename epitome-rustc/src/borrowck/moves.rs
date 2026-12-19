@@ -455,7 +455,8 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
                         if dest.proj.is_empty()
                             && !p.proj.is_empty()
                             && self.cfg.locals[dest.local.0 as usize].kind == LocalKind::Var
-                            && matches!(self.tcx.kind(p.ty), TyKind::Ref(crate::ty::Mutbl::Mut, _)) =>
+                            && matches!(self.tcx.kind(p.ty), TyKind::Ref(crate::ty::Mutbl::Mut, _))
+                            && !self.solver.may_be_copy(p.ty) =>
                     {
                         self.mov(p, s.node, st)
                     }

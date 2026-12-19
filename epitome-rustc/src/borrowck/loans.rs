@@ -28,7 +28,7 @@ use crate::error::{Code, ErrorKind};
 use super::cfg::*;
 use super::moves::Raw;
 use crate::ast::NodeId;
-use crate::hash::FastMap;
+use crate::hash::{FastMap, FastSet};
 use crate::regions::sig::{self, FnRegions, RArg, RTy, Region};
 use crate::regions::variance::{ParamKind, Variances};
 use crate::resolve::{DefId, Resolver};
@@ -466,7 +466,25 @@ pub fn check<'b, 's>(cx: &Cx<'_, 's>, cfg: &Cfg, solver: &mut Solver<'b, 's>, or
         cx.r.defs[cfg.owner.0 as usize].kind,
         crate::resolve::DefKind::Const | crate::resolve::DefKind::Static | crate::resolve::DefKind::AssocConst
     );
-    let mut an = An::new(cx, cfg);
+    // (What has a `Drop` impl is not promoted: its borrow ends it.)
+    let mut droppy: FastSet<u32> = FastSet::default();
+    {
+        let mut seen: FastMap<Ty, bool> = FastMap::default();
+        for b in cfg.reachable() {
+            for st in &cfg.blocks[b.0 as usize].stmts {
+                if let StmtKind::Assign(d, Rvalue::Aggregate(AggKind::Adt(..), _)) = &st.kind
+                    && d.proj.is_empty()
+                {
+                    let t = d.ty;
+                    let has = *seen.entry(t).or_insert_with(|| solver.has_drop_impl(t));
+                    if has {
+                        droppy.insert(d.local.0);
+                    }
+                }
+            }
+        }
+    }
+    let mut an = An::new(cx, cfg, &droppy);
     an.const_mode = const_mode;
     an.original = Some(original);
     if an.loans.is_empty() || an.loans.len() > MAX_LOANS || cfg.blocks.len() * cfg.locals.len() > 40_000_000 {
@@ -518,7 +536,7 @@ struct An<'a, 'c, 's> {
 }
 
 impl<'a, 'c, 's> An<'a, 'c, 's> {
-    fn new(cx: &'a Cx<'c, 's>, cfg: &'a Cfg) -> Self {
+    fn new(cx: &'a Cx<'c, 's>, cfg: &'a Cfg, droppy: &FastSet<u32>) -> Self {
         let owner_sig = cx.sig(cfg.owner);
         let static_proj = owner_sig.as_ref().is_some_and(|s| s.ty_outlives.iter().any(|(t, r)| *r == Region::Static && matches!(t, RTy::Proj(_))));
         let static_params = owner_sig
@@ -549,7 +567,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             drop_slots: FastMap::default(),
             drop_live: Default::default(),
         };
-        let promoted = promotable(cfg, cx);
+        let promoted = promotable(cfg, cx, droppy);
         for b in cfg.reachable() {
             let data = &cfg.blocks[b.0 as usize];
             for (i, s) in data.stmts.iter().enumerate() {
@@ -2605,7 +2623,7 @@ fn rvalue_places(rv: &Rvalue) -> Vec<&Place> {
 /// The temporaries that are constants, which a borrow of is promoted to a
 /// `'static` (`&[]`, `&0`, `&Foo { x: 1 }`): with whether it is an empty
 /// array (which `&mut` is promoted too).
-fn promotable(cfg: &Cfg, cx: &Cx) -> FastMap<u32, bool> {
+fn promotable(cfg: &Cfg, cx: &Cx, droppy: &FastSet<u32>) -> FastMap<u32, bool> {
     let mut calls: FastMap<u32, (DefId, &Vec<Operand>)> = FastMap::default();
     let mut defs: FastMap<u32, Vec<Option<&Rvalue>>> = FastMap::default();
     for b in cfg.reachable() {
@@ -2657,7 +2675,7 @@ fn promotable(cfg: &Cfg, cx: &Cx) -> FastMap<u32, bool> {
             let good = match rv {
                 Rvalue::Use(o) | Rvalue::Unary(_, o) | Rvalue::Cast(o, _) | Rvalue::Repeat(o, _) => ok(o),
                 Rvalue::Binary(_, a, b) => ok(a) && ok(b),
-                Rvalue::Aggregate(k, os) => !matches!(k, AggKind::Union(..)) && os.iter().all(ok),
+                Rvalue::Aggregate(k, os) => !matches!(k, AggKind::Union(..)) && !droppy.contains(l) && os.iter().all(ok),
                 Rvalue::Ref(Mutbl::Not, p) => p.proj.is_empty() && out.contains_key(&p.local.0),
                 _ => false,
             };

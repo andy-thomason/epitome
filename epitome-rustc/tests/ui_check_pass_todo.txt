@@ -9,7 +9,6 @@ const-generics/mgca/adt_expr_infers_from_value.rs: type check: type annotations 
 crate-loading/cross-compiled-proc-macro.rs: left out: proc-macro crates Epitome cannot build
 editions/edition-imports-virtual-2015-ambiguity.rs: path not resolved: edition_imports_2015
 editions/nested-macro-rules-edition.rs#e2024: error: expanding `macro_inner_input!`: expected a name, found `gen` (nested-macro-rules-edition.rs:30:5)
-frontmatter/location-include-in-item-ctxt.rs: error: expanding `include!`: expected an item, found `-` (location-include-in-item-ctxt.rs:6:1)
 higher-ranked/leak-check/leak-check-in-selection-2.rs#next: type check: type annotations needed
 higher-ranked/leak-check/leak-check-in-selection-2.rs#old: type check: type annotations needed
 higher-ranked/leak-check/leak-check-in-selection-4-hr-nested.rs#next: type check: type annotations needed

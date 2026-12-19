@@ -1907,7 +1907,19 @@ impl<'a, 's> Builder<'a, 's> {
             {
                 let later = self.flush_binds_guarded(mark, arm);
                 let ge = self.ast.children(g)[0];
-                self.cond(ge, next)?;
+                // A guard runs once for each alternative of an or-pattern that
+                // matches (while it fails): twice stands for those.
+                if self.ast.kind(ak[0]) == Kind::OrPat {
+                    let (again, body) = (self.new_block(), self.new_block());
+                    self.cond(ge, again)?;
+                    self.goto(body, arm);
+                    self.at(again);
+                    self.cond(ge, next)?;
+                    self.goto(body, arm);
+                    self.at(body);
+                } else {
+                    self.cond(ge, next)?;
+                }
                 self.rebind(later, arm);
                 i = 2;
             } else {

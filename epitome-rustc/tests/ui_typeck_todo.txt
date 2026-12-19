@@ -1841,7 +1841,6 @@ typeck/attempted-access-non-fatal.rs: wrong diagnostics (missing E0610@4 E0610@5
 typeck/bad-index-due-to-nested.rs#current: wrong diagnostics (missing E0277@24 E0277@24 E0308@24 E0308@24; extra E0608@24)
 typeck/bad-index-due-to-nested.rs#next: wrong diagnostics (missing E0277@24 E0277@24 E0308@24; extra E0608@24)
 typeck/bad-index-modulo-higher-ranked-regions.rs: no diagnostics (missing E0608@23)
-typeck/closure-ty-mismatch-issue-128561.rs: wrong diagnostics (missing E0308@2 E0308@4 E0308@8; extra E0277@7)
 typeck/consider-borrowing-141810-1.rs: wrong diagnostics (missing E0308@4; extra E0308@2)
 typeck/consider-borrowing-141810-2.rs: wrong diagnostics (missing E0308@4; extra E0308@2)
 typeck/consider-borrowing-141810-3.rs: wrong diagnostics (missing E0308@4; extra E0308@2)

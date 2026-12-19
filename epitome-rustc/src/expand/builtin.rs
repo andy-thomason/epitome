@@ -85,6 +85,9 @@ pub struct Context<'c, 's> {
     pub krate: usize,
     /// The edition the call is written in.
     pub edition: crate::lexer::Edition,
+    /// Whether the call is where items go (an `include!` there keeps a
+    /// file's frontmatter as one).
+    pub items: bool,
 }
 
 impl<'c, 's> Context<'c, 's> {
@@ -576,5 +579,9 @@ fn include<'s>(cx: &Context<'_, 's>, input: &[Token<'s>]) -> Result<Option<Vec<T
         std::fs::read_to_string(&path).map_err(|e| cx.error(ErrorKind::CannotRead { path: path.display().to_string(), error: e.to_string() }))?;
     cx.session.included.lock().unwrap().push(path.clone());
     // Source like the including file's, not code of the macro's own.
-    super::lex_included_text(cx.session, &path.display().to_string(), text).map(Some)
+    if cx.items {
+        lex_text(cx.session, &path.display().to_string(), text).map(Some)
+    } else {
+        super::lex_included_text(cx.session, &path.display().to_string(), text).map(Some)
+    }
 }

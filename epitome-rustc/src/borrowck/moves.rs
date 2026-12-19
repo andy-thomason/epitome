@@ -449,6 +449,16 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
             }
             StmtKind::Assign(dest, rv) => {
                 match rv {
+                    // A `&mut` a pattern binds by value is moved out of what it
+                    // matched (not reborrowed, as one passed on is).
+                    Rvalue::Use(Operand::Use(p))
+                        if dest.proj.is_empty()
+                            && !p.proj.is_empty()
+                            && self.cfg.locals[dest.local.0 as usize].kind == LocalKind::Var
+                            && matches!(self.tcx.kind(p.ty), TyKind::Ref(crate::ty::Mutbl::Mut, _)) =>
+                    {
+                        self.mov(p, s.node, st)
+                    }
                     Rvalue::Use(o) | Rvalue::Unary(_, o) | Rvalue::Cast(o, _) | Rvalue::Repeat(o, _) => self.operand(o, s.node, st),
                     Rvalue::Binary(op, a, b) => {
                         // A comparison takes what it compares by reference.

@@ -115,7 +115,8 @@ impl Session {
                         let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             let mut solver = crate::typeck::Solver::for_owner(tcx, r, crates, &index, cfg.owner);
                             let order = |n: NodeId| ast.origin_of(ast.node(n).first as usize);
-                            let mut v = moves::check(cfg, tcx, &mut solver, &once, &fn_mut, &asked, &order);
+                            let pin_reborrow = ast.tokens.iter().take(400).any(|t| t.0 == "pin_ergonomics");
+                            let mut v = moves::check(cfg, tcx, &mut solver, &once, &fn_mut, &asked, &order, pin_reborrow);
                             v.extend(mutability::check(cfg, tcx, &fn_mut, &asked));
                             if std::env::var_os("EPITOME_NO_LOANS").is_none() {
                                 v.extend(loans::check(&lcx, cfg, &mut solver, &|n| ast.is_original(n) || written_by_caller(ast, n)));

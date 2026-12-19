@@ -118,6 +118,8 @@ struct An<'a, 'b, 's> {
     /// The body of a closure asked to be `Fn` or `FnMut`: it moves nothing
     /// out of what it captured.
     repeats: bool,
+    /// `Pin<&mut T>` is reborrowed where it is passed on (`pin_ergonomics`).
+    pin_reborrow: bool,
 }
 
 /// The errors of moves and initialisation in a body.
@@ -162,8 +164,8 @@ pub fn calls_once<'b, 's>(cfg: &Cfg, tcx: &TyCtxt<'s>, solver: &mut Solver<'b, '
     types.into_iter().any(|t| !matches!(tcx.kind(t), TyKind::Never) && !an.is_copy(t))
 }
 
-pub fn check<'b, 's>(cfg: &Cfg, tcx: &TyCtxt<'s>, solver: &mut Solver<'b, 's>, once: &FastSet<ClosureId>, fn_mut: &FastSet<ClosureId>, asked: &FastMap<ClosureId, u8>, order: &dyn Fn(NodeId) -> u32) -> Vec<Raw> {
-    let mut an = An { cfg, tcx, solver, paths: Vec::new(), index: FastMap::default(), copy: FastMap::default(), out: Vec::new(), reporting: false, once, fn_mut, repeats: cfg.closure.is_some_and(|c| asked.get(&c).is_some_and(|&k| k < 2)) };
+pub fn check<'b, 's>(cfg: &Cfg, tcx: &TyCtxt<'s>, solver: &mut Solver<'b, 's>, once: &FastSet<ClosureId>, fn_mut: &FastSet<ClosureId>, asked: &FastMap<ClosureId, u8>, order: &dyn Fn(NodeId) -> u32, pin_reborrow: bool) -> Vec<Raw> {
+    let mut an = An { pin_reborrow, cfg, tcx, solver, paths: Vec::new(), index: FastMap::default(), copy: FastMap::default(), out: Vec::new(), reporting: false, once, fn_mut, repeats: cfg.closure.is_some_and(|c| asked.get(&c).is_some_and(|&k| k < 2)) };
     an.run();
     let mut seen = std::collections::HashSet::new();
     an.out.retain(|r| seen.insert((r.kind.code(), r.node)));
@@ -199,7 +201,7 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
     fn copies_by_structure(&mut self, t: Ty) -> bool {
         match self.tcx.kind(t) {
             TyKind::Pat(x, ..) => self.is_copy(x),
-            TyKind::Adt(d, l) if self.tcx.lang.get("pin") == Some(&d) => {
+            TyKind::Adt(d, l) if self.pin_reborrow && self.tcx.lang.get("pin") == Some(&d) => {
                 matches!(self.tcx.tys(l).first().map(|&x| self.tcx.kind(x)), Some(TyKind::Ref(crate::ty::Mutbl::Mut, _)))
             }
             // A type that says how it is reborrowed is.

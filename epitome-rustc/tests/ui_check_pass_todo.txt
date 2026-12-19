@@ -35,4 +35,3 @@ traits/next-solver/cycles/leak-check-coinductive-cycle.rs: type check: type anno
 traits/next-solver/cycles/provisional-result-done.rs: type check: type annotations needed
 traits/next-solver/method/path_lookup_wf_constraints.rs: type check: type annotations needed
 traits/next-solver/overflow-discards-constraints.rs: type check: type annotations needed
-trivial-bounds/trivial-bounds-inconsistent-copy.rs: borrowck rejects it (E0507@27)

@@ -1132,4 +1132,14 @@ pub fn quiet_ambiguity(diags: &mut Vec<crate::borrowck::Diagnostic>) {
     diags.retain(|d| {
         d.code != E0282 || !named.contains(&d.krate) && !others.iter().any(|o| o.0 == d.krate && o.1 == d.file && (o.2, o.3) <= (d.line, d.col as usize))
     });
+    // A trait object of a trait that cannot be one (E0038), and a `Copy`
+    // impl that cannot be (E0204), are said once: what else it makes
+    // unsized or unbound is not.
+    let bad_dyn: FastSet<(u32, String)> = diags.iter().filter(|d| d.code == E0038).map(|d| (d.krate, d.file.clone())).collect();
+    let bad_copy: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.code == E0204).map(|d| (d.krate, d.file.clone(), d.line)).collect();
+    diags.retain(|d| {
+        d.kind != ErrorKind::TraitNotImplemented
+            || !bad_dyn.contains(&(d.krate, d.file.clone()))
+                && !bad_copy.contains(&(d.krate, d.file.clone(), d.line))
+    });
 }

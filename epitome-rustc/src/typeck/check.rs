@@ -600,6 +600,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // of finding it.)
         let by_path = wanted.len();
         wanted.extend(self.methods.iter().cloned());
+        // (And a trait's constant has its trait asked of its `Self`.)
+        let trait_consts: Vec<_> = self.consts.iter().filter(|c| self.trait_of(c.1).is_some()).cloned().collect();
+        wanted.extend(trait_consts);
         for (i, (n, d, args)) in wanted.into_iter().enumerate() {
             let params = tcx.all_params(d);
             if params.len() != args.len() || skip.contains(&n) {
@@ -754,7 +757,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
             && let Some(tr) = self.lang("termination")
         {
             let defined = self.defined.values().next().map(|&(v, _)| v);
-            let t = defined.unwrap_or(self.ret);
+            // (An `impl Trait` written is judged as that, not as what it
+            // is.)
+            let t = if self.ast.kind(at) == Kind::ImplTraitType { self.written_ty(at) } else { defined.unwrap_or(self.ret) };
             self.require(at, t, tr, Vec::new());
         }
         // The arguments of a call through an `Fn` trait are a tuple.

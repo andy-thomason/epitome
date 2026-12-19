@@ -995,7 +995,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         continue;
                     }
                     let pa: Vec<Ty> = tcx.tys(ptr.args).into_iter().map(|x| subst(tcx, x, params, args)).collect();
-                    if !self.select(pt, ptr.def, &pa, 1).holds() && (self.settled_here(pt, ptr.def, k) || pa.iter().any(|&a| self.names_local(a, k, 0))) {
+                    if !self.select(pt, ptr.def, &pa, 1).holds() && (self.settled_here(pt, &pa, ptr.def, k) || pa.iter().any(|&a| self.names_local(a, k, 0))) {
                         both = false;
                     }
                 }
@@ -1063,11 +1063,32 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// Whether, `t: tr` not holding now, no other crate than `k` could make
     /// it hold: the trait is `k`'s, or `t` names a type of `k`'s, or the
     /// trait is one whose impls will not be added to.
-    fn settled_here(&mut self, t: Ty, tr: DefId, k: u32) -> bool {
+    fn settled_here(&mut self, t: Ty, args: &[Ty], tr: DefId, k: u32) -> bool {
         let tcx = self.tcx;
-        self.r.defs[tr.0 as usize].krate == k
+        // (A local trait: no crate downstream can implement it for what is
+        // not theirs, unless a type of theirs may be inside a `Box` or a
+        // reference.)
+        self.r.defs[tr.0 as usize].krate == k && !self.open_in_fundamental(t, 0) && !args.iter().any(|&a| self.open_in_fundamental(a, 0))
             || ["sized", "fn", "fn_mut", "fn_once", "copy"].iter().any(|l| tcx.lang.get(l) == Some(&tr)) && self.is_primitive(t)
             || self.names_local(t, k, 0)
+    }
+
+    /// Whether `t` is, behind `Box`, `Pin` and references, a type not known
+    /// yet (a downstream crate's own type may be there).
+    fn open_in_fundamental(&mut self, t: Ty, depth: u32) -> bool {
+        let tcx = self.tcx;
+        let t = self.infer.shallow(t);
+        if depth > 6 {
+            return false;
+        }
+        match tcx.kind(t) {
+            TyKind::Infer(_) => true,
+            TyKind::Ref(_, x) => self.open_in_fundamental(x, depth + 1),
+            TyKind::Adt(d, l) if tcx.lang.get("owned_box") == Some(&d) || tcx.lang.get("pin") == Some(&d) => {
+                tcx.tys(l).first().is_some_and(|&x| self.open_in_fundamental(x, depth + 1))
+            }
+            _ => false,
+        }
     }
 
     fn is_primitive(&self, t: Ty) -> bool {

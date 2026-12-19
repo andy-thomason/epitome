@@ -2531,6 +2531,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
         match ast.kind(n) {
             Kind::Literal => self.literal(n, expect),
             Kind::PathExpr => self.path_value(n, kids[0]),
+            // A macro that makes a statement (`panic!("p")`) where an
+            // expression is wanted (an array length): its expression.
+            Kind::ExprStmt if let Some(&e) = kids.last() => self.expr(e, expect),
             Kind::Paren | Kind::AttrExpr => {
                 let e = *kids.last().unwrap();
                 // `#[coroutine] || ...`.

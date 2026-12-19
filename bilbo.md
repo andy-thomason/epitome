@@ -26,3 +26,8 @@ From the "Not done" notes in `epitome-rustc/docs/design.md`, the todo files, and
    - E0614/E0615 results depend on the batch they run in.
 
 Next: the solver depth problem (drives many typeck entries).
+
+## Progress (UI todo entries left)
+
+Counted at 359d01c (merge of #373): typeck 2072, check-pass 37, borrowck 420 (2,529 in all).
+Rate while working on E0277 (first 22 minutes): about 17 fixed per hour, so about 150 hours for everything at that pace. The fixes are long-tail (one mechanism per three to ten tests), and some of the rest need nightly-only features.

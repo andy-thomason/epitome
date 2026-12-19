@@ -58,14 +58,17 @@ impl Session {
                     continue;
                 }
                 // `use y::x` where `y`'s own import of `x` failed.
-                let through = imp.path.len() > 1
-                    && failed.iter().any(|&j| {
-                        let other = &r.imports[j];
-                        let module = r.modules[other.module.0 as usize].def;
-                        j != i
-                            && matches!(other.kind, ImportKind::Single(n) if Some(&n) == imp.path.last())
-                            && module.is_some_and(|d| r.defs[d.0 as usize].name == imp.path[imp.path.len() - 2])
-                    });
+                // (`a` and `b` importing each other's `x` is a cycle: said
+                // once, of the first.)
+                let goes_through = |i: usize, j: usize| {
+                    let (imp, other) = (&r.imports[i], &r.imports[j]);
+                    let module = r.modules[other.module.0 as usize].def;
+                    imp.path.len() > 1
+                        && j != i
+                        && matches!(other.kind, ImportKind::Single(n) if Some(&n) == imp.path.last())
+                        && module.is_some_and(|d| r.defs[d.0 as usize].name == imp.path[imp.path.len() - 2])
+                };
+                let through = failed.iter().any(|&j| goes_through(i, j) && (j < i || !goes_through(j, i)));
                 if through {
                     continue;
                 }
@@ -77,7 +80,8 @@ impl Session {
                     m = r.modules[id.0 as usize].parent;
                 }
                 let supers = imp.path.iter().take_while(|&&s| s == "super" || s == "self").filter(|&&s| s == "super").count();
-                let misplaced = imp.path.iter().skip_while(|&&s| s == "super" || s == "self").any(|&s| s == "super" || s == "crate");
+                let lead = usize::from(imp.path.first() == Some(&"crate"));
+                let misplaced = imp.path.iter().skip(lead).skip_while(|&&s| s == "super" || s == "self").any(|&s| s == "super" || s == "crate");
                 let unknown = imp.path.len() > 2
                     && !matches!(first, "crate" | "self" | "super" | "Self")
                     && r.path_start(&imp.path, imp.rooted, imp.module, k, imp.edition).is_none()

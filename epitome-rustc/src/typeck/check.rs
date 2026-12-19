@@ -2430,7 +2430,23 @@ impl<'a, 's> FnCtxt<'a, 's> {
     fn method_call(&mut self, n: NodeId, recv_node: NodeId, recv_ty: Ty, name: &str) -> Option<(DefId, Vec<Ty>, Ty)> {
         let s = self.probe();
         let steps = self.autoderef(recv_ty);
-        let found = self.method_call_in(n, recv_node, &steps, name, true).or_else(|| self.method_call_in(n, recv_node, &steps, name, false));
+        let mut found = self.method_call_in(n, recv_node, &steps, name, true);
+        if found.is_none() {
+            found = self.method_call_in(n, recv_node, &steps, name, false);
+            // A method of a standard library trait that is not in scope (as
+            // `write!` on a `String` without `use std::fmt::Write`).
+            if let Some((item, ..)) = &found
+                && let Some(tr) = crate::regions::sig::parent_of(self.r, *item)
+                && self.r.defs[tr.0 as usize].kind == DefKind::Trait
+                && matches!(self.env.crates[self.r.defs[tr.0 as usize].krate as usize].name.as_str(), "core" | "alloc" | "std")
+                && self.r.defs[tr.0 as usize].krate != self.k
+                && !self.in_scope(tr)
+                && !self.in_some_block(tr)
+                && !steps.iter().any(|&(t, _)| matches!(self.tcx.kind(self.infer.shallow(t)), TyKind::Dyn(_) | TyKind::Param(_) | TyKind::Opaque(..) | TyKind::Projection(..)))
+            {
+                self.err(n, ErrorKind::MethodNotFound);
+            }
+        }
         if found.is_some() || steps.len() < 2 && !steps.iter().any(|&(t, _)| self.reveal_own(t) != t) {
             return found;
         }

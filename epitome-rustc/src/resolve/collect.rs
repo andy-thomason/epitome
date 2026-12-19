@@ -145,6 +145,7 @@ impl<'s> Resolver<'s> {
             block,
             names: FastMap::default(),
             globs: Vec::new(),
+            anon_traits: Vec::new(),
         });
         id
     }
@@ -170,6 +171,9 @@ impl<'s> Resolver<'s> {
     /// stays, except that a later macro shadows an earlier one.
     pub(super) fn bind(&mut self, m: ModId, name: &'s str, ns: Ns, res: Res, vis: Vis) {
         if name == "_" || name.is_empty() {
+            if name == "_" && let Res::Def(d) = res {
+                self.modules[m.0 as usize].anon_traits.push(d);
+            }
             return;
         }
         let module = &mut self.modules[m.0 as usize];

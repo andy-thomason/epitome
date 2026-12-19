@@ -137,6 +137,8 @@ pub struct Module<'s> {
     pub names: FastMap<(&'s str, Ns), Binding>,
     /// Glob imports: the module, and the visibility the import gives.
     pub globs: Vec<(ModId, Vis)>,
+    /// Traits imported as `_` (`use Trait as _`): in scope, with no name.
+    pub anon_traits: Vec<DefId>,
 }
 
 /// A `use` to resolve.

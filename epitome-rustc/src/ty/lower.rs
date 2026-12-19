@@ -436,6 +436,17 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
     /// (`<T as Tr>::Assoc<u8>`), added to projection `t`.
     fn gat_args(&mut self, t: Ty, seg: Option<NodeId>) -> Ty {
         let TyKind::Projection(assoc, l) = self.tcx.kind(t) else { return t };
+        // Its lifetimes are not elided: all or none (when it has none) are written.
+        let wanted = {
+            let def = &self.env.r.defs[assoc.0 as usize];
+            let ast = self.env.ast(def.krate, def.file);
+            ast.child(def.node, Kind::Generics).map_or(0, |g| ast.children(g).iter().filter(|&&p| ast.kind(p) == Kind::LifetimeParam).count())
+        };
+        let written = seg.and_then(|s| self.ast().child(s, Kind::GenericArgs)).map_or(0, |g| self.ast().children(g).iter().filter(|&&a| self.ast().kind(a) == Kind::Lifetime).count());
+        if wanted != written && (wanted > 0 || written > 0) {
+            self.unfound(ErrorKind::MissingGenericArg);
+            return self.err(ErrorKind::MissingGenericArg);
+        }
         if self.tcx.generics[assoc.0 as usize].own.is_empty()
             || seg.and_then(|s| self.ast().child(s, Kind::GenericArgs)).is_none()
         {

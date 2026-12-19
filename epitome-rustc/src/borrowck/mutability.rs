@@ -210,6 +210,14 @@ impl<'a, 's> An<'a, 's> {
             LocalKind::Temp | LocalKind::Return => true,
             LocalKind::Var | LocalKind::Arg | LocalKind::Static => d.mutable,
         };
+        // A `&mut` in a static that is not `static mut` is behind a shared
+        // path: it cannot be reborrowed to change.
+        if d.kind == LocalKind::Static
+            && !d.mutable
+            && (0..p.proj.len()).any(|i| p.proj[i] == Proj::Deref && matches!(self.tcx.kind(self.type_after(d.ty, &p.proj[..i])), TyKind::Ref(Mutbl::Mut, _)))
+        {
+            return false;
+        }
         self.mutable(d.ty, var_mut, &p.proj, false)
     }
 

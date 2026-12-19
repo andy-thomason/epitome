@@ -194,6 +194,8 @@ struct B<'c, 's> {
     inputs: bool,
     /// Inside a reference type (an associated type there is what is lent).
     under_ref: u32,
+    /// Inside a `Box`'s arguments: an owned trait object does not borrow from its source.
+    under_box: u32,
     /// The function takes `&self` (what it lends is not `Self`'s own).
     self_by_ref: bool,
     /// Reading an impl's header: elided lifetimes are the impl's.
@@ -472,7 +474,8 @@ impl<'c, 's> B<'c, 's> {
                 let mut a = Vec::new();
                 let name = last.and_then(|s| ast.children(s).first().copied()).map(|n| ast.token(n).0).unwrap_or("");
                 match *base {
-                    _ if self.under_ref > 0 || self.self_by_ref || name == "Output" => {}
+                    // (An iterator's `Item` holds what the iterator does, even through `&mut self`.)
+                    _ if self.under_ref > 0 || self.self_by_ref && (name != "Item" || self.under_box > 0) || name == "Output" => {}
                     Res::Generic(n) => {
                         if let Some(pid) = self.tcx.param_at.get(&(self.k as u32, self.file as u32, n)).copied()
                             && !self.tcx.params[pid.0 as usize].is_const
@@ -487,7 +490,13 @@ impl<'c, 's> B<'c, 's> {
                 RTy::Proj(a)
             }
             Res::Def(d) => match self.r.defs[d.0 as usize].kind {
-                DefKind::Struct | DefKind::Enum | DefKind::Union => RTy::Adt(d, self.args(g, d)),
+                DefKind::Struct | DefKind::Enum | DefKind::Union => {
+                    let boxed = self.tcx.lang.get("owned_box") == Some(&d);
+                    self.under_box += boxed as u32;
+                    let a = self.args(g, d);
+                    self.under_box -= boxed as u32;
+                    RTy::Adt(d, a)
+                }
                 DefKind::TypeAlias => self.alias(d, g, default_region),
                 DefKind::Trait | DefKind::TraitAlias => {
                     // A bare trait object.
@@ -889,6 +898,7 @@ pub fn fn_regions<'s>(crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt
         seen: Vec::new(),
         inputs: true,
         under_ref: 0,
+        under_box: 0,
         self_by_ref: false,
         header: None,
         expanding: Vec::new(),
@@ -1035,6 +1045,7 @@ pub fn adt_fields<'s>(crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt
         seen: Vec::new(),
         inputs: false,
         under_ref: 0,
+        under_box: 0,
         self_by_ref: false,
         header: None,
         expanding: Vec::new(),

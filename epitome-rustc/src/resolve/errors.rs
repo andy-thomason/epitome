@@ -19,7 +19,17 @@ impl Session {
         let lines: FastSet<(u32, &str, usize)> = names.iter().map(|d| (d.krate, d.file.as_str(), d.line)).collect();
         // (And it is the resolver that says what does not resolve.)
         found.retain(|d| d.kind != ErrorKind::UnresolvedPath && !lines.contains(&(d.krate, d.file.as_str(), d.line)));
+        let named: FastSet<u32> = names.iter().map(|d| d.krate).collect();
         found.extend(names);
+        // "Type annotations needed" is not said once something else is
+        // wrong: a name that does not resolve (found before any body is
+        // checked), or an error earlier in the file.
+        let others: Vec<(u32, String, usize, u32)> =
+            found.iter().filter(|d| d.code != crate::error::Code::E0282).map(|d| (d.krate, d.file.clone(), d.line, d.col as u32)).collect();
+        found.retain(|d| {
+            d.code != crate::error::Code::E0282
+                || !named.contains(&d.krate) && !others.iter().any(|o| o.0 == d.krate && o.1 == d.file && (o.2, o.3) <= (d.line, d.col as u32))
+        });
         found
     }
 

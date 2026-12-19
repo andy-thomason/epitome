@@ -4627,6 +4627,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 self.positional(pats, &fields, rest, bm, by_ref);
             }
             Kind::StructPat => {
+                // `S::B {}` where the enum `S` has no variant `B`.
+                if let Some(Res::Partial(base, 1)) = self.res(kids[0])
+                    && matches!(**base, Res::Def(d) if self.r.defs[d.0 as usize].kind == DefKind::Enum)
+                {
+                    self.err(p, ErrorKind::AssocItemNotFound);
+                }
                 let (adt, fields) = self.named_fields(kids[0], t);
                 let _ = adt;
                 for &f in &kids[1..] {

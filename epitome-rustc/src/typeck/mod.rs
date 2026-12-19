@@ -1118,3 +1118,18 @@ mod tests {
         }
     }
 }
+
+/// "Type annotations needed" is not said once something else is wrong: a name
+/// that does not resolve (found before any body is checked), or an error
+/// earlier in the file (or at the same place).
+pub fn quiet_ambiguity(diags: &mut Vec<crate::borrowck::Diagnostic>) {
+    use crate::error::Code::*;
+    let by_name = |c: crate::error::Code| {
+        matches!(c, E0403 | E0404 | E0405 | E0407 | E0408 | E0411 | E0412 | E0415 | E0416 | E0422 | E0423 | E0424 | E0425 | E0426 | E0428 | E0429 | E0430 | E0431 | E0432 | E0433 | E0434 | E0435 | E0531 | E0532 | E0574 | E0575 | E0576 | E0603)
+    };
+    let named: FastSet<u32> = diags.iter().filter(|d| by_name(d.code)).map(|d| d.krate).collect();
+    let others: Vec<(u32, String, usize, usize)> = diags.iter().filter(|d| d.code != E0282).map(|d| (d.krate, d.file.clone(), d.line, d.col as usize)).collect();
+    diags.retain(|d| {
+        d.code != E0282 || !named.contains(&d.krate) && !others.iter().any(|o| o.0 == d.krate && o.1 == d.file && (o.2, o.3) <= (d.line, d.col as usize))
+    });
+}

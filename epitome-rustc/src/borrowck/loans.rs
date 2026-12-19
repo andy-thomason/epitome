@@ -469,7 +469,7 @@ pub fn check<'b, 's>(cx: &Cx<'_, 's>, cfg: &Cfg, solver: &mut Solver<'b, 's>, or
     let mut an = An::new(cx, cfg);
     an.const_mode = const_mode;
     an.original = Some(original);
-    if an.loans.is_empty() || an.loans.len() > MAX_LOANS || cfg.blocks.len() * cfg.locals.len() > 2_000_000 {
+    if an.loans.is_empty() || an.loans.len() > MAX_LOANS || cfg.blocks.len() * cfg.locals.len() > 40_000_000 {
         return Vec::new();
     }
     an.drops(solver);

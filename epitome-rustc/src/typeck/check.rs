@@ -3032,7 +3032,16 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     }
                     None => {
                         let unit = self.unit();
-                        self.coerce(n, unit, ret);
+                        let want = self.infer.shallow(ret);
+                        // `return;` where a value is wanted is E0069, not a
+                        // mismatch (unless what is wanted is not known yet).
+                        let unknown = self.infer.var_kind(want).is_some() || self.tcx.has_error(want);
+                        if !unknown && self.infer.unify(unit, want) {
+                        } else if !unknown {
+                            self.err(n, ErrorKind::ReturnWithoutValue);
+                        } else {
+                            self.coerce(n, unit, ret);
+                        }
                     }
                 }
                 self.mk(TyKind::Never)
@@ -3340,7 +3349,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
         // `true * false`: of `bool` only the bit operators, of `char` none.
         let bits = matches!(op.trim_end_matches('='), "&" | "|" | "^");
-        if matches!(tcx.kind(sa), TyKind::Char) && matches!(tcx.kind(sb), TyKind::Char) || !bits && matches!(tcx.kind(sa), TyKind::Bool) && matches!(tcx.kind(sb), TyKind::Bool) {
+        if matches!(tcx.kind(sa), TyKind::Char) || !bits && matches!(tcx.kind(sa), TyKind::Bool) {
             return self.err(n, ErrorKind::BinaryOpNotImplemented);
         }
         // A shift's amount is some integer.

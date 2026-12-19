@@ -1441,8 +1441,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         && self.unify_alias(output, s.output);
                     if ok {
                         self.adjust(n, vec![Adjust::ReifyFnPointer], w);
+                        return true;
                     }
-                    return ok;
                 }
             }
             // `fn(T)` to `unsafe fn(T)`: the same pointer.

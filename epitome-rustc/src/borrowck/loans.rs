@@ -1550,6 +1550,23 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 }
             }
         }
+        // A result that is a bare type parameter built from the arguments by
+        // a bound (`collect::<B>()` with `B: FromIterator<Self::Item>`) holds
+        // what they borrow.
+        if let RTy::Param(p) = &sig.output
+            && sig.bounds.iter().any(|(t, b)| matches!(t, RTy::Param(q) if q == p) && !b.args.is_empty())
+            && !proj_static
+            && !opaque_static
+            && !sig.inputs.iter().any(|t| matches!(t, RTy::Param(q) if q == p))
+        {
+            for o in 0..n.min(result.len()) {
+                for av in argv {
+                    for set in av {
+                        union_into(&mut result[o], set);
+                    }
+                }
+            }
+        }
         // A `&mut` argument gets what its pointee shares a symbol with; so
         // does a `&` one where its pointee is invariant (`&Cell<T>`).
         for (j, t) in sig.inputs.iter().enumerate() {

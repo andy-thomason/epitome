@@ -1692,7 +1692,9 @@ impl<'a, 's> Builder<'a, 's> {
         }
         let ty = self.ty(pat)?;
         let name = self.ast.child(pat, Kind::Name).map(|nm| self.ast.token(nm).0.to_string());
-        let mutable = self.ast.children(pat).iter().any(|&c| self.ast.kind(c) == Kind::Keyword && self.ast.token(c).0 == "mut");
+        // (`ref mut x` makes a mutable reference: `x` itself is not mutable.)
+        let kw = |w: &str| self.ast.children(pat).iter().any(|&c| self.ast.kind(c) == Kind::Keyword && self.ast.token(c).0 == w);
+        let mutable = kw("mut") && !kw("ref");
         let l = self.new_local(ty, LocalKind::Var, name, mutable, Some(pat));
         self.register(l, true);
         self.emit(StmtKind::StorageLive(l), pat);

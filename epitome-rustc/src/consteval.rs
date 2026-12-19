@@ -198,6 +198,11 @@ impl Eval<'_, '_, '_> {
                 // A block of only a tail expression (after `let`s we do not
                 // follow).
                 let tail = kids.iter().rev().copied().find(|&c| ast.kind(c) != Kind::Keyword)?;
+                // (Not one with a statement before it that does something:
+                // `{ assert!(false); 1 }` panics, which running it shows.)
+                if kids.iter().any(|&c| c != tail && matches!(ast.kind(c), Kind::ExprStmt | Kind::MacroCall)) {
+                    return None;
+                }
                 self.expr(tail)
             }
             Kind::Unary => {

@@ -1727,6 +1727,9 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
                 b => Err(format!("`builtin # {b}` is not supported")),
             },
             Kind::Let => Err("`let` outside a condition".into()),
+            // What a macro that makes statements (`panic!("p")`) is where an
+            // expression is wanted (an array length): its expression.
+            Kind::ExprStmt if let Some(&e) = kids.last() => self.expr(e),
             k => Err(format!("{k:?} is not supported yet")),
         }
     }

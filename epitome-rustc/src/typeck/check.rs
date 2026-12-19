@@ -4672,7 +4672,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                                 if kind == Kind::LitPat && !self.in_range_pat && (!fits || derefs != 1) && !tcx.has_error(self.infer.resolve(t)) {
                                     self.err(k, ErrorKind::MismatchedTypes);
                                 }
-                            } else if !self.infer.unify(lt, t) && kind == Kind::LitPat && !self.in_range_pat && !tcx.has_error(self.infer.resolve(t)) {
+                            } else if !self.infer.unify(lt, t) && kind == Kind::LitPat && !tcx.has_error(self.infer.resolve(t)) {
                                 // (`let true = 22;`: a literal of another type.)
                                 self.err(k, ErrorKind::MismatchedTypes);
                             }

@@ -1186,6 +1186,14 @@ impl<'a, 's> Builder<'a, 's> {
             self.assign(dest, Rvalue::Use(Operand::Use(src)), n);
             return Ok(());
         }
+        // A static is a place: what is not `Copy` cannot be moved out of it.
+        if matches!(self.res(path), Some(Res::Def(x)) if self.cx.r.defs[x.0 as usize].kind == DefKind::Static)
+            && !self.tables.consts.contains_key(&n)
+            && let Ok(src) = self.expr_place(n)
+        {
+            self.assign(dest, Rvalue::Use(Operand::Use(src)), n);
+            return Ok(());
+        }
         if let TyKind::Adt(d, l) = tcx.kind(t)
             && !self.tables.consts.contains_key(&n)
             && !matches!(self.res(path), Some(Res::Def(x)) if matches!(self.cx.r.defs[x.0 as usize].kind, DefKind::Const | DefKind::Static | DefKind::AssocConst))

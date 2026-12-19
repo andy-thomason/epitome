@@ -645,11 +645,15 @@ impl<'s> Walk<'_, 's> {
             Kind::ImplTraitType => self.impl_trait(n),
             Kind::Path => {
                 self.arguments(n);
-                if matches!(self.parent(1), Some(Kind::TraitBound | Kind::ImplTrait))
-                    && let Some(&Res::Def(d)) = self.r.res_of(self.k as usize, self.f as usize, n)
-                    && matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::TypeAlias)
-                {
-                    self.report(n, ErrorKind::NotATrait);
+                // (The trait of `impl X for Y` is a type, as the parser has it.)
+                let in_trait_position = matches!(self.parent(1), Some(Kind::TraitBound | Kind::ImplTrait))
+                    || self.parent(1) == Some(Kind::PathType) && self.parent(2) == Some(Kind::ImplTrait) && self.above.last().is_some_and(|&p| ast.children(self.above[self.above.len() - 2]).first() == Some(&p));
+                if in_trait_position {
+                    match self.r.res_of(self.k as usize, self.f as usize, n) {
+                        Some(&Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::TypeAlias | DefKind::TraitAlias) => self.report(n, ErrorKind::NotATrait),
+                        Some(&Res::PrimTy(_) | &Res::Generic(_)) => self.report(n, ErrorKind::NotATrait),
+                        _ => {}
+                    }
                 }
             }
             Kind::PathType => self.path_type(n),

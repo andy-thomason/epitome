@@ -259,7 +259,8 @@ impl Session {
                         }
                         continue;
                     }
-                    if glob && first != "self" || names.iter().any(|n| unbound.contains(n)) {
+                    // (Only a path that starts at a name an import failed to bind is the import's error; `a::f` is its own.)
+                    if glob && first != "self" || unbound.contains(names[0]) {
                         continue;
                     }
                     let value = ast.kind(parents[&n]) == Kind::PathExpr;

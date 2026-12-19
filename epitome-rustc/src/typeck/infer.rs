@@ -142,7 +142,7 @@ impl<'t, 's> Infer<'t, 's> {
     }
 
     /// A constant with its variable replaced by what it is bound to.
-    fn resolve_const(&self, c: crate::ty::ConstId) -> crate::ty::ConstId {
+    pub(super) fn resolve_const(&self, c: crate::ty::ConstId) -> crate::ty::ConstId {
         let tcx = self.tcx;
         match tcx.const_of(c) {
             Const::Infer(v) => match tcx.kind(self.shallow(tcx.mk(TyKind::Infer(v)))) {

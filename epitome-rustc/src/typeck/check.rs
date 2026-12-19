@@ -4819,10 +4819,26 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let st = self.infer.shallow(t);
                 let elem = match tcx.kind(st) {
                     // `[_, _]` with no `..`: an array of that many.
-                    TyKind::Array(e, _) => {
-                        if !kids.iter().any(|&k| self.has_rest(k)) {
+                    TyKind::Array(e, n) => {
+                        let rest = kids.iter().any(|&k| self.has_rest(k));
+                        if !rest {
                             let len = self.mk(TyKind::Array(e, tcx.konst(crate::ty::Const::Value(kids.len() as u128))));
-                            self.infer.unify(st, len);
+                            let probe = self.probe();
+                            // (A parameter is not a number of elements.)
+                            if matches!(tcx.const_of(self.infer.resolve_const(n)), crate::ty::Const::Param(_)) {
+                                let _ = self.err(p, ErrorKind::MismatchedTypes);
+                            } else if !self.infer.unify(st, len) {
+                                self.rollback(probe);
+                                match tcx.const_of(self.infer.resolve_const(n)) {
+                                    crate::ty::Const::Value(_) => drop(self.err(p, ErrorKind::ArrayPatternLen)),
+                                    crate::ty::Const::Param(_) => drop(self.err(p, ErrorKind::MismatchedTypes)),
+                                    _ => {}
+                                }
+                            }
+                        } else if let crate::ty::Const::Value(have) = tcx.const_of(self.infer.resolve_const(n))
+                            && (kids.len() as u128 - 1) > have
+                        {
+                            let _ = self.err(p, ErrorKind::ArrayPatternMin);
                         }
                         e
                     }

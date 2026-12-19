@@ -235,10 +235,14 @@ const STD: [&str; 4] = ["core", "alloc", "std", "proc_macro"];
 /// How many tests a child process takes at a time.
 const BATCH: usize = 250;
 
-/// Tests to a batch: `BATCH`, or `EPITOME_UI_BATCH_SIZE` (all in one
-/// process: a very large number).
-fn batch_size() -> usize {
-    std::env::var("EPITOME_UI_BATCH_SIZE").ok().and_then(|n| n.parse().ok()).unwrap_or(BATCH)
+/// The most tests a session takes by default: what one holds, in memory.
+const BATCH_MAX: usize = 4000;
+
+/// Tests to a batch: `EPITOME_UI_BATCH_SIZE` (all in one process: a very
+/// large number), else each job's share of the `total` (one session, one
+/// load of the standard library, for each), from `BATCH` to `BATCH_MAX`.
+fn batch_size(total: usize) -> usize {
+    std::env::var("EPITOME_UI_BATCH_SIZE").ok().and_then(|n| n.parse().ok()).unwrap_or_else(|| total.div_ceil(jobs()).clamp(BATCH, BATCH_MAX))
 }
 
 /// Prints how long each stage of a child takes and how many cores it kept
@@ -1238,13 +1242,14 @@ impl Drop for Slot {
 fn batches(tests: &[Test]) -> Vec<Vec<usize>> {
     let mut batches: Vec<(Vec<usize>, BTreeMap<&str, &Aux>)> = Vec::new();
     let mut alone = Vec::new();
+    let cap = batch_size(tests.iter().filter(|t| !t.alone).count());
     for (i, t) in tests.iter().enumerate() {
         if t.alone {
             alone.push(vec![i]);
             continue;
         }
         let fits = |(b, names): &(Vec<usize>, BTreeMap<&str, &Aux>)| {
-            b.len() < batch_size() && !t.aux.iter().any(|a| names.get(a.name.as_str()).is_some_and(|b| *b != a))
+            b.len() < cap && !t.aux.iter().any(|a| names.get(a.name.as_str()).is_some_and(|b| *b != a))
         };
         let k = batches.iter().position(fits).unwrap_or_else(|| {
             batches.push(Default::default());

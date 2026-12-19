@@ -525,7 +525,7 @@ mod tests {
 /// Whether all of a node came from between the brackets of a macro call (it
 /// is the program's own, though a macro passed it on): a declaration in the
 /// arguments of `println!`, not one the macro makes.
-fn written_by_caller(ast: &Ast<'_>, n: NodeId) -> bool {
+pub(crate) fn written_by_caller(ast: &Ast<'_>, n: NodeId) -> bool {
     let nd = ast.node(n);
     nd.end > nd.first && (nd.first as usize..nd.end as usize).all(|j| j < ast.original_len as usize || passed_in(ast, j).is_some())
 }

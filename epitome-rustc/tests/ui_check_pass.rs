@@ -1098,6 +1098,9 @@ fn run(library: &Path, tests: &[&Test], want: Want) -> Vec<Option<String>> {
                 diagnostics.iter().filter(|d| d.krate as usize == first + i).map(|d| (d.code.to_string(), d.line)).collect();
             expected.sort();
             got.sort();
+            if std::env::var_os("EPITOME_UI_SHOW").is_some() {
+                eprintln!("{}: expected {expected:?}; got {got:?}", t.path.display());
+            }
             if expected == got {
                 return None;
             }

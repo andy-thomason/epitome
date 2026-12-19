@@ -1567,6 +1567,11 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     continue;
                 }
                 let mut loans: Set = Vec::new();
+                // (`&'a mut Foo<'a>`: what it borrows lasts as long as what
+                // it borrows holds.)
+                if *m == Mutbl::Mut && let Some(first) = dj.first() && syms.iter().any(|a| first.iter().any(|b| a.ties(b))) {
+                    union_into(&mut loans, &argv[j][0]);
+                }
                 for (j2, d2) in ins_w.iter().enumerate() {
                     if j2 == j {
                         continue;

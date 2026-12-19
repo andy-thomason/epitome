@@ -1564,6 +1564,20 @@ impl<'a, 's> Builder<'a, 's> {
         self.stmts_in(stmts, dest, node)
     }
 
+    /// A block's tail into `dest`: a `&mut` variable there is moved (not
+    /// reborrowed, as one passed on is).
+    fn tail_into(&mut self, s: NodeId, dest: &Place) -> R<()> {
+        if self.ast.kind(s) == Kind::PathExpr && matches!(self.tcx().kind(self.ty(s)?), TyKind::Ref(Mutbl::Mut, _)) {
+            let o = self.expr_operand(s)?;
+            if matches!(&o, Operand::Use(p) if p.proj.is_empty()) {
+                self.next_moved = true;
+            }
+            self.assign(dest, Rvalue::Use(o), s);
+            return Ok(());
+        }
+        self.expr_into(s, dest)
+    }
+
     fn stmts_in(&mut self, stmts: &[NodeId], dest: &Place, node: NodeId) -> R<()> {
         let adjusted = std::mem::take(&mut self.block_adjusted);
         self.push_scope(true);
@@ -1584,14 +1598,14 @@ impl<'a, 's> Builder<'a, 's> {
                 k if is_item(k) => {}
                 _ if Some(i) == last && self.scopes.len() >= 2 && (adjusted || matches!(self.cx.crates[self.cfg.krate as usize].edition, crate::lexer::Edition::E2015 | crate::lexer::Edition::E2018 | crate::lexer::Edition::E2021)) => {
                     let saved = self.tail_outer.replace((self.scopes.len() - 2, self.scopes.len()));
-                    let r = self.expr_into(s, dest);
+                    let r = self.tail_into(s, dest);
                     self.tail_outer = saved;
                     r?;
                     valued = true;
                 }
                 _ if Some(i) == last => {
                     self.push_scope(false);
-                    self.expr_into(s, dest)?;
+                    self.tail_into(s, dest)?;
                     self.pop_scope(s);
                     valued = true;
                 }

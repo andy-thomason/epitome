@@ -451,6 +451,8 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
                 match rv {
                     // A `&mut` a pattern binds by value is moved out of what it
                     // matched (not reborrowed, as one passed on is).
+                    // (A block's tail, a variable: noted when it is lowered.)
+                    Rvalue::Use(Operand::Use(p)) if s.moved && p.proj.is_empty() && !self.solver.may_be_copy(p.ty) => self.mov(p, s.node, st),
                     Rvalue::Use(Operand::Use(p))
                         if dest.proj.is_empty()
                             && !p.proj.is_empty()

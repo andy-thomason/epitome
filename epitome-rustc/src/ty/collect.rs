@@ -198,7 +198,11 @@ fn generics<'s>(tcx: &mut TyCtxt<'s>, env: &Env<'_, 's>, d: DefId) {
 fn arg_impl_traits(ast: &Ast, n: NodeId, out: &mut Vec<NodeId>) {
     for &c in ast.children(n) {
         match ast.kind(c) {
-            Kind::ImplTraitType => out.push(c),
+            Kind::ImplTraitType => {
+                out.push(c);
+                // (`impl IntoIterator<Item = impl Borrow<str>>`: another.)
+                arg_impl_traits(ast, c, out);
+            }
             Kind::FnPtrType => {}
             _ => arg_impl_traits(ast, c, out),
         }

@@ -1542,6 +1542,29 @@ impl<'a, 's> Builder<'a, 's> {
     /// A block's statements, in a scope of their own for the variables, each
     /// in one for its temporaries; the last, if an expression, is the value.
     fn stmts(&mut self, stmts: &[NodeId], dest: &Place, node: NodeId) -> R<()> {
+        // A block's value that holds a borrow is stored in its destination
+        // after the block's variables are gone (`let _x = { let s = ..;
+        // s.as_str() };` is an error though `_x` is not used again).
+        if dest.local != Local(0)
+            && dest.proj.is_empty()
+            && !self.is_never(dest.ty)
+            && !self.tcx().has_error(dest.ty)
+            && !self.tcx().has_infer(dest.ty)
+            && !self.is_prim(dest.ty)
+            && !matches!(self.tcx().kind(dest.ty), TyKind::Tuple(l) if self.tcx().tys(l).is_empty())
+            && stmts.last().is_some_and(|&l| !matches!(self.ast.kind(l), Kind::LetStmt | Kind::ExprStmt | Kind::EmptyStmt) && !is_item(self.ast.kind(l)))
+        {
+            let holder = self.temp(dest.ty, node);
+            self.stmts_in(stmts, &holder, node)?;
+            if self.cur.is_some() {
+                self.assign(dest, Rvalue::Use(Operand::Use(holder)), node);
+            }
+            return Ok(());
+        }
+        self.stmts_in(stmts, dest, node)
+    }
+
+    fn stmts_in(&mut self, stmts: &[NodeId], dest: &Place, node: NodeId) -> R<()> {
         let adjusted = std::mem::take(&mut self.block_adjusted);
         self.push_scope(true);
         let mut valued = false;
@@ -1926,6 +1949,17 @@ impl<'a, 's> Builder<'a, 's> {
             let ak = self.kids(arm);
             let next = self.new_block();
             let depth = self.scopes.len();
+            // (An arm's value that holds a borrow of the arm's own variables
+            // is stored in the match's destination after they are gone.)
+            let holder = (dest.local != Local(0)
+                && dest.proj.is_empty()
+                && !self.is_never(dest.ty)
+                && !self.tcx().has_error(dest.ty)
+                && !self.tcx().has_infer(dest.ty)
+                && !self.is_prim(dest.ty)
+                && !matches!(self.tcx().kind(dest.ty), TyKind::Tuple(l) if self.tcx().tys(l).is_empty()))
+            .then(|| self.temp(dest.ty, arm));
+            let arm_dest = holder.clone().unwrap_or_else(|| dest.clone());
             self.push_scope(true);
             let mark = self.binds.len();
             self.match_pat(ak[0], scrut.clone(), Some(next))?;
@@ -1954,9 +1988,12 @@ impl<'a, 's> Builder<'a, 's> {
                 self.flush_binds(mark, arm);
             }
             if let Some(&body) = ak.get(i) {
-                self.expr_into(body, dest)?;
+                self.expr_into(body, &arm_dest)?;
             }
             self.exit_to(depth, arm);
+            if holder.is_some() && self.cur.is_some() {
+                self.assign(dest, Rvalue::Use(Operand::Use(arm_dest.clone())), arm);
+            }
             self.goto(join, arm);
             // Failing the pattern or guard: out of the arm's scope too.
             self.at(next);

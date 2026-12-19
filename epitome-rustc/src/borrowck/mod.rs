@@ -118,7 +118,7 @@ impl Session {
                             let mut v = moves::check(cfg, tcx, &mut solver, &once, &fn_mut, &asked, &order);
                             v.extend(mutability::check(cfg, tcx, &fn_mut, &asked));
                             if std::env::var_os("EPITOME_NO_LOANS").is_none() {
-                                v.extend(loans::check(&lcx, cfg, &mut solver, &|n| ast.is_original(n)));
+                                v.extend(loans::check(&lcx, cfg, &mut solver, &|n| ast.is_original(n) || written_by_caller(ast, n)));
                             }
                             v
                         }))
@@ -520,6 +520,14 @@ mod tests {
         assert!(total > 20_000, "{total} bodies");
         assert!(out.cfgs.len() * 1000 >= total * 995, "{} of {total} built; not built: {:?}", out.cfgs.len(), &out.reasons()[..out.reasons().len().min(8)]);
     }
+}
+
+/// Whether all of a node came from between the brackets of a macro call (it
+/// is the program's own, though a macro passed it on): a declaration in the
+/// arguments of `println!`, not one the macro makes.
+fn written_by_caller(ast: &Ast<'_>, n: NodeId) -> bool {
+    let nd = ast.node(n);
+    nd.end > nd.first && (nd.first as usize..nd.end as usize).all(|j| j < ast.original_len as usize || passed_in(ast, j).is_some())
 }
 
 /// Token `i`, if a macro's expansion has it from between the brackets of the

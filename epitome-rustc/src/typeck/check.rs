@@ -1989,6 +1989,21 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         let args = self.item_args(d, path);
                         let kind = tcx.adts.get(&d).and_then(|a| a.variants.first()).map(|v| v.kind);
                         self.construct(n, d, &args);
+                        // A tuple struct's constructor takes its fields by
+                        // value: they are sized (`struct S([i32])`'s is not
+                        // callable).
+                        if kind == Some(CtorKind::Tuple)
+                            && let Some(v) = tcx.adts.get(&d).and_then(|a| a.variants.first())
+                        {
+                            let params = tcx.all_params(d);
+                            for f in &v.fields {
+                                let t = subst(tcx, f.ty, &params, &args);
+                                if !tcx.has_infer(self.infer.resolve(t)) && super::wf::is_unsized(tcx, &self.env, self.owner, t, 0) {
+                                    self.err(n, ErrorKind::TraitNotImplemented);
+                                    break;
+                                }
+                            }
+                        }
                         match kind {
                             Some(CtorKind::Tuple) => self.mk(TyKind::FnDef(d, tcx.list(args))),
                             Some(CtorKind::Unit) => self.mk(TyKind::Adt(d, tcx.list(args))),

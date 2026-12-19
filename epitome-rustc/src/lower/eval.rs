@@ -309,8 +309,19 @@ impl Session {
             let roots = exprs.iter().map(|t| Item::ConstExpr(t.k, t.f, t.init)).collect();
             let outcomes = self.evaluate(crates, r, tcx, index, res, target, roots, &exprs);
             for (t, o) in exprs.iter().zip(outcomes) {
-                if let Err(image::Stop::Panic(why, at)) = o {
-                    diags.push(self.const_error(crates, t, why, at));
+                match o {
+                    // A discriminant (or the like) that calls a `const fn`:
+                    // its value, for the layout of the enum to read.
+                    Ok(img) if matches!(tcx.kind(t.ty), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Bool | TyKind::Char) => {
+                        let bytes = &img.allocs[0].bytes;
+                        let mut v = bytes.iter().rev().fold(0u128, |v, &b| v << 8 | b as u128);
+                        if matches!(tcx.kind(t.ty), TyKind::Int(_)) && !bytes.is_empty() && bytes.len() < 16 && bytes[bytes.len() - 1] & 0x80 != 0 {
+                            v |= !0u128 << (8 * bytes.len());
+                        }
+                        tcx.evaluated.lock().unwrap().insert((t.k, t.f, t.init), v);
+                    }
+                    Err(image::Stop::Panic(why, at)) => diags.push(self.const_error(crates, t, why, at)),
+                    _ => {}
                 }
             }
         }

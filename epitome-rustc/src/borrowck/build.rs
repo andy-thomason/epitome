@@ -1479,6 +1479,12 @@ impl<'a, 's> Builder<'a, 's> {
             return Ok(());
         }
         let ct = self.ty(kids[0])?;
+        // (What is called is evaluated before its arguments.)
+        let pre = match tcx.kind(ct) {
+            TyKind::FnPtr(_) => Some(Callee::Value(self.expr_operand(kids[0])?)),
+            TyKind::Closure(..) | TyKind::Ref(..) => Some(Callee::Value(Operand::Use(self.expr_place(kids[0])?))),
+            _ => None,
+        };
         let args = self.operands(&arg_nodes)?;
         match tcx.kind(ct) {
             TyKind::FnDef(d, l) => match self.cx.r.defs[d.0 as usize].kind {
@@ -1494,13 +1500,13 @@ impl<'a, 's> Builder<'a, 's> {
                 _ => self.call_into(Callee::Fn(d, l), args, dest, n),
             },
             TyKind::FnPtr(_) => {
-                let f = self.expr_operand(kids[0])?;
-                self.call_into(Callee::Value(f), args, dest, n);
+                let f = pre.ok_or("no callee")?;
+                self.call_into(f, args, dest, n);
             }
             // A closure (or a reference to one) called as itself.
             TyKind::Closure(..) | TyKind::Ref(..) => {
-                let f = self.expr_place(kids[0])?;
-                self.call_into(Callee::Value(Operand::Use(f)), args, dest, n);
+                let f = pre.ok_or("no callee")?;
+                self.call_into(f, args, dest, n);
             }
             _ => return Err(format!("call of {}", tcx.display(self.cx.r, ct))),
         }

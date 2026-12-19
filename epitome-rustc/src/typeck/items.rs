@@ -353,7 +353,8 @@ impl<'s> Check<'_, 's> {
             .filter_map(|&m| {
                 let name = other.token(name_of(other, m)?).ident_name();
                 let required = match other.kind(m) {
-                    Kind::Fn => other.child(m, Kind::Block).is_none(),
+                    // (A default body that is unstable is not one to rely on.)
+                    Kind::Fn => other.child(m, Kind::Block).is_none() || has_attribute(other, m, "rustc_default_body_unstable"),
                     Kind::Const => !other.children(m).iter().any(|&c| crate::lower::is_expr(other.kind(c))),
                     _ => !other.children(m).iter().any(|&c| crate::lower::is_type(other.kind(c))),
                 };

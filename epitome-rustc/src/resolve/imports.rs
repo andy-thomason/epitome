@@ -58,6 +58,10 @@ impl<'s> Resolver<'s> {
         {
             return self.defs[d.0 as usize].module;
         }
+        // (`alloc` is a crate of the program only if it says `extern crate alloc`.)
+        if name == "alloc" && self.crate_deps[krate as usize].is_none() && !matches!(self.crate_names[krate as usize].as_str(), "core" | "alloc" | "std" | "proc_macro" | "test" | "panic_unwind" | "panic_abort" | "unwind" | "std_detect" | "hashbrown" | "compiler_builtins" | "rustc_std_workspace_core" | "rustc_std_workspace_alloc" | "rustc_std_workspace_std") {
+            return None;
+        }
         if let Some(deps) = &self.crate_deps[krate as usize]
             && !deps.iter().any(|d| d == name || d.strip_prefix(name).is_some_and(|r| r.starts_with("::")))
         {

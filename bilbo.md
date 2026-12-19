@@ -31,3 +31,7 @@ Next: the solver depth problem (drives many typeck entries).
 
 Counted at 359d01c (merge of #373): typeck 2072, check-pass 37, borrowck 420 (2,529 in all).
 Rate while working on E0277 (first 22 minutes): about 17 fixed per hour, so about 150 hours for everything at that pace. The fixes are long-tail (one mechanism per three to ten tests), and some of the rest need nightly-only features.
+
+## Found while working the solver list
+- **Traits in scope for method calls.** `s.abc()` finds a method of any trait of an accessible crate, whether or not the trait is imported (`can_use` checks crates only). rustc gives E0599 unless the trait is in scope (a `use`, a glob, `use T as _`, the prelude, an enclosing block's `use`, macro hygiene). About 20 typeck tests wait on it (`suggestions/use-placement-typeck`, `hygiene/trait_items`, `imports/issue-114682-3`). Risky: a wrong scope rule rejects valid code, so it needs a run over all of std first.
+- **Unresolved names cascade.** Type errors after an unresolved name in a signature (`projection-error`) still leak; the filter keeps E0308 and E0061 beyond the name's column.

@@ -47,7 +47,11 @@ pub fn mutating_closures(cfgs: &[Cfg], tcx: &TyCtxt) -> FastSet<ClosureId> {
                 let data = &cfg.blocks[b.0 as usize];
                 let calls = matches!(&data.term, Some((Term::Call { func: Callee::Value(Operand::Use(p)), .. }, _))
                     if in_env(p) && matches!(tcx.kind(p.ty), TyKind::Closure(c, _, _) if out.contains(&c)));
+                // A captured `&mut` handed on is reborrowed mutably.
+                let passes_mut = matches!(&data.term, Some((Term::Call { args, .. }, _))
+                    if args.iter().any(|a| matches!(a, Operand::Use(p) if in_env(p) && matches!(tcx.kind(p.ty), TyKind::Ref(Mutbl::Mut, _)))));
                 calls
+                    || passes_mut
                     || data.stmts.iter().any(|s| match &s.kind {
                         StmtKind::Assign(dest, rv) => {
                             (!dest.proj.is_empty() && in_env(dest)) || matches!(rv, Rvalue::Ref(Mutbl::Mut, p) | Rvalue::AddrOf(Mutbl::Mut, p) if in_env(p))

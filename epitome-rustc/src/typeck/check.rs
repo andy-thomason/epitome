@@ -2476,7 +2476,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
             // `Pin<&mut T>` also as `Pin<&T>` (`pin_ergonomics`).
             let pin_shared = match tcx.kind(t) {
-                TyKind::Adt(d, l) if Some(d) == self.lang("pin") => match tcx.kind(self.infer.shallow(tcx.tys(l)[0])) {
+                TyKind::Adt(d, l) if Some(d) == self.lang("pin") && self.ast.tokens.iter().take(400).any(|t| t.0 == "pin_ergonomics") => match tcx.kind(self.infer.shallow(tcx.tys(l)[0])) {
                     TyKind::Ref(Mutbl::Mut, x) => Some(tcx.pin(self.mk_ref(Mutbl::Not, x))),
                     _ => None,
                 },

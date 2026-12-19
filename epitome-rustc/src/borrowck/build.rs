@@ -1889,7 +1889,16 @@ impl<'a, 's> Builder<'a, 's> {
         // What an `if let` binds, and its scrutinee's temporaries: for the
         // `then` branch, dropped before the `else`.
         self.push_scope(true);
+        // (In a tail expression, before edition 2024, the scrutinee's
+        // temporaries last as long as the block's other temporaries.)
+        let outer = self.tail_outer;
+        if let Some((o, d)) = outer
+            && d == depth
+        {
+            self.tail_outer = Some((o, self.scopes.len()));
+        }
         self.cond(kids[0], els)?;
+        self.tail_outer = outer;
         self.expr_into(kids[1], dest)?;
         self.exit_to(depth, n);
         self.goto(join, n);

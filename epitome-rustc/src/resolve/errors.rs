@@ -42,6 +42,25 @@ impl Session {
         found
     }
 
+    /// E0601: a program (not a library, a test harness or a `no_main` crate)
+    /// with no `main` at its root.
+    pub fn main_diagnostics(&self, crates: &[ParsedCrate<'_>], r: &Resolver<'_>, only: &[u32]) -> Vec<Diagnostic> {
+        let mut out = Vec::new();
+        for &k in only {
+            let Some(file) = crates[k as usize].files.first() else { continue };
+            let text = std::fs::read_to_string(&file.path).unwrap_or_default();
+            let special = ["crate_type", "crate-type", "no_main", "no_core", "no_std", "#[start]", "--test", "proc-macro", "no_mangle", "rustc_main", "lang = \"start\"", "-Zcrate-attr", "#![test_runner", "#[test]", "extern \"C\" fn main"];
+            if special.iter().any(|s| text.contains(s)) {
+                continue;
+            }
+            let root = r.roots[k as usize];
+            if r.lookup(root, "main", Ns::Value, root).is_none() {
+                out.push(self.diagnostic_at(&file.ast, file.ast.root, k, ErrorKind::MainNotFound));
+            }
+        }
+        out
+    }
+
     /// The names of the crates `only` that do not resolve. A name an import
     /// that failed would have bound is not reported again.
     pub fn name_diagnostics(&self, crates: &[ParsedCrate<'_>], r: &Resolver<'_>, only: &[u32]) -> Vec<Diagnostic> {

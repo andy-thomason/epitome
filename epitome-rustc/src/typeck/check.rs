@@ -3301,6 +3301,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
         if both_prim || self.infer.var_kind(sa).is_some() && self.infer.var_kind(sb).is_some() {
             if !shift {
                 self.coerce(kids[2], b, a);
+                // `usize + u16`: besides the right side's type being wrong,
+                // no `Add<u16>` is implemented for `usize`.
+                let (ra, rb) = (self.infer.resolve(sa), self.infer.resolve(sb));
+                let numeric = |t: Ty| matches!(tcx.kind(t), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_));
+                if numeric(ra) && numeric(rb) && ra != rb {
+                    self.err(n, ErrorKind::OperandNotImplemented);
+                }
             }
             return if assign { self.unit() } else { a };
         }

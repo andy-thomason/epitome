@@ -173,8 +173,6 @@ derives/deriving-with-repr-packed-move-errors.rs: no diagnostics (missing E0507@
 derives/deriving-with-repr-packed-no-clone-suggestion.rs: no diagnostics (missing E0507@5 E0507@5)
 did_you_mean/issue-31424.rs: no diagnostics (missing E0596@7)
 did_you_mean/issue-34126.rs: no diagnostics (missing E0596@6)
-did_you_mean/issue-34337.rs: no diagnostics (missing E0596@6)
-did_you_mean/issue-37139.rs: no diagnostics (missing E0596@12)
 drop/if-let-rescope-borrowck-suggestions.rs: no diagnostics (missing E0716@21 E0716@23 E0716@26)
 dropck/drop-with-active-borrows-1.rs: no diagnostics (missing E0505@4)
 dropck/drop-with-active-borrows-2.rs: no diagnostics (missing E0515@3)
@@ -335,8 +333,7 @@ pattern/deref-patterns/cant_move_out_of_pattern.rs: before borrowck: type check:
 pattern/deref-patterns/fake_borrows.rs: no diagnostics (missing E0502@8 E0502@15 E0510@25 E0510@32)
 pattern/move-ref-patterns/borrowck-move-ref-pattern.rs: no diagnostics (missing E0382@30 E0505@14)
 pattern/move-ref-patterns/move-ref-patterns-closure-captures-inside.rs: wrong diagnostics (missing E0382@76 E0382@77 E0382@78 E0382@79 E0382@80 E0382@81 E0382@82 E0382@83 E0382@84 E0382@112 E0382@113 E0382@114 E0382@115 E0382@116 E0382@117 E0382@118 E0382@119 E0382@120; extra E0508@72 E0508@74 E0508@108 E0508@110)
-pattern/move-ref-patterns/pattern-ref-bindings-reassignment.rs: no diagnostics (missing E0384@22)
-pattern/mut-ref-mut-2021.rs: no diagnostics (missing E0384@21 E0384@51)
+pattern/mut-ref-mut-2021.rs: wrong diagnostics (missing ; extra E0384@18 E0384@24 E0384@36 E0384@48 E0384@54)
 pattern/rfc-3627-match-ergonomics-2024/experimental/borrowck-errors.rs#classic2024: before borrowck: type check: reference pattern on a value that is not a reference
 pattern/rfc-3627-match-ergonomics-2024/experimental/borrowck-errors.rs#structural2021: wrong diagnostics (missing ; extra E0596@43 E0596@48)
 pattern/rfc-3627-match-ergonomics-2024/experimental/borrowck-errors.rs#structural2024: wrong diagnostics (missing ; extra E0596@43 E0596@48)

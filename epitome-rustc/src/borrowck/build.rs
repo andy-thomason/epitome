@@ -710,7 +710,7 @@ impl<'a, 's> Builder<'a, 's> {
         for (i, &e) in nodes.iter().enumerate() {
             let o = self.expr_operand(e)?;
             // (Unless what is evaluated after it cannot change it.)
-            out.push(if nodes[i + 1..].iter().any(|&n| !self.is_pure(n)) { self.freeze(o, e) } else { o });
+            out.push(if nodes[i + 1..].iter().any(|&n| !self.is_pure(n)) { self.freeze_in(o, e, true) } else { o });
         }
         Ok(out)
     }
@@ -726,11 +726,17 @@ impl<'a, 's> Builder<'a, 's> {
 
     /// A place operand copied into a temporary.
     fn freeze(&mut self, o: Operand, node: NodeId) -> Operand {
+        self.freeze_in(o, node, false)
+    }
+
+    /// `freeze`, and what is not `Copy` is moved too where it is evaluated (an
+    /// operand of a call or an aggregate, not of a comparison).
+    fn freeze_in(&mut self, o: Operand, node: NodeId, moving: bool) -> Operand {
         let Operand::Use(p) = &o else { return o };
         if p.proj.is_empty() && self.cfg.locals[p.local.0 as usize].kind == LocalKind::Temp {
             return o;
         }
-        if self.tcx().has_error(p.ty) || self.tcx().has_infer(p.ty) {
+        if self.tcx().has_error(p.ty) || self.tcx().has_infer(p.ty) || !(moving || self.solver.may_be_copy(p.ty)) {
             return o;
         }
         let t = self.temp(p.ty, node);
@@ -1401,7 +1407,7 @@ impl<'a, 's> Builder<'a, 's> {
                             Operand::Use(self.place_of_local(*lp)?)
                         }
                     };
-                    given[i] = Some(if kids.len() > 2 { self.freeze(o, f) } else { o });
+                    given[i] = Some(if kids.len() > 2 { self.freeze_in(o, f, true) } else { o });
                 }
                 Kind::StructBase => base = fk.first().copied(),
                 _ => {}

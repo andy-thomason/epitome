@@ -1545,6 +1545,13 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         let outlived = |a: &Sym, b: &Sym| matches!((a, b), (Sym::Reg(r), Sym::Par(p, _) | Sym::ParAny(p)) if sig.ty_outlives.iter().any(|(t, x)| x == r && matches!(t, RTy::Param(q) if q == p)));
                         if syms.iter().any(|a| d2.iter().any(|b| a.ties(b) || outlived(a, b))) {
                             union_into(&mut result[o], &argv[j][k]);
+                            // (`&'a &'b T`: `'b: 'a`, so what `'b` holds is held
+                            // as long as `'a` is.)
+                            if k == 0 && matches!(sig.inputs[j], RTy::Ref(..)) {
+                                for deeper in argv[j].iter().skip(1) {
+                                    union_into(&mut result[o], deeper);
+                                }
+                            }
                         }
                     }
                 }

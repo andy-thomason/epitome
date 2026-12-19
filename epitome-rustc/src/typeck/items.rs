@@ -201,6 +201,12 @@ impl<'s> Check<'_, 's> {
         let assoc = self.r.defs[d.0 as usize].kind == DefKind::AssocType;
         let Some(&last) = ast.children(path).iter().rev().find(|&&s| ast.kind(s) == Kind::Segment) else { return };
         if ast.child(last, Kind::FnSugar).is_some() {
+            // `Trait(A) -> B` is for the `Fn` traits only.
+            let def = &self.r.defs[d.0 as usize];
+            if def.kind == DefKind::Trait && !matches!(def.name, "Fn" | "FnMut" | "FnOnce" | "AsyncFn" | "AsyncFnMut" | "AsyncFnOnce") {
+                self.report(path, ErrorKind::GenericCount);
+                self.report(path, ErrorKind::AssocTypeNotFound);
+            }
             return;
         }
         // (The name written is the item's: not an alias of an import.)

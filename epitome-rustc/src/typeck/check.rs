@@ -2757,6 +2757,26 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 {
                     self.err(n, ErrorKind::TraitNotImplemented);
                 }
+                // What is made a trait object by a cast implements it (`&() as
+                // &dyn Display`).
+                if let (TyKind::Ref(_, x) | TyKind::Ptr(_, x), TyKind::Ref(_, y) | TyKind::Ptr(_, y)) = (tcx.kind(s), tcx.kind(self.infer.shallow(target)))
+                    && matches!(tcx.kind(self.infer.shallow(y)), TyKind::Dyn(_))
+                {
+                    let x = self.infer.shallow(x);
+                    if self.infer.var_kind(x).is_none()
+                        && !tcx.has_infer(self.infer.resolve(x))
+                        && !tcx.has_error(x)
+                        && !matches!(tcx.kind(x), TyKind::Dyn(_) | TyKind::Param(_) | TyKind::Opaque(..) | TyKind::Projection(..) | TyKind::Closure(..) | TyKind::FnDef(..))
+                        && !super::wf::is_unsized(tcx, &self.env, self.owner, x, 0)
+                    {
+                        let p = self.probe();
+                        let ok = self.unsizes_to(x, y);
+                        self.rollback(p);
+                        if !ok {
+                            self.err(n, ErrorKind::TraitNotImplemented);
+                        }
+                    }
+                }
                 let pointee = |k: TyKind| match k {
                     TyKind::Ref(_, x) | TyKind::Ptr(_, x) => Some(x),
                     TyKind::Adt(_, l) => tcx.tys(l).first().copied(),

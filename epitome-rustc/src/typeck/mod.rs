@@ -1130,7 +1130,7 @@ pub fn quiet_ambiguity(diags: &mut Vec<crate::borrowck::Diagnostic>) {
     let named: FastSet<u32> = diags.iter().filter(|d| by_name(d.code)).map(|d| d.krate).collect();
     let others: Vec<(u32, String, usize, usize)> = diags.iter().filter(|d| !matches!(d.code, E0282 | E0658)).map(|d| (d.krate, d.file.clone(), d.line, d.col as usize)).collect();
     diags.retain(|d| {
-        d.code != E0282 || !named.contains(&d.krate) && !others.iter().any(|o| o.0 == d.krate && o.1 == d.file && (o.2, o.3) <= (d.line, d.col as usize))
+        d.code != E0282 || !named.contains(&d.krate) && !others.iter().any(|o| o.0 == d.krate && o.1 == d.file && o.2 <= d.line)
     });
     // A trait object of a trait that cannot be one (E0038), and a `Copy`
     // impl that cannot be (E0204), are said once: what else it makes

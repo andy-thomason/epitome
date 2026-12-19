@@ -602,7 +602,7 @@ impl<'w, 's> Walker<'w, 's> {
                 .children(f)
                 .iter()
                 .copied()
-                .filter(|&p| self.ast.kind(p) == Kind::TypeParam)
+                .filter(|&p| matches!(self.ast.kind(p), Kind::TypeParam | Kind::ConstParam))
                 .collect::<Vec<_>>()
             && !params.is_empty()
         {
@@ -610,7 +610,11 @@ impl<'w, 's> Walker<'w, 's> {
             for p in params {
                 if let Some(name) = self.ast.child(p, Kind::Name) {
                     let name = self.ast.token(name).ident_name();
-                    self.rib().types.push((name, Res::Generic(p)));
+                    if self.ast.kind(p) == Kind::ConstParam {
+                        self.rib().values.push((name, ANY_CTX, Res::Generic(p)));
+                    } else {
+                        self.rib().types.push((name, Res::Generic(p)));
+                    }
                 }
             }
             self.walk_node(n);

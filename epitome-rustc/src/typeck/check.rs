@@ -4488,7 +4488,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 | Kind::ParenPat
                 | Kind::GuardPat
         ) || kind == Kind::IdentPat && self.r.res_of(self.k as usize, self.file as usize, p).is_some();
-        let t = if peels || kind == Kind::RefPat { self.norm(t) } else { t };
+        // A string literal is itself a reference: it is matched against the
+        // type given, not through its references.
+        let string_lit = kind == Kind::LitPat
+            && ast.children(p).first().is_some_and(|&c| ast.kind(c) == Kind::Literal && matches!(ast.text(c).trim_start_matches(['b', 'c', 'r']).chars().next(), Some('"' | '#')));
+        let peels = peels && !string_lit;
+        let t = if peels || string_lit || kind == Kind::RefPat { self.norm(t) } else { t };
         if peels && let TyKind::Ref(m, inner) = tcx.kind(self.infer.shallow(t)) {
             let bm = if by_ref && bm == Mutbl::Not { Mutbl::Not } else { m };
             *self.pat_derefs.entry(p).or_default() += 1;
@@ -4656,8 +4661,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         Kind::Literal => {
                             let lt = self.literal(k, Some(t));
                             // (`let true = 22;`: a literal of another type.)
-                            if !self.infer.unify(lt, t) && kind == Kind::LitPat && !tcx.has_error(self.infer.resolve(t)) && !matches!(tcx.kind(self.infer.shallow(lt)), TyKind::Ref(..)) {
-                                self.err(k, ErrorKind::MismatchedTypes);
+                            if !self.infer.unify(lt, t) && kind == Kind::LitPat && !tcx.has_error(self.infer.resolve(t)) {
+                                // (A byte string also matches a slice of bytes.)
+                                let slice = matches!(tcx.kind(self.infer.shallow(t)), TyKind::Ref(_, x) if matches!(tcx.kind(self.infer.shallow(x)), TyKind::Slice(_)));
+                                if !(slice && ast.text(k).starts_with('b')) {
+                                    self.err(k, ErrorKind::MismatchedTypes);
+                                }
                             }
                         }
                         Kind::Unary => {

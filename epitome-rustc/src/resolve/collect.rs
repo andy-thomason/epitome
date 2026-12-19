@@ -27,6 +27,10 @@ pub(super) fn collect<'s>(session: &Session, crates: &[ParsedCrate<'s>]) -> Reso
             m
         },
         crate_deps: crates.iter().map(|c| c.deps.clone()).collect(),
+        crate_user: {
+            let lib = crate::sysroot::rust_src();
+            crates.iter().map(|c| !(lib.as_ref().is_some_and(|l| c.dir.starts_with(l)) || { let d = c.dir.to_string_lossy(); d.contains("/rustlib/src/") || d.contains("/library/") })).collect()
+        },
         crate_proc_macros: crates.iter().map(|c| c.proc_macros.iter().map(|p| p.0.clone()).collect()).collect(),
         editions: crates.iter().map(|c| c.edition).collect(),
         preludes: vec![None; crates.len()],
@@ -145,6 +149,7 @@ impl<'s> Resolver<'s> {
             block,
             names: FastMap::default(),
             globs: Vec::new(),
+            anon_traits: Vec::new(),
         });
         id
     }
@@ -170,6 +175,9 @@ impl<'s> Resolver<'s> {
     /// stays, except that a later macro shadows an earlier one.
     pub(super) fn bind(&mut self, m: ModId, name: &'s str, ns: Ns, res: Res, vis: Vis) {
         if name == "_" || name.is_empty() {
+            if name == "_" && let Res::Def(d) = res {
+                self.modules[m.0 as usize].anon_traits.push(d);
+            }
             return;
         }
         let module = &mut self.modules[m.0 as usize];
@@ -612,6 +620,10 @@ impl<'c, 'r, 's> Collector<'c, 'r, 's> {
         match tail.map(|t| (t, self.ast.kind(t))) {
             Some((_, Kind::UseGlob)) => import(self.r, path, ImportKind::Glob),
             Some((g, Kind::UseGroup)) => {
+                // `use foo::{};` binds nothing, but `foo` must exist.
+                if self.ast.children(g).is_empty() && !path.is_empty() {
+                    import(self.r, path.clone(), ImportKind::Single("_"));
+                }
                 for sub in self.ast.children(g).to_vec() {
                     self.use_tree(sub, path.clone(), rooted, edition, m, vis, item);
                 }

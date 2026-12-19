@@ -451,6 +451,8 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
                 match rv {
                     // A `&mut` a pattern binds by value is moved out of what it
                     // matched (not reborrowed, as one passed on is).
+                    // (A block's tail, a variable: noted when it is lowered.)
+                    Rvalue::Use(Operand::Use(p)) if s.moved && p.proj.is_empty() && !self.solver.may_be_copy(p.ty) => self.mov(p, s.node, st),
                     Rvalue::Use(Operand::Use(p))
                         if dest.proj.is_empty()
                             && !p.proj.is_empty()
@@ -471,7 +473,22 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
                             }
                         }
                     }
-                    Rvalue::Aggregate(_, os) => os.iter().for_each(|o| self.operand(o, s.node, st)),
+                    Rvalue::Aggregate(kind, os) => {
+                        for o in os {
+                            // A closure that captures a `&mut` by value has it
+                            // (it is not reborrowed as an argument is).
+                            match o {
+                                Operand::Use(p)
+                                    if matches!(kind, AggKind::Closure(c) if self.cfg.move_closures.contains(c))
+                                        && matches!(self.tcx.kind(p.ty), TyKind::Ref(crate::ty::Mutbl::Mut, _))
+                                        && !self.solver.may_be_copy(p.ty) =>
+                                {
+                                    self.mov(p, s.node, st)
+                                }
+                                _ => self.operand(o, s.node, st),
+                            }
+                        }
+                    }
                     Rvalue::Ref(_, p) | Rvalue::AddrOf(_, p) | Rvalue::Discriminant(p) | Rvalue::Len(p) => self.read(p, s.node, st),
                     Rvalue::CaptureRef(p) => self.read_shallow(p, s.node, st),
                 }
@@ -493,7 +510,20 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
                         _ => self.operand(o, node, st),
                     }
                 }
-                for a in args {
+                for (i, a) in args.iter().enumerate() {
+                    // A `&mut` passed where the parameter is a type parameter
+                    // is moved (it is reborrowed only where a `&mut` is
+                    // written).
+                    if let (Operand::Use(p), Callee::Fn(d, _)) = (a, func)
+                        && matches!(self.tcx.kind(p.ty), TyKind::Ref(crate::ty::Mutbl::Mut, _))
+                        && !self.solver.may_be_copy(p.ty)
+                        && let Some(Some(sig)) = self.tcx.fn_sig.get(d.0 as usize)
+                        && let Some(&decl) = self.tcx.tys(self.tcx.sig_of(*sig).inputs).get(i)
+                        && matches!(self.tcx.kind(decl), TyKind::Param(_))
+                    {
+                        self.mov(p, node, st);
+                        continue;
+                    }
                     self.operand(a, node, st);
                 }
                 self.assign(dest, node, st);

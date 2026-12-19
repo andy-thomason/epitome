@@ -26,7 +26,7 @@ struct Walk<'a, 's> {
     /// The nodes around the one being read.
     above: Vec<NodeId>,
     /// The labels in scope.
-    labels: Vec<&'s str>,
+    labels: Vec<(&'s str, bool)>,
     out: Vec<Diagnostic>,
 }
 
@@ -617,11 +617,11 @@ impl<'s> Walk<'_, 's> {
         match kind {
             Kind::Fn | Kind::Closure | Kind::Const | Kind::Static => outer = Some(std::mem::take(&mut self.labels)),
             Kind::Block | Kind::Loop | Kind::While | Kind::For => {
-                self.labels.extend(kids.iter().filter(|&&c| ast.kind(c) == Kind::Lifetime).map(|&c| ast.token(c).0));
+                self.labels.extend(kids.iter().filter(|&&c| ast.kind(c) == Kind::Lifetime).map(|&c| (ast.token(c).0, crate::borrowck::written_by_caller(ast, c))));
             }
             Kind::Break | Kind::Continue => {
                 if let Some(&l) = kids.first().filter(|&&c| ast.kind(c) == Kind::Lifetime)
-                    && !self.labels.contains(&ast.token(l).0)
+                    && !self.labels.contains(&(ast.token(l).0, crate::borrowck::written_by_caller(ast, l)))
                 {
                     self.report(l, ErrorKind::UndeclaredLabel);
                 }

@@ -1431,13 +1431,18 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 if let Some((inputs, output)) = self.callable_sig(d, l) {
                     let s = tcx.sig_of(s);
                     let want_in = tcx.tys(s.inputs);
-                    let ok = inputs.len() == want_in.len()
+                    // (The same calling convention, and not an `unsafe fn` to a
+                    // safe pointer.)
+                    let own = tcx.fn_sig.get(d.0 as usize).copied().flatten().map(|x| tcx.sig_of(x));
+                    let same_abi = own.as_ref().is_none_or(|o| o.abi == s.abi && (!o.unsafety || s.unsafety));
+                    let ok = same_abi
+                        && inputs.len() == want_in.len()
                         && inputs.iter().zip(&want_in).all(|(&a, &b)| self.unify_alias(a, b))
                         && self.unify_alias(output, s.output);
                     if ok {
                         self.adjust(n, vec![Adjust::ReifyFnPointer], w);
+                        return true;
                     }
-                    return ok;
                 }
             }
             // `fn(T)` to `unsafe fn(T)`: the same pointer.
@@ -2430,7 +2435,22 @@ impl<'a, 's> FnCtxt<'a, 's> {
     fn method_call(&mut self, n: NodeId, recv_node: NodeId, recv_ty: Ty, name: &str) -> Option<(DefId, Vec<Ty>, Ty)> {
         let s = self.probe();
         let steps = self.autoderef(recv_ty);
-        let found = self.method_call_in(n, recv_node, &steps, name, true).or_else(|| self.method_call_in(n, recv_node, &steps, name, false));
+        let mut found = self.method_call_in(n, recv_node, &steps, name, true);
+        if found.is_none() {
+            found = self.method_call_in(n, recv_node, &steps, name, false);
+            // A method of a standard library trait that is not in scope (as
+            // `write!` on a `String` without `use std::fmt::Write`).
+            if let Some((item, ..)) = &found
+                && let Some(tr) = crate::regions::sig::parent_of(self.r, *item)
+                && self.r.defs[tr.0 as usize].kind == DefKind::Trait
+                && (self.r.defs[tr.0 as usize].krate == self.k || matches!(self.env.crates[self.r.defs[tr.0 as usize].krate as usize].name.as_str(), "core" | "alloc" | "std"))
+                && !self.in_scope(tr)
+                && !self.in_some_block(tr)
+                && !steps.iter().any(|&(t, _)| matches!(self.tcx.kind(self.infer.shallow(t)), TyKind::Dyn(_) | TyKind::Param(_) | TyKind::Opaque(..) | TyKind::Projection(..)))
+            {
+                self.err(n, ErrorKind::MethodNotFound);
+            }
+        }
         if found.is_some() || steps.len() < 2 && !steps.iter().any(|&(t, _)| self.reveal_own(t) != t) {
             return found;
         }
@@ -2460,7 +2480,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
             // `Pin<&mut T>` also as `Pin<&T>` (`pin_ergonomics`).
             let pin_shared = match tcx.kind(t) {
-                TyKind::Adt(d, l) if Some(d) == self.lang("pin") => match tcx.kind(self.infer.shallow(tcx.tys(l)[0])) {
+                TyKind::Adt(d, l) if Some(d) == self.lang("pin") && self.ast.tokens.iter().take(400).any(|t| t.0 == "pin_ergonomics") => match tcx.kind(self.infer.shallow(tcx.tys(l)[0])) {
                     TyKind::Ref(Mutbl::Mut, x) => Some(tcx.pin(self.mk_ref(Mutbl::Not, x))),
                     _ => None,
                 },
@@ -2741,6 +2761,26 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     && matches!(tcx.kind(self.infer.shallow(y)), TyKind::Dyn(_))
                 {
                     self.err(n, ErrorKind::TraitNotImplemented);
+                }
+                // What is made a trait object by a cast implements it (`&() as
+                // &dyn Display`).
+                if let (TyKind::Ref(_, x) | TyKind::Ptr(_, x), TyKind::Ref(_, y) | TyKind::Ptr(_, y)) = (tcx.kind(s), tcx.kind(self.infer.shallow(target)))
+                    && matches!(tcx.kind(self.infer.shallow(y)), TyKind::Dyn(_))
+                {
+                    let x = self.infer.shallow(x);
+                    if self.infer.var_kind(x).is_none()
+                        && !tcx.has_infer(self.infer.resolve(x))
+                        && !tcx.has_error(x)
+                        && !matches!(tcx.kind(x), TyKind::Dyn(_) | TyKind::Param(_) | TyKind::Opaque(..) | TyKind::Projection(..) | TyKind::Closure(..) | TyKind::FnDef(..))
+                        && !super::wf::is_unsized(tcx, &self.env, self.owner, x, 0)
+                    {
+                        let p = self.probe();
+                        let ok = self.unsizes_to(x, y);
+                        self.rollback(p);
+                        if !ok {
+                            self.err(n, ErrorKind::TraitNotImplemented);
+                        }
+                    }
                 }
                 let pointee = |k: TyKind| match k {
                     TyKind::Ref(_, x) | TyKind::Ptr(_, x) => Some(x),
@@ -4779,10 +4819,26 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let st = self.infer.shallow(t);
                 let elem = match tcx.kind(st) {
                     // `[_, _]` with no `..`: an array of that many.
-                    TyKind::Array(e, _) => {
-                        if !kids.iter().any(|&k| self.has_rest(k)) {
+                    TyKind::Array(e, n) => {
+                        let rest = kids.iter().any(|&k| self.has_rest(k));
+                        if !rest {
                             let len = self.mk(TyKind::Array(e, tcx.konst(crate::ty::Const::Value(kids.len() as u128))));
-                            self.infer.unify(st, len);
+                            let probe = self.probe();
+                            // (A parameter is not a number of elements.)
+                            if matches!(tcx.const_of(self.infer.resolve_const(n)), crate::ty::Const::Param(_)) {
+                                let _ = self.err(p, ErrorKind::MismatchedTypes);
+                            } else if !self.infer.unify(st, len) {
+                                self.rollback(probe);
+                                match tcx.const_of(self.infer.resolve_const(n)) {
+                                    crate::ty::Const::Value(_) => drop(self.err(p, ErrorKind::ArrayPatternLen)),
+                                    crate::ty::Const::Param(_) => drop(self.err(p, ErrorKind::MismatchedTypes)),
+                                    _ => {}
+                                }
+                            }
+                        } else if let crate::ty::Const::Value(have) = tcx.const_of(self.infer.resolve_const(n))
+                            && (kids.len() as u128 - 1) > have
+                        {
+                            let _ = self.err(p, ErrorKind::ArrayPatternMin);
                         }
                         e
                     }

@@ -147,7 +147,7 @@ impl<'w, 's> Walker<'w, 's> {
             }
         }
         if ns == Ns::Type
-            && let Some(root) = r.extern_prelude(self.krate, name)
+            && let Some(root) = r.extern_prelude_in(self.krate, name, true)
         {
             return Some(Res::Def(r.modules[root.0 as usize].def.unwrap()));
         }

@@ -1892,7 +1892,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
 
     /// Whether trait `tr` is in scope in the body: by name in its module
     /// (or the blocks and impls around it), or in the prelude.
-    fn in_scope(&mut self, tr: DefId) -> bool {
+    pub(super) fn in_scope(&mut self, tr: DefId) -> bool {
         if let Some(&b) = self.scope_cache.get(&tr) {
             return b;
         }
@@ -1901,11 +1901,24 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let mut found = false;
         let mut cur = r.defs[self.owner.0 as usize].parent;
         while let Some(m) = cur {
-            if r.lookup(m, name, Ns::Type, m) == Some(Res::Def(tr)) {
+            let module = &r.modules[m.0 as usize];
+            // (Inside `impl Trait for T`, or `trait Trait`, it is in scope.)
+            if let Some(d) = module.def {
+                let own = match r.defs[d.0 as usize].kind {
+                    DefKind::Trait => d == tr,
+                    DefKind::Impl => self.tcx.impl_index.get(&d).is_some_and(|&i| self.tcx.impls[i].trait_ref.as_ref().is_some_and(|t| t.def == tr)),
+                    _ => false,
+                };
+                if own {
+                    found = true;
+                    break;
+                }
+            }
+            // (By its name, under another (`use Trait as T`), or as `_`.)
+            if r.lookup(m, name, Ns::Type, m) == Some(Res::Def(tr)) || module.anon_traits.contains(&tr) || module.names.values().any(|b| b.res == Res::Def(tr)) {
                 found = true;
                 break;
             }
-            let module = &r.modules[m.0 as usize];
             if module.normal == m {
                 break;
             }
@@ -1916,6 +1929,36 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
         self.scope_cache.insert(tr, found);
         found
+    }
+
+    /// Whether a `use` of trait `tr` in a block inside the body's container
+    /// (the blocks of any body there: where the body's own is not known).
+    pub(super) fn in_some_block(&mut self, tr: DefId) -> bool {
+        let r = self.r;
+        let Some(top) = r.defs[self.owner.0 as usize].parent else { return false };
+        let name = r.defs[tr.0 as usize].name;
+        let owner_krate = r.defs[self.owner.0 as usize].krate;
+        r.modules.iter().enumerate().any(|(i, m)| {
+            if !m.block || m.krate != owner_krate {
+                return false;
+            }
+            let mut cur = m.parent;
+            let mut depth = 0;
+            let mut inside = false;
+            while let Some(p) = cur {
+                if p == top || p == r.modules[top.0 as usize].normal {
+                    inside = true;
+                    break;
+                }
+                depth += 1;
+                if depth > 12 {
+                    break;
+                }
+                cur = r.modules[p.0 as usize].parent;
+            }
+            let _ = i;
+            inside && (m.anon_traits.contains(&tr) || m.names.get(&(name, Ns::Type)).is_some_and(|b| b.res == Res::Def(tr)) || m.names.values().any(|b| b.res == Res::Def(tr)))
+        })
     }
 
     /// A trait method `name` whose receiver is `recv`: the method, the

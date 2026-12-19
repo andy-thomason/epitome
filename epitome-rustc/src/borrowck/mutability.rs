@@ -114,6 +114,8 @@ pub fn check(cfg: &Cfg, tcx: &TyCtxt, fn_mut: &FastSet<ClosureId>, asked: &FastM
         if let Some((Term::Call { func: Callee::Value(Operand::Use(p)), .. }, node)) = &data.term
             && let TyKind::Closure(c, _, _) = tcx.kind(p.ty)
             && an.fn_mut.contains(&c)
+            // (One asked to be `Fn` is wrong inside, not where it is called.)
+            && asked.get(&c) != Some(&0)
             && !an.can_change(p)
         {
             an.err(ErrorKind::BorrowAsMutable, p.at.unwrap_or(*node));

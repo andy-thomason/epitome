@@ -28,7 +28,7 @@ use crate::error::{Code, ErrorKind};
 use super::cfg::*;
 use super::moves::Raw;
 use crate::ast::NodeId;
-use crate::hash::FastMap;
+use crate::hash::{FastMap, FastSet};
 use crate::regions::sig::{self, FnRegions, RArg, RTy, Region};
 use crate::regions::variance::{ParamKind, Variances};
 use crate::resolve::{DefId, Resolver};
@@ -466,10 +466,28 @@ pub fn check<'b, 's>(cx: &Cx<'_, 's>, cfg: &Cfg, solver: &mut Solver<'b, 's>, or
         cx.r.defs[cfg.owner.0 as usize].kind,
         crate::resolve::DefKind::Const | crate::resolve::DefKind::Static | crate::resolve::DefKind::AssocConst
     );
-    let mut an = An::new(cx, cfg);
+    // (What has a `Drop` impl is not promoted: its borrow ends it.)
+    let mut droppy: FastSet<u32> = FastSet::default();
+    {
+        let mut seen: FastMap<Ty, bool> = FastMap::default();
+        for b in cfg.reachable() {
+            for st in &cfg.blocks[b.0 as usize].stmts {
+                if let StmtKind::Assign(d, Rvalue::Aggregate(AggKind::Adt(..), _)) = &st.kind
+                    && d.proj.is_empty()
+                {
+                    let t = d.ty;
+                    let has = *seen.entry(t).or_insert_with(|| solver.has_drop_impl(t));
+                    if has {
+                        droppy.insert(d.local.0);
+                    }
+                }
+            }
+        }
+    }
+    let mut an = An::new(cx, cfg, &droppy);
     an.const_mode = const_mode;
     an.original = Some(original);
-    if an.loans.is_empty() || an.loans.len() > MAX_LOANS || cfg.blocks.len() * cfg.locals.len() > 2_000_000 {
+    if an.loans.is_empty() || an.loans.len() > MAX_LOANS || cfg.blocks.len() * cfg.locals.len() > 40_000_000 {
         return Vec::new();
     }
     an.drops(solver);
@@ -518,7 +536,7 @@ struct An<'a, 'c, 's> {
 }
 
 impl<'a, 'c, 's> An<'a, 'c, 's> {
-    fn new(cx: &'a Cx<'c, 's>, cfg: &'a Cfg) -> Self {
+    fn new(cx: &'a Cx<'c, 's>, cfg: &'a Cfg, droppy: &FastSet<u32>) -> Self {
         let owner_sig = cx.sig(cfg.owner);
         let static_proj = owner_sig.as_ref().is_some_and(|s| s.ty_outlives.iter().any(|(t, r)| *r == Region::Static && matches!(t, RTy::Proj(_))));
         let static_params = owner_sig
@@ -549,7 +567,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             drop_slots: FastMap::default(),
             drop_live: Default::default(),
         };
-        let promoted = promotable(cfg, cx);
+        let promoted = promotable(cfg, cx, droppy);
         for b in cfg.reachable() {
             let data = &cfg.blocks[b.0 as usize];
             for (i, s) in data.stmts.iter().enumerate() {
@@ -1545,7 +1563,42 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         let outlived = |a: &Sym, b: &Sym| matches!((a, b), (Sym::Reg(r), Sym::Par(p, _) | Sym::ParAny(p)) if sig.ty_outlives.iter().any(|(t, x)| x == r && matches!(t, RTy::Param(q) if q == p)));
                         if syms.iter().any(|a| d2.iter().any(|b| a.ties(b) || outlived(a, b))) {
                             union_into(&mut result[o], &argv[j][k]);
+                            // (`&'a &'b T`: `'b: 'a`, so what `'b` holds is held
+                            // as long as `'a` is.)
+                            if k == 0 && matches!(sig.inputs[j], RTy::Ref(..)) {
+                                for deeper in argv[j].iter().skip(1) {
+                                    union_into(&mut result[o], deeper);
+                                }
+                            }
                         }
+                    }
+                }
+            }
+        }
+        // A result that is a bare type parameter built from the arguments by
+        // a bound (`collect::<B>()` with `B: FromIterator<Self::Item>`) holds
+        // what they borrow.
+        fn borrows(cx: &Cx<'_, '_>, t: Ty) -> bool {
+            let tcx = cx.tcx;
+            match tcx.kind(t) {
+                TyKind::Ref(..) | TyKind::Opaque(..) | TyKind::Closure(..) | TyKind::AsyncBlock(..) | TyKind::Coroutine(..) | TyKind::GenBlock(..) => true,
+                TyKind::Adt(d, args) => cx.lifetimes(d) > 0 || tcx.tys(args).into_iter().any(|a| borrows(cx, a)),
+                TyKind::Tuple(l) => tcx.tys(l).into_iter().any(|a| borrows(cx, a)),
+                TyKind::Array(e, _) | TyKind::Slice(e) => borrows(cx, e),
+                _ => false,
+            }
+        }
+        if let RTy::Param(p) = &sig.output
+            && borrows(self.cx, dest_ty)
+            && sig.bounds.iter().any(|(t, b)| matches!(t, RTy::Param(q) if q == p) && !b.args.is_empty())
+            && !proj_static
+            && !opaque_static
+            && !sig.inputs.iter().any(|t| matches!(t, RTy::Param(q) if q == p))
+        {
+            for o in 0..n.min(result.len()) {
+                for av in argv {
+                    for set in av {
+                        union_into(&mut result[o], set);
                     }
                 }
             }
@@ -1567,6 +1620,13 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     continue;
                 }
                 let mut loans: Set = Vec::new();
+                // (`&'a mut Foo<'a>`: what it borrows lasts as long as what
+                // it borrows holds.)
+                // (A `dyn` bound is covariant, whatever the reference's region.)
+                let dyn_pointee = matches!(t, RTy::Ref(_, _, inner) if matches!(**inner, RTy::Dyn(..)));
+                if *m == Mutbl::Mut && !dyn_pointee && let Some(first) = dj.first() && syms.iter().any(|a| first.iter().any(|b| a.ties(b))) {
+                    union_into(&mut loans, &argv[j][0]);
+                }
                 for (j2, d2) in ins_w.iter().enumerate() {
                     if j2 == j {
                         continue;
@@ -1929,6 +1989,16 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 }
                 let (reads, writes) = self.accesses(solver, s, (b.0, i as u32));
                 let own = self.loan_at.get(&(b.0, i as u32)).copied();
+                // (Its own loan is not in its way, unless something other than
+                // what is assigned holds it: the loan of an earlier turn of a
+                // loop.)
+                let own = own.filter(|&l| match &s.kind {
+                    StmtKind::Assign(d, _) => {
+                        let nl = self.cfg.locals.len() as u32;
+                        !st.held.iter().any(|(&h, slots)| h != d.local.0 && (live[i].get(nl + h) || live[i].get(h)) && slots.iter().any(|sl| sl.contains(&l)))
+                    }
+                    _ => true,
+                });
                 let returns = st.held.get(&0).map(|v| v.iter().flatten().copied().collect::<Set>()).map(|mut v| {
                     v.sort_unstable();
                     v.dedup();
@@ -2566,7 +2636,7 @@ fn rvalue_places(rv: &Rvalue) -> Vec<&Place> {
 /// The temporaries that are constants, which a borrow of is promoted to a
 /// `'static` (`&[]`, `&0`, `&Foo { x: 1 }`): with whether it is an empty
 /// array (which `&mut` is promoted too).
-fn promotable(cfg: &Cfg, cx: &Cx) -> FastMap<u32, bool> {
+fn promotable(cfg: &Cfg, cx: &Cx, droppy: &FastSet<u32>) -> FastMap<u32, bool> {
     let mut calls: FastMap<u32, (DefId, &Vec<Operand>)> = FastMap::default();
     let mut defs: FastMap<u32, Vec<Option<&Rvalue>>> = FastMap::default();
     for b in cfg.reachable() {
@@ -2618,7 +2688,7 @@ fn promotable(cfg: &Cfg, cx: &Cx) -> FastMap<u32, bool> {
             let good = match rv {
                 Rvalue::Use(o) | Rvalue::Unary(_, o) | Rvalue::Cast(o, _) | Rvalue::Repeat(o, _) => ok(o),
                 Rvalue::Binary(_, a, b) => ok(a) && ok(b),
-                Rvalue::Aggregate(k, os) => !matches!(k, AggKind::Union(..)) && os.iter().all(ok),
+                Rvalue::Aggregate(k, os) => !matches!(k, AggKind::Union(..)) && !droppy.contains(l) && os.iter().all(ok),
                 Rvalue::Ref(Mutbl::Not, p) => p.proj.is_empty() && out.contains_key(&p.local.0),
                 _ => false,
             };

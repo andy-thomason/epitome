@@ -137,6 +137,8 @@ pub struct Module<'s> {
     pub names: FastMap<(&'s str, Ns), Binding>,
     /// Glob imports: the module, and the visibility the import gives.
     pub globs: Vec<(ModId, Vis)>,
+    /// Traits imported as `_` (`use Trait as _`): in scope, with no name.
+    pub anon_traits: Vec<DefId>,
 }
 
 /// A `use` to resolve.
@@ -184,6 +186,8 @@ pub struct Resolver<'s> {
     pub crate_namespaces: Vec<(String, ModId)>,
     /// The crates each crate may name (`CrateRoot::deps`); all if `None`.
     pub crate_deps: Vec<Option<Vec<String>>>,
+    /// Whether a crate is the program's own, and not of the standard library's sources.
+    pub crate_user: Vec<bool>,
     /// The names of each crate's proc-macro libraries
     /// (`CrateRoot::proc_macro`), which are not crates of the session.
     pub crate_proc_macros: Vec<Vec<String>>,

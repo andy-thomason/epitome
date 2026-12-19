@@ -199,7 +199,7 @@ impl<'a, 's> Builder<'a, 's> {
             types: &cx.res.types[k as usize][file as usize],
             k,
             file,
-            cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new() },
+            cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new(), move_closures: Vec::new() },
             static_pats: Vec::new(),
             cur: None,
             scopes: Vec::new(),
@@ -599,6 +599,28 @@ impl<'a, 's> Builder<'a, 's> {
     // ---- calls ----
 
     fn call_into(&mut self, func: Callee, args: Vec<Operand>, dest: &Place, node: NodeId) {
+        // A function written with its type arguments (`drop::<&mut U>(x)`)
+        // has the type its `&mut` argument is passed as: reborrowed.
+        let turbofish = self.ast.kind(node) == Kind::Call
+            && self.kids(node).first().is_some_and(|&c| self.text(c).contains("::<"));
+        let args = if turbofish {
+            args.into_iter()
+                .map(|a| match a {
+                    Operand::Use(p) if matches!(self.tcx().kind(p.ty), TyKind::Ref(Mutbl::Mut, _)) => match self.deref(&p) {
+                        Ok(inner) => {
+                            let t = self.tcx().mk(TyKind::Ref(Mutbl::Mut, inner.ty));
+                            let tmp = self.temp(t, node);
+                            self.assign(&tmp, Rvalue::Ref(Mutbl::Mut, inner), node);
+                            Operand::Use(tmp)
+                        }
+                        Err(_) => Operand::Use(p),
+                    },
+                    o => o,
+                })
+                .collect()
+        } else {
+            args
+        };
         // It does not return if it is to a `!` (not only if where it goes
         // is: a diverging call's value is made `()` or anything).
         let returns_never = match &func {
@@ -688,7 +710,7 @@ impl<'a, 's> Builder<'a, 's> {
         for (i, &e) in nodes.iter().enumerate() {
             let o = self.expr_operand(e)?;
             // (Unless what is evaluated after it cannot change it.)
-            out.push(if nodes[i + 1..].iter().any(|&n| !self.is_pure(n)) { self.freeze(o, e) } else { o });
+            out.push(if nodes[i + 1..].iter().any(|&n| !self.is_pure(n)) { self.freeze_in(o, e, true) } else { o });
         }
         Ok(out)
     }
@@ -704,12 +726,17 @@ impl<'a, 's> Builder<'a, 's> {
 
     /// A place operand copied into a temporary.
     fn freeze(&mut self, o: Operand, node: NodeId) -> Operand {
+        self.freeze_in(o, node, false)
+    }
+
+    /// `freeze`, and what is not `Copy` is moved too where it is evaluated (an
+    /// operand of a call or an aggregate, not of a comparison).
+    fn freeze_in(&mut self, o: Operand, node: NodeId, moving: bool) -> Operand {
         let Operand::Use(p) = &o else { return o };
         if p.proj.is_empty() && self.cfg.locals[p.local.0 as usize].kind == LocalKind::Temp {
             return o;
         }
-        // (What is moved, or only used by reference, stays where it is.)
-        if self.tcx().has_error(p.ty) || self.tcx().has_infer(p.ty) || !self.solver.may_be_copy(p.ty) {
+        if self.tcx().has_error(p.ty) || self.tcx().has_infer(p.ty) || !(moving || self.solver.may_be_copy(p.ty)) {
             return o;
         }
         let t = self.temp(p.ty, node);
@@ -1165,6 +1192,14 @@ impl<'a, 's> Builder<'a, 's> {
             self.assign(dest, Rvalue::Use(Operand::Use(src)), n);
             return Ok(());
         }
+        // A static is a place: what is not `Copy` cannot be moved out of it.
+        if matches!(self.res(path), Some(Res::Def(x)) if self.cx.r.defs[x.0 as usize].kind == DefKind::Static)
+            && !self.tables.consts.contains_key(&n)
+            && let Ok(src) = self.expr_place(n)
+        {
+            self.assign(dest, Rvalue::Use(Operand::Use(src)), n);
+            return Ok(());
+        }
         if let TyKind::Adt(d, l) = tcx.kind(t)
             && !self.tables.consts.contains_key(&n)
             && !matches!(self.res(path), Some(Res::Def(x)) if matches!(self.cx.r.defs[x.0 as usize].kind, DefKind::Const | DefKind::Static | DefKind::AssocConst))
@@ -1372,7 +1407,7 @@ impl<'a, 's> Builder<'a, 's> {
                             Operand::Use(self.place_of_local(*lp)?)
                         }
                     };
-                    given[i] = Some(if kids.len() > 2 { self.freeze(o, f) } else { o });
+                    given[i] = Some(if kids.len() > 2 { self.freeze_in(o, f, true) } else { o });
                 }
                 Kind::StructBase => base = fk.first().copied(),
                 _ => {}
@@ -1444,6 +1479,12 @@ impl<'a, 's> Builder<'a, 's> {
             return Ok(());
         }
         let ct = self.ty(kids[0])?;
+        // (What is called is evaluated before its arguments.)
+        let pre = match tcx.kind(ct) {
+            TyKind::FnPtr(_) => Some(Callee::Value(self.expr_operand(kids[0])?)),
+            TyKind::Closure(..) | TyKind::Ref(..) => Some(Callee::Value(Operand::Use(self.expr_place(kids[0])?))),
+            _ => None,
+        };
         let args = self.operands(&arg_nodes)?;
         match tcx.kind(ct) {
             TyKind::FnDef(d, l) => match self.cx.r.defs[d.0 as usize].kind {
@@ -1459,13 +1500,13 @@ impl<'a, 's> Builder<'a, 's> {
                 _ => self.call_into(Callee::Fn(d, l), args, dest, n),
             },
             TyKind::FnPtr(_) => {
-                let f = self.expr_operand(kids[0])?;
-                self.call_into(Callee::Value(f), args, dest, n);
+                let f = pre.ok_or("no callee")?;
+                self.call_into(f, args, dest, n);
             }
             // A closure (or a reference to one) called as itself.
             TyKind::Closure(..) | TyKind::Ref(..) => {
-                let f = self.expr_place(kids[0])?;
-                self.call_into(Callee::Value(Operand::Use(f)), args, dest, n);
+                let f = pre.ok_or("no callee")?;
+                self.call_into(f, args, dest, n);
             }
             _ => return Err(format!("call of {}", tcx.display(self.cx.r, ct))),
         }
@@ -1501,6 +1542,43 @@ impl<'a, 's> Builder<'a, 's> {
     /// A block's statements, in a scope of their own for the variables, each
     /// in one for its temporaries; the last, if an expression, is the value.
     fn stmts(&mut self, stmts: &[NodeId], dest: &Place, node: NodeId) -> R<()> {
+        // A block's value that holds a borrow is stored in its destination
+        // after the block's variables are gone (`let _x = { let s = ..;
+        // s.as_str() };` is an error though `_x` is not used again).
+        if dest.local != Local(0)
+            && dest.proj.is_empty()
+            && !self.is_never(dest.ty)
+            && !self.tcx().has_error(dest.ty)
+            && !self.tcx().has_infer(dest.ty)
+            && !self.is_prim(dest.ty)
+            && !matches!(self.tcx().kind(dest.ty), TyKind::Tuple(l) if self.tcx().tys(l).is_empty())
+            && stmts.last().is_some_and(|&l| !matches!(self.ast.kind(l), Kind::LetStmt | Kind::ExprStmt | Kind::EmptyStmt) && !is_item(self.ast.kind(l)))
+        {
+            let holder = self.temp(dest.ty, node);
+            self.stmts_in(stmts, &holder, node)?;
+            if self.cur.is_some() {
+                self.assign(dest, Rvalue::Use(Operand::Use(holder)), node);
+            }
+            return Ok(());
+        }
+        self.stmts_in(stmts, dest, node)
+    }
+
+    /// A block's tail into `dest`: a `&mut` variable there is moved (not
+    /// reborrowed, as one passed on is).
+    fn tail_into(&mut self, s: NodeId, dest: &Place) -> R<()> {
+        if self.ast.kind(s) == Kind::PathExpr && matches!(self.tcx().kind(self.ty(s)?), TyKind::Ref(Mutbl::Mut, _)) {
+            let o = self.expr_operand(s)?;
+            if matches!(&o, Operand::Use(p) if p.proj.is_empty()) {
+                self.next_moved = true;
+            }
+            self.assign(dest, Rvalue::Use(o), s);
+            return Ok(());
+        }
+        self.expr_into(s, dest)
+    }
+
+    fn stmts_in(&mut self, stmts: &[NodeId], dest: &Place, node: NodeId) -> R<()> {
         let adjusted = std::mem::take(&mut self.block_adjusted);
         self.push_scope(true);
         let mut valued = false;
@@ -1520,14 +1598,14 @@ impl<'a, 's> Builder<'a, 's> {
                 k if is_item(k) => {}
                 _ if Some(i) == last && self.scopes.len() >= 2 && (adjusted || matches!(self.cx.crates[self.cfg.krate as usize].edition, crate::lexer::Edition::E2015 | crate::lexer::Edition::E2018 | crate::lexer::Edition::E2021)) => {
                     let saved = self.tail_outer.replace((self.scopes.len() - 2, self.scopes.len()));
-                    let r = self.expr_into(s, dest);
+                    let r = self.tail_into(s, dest);
                     self.tail_outer = saved;
                     r?;
                     valued = true;
                 }
                 _ if Some(i) == last => {
                     self.push_scope(false);
-                    self.expr_into(s, dest)?;
+                    self.tail_into(s, dest)?;
                     self.pop_scope(s);
                     valued = true;
                 }
@@ -1848,7 +1926,16 @@ impl<'a, 's> Builder<'a, 's> {
         // What an `if let` binds, and its scrutinee's temporaries: for the
         // `then` branch, dropped before the `else`.
         self.push_scope(true);
+        // (In a tail expression, before edition 2024, the scrutinee's
+        // temporaries last as long as the block's other temporaries.)
+        let outer = self.tail_outer;
+        if let Some((o, d)) = outer
+            && d == depth
+        {
+            self.tail_outer = Some((o, self.scopes.len()));
+        }
         self.cond(kids[0], els)?;
+        self.tail_outer = outer;
         self.expr_into(kids[1], dest)?;
         self.exit_to(depth, n);
         self.goto(join, n);
@@ -1876,6 +1963,17 @@ impl<'a, 's> Builder<'a, 's> {
             let ak = self.kids(arm);
             let next = self.new_block();
             let depth = self.scopes.len();
+            // (An arm's value that holds a borrow of the arm's own variables
+            // is stored in the match's destination after they are gone.)
+            let holder = (dest.local != Local(0)
+                && dest.proj.is_empty()
+                && !self.is_never(dest.ty)
+                && !self.tcx().has_error(dest.ty)
+                && !self.tcx().has_infer(dest.ty)
+                && !self.is_prim(dest.ty)
+                && !matches!(self.tcx().kind(dest.ty), TyKind::Tuple(l) if self.tcx().tys(l).is_empty()))
+            .then(|| self.temp(dest.ty, arm));
+            let arm_dest = holder.clone().unwrap_or_else(|| dest.clone());
             self.push_scope(true);
             let mark = self.binds.len();
             self.match_pat(ak[0], scrut.clone(), Some(next))?;
@@ -1885,16 +1983,41 @@ impl<'a, 's> Builder<'a, 's> {
             {
                 let later = self.flush_binds_guarded(mark, arm);
                 let ge = self.ast.children(g)[0];
-                self.cond(ge, next)?;
+                // A guard runs once for each alternative of an or-pattern that
+                // matches (while it fails): twice stands for those.
+                // (Not one that binds with `let`: those are made once.)
+                let binds_let = {
+                    let mut stack = vec![ge];
+                    let mut found = false;
+                    while let Some(x) = stack.pop() {
+                        found |= self.ast.kind(x) == Kind::Let;
+                        stack.extend_from_slice(self.ast.children(x));
+                    }
+                    found
+                };
+                if self.ast.kind(ak[0]) == Kind::OrPat && !binds_let {
+                    let (again, body) = (self.new_block(), self.new_block());
+                    self.cond(ge, again)?;
+                    self.goto(body, arm);
+                    self.at(again);
+                    self.cond(ge, next)?;
+                    self.goto(body, arm);
+                    self.at(body);
+                } else {
+                    self.cond(ge, next)?;
+                }
                 self.rebind(later, arm);
                 i = 2;
             } else {
                 self.flush_binds(mark, arm);
             }
             if let Some(&body) = ak.get(i) {
-                self.expr_into(body, dest)?;
+                self.expr_into(body, &arm_dest)?;
             }
             self.exit_to(depth, arm);
+            if holder.is_some() && self.cur.is_some() {
+                self.assign(dest, Rvalue::Use(Operand::Use(arm_dest.clone())), arm);
+            }
             self.goto(join, arm);
             // Failing the pattern or guard: out of the arm's scope too.
             self.at(next);
@@ -2016,6 +2139,9 @@ impl<'a, 's> Builder<'a, 's> {
                 self.assign(&t, Rvalue::CaptureRef(src), n);
                 ops.push(Operand::Use(t));
             }
+        }
+        if self.ast.children(n).iter().any(|&k| self.ast.kind(k) == Kind::Keyword && self.ast.token(k).0 == "move") {
+            self.cfg.move_closures.push(c);
         }
         self.closures.push(n);
         self.assign(dest, Rvalue::Aggregate(AggKind::Closure(c), ops), n);

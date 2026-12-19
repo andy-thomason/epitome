@@ -188,6 +188,32 @@ impl Session {
                         }
                     }
                 }
+                // `#[existent::nonexistent]`: a module in scope shadows a tool
+                // (`#[rustfmt::skip]` with a `mod rustfmt`), and has to have it.
+                for (&n, &up) in parents.iter() {
+                    if ast.kind(n) != Kind::Attribute || !matches!(ast.kind(up), Kind::Fn | Kind::Struct | Kind::Enum | Kind::Union | Kind::Mod | Kind::Impl | Kind::Trait | Kind::Const | Kind::Static | Kind::TypeAlias) {
+                        continue;
+                    }
+                    let Some(path) = ast.child(n, Kind::Path) else { continue };
+                    let (_, _, segs) = segments(ast, path);
+                    if segs.len() != 2 {
+                        continue;
+                    }
+                    let mut at = n;
+                    let mut module = top;
+                    let mut chain = vec![n];
+                    while let Some(&u) = parents.get(&at) {
+                        chain.push(u);
+                        at = u;
+                    }
+                    for &x in chain.iter().rev() {
+                        module = r.module_of.get(&(k, f as u32, x)).copied().unwrap_or(module);
+                    }
+                    let Some(m) = r.lookup(module, segs[0].0, Ns::Type, module).and_then(|res| r.module_of_res(&res)) else { continue };
+                    if [Ns::Type, Ns::Value, Ns::Macro].iter().all(|&ns| r.lookup(m, segs[1].0, ns, module).is_none()) {
+                        out.push(self.diagnostic_at(ast, path, k, ErrorKind::UnresolvedPrefix));
+                    }
+                }
                 for (n, module) in missing {
                     let (rooted, _, segs) = segments(ast, n);
                     let names: Vec<&str> = segs.iter().map(|s| s.0).collect();

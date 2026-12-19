@@ -616,6 +616,10 @@ impl<'c, 'r, 's> Collector<'c, 'r, 's> {
         match tail.map(|t| (t, self.ast.kind(t))) {
             Some((_, Kind::UseGlob)) => import(self.r, path, ImportKind::Glob),
             Some((g, Kind::UseGroup)) => {
+                // `use foo::{};` binds nothing, but `foo` must exist.
+                if self.ast.children(g).is_empty() && !path.is_empty() {
+                    import(self.r, path.clone(), ImportKind::Single("_"));
+                }
                 for sub in self.ast.children(g).to_vec() {
                     self.use_tree(sub, path.clone(), rooted, edition, m, vis, item);
                 }

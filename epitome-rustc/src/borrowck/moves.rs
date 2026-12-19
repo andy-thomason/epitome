@@ -471,7 +471,22 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
                             }
                         }
                     }
-                    Rvalue::Aggregate(_, os) => os.iter().for_each(|o| self.operand(o, s.node, st)),
+                    Rvalue::Aggregate(kind, os) => {
+                        for o in os {
+                            // A closure that captures a `&mut` by value has it
+                            // (it is not reborrowed as an argument is).
+                            match o {
+                                Operand::Use(p)
+                                    if matches!(kind, AggKind::Closure(_))
+                                        && matches!(self.tcx.kind(p.ty), TyKind::Ref(crate::ty::Mutbl::Mut, _))
+                                        && !self.solver.may_be_copy(p.ty) =>
+                                {
+                                    self.mov(p, s.node, st)
+                                }
+                                _ => self.operand(o, s.node, st),
+                            }
+                        }
+                    }
                     Rvalue::Ref(_, p) | Rvalue::AddrOf(_, p) | Rvalue::Discriminant(p) | Rvalue::Len(p) => self.read(p, s.node, st),
                     Rvalue::CaptureRef(p) => self.read_shallow(p, s.node, st),
                 }

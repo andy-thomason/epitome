@@ -1431,7 +1431,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 if let Some((inputs, output)) = self.callable_sig(d, l) {
                     let s = tcx.sig_of(s);
                     let want_in = tcx.tys(s.inputs);
-                    let ok = inputs.len() == want_in.len()
+                    // (The same calling convention, and not an `unsafe fn` to a
+                    // safe pointer.)
+                    let own = tcx.fn_sig.get(d.0 as usize).copied().flatten().map(|x| tcx.sig_of(x));
+                    let same_abi = own.as_ref().is_none_or(|o| o.abi == s.abi && (!o.unsafety || s.unsafety));
+                    let ok = same_abi
+                        && inputs.len() == want_in.len()
                         && inputs.iter().zip(&want_in).all(|(&a, &b)| self.unify_alias(a, b))
                         && self.unify_alias(output, s.output);
                     if ok {

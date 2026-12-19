@@ -26,7 +26,7 @@ impl Session {
         // (And it is the resolver that says what does not resolve.)
         found.retain(|d| {
             d.kind != ErrorKind::UnresolvedPath
-                && last.get(&(d.krate, d.file.as_str(), d.line)).is_none_or(|&c| d.code == crate::error::Code::E0308 && d.col as usize > c + 3)
+                && last.get(&(d.krate, d.file.as_str(), d.line)).is_none_or(|&c| d.code == crate::error::Code::E0061 || d.code == crate::error::Code::E0308 && d.col as usize > c + 3)
         });
         let named: FastSet<u32> = names.iter().map(|d| d.krate).collect();
         found.extend(names);

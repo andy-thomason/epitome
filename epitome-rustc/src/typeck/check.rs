@@ -674,12 +674,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let asked = match self.select(a, tr, &[b], 0) {
             super::traits::Select::No => {
                 self.rollback(p);
-                return depth > 0 || matches!(tcx.kind(self.infer.shallow(a)), TyKind::Adt(..));
+                return depth > 0 || matches!(tcx.kind(self.infer.shallow(a)), TyKind::Adt(..) | TyKind::Array(..) | TyKind::Tuple(_));
             }
             super::traits::Select::Yes(super::traits::Source::Impl(i, args)) => {
                 let def = tcx.impls[i].def;
                 let params = tcx.all_params(def);
-                let mut asked = Vec::new();
+                                let mut asked = Vec::new();
                 for p in &tcx.predicates[def.0 as usize] {
                     if let Pred::Trait(t, r) = p
                         && r.def == tr

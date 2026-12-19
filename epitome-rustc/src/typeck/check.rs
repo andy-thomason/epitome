@@ -4656,7 +4656,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         Kind::Literal => {
                             let lt = self.literal(k, Some(t));
                             // (`let true = 22;`: a literal of another type.)
-                            if !self.infer.unify(lt, t) && kind == Kind::LitPat && !tcx.has_error(self.infer.resolve(t)) {
+                            if !self.infer.unify(lt, t) && kind == Kind::LitPat && !tcx.has_error(self.infer.resolve(t)) && !matches!(tcx.kind(self.infer.shallow(lt)), TyKind::Ref(..)) {
                                 self.err(k, ErrorKind::MismatchedTypes);
                             }
                         }

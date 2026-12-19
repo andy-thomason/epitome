@@ -2438,8 +2438,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             if let Some((item, ..)) = &found
                 && let Some(tr) = crate::regions::sig::parent_of(self.r, *item)
                 && self.r.defs[tr.0 as usize].kind == DefKind::Trait
-                && matches!(self.env.crates[self.r.defs[tr.0 as usize].krate as usize].name.as_str(), "core" | "alloc" | "std")
-                && self.r.defs[tr.0 as usize].krate != self.k
+                && (self.r.defs[tr.0 as usize].krate == self.k || matches!(self.env.crates[self.r.defs[tr.0 as usize].krate as usize].name.as_str(), "core" | "alloc" | "std"))
                 && !self.in_scope(tr)
                 && !self.in_some_block(tr)
                 && !steps.iter().any(|&(t, _)| matches!(self.tcx.kind(self.infer.shallow(t)), TyKind::Dyn(_) | TyKind::Param(_) | TyKind::Opaque(..) | TyKind::Projection(..)))

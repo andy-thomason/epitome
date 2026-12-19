@@ -686,7 +686,13 @@ impl<'a, 's> LayoutCx<'a, 's> {
                     .copied()
                     .find(|&c| !matches!(ast.kind(c), Kind::Name | Kind::Attribute | Kind::DocComment | Kind::Visibility | Kind::TupleFields | Kind::NamedFields));
                 if let Some(e) = written {
-                    val = self.eval(def.krate, def.file, e, &ConstEnv::default()).and_then(|v| v.int()).ok_or(LayoutError::BadConst)?;
+                    // (A discriminant that calls a `const fn` was worked out
+                    // by running it.)
+                    let run = self.tcx.evaluated.lock().unwrap().get(&(def.krate, def.file, e)).copied();
+                    val = match run {
+                        Some(v) => v as i128,
+                        None => self.eval(def.krate, def.file, e, &ConstEnv::default()).and_then(|v| v.int()).ok_or(LayoutError::BadConst)?,
+                    };
                 }
             }
             out.push(val);

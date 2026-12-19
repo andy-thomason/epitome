@@ -323,6 +323,11 @@ pub(crate) fn lower_fn(cx: &Cx, m: &mut Module, it: Item, decl: &Decl, owns_env:
         }
     }
     let v = fx.expr(body_node)?;
+    // (A closure's body that is not a block, `|(_, v)| v`: a place it names
+    // is moved out of, as a block's last expression would be.)
+    if let Pv::Place(p) = v {
+        fx.move_out(body_node, p)?;
+    }
     fx.ret_value(v)?;
     let notes = std::mem::take(&mut fx.notes);
     let traps = std::mem::take(&mut fx.traps);

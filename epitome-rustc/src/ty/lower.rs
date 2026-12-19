@@ -212,11 +212,42 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                 _ => Const::Expr(self.k, self.file, e),
             },
             Kind::Block if ast.children(e).len() == 1 => return self.konst(ast.children(e)[0]),
+            // Arithmetic on literals (`[T; (32 - 1)]` in the array impls
+            // `core` makes by macro) is a value, so that impls for other
+            // lengths do not match.
+            Kind::Paren | Kind::Binary if let Some(v) = self.fold(e) => Const::Value(v),
             // `size_of::<T>()` (`mem::size_of`, the intrinsic).
             Kind::Call if let Some(t) = self.size_of_arg(e) => Const::SizeOf(t),
             _ => Const::Expr(self.k, self.file, e),
         };
         self.tcx.konst(c)
+    }
+
+    /// The value of literals joined by `+`, `-` and `*` (and parentheses).
+    fn fold(&mut self, e: NodeId) -> Option<u128> {
+        let ast = self.ast();
+        let kids = ast.children(e);
+        match ast.kind(e) {
+            Kind::Literal => {
+                let t = ast.token(e).0;
+                if t.contains('.') {
+                    return None;
+                }
+                let digits: String = t.chars().take_while(|c| c.is_ascii_digit() || *c == '_').filter(|&c| c != '_').collect();
+                digits.parse().ok()
+            }
+            Kind::Paren | Kind::Block if kids.len() == 1 => self.fold(kids[0]),
+            Kind::Binary if kids.len() == 3 => {
+                let (x, y) = (self.fold(kids[0])?, self.fold(kids[2])?);
+                match ast.text(kids[1]).as_str() {
+                    "+" => x.checked_add(y),
+                    "-" => x.checked_sub(y),
+                    "*" => x.checked_mul(y),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     /// `T` of a call `size_of::<T>()` (of `core::mem`'s, or the

@@ -1,0 +1,28 @@
+# bilbo: incomplete features in Epitome
+
+From the "Not done" notes in `epitome-rustc/docs/design.md`, the todo files, and what turned up while finishing proc macros. Roughly by how much each matters.
+
+1. ~~**Unwinding and backtraces**~~ — done (#372): panics unwind, drops run, `catch_unwind`, aborts like rustc (double panic, `extern "C"`), JIT hosts unwind. Backtraces are frame addresses only (no names or lines: needs `addr2line`/`object` and DWARF).
+2. **Trait-solver gaps behind the typeck failures**
+   - `ui_typeck_todo.txt` has about 2,070 entries; check-pass has 30 failing, 13 of them "type annotations needed".
+   - The depth-limited design (where-clause depth, projection ordering, method probing) looks like the cause of many of them.
+3. **Borrow checker**
+   - `ui_borrowck_todo.txt` has 423 entries, including false positives that reject valid code.
+   - Moving out of a closure's captures isn't handled (`design.md:1034`).
+4. **Macro hygiene and token fidelity**
+   - `macros/issue-34171` (invisible groups for `$x:tt`), `nested-macro-rules-edition` (per-token edition), `mod x;` in macro output.
+   - Call-site spans are approximated; `Span::parent()` returns `None`.
+5. **Unlowered std functions** (each is a trap at run time)
+   - `Path::components` (`parse_single_component`: literal pattern of a type in memory).
+   - `io::Error::from_raw_os_error` (shorthand field without a local).
+   - `Custom`'s `Debug` (`dyn` upcasting).
+6. **Targets**
+   - GPU backend (gfx1151) only assembles; pointers and the rest not done (`design.md:1602`).
+   - x86 missing: AVX-512 FP16, AMX, Key Locker, SHA-512, SM3, SM4, rdrand, rdseed (AVX-512 proper is done).
+   - Arm missing: SVE/SME, SHA-512, SM3, SM4, `fmlal`.
+7. **Test infrastructure**
+   - One process, many threads for the UI suites: blocked by trait-impl leakage between tests and crash isolation.
+   - `epitome_as_and_clang_agree` unverified.
+   - E0614/E0615 results depend on the batch they run in.
+
+Next: the solver depth problem (drives many typeck entries).

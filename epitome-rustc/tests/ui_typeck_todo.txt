@@ -312,8 +312,6 @@ const-generics/early/trivial-const-arg-macro-braced-expansion.rs: no diagnostics
 const-generics/exhaustive-value.rs: no diagnostics (missing E0277@262)
 const-generics/gca/non-type-equality-fail.rs: no diagnostics (missing E0308@31 E0308@36)
 const-generics/generic_arg_infer/in-signature.rs: no diagnostics (missing E0121@6 E0121@21 E0121@23 E0121@34 E0121@42 E0121@51 E0121@59)
-const-generics/generic_const_exprs/coherence-overlap-const-projection-157937.rs: wrong diagnostics (missing ; extra E0053@20)
-const-generics/generic_const_exprs/dyn-compatibility-err-ret.rs: wrong diagnostics (missing ; extra E0053@12)
 const-generics/generic_const_exprs/expected-type-of-closure-body-to-be-a-closure-or-coroutine-ice-113776.rs: no diagnostics (missing E0277@16 E0782@16)
 const-generics/generic_const_exprs/from-sig-fail.rs: no diagnostics (missing E0080@4)
 const-generics/generic_const_exprs/issue-102768.rs: wrong diagnostics (missing E0107@9 E0107@9; extra E0038@9)

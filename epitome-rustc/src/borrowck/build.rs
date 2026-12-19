@@ -730,8 +730,7 @@ impl<'a, 's> Builder<'a, 's> {
         if p.proj.is_empty() && self.cfg.locals[p.local.0 as usize].kind == LocalKind::Temp {
             return o;
         }
-        // (What is moved, or only used by reference, stays where it is.)
-        if self.tcx().has_error(p.ty) || self.tcx().has_infer(p.ty) || !self.solver.may_be_copy(p.ty) {
+        if self.tcx().has_error(p.ty) || self.tcx().has_infer(p.ty) {
             return o;
         }
         let t = self.temp(p.ty, node);

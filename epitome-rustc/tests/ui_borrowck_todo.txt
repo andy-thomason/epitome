@@ -141,7 +141,6 @@ closures/2229_closure_analysis/only-inhabited-variant.rs#normal: no diagnostics 
 closures/aliasability-violation-with-closure-21600.rs: no diagnostics (missing E0596@15)
 closures/closure-bounds-static-cant-capture-borrowed.rs: no diagnostics (missing E0373@6)
 closures/issue-113087.rs: no diagnostics (missing E0597@7)
-closures/issue-81700-mut-borrow.rs: no diagnostics (missing E0596@4)
 coercion/coerce-overloaded-autoderef-fail.rs: no diagnostics (missing E0499@9 E0499@23 E0502@28 E0506@17)
 coercion/structural_identity_dependent_reborrows.rs: wrong diagnostics (missing ; extra E0373@8)
 collections/btreemap/btreemap_dropck.rs: no diagnostics (missing E0505@15)

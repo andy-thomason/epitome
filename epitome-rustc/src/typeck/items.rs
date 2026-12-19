@@ -171,7 +171,7 @@ impl<'s> Check<'_, 's> {
 
     fn counts(&self, d: DefId) -> Option<Counts> {
         let def = &self.r.defs[d.0 as usize];
-        if !matches!(def.kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Trait | DefKind::TypeAlias | DefKind::Fn) {
+        if !matches!(def.kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Trait | DefKind::TypeAlias | DefKind::Fn | DefKind::AssocType) {
             return None;
         }
         let ast = &self.crates[def.krate as usize].files[def.file as usize].ast;
@@ -198,18 +198,20 @@ impl<'s> Check<'_, 's> {
         let ast = self.ast;
         let Some(&Res::Def(d)) = self.r.res_of(self.k as usize, self.f as usize, path) else { return };
         let Some(c) = self.counts(d) else { return };
+        let assoc = self.r.defs[d.0 as usize].kind == DefKind::AssocType;
         let Some(&last) = ast.children(path).iter().rev().find(|&&s| ast.kind(s) == Kind::Segment) else { return };
         if ast.child(last, Kind::FnSugar).is_some() {
             return;
         }
         // (The name written is the item's: not an alias of an import.)
         let wrong = match ast.child(last, Kind::GenericArgs) {
-            None => in_type && c.required > 0,
+            // (An associated type's lifetimes are not elided.)
+            None => in_type && (c.required > 0 || assoc && c.lifetimes > 0),
             Some(g) => {
                 let args = ast.children(g);
                 let lifetimes = args.iter().filter(|&&a| ast.kind(a) == Kind::Lifetime).count();
                 let others = args.iter().filter(|&&a| !matches!(ast.kind(a), Kind::Lifetime | Kind::AssocConstraint)).count();
-                lifetimes != 0 && lifetimes != c.lifetimes || others > c.total || others < c.required && (in_type || others > 0)
+                (lifetimes != 0 || assoc) && lifetimes != c.lifetimes || others > c.total || others < c.required && (in_type || others > 0)
             }
         };
         if wrong {
@@ -486,7 +488,7 @@ impl Session {
         let mut reported: FastMap<DefId, ()> = FastMap::default();
         for d in adts {
             let adt = &tcx.adts[&d];
-            if reported.contains_key(&d) || adt.kind == AdtKind::Union {
+            if reported.contains_key(&d) {
                 continue;
             }
             let mut path = Vec::new();

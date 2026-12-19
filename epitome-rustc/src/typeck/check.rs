@@ -397,6 +397,8 @@ pub(super) struct FnCtxt<'a, 's> {
     pub(super) located: Vec<(NodeId, ErrorKind)>,
     /// Nodes already counted as errors.
     reported: FastSet<NodeId>,
+    /// Checking the ends of a range pattern.
+    in_range_pat: bool,
     /// What the body may assume (`traits.rs`).
     pub(super) env_preds: Vec<Pred>,
     /// While ranking specialising impls: a generic parameter has only the
@@ -482,6 +484,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             errors: FastMap::default(),
             located: Vec::new(),
             reported: FastSet::default(),
+            in_range_pat: false,
             env_preds: Vec::new(),
             params_strict: false,
             obligations: Vec::new(),
@@ -4488,12 +4491,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 | Kind::ParenPat
                 | Kind::GuardPat
         ) || kind == Kind::IdentPat && self.r.res_of(self.k as usize, self.file as usize, p).is_some();
-        // A string literal is itself a reference: it is matched against the
-        // type given, not through its references.
-        let string_lit = kind == Kind::LitPat
-            && ast.children(p).first().is_some_and(|&c| ast.kind(c) == Kind::Literal && matches!(ast.text(c).trim_start_matches(['b', 'c', 'r']).chars().next(), Some('"' | '#')));
-        let peels = peels && !string_lit;
-        let t = if peels || string_lit || kind == Kind::RefPat { self.norm(t) } else { t };
+        let t = if peels || kind == Kind::RefPat { self.norm(t) } else { t };
         if peels && let TyKind::Ref(m, inner) = tcx.kind(self.infer.shallow(t)) {
             let bm = if by_ref && bm == Mutbl::Not { Mutbl::Not } else { m };
             *self.pat_derefs.entry(p).or_default() += 1;
@@ -4660,13 +4658,23 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     match ast.kind(k) {
                         Kind::Literal => {
                             let lt = self.literal(k, Some(t));
-                            // (`let true = 22;`: a literal of another type.)
-                            if !self.infer.unify(lt, t) && kind == Kind::LitPat && !tcx.has_error(self.infer.resolve(t)) {
-                                // (A byte string also matches a slice of bytes.)
-                                let slice = matches!(tcx.kind(self.infer.shallow(t)), TyKind::Ref(_, x) if matches!(tcx.kind(self.infer.shallow(x)), TyKind::Slice(_)));
-                                if !(slice && ast.text(k).starts_with('b')) {
+                            let shallow = self.infer.shallow(t);
+                            // A string literal is a reference: it is matched
+                            // against the one reference that was looked
+                            // through, not more (`&&str`) or fewer (`String`).
+                            if let TyKind::Ref(_, inner) = tcx.kind(lt)
+                                && !matches!(tcx.kind(shallow), TyKind::Infer(_))
+                            {
+                                let derefs = self.pat_derefs.get(&p).copied().unwrap_or(0);
+                                let bytes = ast.text(k).starts_with('b');
+                                let slice = bytes && matches!(tcx.kind(shallow), TyKind::Slice(_));
+                                let fits = slice || self.infer.unify(inner, t);
+                                if kind == Kind::LitPat && !self.in_range_pat && (!fits || derefs != 1) && !tcx.has_error(self.infer.resolve(t)) {
                                     self.err(k, ErrorKind::MismatchedTypes);
                                 }
+                            } else if !self.infer.unify(lt, t) && kind == Kind::LitPat && !self.in_range_pat && !tcx.has_error(self.infer.resolve(t)) {
+                                // (`let true = 22;`: a literal of another type.)
+                                self.err(k, ErrorKind::MismatchedTypes);
                             }
                         }
                         Kind::Unary => {
@@ -4678,7 +4686,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                                 self.err(k, ErrorKind::TraitNotImplemented);
                             }
                         }
-                        Kind::LitPat | Kind::PathPat => self.pat(k, t, bm, by_ref),
+                        Kind::LitPat | Kind::PathPat => {
+                            let before = std::mem::replace(&mut self.in_range_pat, kind == Kind::RangePat);
+                            self.pat(k, t, bm, by_ref);
+                            self.in_range_pat = before;
+                        }
                         _ => {}
                     }
                 }

@@ -865,15 +865,33 @@ impl<'a, 's> Builder<'a, 's> {
         if let Some(&(m, margs)) = self.tables.methods.get(&n) {
             // (Typeck says `index`; whether it is `index_mut` is where the
             // result is used.)
+            // `v[i] = x` through `IndexMut`: `&mut v` is taken before `i` is
+            // evaluated, and not as a two-phase borrow: `v[v.len() - 1] = x`
+            // is an error.
+            let early = match self.ty(kids[1]) {
+                Ok(t) if self.mut_use && self.solver.may_implement(base.ty, "index_mut", &[t]) => {
+                    let recv_t = tcx.mk(TyKind::Ref(Mutbl::Mut, base.ty));
+                    let recv = self.temp(recv_t, n);
+                    self.assign(&recv, Rvalue::Ref(Mutbl::Mut, base.clone()), n);
+                    Some(recv)
+                }
+                _ => None,
+            };
             let idx = self.expr_value(kids[1])?;
             let idx_ty = self.operand_ty(&idx);
-            let mutable = self.mut_use && self.solver.may_implement(base.ty, "index_mut", &[idx_ty]);
+            let mutable = early.is_some() || self.mut_use && self.solver.may_implement(base.ty, "index_mut", &[idx_ty]);
             let m = if mutable { self.lang_method("index_mut", "index_mut").unwrap_or(m) } else { m };
             let rm = if mutable { Mutbl::Mut } else { Mutbl::Not };
-            let recv_t = tcx.mk(TyKind::Ref(rm, base.ty));
-            let recv = self.temp(recv_t, n);
-            self.next_two_phase = true;
-            self.assign(&recv, Rvalue::Ref(rm, base), n);
+            let recv = match early {
+                Some(r) => r,
+                None => {
+                    let recv_t = tcx.mk(TyKind::Ref(rm, base.ty));
+                    let recv = self.temp(recv_t, n);
+                    self.next_two_phase = true;
+                    self.assign(&recv, Rvalue::Ref(rm, base), n);
+                    recv
+                }
+            };
             let out_t = tcx.mk(TyKind::Ref(rm, self.ty(n)?));
             let out = self.call_temp(Callee::Fn(m, margs), vec![Operand::Use(recv), idx], out_t, n);
             return self.deref(&out);
@@ -1212,6 +1230,8 @@ impl<'a, 's> Builder<'a, 's> {
             }
             "=" => {
                 let rhs = self.expr_operand(kids[2])?;
+                // (Read before the place assigned to is made: `v[0] = v[1]`.)
+                let rhs = if self.is_pure(kids[0]) { rhs } else { self.freeze(rhs, kids[2]) };
                 self.assign_to(kids[0], rhs, n)?;
                 self.assign(dest, Rvalue::Aggregate(AggKind::Tuple, Vec::new()), n);
             }
@@ -1220,6 +1240,7 @@ impl<'a, 's> Builder<'a, 's> {
                 if compound {
                     let base = op.trim_end_matches('=').to_string();
                     let rhs = self.expr_operand(kids[2])?;
+                    let rhs = if self.is_pure(kids[0]) { rhs } else { self.freeze(rhs, kids[2]) };
                     let p = self.expr_place_mut(kids[0], true)?;
                     if let Some(&(m, margs)) = self.tables.methods.get(&n)
                         && !(self.is_prim(p.ty) && self.is_prim(self.operand_ty(&rhs)))

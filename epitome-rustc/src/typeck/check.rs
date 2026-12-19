@@ -2659,6 +2659,20 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     _ => None,
                 });
                 let t = self.expr(e, inner_expect);
+                // `&{ tail }` where a sized `&T` is wanted: the block's tail
+                // is coerced to `T` (`&{ Box<i32> }` is not a `&i32`).
+                if !raw
+                    && ast.kind(e) == Kind::Block
+                    && let Some(ie) = inner_expect
+                {
+                    let ie = self.infer.resolve(ie);
+                    if !tcx.has_infer(ie) && !matches!(tcx.kind(ie), TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(_) | TyKind::Never) {
+                        let bt = self.infer.resolve(t);
+                        if !tcx.has_infer(bt) && !matches!(tcx.kind(bt), TyKind::Never) {
+                            self.coerce(e, bt, ie);
+                        }
+                    }
+                }
                 if raw {
                     self.mk(TyKind::Ptr(mutbl, t))
                 } else if kids.iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == "pin") {

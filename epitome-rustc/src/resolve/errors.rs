@@ -16,9 +16,18 @@ impl Session {
     /// checking makes of that line is not reported.
     pub fn with_name_diagnostics(&self, mut found: Vec<Diagnostic>, crates: &[ParsedCrate<'_>], r: &Resolver<'_>, only: &[u32]) -> Vec<Diagnostic> {
         let names = self.name_diagnostics(crates, r, only);
-        let lines: FastSet<(u32, &str, usize)> = names.iter().map(|d| (d.krate, d.file.as_str(), d.line)).collect();
+        // The last column of a name that fails on each line: what type checking
+        // finds from there on (the arguments of a call to it) stands.
+        let mut last: FastMap<(u32, &str, usize), usize> = FastMap::default();
+        for d in &names {
+            let e = last.entry((d.krate, d.file.as_str(), d.line)).or_insert(0);
+            *e = (*e).max(d.col as usize);
+        }
         // (And it is the resolver that says what does not resolve.)
-        found.retain(|d| d.kind != ErrorKind::UnresolvedPath && !lines.contains(&(d.krate, d.file.as_str(), d.line)));
+        found.retain(|d| {
+            d.kind != ErrorKind::UnresolvedPath
+                && last.get(&(d.krate, d.file.as_str(), d.line)).is_none_or(|&c| d.code == crate::error::Code::E0308 && d.col as usize > c + 3)
+        });
         let named: FastSet<u32> = names.iter().map(|d| d.krate).collect();
         found.extend(names);
         // "Type annotations needed" is not said once something else is

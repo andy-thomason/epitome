@@ -479,7 +479,7 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
                             // (it is not reborrowed as an argument is).
                             match o {
                                 Operand::Use(p)
-                                    if matches!(kind, AggKind::Closure(_))
+                                    if matches!(kind, AggKind::Closure(c) if self.cfg.move_closures.contains(c))
                                         && matches!(self.tcx.kind(p.ty), TyKind::Ref(crate::ty::Mutbl::Mut, _))
                                         && !self.solver.may_be_copy(p.ty) =>
                                 {

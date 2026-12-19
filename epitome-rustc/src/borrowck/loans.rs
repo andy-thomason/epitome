@@ -1578,7 +1578,18 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         // A result that is a bare type parameter built from the arguments by
         // a bound (`collect::<B>()` with `B: FromIterator<Self::Item>`) holds
         // what they borrow.
+        fn borrows(cx: &Cx<'_, '_>, t: Ty) -> bool {
+            let tcx = cx.tcx;
+            match tcx.kind(t) {
+                TyKind::Ref(..) | TyKind::Opaque(..) | TyKind::Closure(..) | TyKind::AsyncBlock(..) | TyKind::Coroutine(..) | TyKind::GenBlock(..) => true,
+                TyKind::Adt(d, args) => cx.lifetimes(d) > 0 || tcx.tys(args).into_iter().any(|a| borrows(cx, a)),
+                TyKind::Tuple(l) => tcx.tys(l).into_iter().any(|a| borrows(cx, a)),
+                TyKind::Array(e, _) | TyKind::Slice(e) => borrows(cx, e),
+                _ => false,
+            }
+        }
         if let RTy::Param(p) = &sig.output
+            && borrows(self.cx, dest_ty)
             && sig.bounds.iter().any(|(t, b)| matches!(t, RTy::Param(q) if q == p) && !b.args.is_empty())
             && !proj_static
             && !opaque_static
@@ -1611,7 +1622,9 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 let mut loans: Set = Vec::new();
                 // (`&'a mut Foo<'a>`: what it borrows lasts as long as what
                 // it borrows holds.)
-                if *m == Mutbl::Mut && let Some(first) = dj.first() && syms.iter().any(|a| first.iter().any(|b| a.ties(b))) {
+                // (A `dyn` bound is covariant, whatever the reference's region.)
+                let dyn_pointee = matches!(t, RTy::Ref(_, _, inner) if matches!(**inner, RTy::Dyn(..)));
+                if *m == Mutbl::Mut && !dyn_pointee && let Some(first) = dj.first() && syms.iter().any(|a| first.iter().any(|b| a.ties(b))) {
                     union_into(&mut loans, &argv[j][0]);
                 }
                 for (j2, d2) in ins_w.iter().enumerate() {

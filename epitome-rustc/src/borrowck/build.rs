@@ -199,7 +199,7 @@ impl<'a, 's> Builder<'a, 's> {
             types: &cx.res.types[k as usize][file as usize],
             k,
             file,
-            cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new() },
+            cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new(), move_closures: Vec::new() },
             static_pats: Vec::new(),
             cur: None,
             scopes: Vec::new(),
@@ -1985,7 +1985,17 @@ impl<'a, 's> Builder<'a, 's> {
                 let ge = self.ast.children(g)[0];
                 // A guard runs once for each alternative of an or-pattern that
                 // matches (while it fails): twice stands for those.
-                if self.ast.kind(ak[0]) == Kind::OrPat {
+                // (Not one that binds with `let`: those are made once.)
+                let binds_let = {
+                    let mut stack = vec![ge];
+                    let mut found = false;
+                    while let Some(x) = stack.pop() {
+                        found |= self.ast.kind(x) == Kind::Let;
+                        stack.extend_from_slice(self.ast.children(x));
+                    }
+                    found
+                };
+                if self.ast.kind(ak[0]) == Kind::OrPat && !binds_let {
                     let (again, body) = (self.new_block(), self.new_block());
                     self.cond(ge, again)?;
                     self.goto(body, arm);
@@ -2129,6 +2139,9 @@ impl<'a, 's> Builder<'a, 's> {
                 self.assign(&t, Rvalue::CaptureRef(src), n);
                 ops.push(Operand::Use(t));
             }
+        }
+        if self.ast.children(n).iter().any(|&k| self.ast.kind(k) == Kind::Keyword && self.ast.token(k).0 == "move") {
+            self.cfg.move_closures.push(c);
         }
         self.closures.push(n);
         self.assign(dest, Rvalue::Aggregate(AggKind::Closure(c), ops), n);

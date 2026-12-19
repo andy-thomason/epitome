@@ -51,6 +51,13 @@ impl<'s> Resolver<'s> {
     /// its name (one of its deps, if it has a list of them), or an `extern
     /// crate` (perhaps renamed) at the crate root.
     pub(super) fn extern_prelude(&self, krate: u32, name: &str) -> Option<ModId> {
+        self.extern_prelude_in(krate, name, false)
+    }
+
+    /// As `extern_prelude`; `strict` for a name written without `::` (and so
+    /// not what a macro's `$crate` made), where `alloc` is not there unless
+    /// the program says `extern crate alloc`.
+    pub(super) fn extern_prelude_in(&self, krate: u32, name: &str, strict: bool) -> Option<ModId> {
         let root = self.roots[krate as usize];
         if let Some(b) = self.modules[root.0 as usize].names.get(&(name, Ns::Type))
             && let Res::Def(d) = b.res
@@ -59,7 +66,7 @@ impl<'s> Resolver<'s> {
             return self.defs[d.0 as usize].module;
         }
         // (`alloc` is a crate of the program only if it says `extern crate alloc`.)
-        if name == "alloc" && self.crate_deps[krate as usize].is_none() && !matches!(self.crate_names[krate as usize].as_str(), "core" | "alloc" | "std" | "proc_macro" | "test" | "panic_unwind" | "panic_abort" | "unwind" | "std_detect" | "hashbrown" | "compiler_builtins" | "rustc_std_workspace_core" | "rustc_std_workspace_alloc" | "rustc_std_workspace_std") {
+        if strict && name == "alloc" && self.crate_deps[krate as usize].is_none() && self.crate_user[krate as usize] {
             return None;
         }
         if let Some(deps) = &self.crate_deps[krate as usize]
@@ -113,7 +120,7 @@ impl<'s> Resolver<'s> {
                 {
                     return Some((md, 1));
                 }
-                if let Some(c) = self.extern_prelude(krate, first) {
+                if let Some(c) = self.extern_prelude_in(krate, first, true) {
                     return Some((c, 1));
                 }
                 // A name of the standard prelude (`use Default::default;`).
@@ -196,7 +203,7 @@ fn try_import(r: &mut Resolver, i: usize) -> Outcome {
                     }
                 }
                 if found.is_empty()
-                    && let Some(root) = r.extern_prelude(krate, n)
+                    && let Some(root) = r.extern_prelude_in(krate, n, true)
                 {
                     found.push((Ns::Type, Res::Def(r.modules[root.0 as usize].def.unwrap())));
                 }

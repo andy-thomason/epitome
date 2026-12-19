@@ -188,6 +188,34 @@ impl Session {
                         }
                     }
                 }
+                // A local named in an array length, a const block or a `const`
+                // item, bound outside it (`[0; x]`).
+                for (&n, _) in parents.iter() {
+                    if ast.kind(n) != Kind::Path {
+                        continue;
+                    }
+                    let Some(Res::Local(b)) = r.res_of(k as usize, f, n) else { continue };
+                    let mut bound_in = FastSet::default();
+                    let mut x = *b;
+                    bound_in.insert(x);
+                    while let Some(&u) = parents.get(&x) {
+                        bound_in.insert(u);
+                        x = u;
+                    }
+                    let mut at = n;
+                    while let Some(&up) = parents.get(&at) {
+                        let boundary = match ast.kind(up) {
+                            Kind::Const | Kind::Static | Kind::ConstBlock => true,
+                            Kind::ArrayRepeat | Kind::ArrayType => ast.children(up).last() == Some(&at),
+                            _ => false,
+                        };
+                        if boundary && !bound_in.contains(&up) {
+                            out.push(self.diagnostic_at(ast, n, k, ErrorKind::LocalInConstant));
+                            break;
+                        }
+                        at = up;
+                    }
+                }
                 // `#[existent::nonexistent]`: a module in scope shadows a tool
                 // (`#[rustfmt::skip]` with a `mod rustfmt`), and has to have it.
                 for (&n, &up) in parents.iter() {

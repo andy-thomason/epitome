@@ -3002,6 +3002,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
             Kind::Return => {
                 let ret = self.ret;
                 match kids.first() {
+                    // (A `return` in a constant says E0572, not also this.)
+                    Some(&e) if !matches!(self.r.defs[self.owner.0 as usize].kind, DefKind::Fn | DefKind::AssocFn) => {
+                        self.expr(e, None);
+                    }
                     Some(&e) => {
                         let t = self.expr(e, Some(ret));
                         self.coerce(e, t, ret);
@@ -3327,11 +3331,16 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
         if both_prim || self.infer.var_kind(sa).is_some() && self.infer.var_kind(sb).is_some() {
             if !shift {
-                self.coerce(kids[2], b, a);
-                // `usize + u16`: besides the right side's type being wrong,
-                // no `Add<u16>` is implemented for `usize`.
                 let (ra, rb) = (self.infer.resolve(sa), self.infer.resolve(sb));
                 let numeric = |t: Ty| matches!(tcx.kind(t), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_));
+                // `i32 * f32`: only that no `Mul<f32>` is implemented for
+                // `i32` is said, not also that the types differ.
+                let float = |t: Ty| matches!(tcx.kind(t), TyKind::Float(_));
+                if !(numeric(ra) && numeric(rb) && float(ra) != float(rb)) {
+                    self.coerce(kids[2], b, a);
+                }
+                // `usize + u16`: besides the right side's type being wrong,
+                // no `Add<u16>` is implemented for `usize`.
                 if numeric(ra) && numeric(rb) && ra != rb {
                     self.err(n, ErrorKind::OperandNotImplemented);
                 }
@@ -4413,7 +4422,15 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     let ty = match rest.first() {
                         Some(&t) if is_type(ast.kind(t)) => {
                             rest = &rest[1..];
-                            Some(self.written_ty(t))
+                            // `let x: impl Trait`: not allowed (E0562, said
+                            // elsewhere); what the value is stands.
+                            let mut stack = vec![t];
+                            let mut opaque = false;
+                            while let Some(c) = stack.pop() {
+                                opaque |= ast.kind(c) == Kind::ImplTraitType;
+                                stack.extend_from_slice(ast.children(c));
+                            }
+                            if opaque { Some(self.infer.fresh()) } else { Some(self.written_ty(t)) }
                         }
                         _ => None,
                     };

@@ -519,7 +519,7 @@ impl Session {
             res.errors.iter().filter(|(k, _, _, why)| only.contains(k) && why.code().is_some()).map(|&(k, f, n, _)| (k, f, n)).collect();
         let spoilt = |k: u32, f: u32, n: crate::ast::NodeId| {
             let ast = &crates[k as usize].files[f as usize].ast;
-            if !matches!(ast.kind(n), Kind::Closure | Kind::Array | Kind::ArrayRepeat) {
+            if !matches!(ast.kind(n), Kind::Closure | Kind::Array | Kind::ArrayRepeat | Kind::Match) {
                 return false;
             }
             let mut stack = ast.children(n).to_vec();
@@ -1145,6 +1145,10 @@ pub fn quiet_ambiguity(diags: &mut Vec<crate::borrowck::Diagnostic>) {
     // unsized or unbound is not.
     let bad_dyn: FastSet<(u32, String)> = diags.iter().filter(|d| matches!(d.code, E0191 | E0782 | E0117 | E0106)).map(|d| (d.krate, d.file.clone())).collect();
     let bad_copy: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.code == E0204).map(|d| (d.krate, d.file.clone(), d.line)).collect();
+    // An `impl Trait` where it is not allowed (E0562) has no type to be
+    // mismatched with.
+    let bad_impl: FastSet<(u32, String)> = diags.iter().filter(|d| d.code == E0562).map(|d| (d.krate, d.file.clone())).collect();
+    diags.retain(|d| d.kind != ErrorKind::MismatchedTypes || !bad_impl.contains(&(d.krate, d.file.clone())));
     diags.retain(|d| {
         d.kind != ErrorKind::TraitNotImplemented
             || !bad_dyn.contains(&(d.krate, d.file.clone()))

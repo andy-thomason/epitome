@@ -175,6 +175,18 @@ pub(super) fn named(tcx: &TyCtxt, t: Ty, out: &mut Vec<(DefId, Vec<Ty>)>) {
         }
         TyKind::Tuple(l) => tcx.tys(l).into_iter().for_each(|x| named(tcx, x, out)),
         TyKind::Ref(_, x) | TyKind::Ptr(_, x) | TyKind::Slice(x) | TyKind::Array(x, _) => named(tcx, x, out),
+        // An associated type with parameters of its own (`<S as D>::P<String>`):
+        // their bounds hold of what is given.
+        TyKind::Projection(a, l) => {
+            let args = tcx.tys(l);
+            for &x in &args {
+                named(tcx, x, out);
+            }
+            let own = tcx.generics[a.0 as usize].own.len();
+            if own > 0 && tcx.all_params(a).len() == args.len() {
+                out.push((a, args));
+            }
+        }
         TyKind::FnPtr(s) => {
             let s = tcx.sig_of(s);
             tcx.tys(s.inputs).into_iter().for_each(|x| named(tcx, x, out));
@@ -526,6 +538,47 @@ fn written_bounds(tcx: &TyCtxt, env: &Env, out: &mut Vec<Bound>) {
     }
 }
 
+/// A parameter's default (`struct S<T: Copy = String>`) must be well
+/// formed, and meet the bounds the parameter has.
+fn default_bounds(tcx: &TyCtxt, env: &Env, out: &mut Vec<Bound>) {
+    for (i, def) in env.r.defs.iter().enumerate() {
+        let d = DefId(i as u32);
+        if def.parent.is_none() || !matches!(def.kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Trait | DefKind::TypeAlias) {
+            continue;
+        }
+        let generics = &tcx.generics[i];
+        if generics.defaults.iter().all(|x| x.is_none()) {
+            continue;
+        }
+        let (k, f, node) = env.at_of(d);
+        let ast = env.ast(k, f);
+        let Some(g) = ast.child(node, Kind::Generics) else { continue };
+        let written = kids(ast, g, |k| matches!(k, Kind::TypeParam | Kind::ConstParam));
+        if written.len() != generics.own.len() || generics.defaults.len() != generics.own.len() {
+            continue;
+        }
+        let all = tcx.all_params(d);
+        let identity: Vec<Ty> = all.iter().map(|&q| tcx.mk(TyKind::Param(q))).collect();
+        for (j, &p) in generics.own.iter().enumerate() {
+            let Some(dt) = generics.defaults[j] else { continue };
+            let Some(at) = kids(ast, written[j], is_type).pop() else { continue };
+            let at = (k, f, at);
+            let mut types = Vec::new();
+            named(tcx, dt, &mut types);
+            for (a, args) in types {
+                bounds_of(tcx, at, d, a, &args, out);
+            }
+            let given: Vec<Ty> = all.iter().zip(&identity).map(|(&q, &t)| if q == p { dt } else { t }).collect();
+            let before = bounds_at(tcx, d, &all, &identity);
+            for (b, a) in bounds_at(tcx, d, &all, &given).into_iter().zip(before) {
+                if b != a {
+                    out.push(Bound { at, owner: d, ty: b.0, tr: b.1, args: b.2, why: ErrorKind::TraitNotImplemented });
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn check_items<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index<'s>) -> Vec<(u32, u32, NodeId, ErrorKind)> {
     let mut out = Vec::new();
     let mut bounds = Vec::new();
@@ -534,6 +587,7 @@ pub(super) fn check_items<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index
     handler_signatures(env, &mut out);
     clauses(tcx, env, &mut out);
     written_bounds(tcx, env, &mut bounds);
+    default_bounds(tcx, env, &mut bounds);
     let allowed: Vec<bool> = (0..env.crates.len() as u32).map(|k| unsized_locals_allowed(env, k)).collect();
     for (i, def) in env.r.defs.iter().enumerate() {
         let d = DefId(i as u32);

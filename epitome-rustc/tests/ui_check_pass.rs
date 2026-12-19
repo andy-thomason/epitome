@@ -67,7 +67,8 @@
 //! the compiler (where its reason was not a crash), or one on it passes:
 //! `EPITOME_UI_BLESS=1` writes the list again, so a change that fixes
 //! tests takes them off in the same commit. `EPITOME_UI_FILTER=substring`
-//! runs only the tests whose path has it in (`EPITOME_UI_FILTER=/ui/fmt/`).
+//! runs only the tests whose path has it in (`EPITOME_UI_FILTER=/ui/fmt/`);
+//! `a|b|c` is any of several, and `@file` the paths (or parts of them) listed in a file, a line each.
 
 use epitome_rustc::cfg::CfgSet;
 use epitome_rustc::error::Code;
@@ -1373,6 +1374,11 @@ fn drive(want: Want) {
     let head = format!("{head} on {}-{}", std::env::consts::ARCH, std::env::consts::OS);
     let bless = std::env::var_os("EPITOME_UI_BLESS").is_some();
     let filter = std::env::var("EPITOME_UI_FILTER").unwrap_or_default();
+    let alternatives: Vec<String> = match filter.strip_prefix('@') {
+        Some(file) => std::fs::read_to_string(file).unwrap().lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect(),
+        None => filter.split('|').map(str::to_string).collect(),
+    };
+    let keep = |p: &str| alternatives.iter().any(|a| p.contains(a.as_str()));
 
     let mut files = Vec::new();
     collect(&ui, &mut files);
@@ -1385,7 +1391,7 @@ fn drive(want: Want) {
     // The files side by side (a file with a proc-macro crate builds it
     // here, which is most of the time of a run whose cache is cold), the
     // results taken in the files' order.
-    let wanted: Vec<&PathBuf> = files.iter().filter(|f| f.to_string_lossy().contains(&filter)).collect();
+    let wanted: Vec<&PathBuf> = files.iter().filter(|f| keep(&f.to_string_lossy())).collect();
     let selected: Vec<Vec<(String, Selected)>> = {
         let next = AtomicUsize::new(0);
         let slots: Mutex<Vec<Option<Vec<(String, Selected)>>>> = Mutex::new((0..wanted.len()).map(|_| None).collect());
@@ -1503,7 +1509,7 @@ fn drive(want: Want) {
         .lines()
         .filter(|l| !l.starts_with('#') && !l.is_empty())
         .map(|l| l.split_once(": ").unwrap_or((l, "")))
-        .filter(|(p, _)| ui.join(p).to_string_lossy().contains(&filter))
+        .filter(|(p, _)| keep(&ui.join(p).to_string_lossy()))
         .collect();
     // Failing for a new reason is no change, but a crash (a panic, a stack
     // overflow, a hang) where there was none is.

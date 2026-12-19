@@ -472,7 +472,8 @@ impl<'c, 's> B<'c, 's> {
                 let mut a = Vec::new();
                 let name = last.and_then(|s| ast.children(s).first().copied()).map(|n| ast.token(n).0).unwrap_or("");
                 match *base {
-                    _ if self.under_ref > 0 || self.self_by_ref || name == "Output" => {}
+                    // (An iterator's `Item` holds what the iterator does, even through `&mut self`.)
+                    _ if self.under_ref > 0 || self.self_by_ref && name != "Item" || name == "Output" => {}
                     Res::Generic(n) => {
                         if let Some(pid) = self.tcx.param_at.get(&(self.k as u32, self.file as u32, n)).copied()
                             && !self.tcx.params[pid.0 as usize].is_const

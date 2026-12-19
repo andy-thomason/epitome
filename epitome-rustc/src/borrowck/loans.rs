@@ -56,6 +56,35 @@ pub struct Cx<'a, 's> {
     counts: RefCell<FastMap<Ty, u32>>,
 }
 
+/// For each slot of `t`, whether it is a type parameter (or a projection of
+/// one): a value that cannot hold a loan made in the body.
+fn cx_param_slots(cx: &Cx<'_, '_>, t: Ty, out: &mut Vec<bool>) {
+    let tcx = cx.tcx;
+    let start = out.len();
+    let want = cx.slots(t) as usize;
+    match tcx.kind(t) {
+        TyKind::Ref(_, i) => {
+            out.push(false);
+            cx_param_slots(cx, i, out);
+        }
+        TyKind::Adt(d, args) => {
+            out.extend(std::iter::repeat_n(false, cx.lifetimes(d) as usize));
+            for a in tcx.tys(args) {
+                cx_param_slots(cx, a, out);
+            }
+        }
+        TyKind::Tuple(l) => {
+            for a in tcx.tys(l) {
+                cx_param_slots(cx, a, out);
+            }
+        }
+        TyKind::Array(e, _) | TyKind::Slice(e) | TyKind::Pat(e, _, _) => cx_param_slots(cx, e, out),
+        TyKind::Param(_) | TyKind::Projection(..) => out.push(true),
+        _ => {}
+    }
+    out.resize(start + want, false);
+}
+
 impl<'a, 's> Cx<'a, 's> {
     pub fn new(tcx: &'a TyCtxt<'s>, r: &'a Resolver<'s>, crates: &'a [ParsedCrate<'s>], var: &'a Variances, closures: &'a FastMap<ClosureId, Vec<UpvarUse>>, hr: &'a FastMap<ClosureId, Vec<bool>>) -> Self {
         Cx { tcx, r, crates, var, closures, hr, sigs: Default::default(), fields: Default::default(), counts: Default::default() }
@@ -1641,6 +1670,15 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 if !loans.is_empty() {
                     writes.push((j, k - 1, loans));
                 }
+            }
+        }
+        // What is of a type parameter of this very function holds nothing made
+        // here (`val: T`), whatever the callee's signature ties it to.
+        let mut param_slot = Vec::new();
+        cx_param_slots(self.cx, dest_ty, &mut param_slot);
+        for (o, p) in param_slot.iter().enumerate() {
+            if *p && o < result.len() {
+                result[o].clear();
             }
         }
         let _ = args;

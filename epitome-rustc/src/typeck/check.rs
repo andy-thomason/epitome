@@ -2310,6 +2310,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let Some(g) = ast.child(seg, Kind::GenericArgs) else { return };
         let written: Vec<NodeId> = ast.children(g).iter().copied().filter(|&a| is_generic_arg(ast.kind(a))).collect();
         let own = self.tcx.generics[item.0 as usize].own.len();
+        // (As many as the function declares, not counting what `impl Trait` stands for.)
+        let declared = self.tcx.generics[item.0 as usize].own.iter().filter(|&&p| self.tcx.params[p.0 as usize].name != "impl").count();
+        let types = written.iter().filter(|&&a| ast.kind(a) != Kind::Lifetime).count();
+        if types != 0 && types != declared && matches!(self.r.defs[item.0 as usize].kind, DefKind::AssocFn) {
+            self.err(path, ErrorKind::GenericCount);
+        }
         let start = args.len().saturating_sub(own);
         for (i, a) in written.into_iter().enumerate().take(own) {
             let w = self.written_arg(a);

@@ -382,6 +382,7 @@ impl<'s> Walk<'_, 's> {
         let Some(variant) = variant else { return };
         let mut named = FastSet::default();
         let mut based = false;
+        let mut unknown = false;
         for &c in &kids[1..] {
             match ast.kind(c) {
                 Kind::FieldInit => {
@@ -390,6 +391,7 @@ impl<'s> Walk<'_, 's> {
                     let text = ast.token(first).ident_name();
                     named.insert(text);
                     if !variant.fields.iter().any(|f| f.name == text) {
+                        unknown = true;
                         self.report(c, if adt.kind == AdtKind::Enum { ErrorKind::NoVariantField } else { ErrorKind::NoStructField });
                     }
                 }
@@ -397,7 +399,8 @@ impl<'s> Walk<'_, 's> {
                 _ => based = true,
             }
         }
-        if !based && adt.kind != AdtKind::Union && variant.fields.iter().any(|f| !named.contains(f.name)) {
+        // (A field that is not there is said; what is missing is not, then.)
+        if !unknown && !based && adt.kind != AdtKind::Union && variant.fields.iter().any(|f| !named.contains(f.name)) {
             self.report(path, ErrorKind::MissingField);
         }
     }

@@ -3165,6 +3165,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
             Kind::Loop => {
                 let label = kids.first().filter(|&&c| ast.kind(c) == Kind::Lifetime).map(|&c| ast.token(c).0);
                 let ty = self.infer.fresh();
+                // (What is wanted of it is known to the `break`s inside.)
+                if let Some(e) = expect {
+                    let e = self.infer.shallow(e);
+                    if self.infer.var_kind(e).is_none() && !tcx.has_infer(self.infer.resolve(e)) {
+                        self.infer.unify(ty, e);
+                    }
+                }
                 self.loops.push(Loop { label, ty: Some(ty), broke: false });
                 let unit = self.unit();
                 let body = *kids.last().unwrap();
@@ -3221,7 +3228,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     }
                     (None, Some(w)) => {
                         let unit = self.unit();
-                        self.infer.unify(w, unit);
+                        if !self.infer.unify(w, unit) && !tcx.has_error(self.infer.resolve(w)) {
+                            self.err(n, ErrorKind::MismatchedTypes);
+                        }
                     }
                     (None, None) => {}
                 }

@@ -253,7 +253,7 @@ fn impl_header<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, d: DefId) -> (ImplDef, b
         if types.len() > 1 && trait_ref.is_none() {
             l.failed = true;
         }
-        return (ImplDef { def: d, self_ty, trait_ref, negative }, l.failed);
+        return (ImplDef { def: d, self_ty, trait_ref, negative, partial: false }, l.failed);
     }
     let self_node = kids.iter().rev().copied().find(|&c| is_type(ast.kind(c)));
     let mut l = Lower { tcx, env, expanding: FastSet::default(), impl_self: None, holes: false, k: at.0, file: at.1, owner: d, failed: false };
@@ -274,7 +274,8 @@ fn impl_header<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, d: DefId) -> (ImplDef, b
         }
         t
     });
-    (ImplDef { def: d, self_ty, trait_ref, negative }, l.failed)
+    let partial = kids.iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == "default");
+    (ImplDef { def: d, self_ty, trait_ref, negative, partial }, l.failed)
 }
 
 /// The predicates of an item's generic parameters and `where` clause.

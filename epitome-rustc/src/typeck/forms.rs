@@ -468,6 +468,13 @@ impl<'s> Walk<'_, 's> {
             let Some(&Res::Def(v)) = kids.first().and_then(|&p| self.r.res_of(self.k as usize, self.f as usize, p)) else { return };
             adt.variants.iter().find(|x| x.def == Some(v))
         } else {
+            // (Of the struct the pattern names, not of what it was matched against.)
+            if let Some(&Res::Def(s)) = kids.first().and_then(|&p| self.r.res_of(self.k as usize, self.f as usize, p))
+                && matches!(self.r.defs[s.0 as usize].kind, DefKind::Struct | DefKind::Union | DefKind::Variant)
+                && (if self.r.defs[s.0 as usize].kind == DefKind::Variant { self.tcx.generics[s.0 as usize].parent.unwrap_or(s) } else { s }) != d
+            {
+                return;
+            }
             adt.variants.first()
         };
         let Some(variant) = variant else { return };
@@ -570,12 +577,26 @@ impl<'s> Walk<'_, 's> {
         if ast.tokens_of(n).iter().any(|t| t.0 == "lang" || t.0.starts_with("rustc_")) {
             return;
         }
-        let used: FastSet<&str> = ast
+        let mut used: FastSet<&str> = ast
             .children(n)
             .iter()
             .filter(|&&c| matches!(ast.kind(c), Kind::NamedFields | Kind::TupleFields | Kind::Variant))
             .flat_map(|&c| ast.tokens_of(c).iter().map(|t| t.0))
             .collect();
+        // `S: Iterator<Item = T>` with `S` used: `T` is settled by it.
+        for &q in ast.children(g) {
+            if ast.kind(q) != Kind::TypeParam || !ast.child(q, Kind::Name).is_some_and(|x| used.contains(ast.token(x).0)) {
+                continue;
+            }
+            let mut stack = ast.children(q).to_vec();
+            while let Some(c) = stack.pop() {
+                if ast.kind(c) == Kind::AssocConstraint {
+                    used.extend(ast.tokens_of(c).iter().map(|t| t.0));
+                } else {
+                    stack.extend_from_slice(ast.children(c));
+                }
+            }
+        }
         // A field with an error in it (a name or lifetime that is not there) is
         // not judged to leave a parameter unused.
         let declared: FastSet<&str> = ast.children(g).iter().filter(|&&p| ast.kind(p) == Kind::LifetimeParam).flat_map(|&p| ast.children(p).iter().copied().filter(|&c| ast.kind(c) == Kind::Lifetime).map(|c| ast.token(c).0)).collect();
@@ -795,6 +816,9 @@ impl<'s> Walk<'_, 's> {
                     && let Some(Res::Def(d)) = self.r.lookup(m, ast.token(name).ident_name(), Ns::Value, m)
                     && (matches!(self.r.defs[d.0 as usize].kind, DefKind::Static | DefKind::ForeignStatic)
                         || self.r.res_of(self.k as usize, self.f as usize, n).is_none() && matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Variant)
+                        // `mut C`, `C @ 2`: a binding, whatever the name is of.
+                        || matches!(self.r.defs[d.0 as usize].kind, DefKind::Const | DefKind::Struct | DefKind::Variant)
+                            && ast.children(n).iter().any(|&c| !matches!(ast.kind(c), Kind::Name) && !(ast.kind(c) == Kind::Keyword && ast.token(c).0 == "ref"))
                         // A tuple struct is no pattern of its own: it needs its fields.
                         || matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Variant) && {
                             let (dast, dnode) = self.def_ast(d);

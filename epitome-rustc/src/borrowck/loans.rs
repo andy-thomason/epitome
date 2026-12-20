@@ -1496,8 +1496,22 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 for s in self.operand(st, o) {
                     union_into(&mut all, &s);
                 }
-                // (Not the borrows of the variables it captured: it reads those.)
-                all.retain(|&l| !self.loans[l as usize].capture);
+                // (Not the borrows of the variables it captured: it reads those.
+                // Unless what it returns is a reference and it is given none: that
+                // can only be into them, `|| &g`.)
+                let own = match o {
+                    Operand::Use(p) => match self.cx.tcx.kind(p.ty) {
+                        TyKind::Closure(_, sig, _) => {
+                            let sig = self.cx.tcx.sig_of(sig);
+                            self.cx.tcx.tys(sig.inputs).iter().all(|&i| self.holds_nothing(i)) && !self.holds_nothing(dest.ty)
+                        }
+                        _ => false,
+                    },
+                    _ => false,
+                };
+                if !own {
+                    all.retain(|&l| !self.loans[l as usize].capture);
+                }
                 result = vec![all; n];
             }
         }

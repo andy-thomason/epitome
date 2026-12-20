@@ -1011,6 +1011,47 @@ impl<'a, 's> FnCtxt<'a, 's> {
         both
     }
 
+    /// Whether impl `a` specializes impl `b`: `b`'s header can be made `a`'s
+    /// (with `a`'s parameters as they are), and what `b` asks of its
+    /// parameters holds given what `a` does. The solver is for `a`'s owner.
+    pub(super) fn specializes(&mut self, a: usize, b: usize) -> bool {
+        let tcx = self.tcx;
+        let (ia, ib) = (&tcx.impls[a], &tcx.impls[b]);
+        let (Some(ta), Some(tb)) = (ia.trait_ref.as_ref(), ib.trait_ref.as_ref()) else { return false };
+        let s = self.probe();
+        let mut ha = self.full_trait_args(ta.def, ia.self_ty, tcx.tys(ta.args));
+        ha.insert(0, ia.self_ty);
+        let params = tcx.all_params(ib.def);
+        let args = self.infer.instantiate(&params);
+        let st = subst(tcx, ib.self_ty, &params, &args);
+        let targs: Vec<Ty> = tcx.tys(tb.args).into_iter().map(|x| subst(tcx, x, &params, &args)).collect();
+        let mut hb = self.full_trait_args(tb.def, st, targs);
+        hb.insert(0, st);
+        let mut ok = ha.len() == hb.len() && !ha.iter().chain(&hb).any(|&t| tcx.has_error(t));
+        if ok {
+            for (x, y) in ha.into_iter().zip(hb) {
+                if !self.infer.unify(x, y) {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if ok {
+            for p in &expand_assoc_bounds(tcx, &tcx.predicates[ib.def.0 as usize]) {
+                if let Pred::Trait(pt, ptr) = p {
+                    let pt = self.infer.resolve(subst(tcx, *pt, &params, &args));
+                    let pa: Vec<Ty> = tcx.tys(ptr.args).into_iter().map(|x| subst(tcx, x, &params, &args)).collect();
+                    if self.infer.var_kind(pt).is_none() && !self.select(pt, ptr.def, &pa, 1).holds() {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+        }
+        self.rollback(s);
+        ok
+    }
+
     /// `t`, with a variable for each part that cannot be worked out: a
     /// projection that stays one, an opaque type.
     fn blurred(&mut self, t: Ty, depth: u32) -> Ty {
@@ -1415,7 +1456,18 @@ impl<'a, 's> FnCtxt<'a, 's> {
         match sel {
             Select::Yes(Source::Impl(i, iargs)) => {
                 let name = self.r.defs[assoc.0 as usize].name;
-                let item = self.impl_item(i, name, Ns::Type)?;
+                let Some(item) = self.impl_item(i, name, Ns::Type) else {
+                    // The impl leaves it out: the trait's default (`type A = ();`).
+                    let it = tcx.type_of(assoc).filter(|&t| !tcx.has_error(t) && !matches!(tcx.kind(t), TyKind::Projection(a, _) if a == assoc))?;
+                    let params = tcx.all_params(assoc);
+                    let mut a: Vec<Ty> = args.to_vec();
+                    a.extend_from_slice(own_args);
+                    if a.len() != params.len() {
+                        return None;
+                    }
+                    let it = subst(tcx, it, &params, &a);
+                    return Some(self.normalize(it, depth + 1));
+                };
                 let it = tcx.type_of(item)?;
                 let params = tcx.all_params(item);
                 let mut a = iargs;

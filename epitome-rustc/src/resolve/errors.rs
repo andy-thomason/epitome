@@ -286,6 +286,8 @@ impl Session {
                         ErrorKind::TypeAsValue | ErrorKind::UnresolvedPath if parent == Kind::TupleStructPat && r.lookup(module, names[names.len() - 1], Ns::Type, module).is_some() => ErrorKind::NotAPatternCtor,
                         ErrorKind::UnresolvedPath if matches!(parent, Kind::StructExpr | Kind::StructPat) => ErrorKind::NoSuchStruct,
                         ErrorKind::UnresolvedPath if parent == Kind::PathType && names.len() == 1 && r.lookup(module, names[0], Ns::Value, module).is_some() => ErrorKind::NotAType,
+                        // A type named where a trait is wanted.
+                        ErrorKind::UnresolvedPath if bound && names.len() == 1 && (r.lookup(module, names[0], Ns::Type, module).is_some() || matches!(names[0], "Debug" | "Clone" | "Copy" | "PartialEq" | "Eq" | "PartialOrd" | "Ord" | "Hash" | "Default")) => ErrorKind::NotATrait,
                         ErrorKind::UnresolvedPath if bound => ErrorKind::NoSuchTrait,
                         ErrorKind::TypeAsValue if bound => ErrorKind::NotATrait,
                         _ => kind,

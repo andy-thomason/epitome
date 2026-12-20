@@ -253,6 +253,10 @@ impl<'a, 's> Solver<'a, 's> {
         self.cx.overlaps(i, j, k)
     }
 
+    pub(super) fn specializes(&mut self, a: usize, b: usize) -> bool {
+        self.cx.specializes(a, b)
+    }
+
     pub(super) fn self_types_overlap(&mut self, i: usize, j: usize) -> bool {
         self.cx.self_types_overlap(i, j)
     }
@@ -1169,7 +1173,7 @@ pub fn quiet_ambiguity(diags: &mut Vec<crate::borrowck::Diagnostic>) {
     let bad_copy: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.kind == ErrorKind::NotCopy).map(|d| (d.krate, d.file.clone(), d.line)).collect();
     // An `impl Trait` where it is not allowed (E0562) has no type to be
     // mismatched with.
-    let bad_impl: FastSet<(u32, String)> = diags.iter().filter(|d| matches!(d.code, E0562 | E0261 | E0405 | E0201)).map(|d| (d.krate, d.file.clone())).collect();
+    let bad_impl: FastSet<(u32, String)> = diags.iter().filter(|d| matches!(d.code, E0562 | E0261 | E0405 | E0404 | E0201)).map(|d| (d.krate, d.file.clone())).collect();
     diags.retain(|d| d.kind != ErrorKind::MismatchedTypes || !bad_impl.contains(&(d.krate, d.file.clone())));
     diags.retain(|d| {
         d.kind != ErrorKind::TraitNotImplemented

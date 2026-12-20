@@ -1477,7 +1477,7 @@ impl<'a, 's> Builder<'a, 's> {
                 "call_mut" => {
                     let rt = tcx.mk(TyKind::Ref(Mutbl::Mut, callee.ty));
                     let r = self.temp(rt, n);
-                    self.next_two_phase = true;
+                    // (Not two-phase: a call of a value borrows what it calls at once.)
                     self.assign(&r, Rvalue::Ref(Mutbl::Mut, callee), n);
                     Operand::Use(r)
                 }

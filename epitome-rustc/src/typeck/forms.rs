@@ -305,6 +305,11 @@ impl<'s> Walk<'_, 's> {
         let why = match (tcx.kind(from), tcx.kind(to)) {
             (f, Int(_) | Uint(_)) if compound(f) => Some(ErrorKind::NonPrimitiveCast),
             (Ref(..), Int(_) | Uint(_) | Float(_)) => Some(ErrorKind::InvalidCast),
+            // A reference is no `bool` or `char`; a number is no wide pointer.
+            (Ref(..), Bool | Char) => Some(ErrorKind::InvalidCast),
+            (Int(_) | Uint(_), Ptr(_, x)) if matches!(tcx.kind(x), Slice(_) | Str | Dyn(_)) => Some(ErrorKind::InvalidCast),
+            // A struct is not a type parameter.
+            (Adt(..) | Tuple(_), Param(_)) => Some(ErrorKind::NonPrimitiveCast),
             // A shared reference does not become a mutable pointer.
             (Ref(crate::ty::Mutbl::Not, _), Ptr(crate::ty::Mutbl::Mut, _)) => Some(ErrorKind::InvalidCast),
             (Bool | Char | Ptr(..) | FnPtr(_) | FnDef(..), Float(_)) => Some(ErrorKind::InvalidCast),

@@ -257,11 +257,30 @@ impl Reader<'_, '_> {
                     AdtKind::Union => true,
                     // (More variants may come.)
                     AdtKind::Enum if self.sealed(d) => true,
+                    // (A field of another crate's struct that is not public cannot be seen to be empty.)
+                    AdtKind::Struct => adt.variants.iter().any(|v| v.fields.iter().enumerate().all(|(i, f)| self.hidden_field(d, i) || self.inhabited(f.ty, &inner, depth + 1))),
                     _ => adt.variants.iter().any(|v| v.fields.iter().all(|f| self.inhabited(f.ty, &inner, depth + 1))),
                 }
             }
             _ => true,
         }
+    }
+
+    /// Whether field `i` of the struct `d` is one the crate being read cannot see (not `pub`,
+    /// in another crate's struct).
+    fn hidden_field(&self, d: DefId, i: usize) -> bool {
+        let def = &self.r.defs[d.0 as usize];
+        if def.krate == self.k {
+            return false;
+        }
+        let ast = &self.crates[def.krate as usize].files[def.file as usize].ast;
+        let fields: Vec<NodeId> = ast
+            .children(def.node)
+            .iter()
+            .filter(|&&c| matches!(ast.kind(c), Kind::NamedFields | Kind::TupleFields))
+            .flat_map(|&l| ast.children(l).iter().copied().filter(|&c| matches!(ast.kind(c), Kind::FieldDef | Kind::TupleField)).collect::<Vec<_>>())
+            .collect();
+        fields.get(i).is_some_and(|&f| !ast.child(f, Kind::Visibility).is_some_and(|v| ast.text(v).trim() == "pub"))
     }
 
     /// Whether `d` is `#[non_exhaustive]` to the crate being read.

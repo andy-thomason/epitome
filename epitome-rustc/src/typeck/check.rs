@@ -1714,6 +1714,24 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// not the expected reference type: deref-coerced to it, as each
     /// branch is coerced to what is wanted (`Owned(s) => &s` as a
     /// `&str`).
+    /// A branch against a plain type wanted of the whole (`i32` for a `match` that is a
+    /// function's tail): coerced to it where it is, so a branch of another type is the one
+    /// said to be wrong, whichever comes first.
+    fn arm_to_expected(&mut self, n: NodeId, t: Ty, expect: Option<Ty>) -> Ty {
+        let tcx = self.tcx;
+        let Some(e) = expect.map(|e| self.infer.resolve(e)) else { return t };
+        let plain = !tcx.has_infer(e)
+            && !tcx.has_error(e)
+            && matches!(tcx.kind(e), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char)
+            && matches!(tcx.kind(self.infer.shallow(t)), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char | TyKind::Tuple(_) | TyKind::Adt(..) | TyKind::Str | TyKind::Ref(..));
+        if plain {
+            let ok = self.coerce(n, t, e);
+            let _ = ok;
+            return e;
+        }
+        t
+    }
+
     fn branch_to_expected(&mut self, n: NodeId, t: Ty, expect: Option<Ty>) -> Ty {
         let tcx = self.tcx;
         let Some(e) = expect.map(|e| self.infer.shallow(e)) else { return t };
@@ -2292,6 +2310,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let Some(g) = ast.child(seg, Kind::GenericArgs) else { return };
         let written: Vec<NodeId> = ast.children(g).iter().copied().filter(|&a| is_generic_arg(ast.kind(a))).collect();
         let own = self.tcx.generics[item.0 as usize].own.len();
+        // (As many as the function declares, not counting what `impl Trait` stands for.)
+        let declared = self.tcx.generics[item.0 as usize].own.iter().filter(|&&p| self.tcx.params[p.0 as usize].name != "impl").count();
+        let types = written.iter().filter(|&&a| ast.kind(a) != Kind::Lifetime).count();
+        if types != 0 && types != declared && matches!(self.r.defs[item.0 as usize].kind, DefKind::AssocFn) {
+            self.err(path, ErrorKind::GenericCount);
+        }
         let start = args.len().saturating_sub(own);
         for (i, a) in written.into_iter().enumerate().take(own) {
             let w = self.written_arg(a);
@@ -2957,6 +2981,27 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         self.rollback(p);
                     }
                 }
+                // A function item cast to a `fn` pointer: the pointer it makes is the target
+                // (`A as fn(str) -> A<str>` settles `A`'s parameter).
+                let src_norm = self.norm(src);
+                if let (TyKind::FnDef(..), TyKind::FnPtr(_)) = (tcx.kind(src_norm), tcx.kind(self.infer.shallow(target)))
+                    && let Some(ptr) = self.fn_pointer_of(src_norm)
+                {
+                    let p = self.probe();
+                    if !self.infer.unify(ptr, target) {
+                        self.rollback(p);
+                    }
+                }
+                // (A `fn` pointer's parameters are values: they have a size.)
+                if let TyKind::FnPtr(sig) = tcx.kind(self.infer.shallow(target)) {
+                    let inputs = tcx.tys(tcx.sig_of(sig).inputs);
+                    if inputs.into_iter().any(|t| {
+                        let t = self.infer.resolve(t);
+                        !tcx.has_infer(t) && super::wf::is_unsized(tcx, &self.env, self.owner, t, 0)
+                    }) {
+                        self.err(n, ErrorKind::TraitNotImplemented);
+                    }
+                }
                 // A cast to a struct or enum is a coercion: `Err(()) as
                 // Result<(), _>` settles both sides.
                 if let TyKind::Adt(..) = tcx.kind(self.infer.shallow(target)) {
@@ -3101,7 +3146,17 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         }
                         let then = self.branch_to_expected(kids[1], then, expect);
                         let et = self.branch_to_expected(e, et, expect);
-                        self.join(n, then, et)
+                        // (A mismatch is the `else` branch's, where it is written; of one with no tail,
+                        // `{ 6u32; }`, its last statement.)
+                        let at = if ast.kind(e) == Kind::Block {
+                            match self.kids(e).last() {
+                                Some(&t) if ast.kind(t) == Kind::ExprStmt => t,
+                                _ => e,
+                            }
+                        } else {
+                            e
+                        };
+                        self.join(at, then, et)
                     }
                     None => {
                         let unit = self.unit();
@@ -3144,6 +3199,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     if let Some(&body) = ak.get(i) {
                         let t = self.expr(body, expect.or(result));
                         let t = self.branch_to_expected(body, t, expect);
+                        let t = self.arm_to_expected(body, t, expect);
                         result = Some(match result {
                             None => t,
                             Some(r) => self.join(body, r, t),
@@ -3155,6 +3211,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
             Kind::Loop => {
                 let label = kids.first().filter(|&&c| ast.kind(c) == Kind::Lifetime).map(|&c| ast.token(c).0);
                 let ty = self.infer.fresh();
+                // (What is wanted of it is known to the `break`s inside.)
+                if let Some(e) = expect {
+                    let e = self.infer.shallow(e);
+                    if self.infer.var_kind(e).is_none() && !tcx.has_infer(self.infer.resolve(e)) {
+                        self.infer.unify(ty, e);
+                    }
+                }
                 self.loops.push(Loop { label, ty: Some(ty), broke: false });
                 let unit = self.unit();
                 let body = *kids.last().unwrap();
@@ -3211,7 +3274,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     }
                     (None, Some(w)) => {
                         let unit = self.unit();
-                        self.infer.unify(w, unit);
+                        if !self.infer.unify(w, unit) && !tcx.has_error(self.infer.resolve(w)) {
+                            self.err(n, ErrorKind::MismatchedTypes);
+                        }
                     }
                     (None, None) => {}
                 }

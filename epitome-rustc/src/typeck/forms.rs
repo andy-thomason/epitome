@@ -643,35 +643,21 @@ impl<'s> Walk<'_, 's> {
                 parent.insert(c, NodeId(i));
             }
         }
-        for imp in &mine {
-            let ImportKind::Single(name) = imp.kind else { continue };
-            if name == "_" || !ast.is_original(imp.node) {
-                continue;
-            }
+        let extern_of = |imp: &crate::resolve::Import, name: &str| -> Option<NodeId> {
             let mut item = imp.node;
             while ast.kind(item) != Kind::Use {
-                match parent.get(&item) {
-                    Some(&p) => item = p,
-                    None => break,
-                }
+                item = *parent.get(&item)?;
             }
-            let Some(&module) = parent.get(&item) else { continue };
-            for &e in ast.children(module) {
-                if ast.kind(e) != Kind::ExternCrate {
-                    continue;
-                }
-                let bound = ast
-                    .child(e, Kind::Rename)
-                    .and_then(|rn| ast.child(rn, Kind::Name))
-                    .or_else(|| ast.child(e, Kind::Name))
-                    .map(|n| ast.token(n).ident_name());
-                if bound == Some(name) {
-                    let later = ast.node(e).first > ast.node(imp.node).first;
-                    self.report(if later { e } else { imp.node }, ErrorKind::ImportedAndExternCrate);
-                }
-            }
-        }
-        mine.sort_by_key(|i| ast.node(i.node).first);
+            let module = *parent.get(&item)?;
+            ast.children(module).iter().copied().find(|&e| {
+                ast.kind(e) == Kind::ExternCrate
+                    && ast
+                        .child(e, Kind::Rename)
+                        .and_then(|rn| ast.child(rn, Kind::Name))
+                        .or_else(|| ast.child(e, Kind::Name))
+                        .is_some_and(|n| ast.token(n).ident_name() == name)
+            })
+        };
         // `use self::*;`: a module is not glob-imported into itself.
         for imp in &mine {
             if !matches!(imp.kind, ImportKind::Glob) || !ast.is_original(imp.node) {
@@ -712,6 +698,12 @@ impl<'s> Walk<'_, 's> {
             for (ns, value) in [(Ns::Type, false), (Ns::Value, true)] {
                 if r.lookup(at, last, ns, imp.module).is_none() {
                     continue;
+                }
+                // (A name of the type namespace: an `extern crate` of it clashes.)
+                if !value && let Some(e) = extern_of(imp, name) {
+                    let later = ast.node(e).first > ast.node(imp.node).first;
+                    self.report(if later { e } else { imp.node }, ErrorKind::ImportedAndExternCrate);
+                    break;
                 }
                 if seen.insert((imp.module.0, name, value), true).is_some() {
                     self.report(imp.node, ErrorKind::ImportedTwice);

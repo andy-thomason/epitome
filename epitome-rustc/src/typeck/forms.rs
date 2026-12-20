@@ -795,6 +795,9 @@ impl<'s> Walk<'_, 's> {
                     && let Some(Res::Def(d)) = self.r.lookup(m, ast.token(name).ident_name(), Ns::Value, m)
                     && (matches!(self.r.defs[d.0 as usize].kind, DefKind::Static | DefKind::ForeignStatic)
                         || self.r.res_of(self.k as usize, self.f as usize, n).is_none() && matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Variant)
+                        // `mut C`, `C @ 2`: a binding, whatever the name is of.
+                        || matches!(self.r.defs[d.0 as usize].kind, DefKind::Const | DefKind::Struct | DefKind::Variant)
+                            && ast.children(n).iter().any(|&c| !matches!(ast.kind(c), Kind::Name) && !(ast.kind(c) == Kind::Keyword && ast.token(c).0 == "ref"))
                         // A tuple struct is no pattern of its own: it needs its fields.
                         || matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Variant) && {
                             let (dast, dnode) = self.def_ast(d);

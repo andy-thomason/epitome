@@ -78,6 +78,11 @@ pub(super) fn is_unsized(tcx: &TyCtxt, env: &Env, context: DefId, t: Ty, depth: 
             }
             true
         }
+        // An associated type declared `type T: ?Sized;`, of a parameter.
+        TyKind::Projection(a, _) => {
+            let (k, f, node) = env.at_of(a);
+            env.r.defs[a.0 as usize].kind == crate::resolve::DefKind::AssocType && writes_maybe(env.ast(k, f), node)
+        }
         _ => false,
     }
 }

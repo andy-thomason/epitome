@@ -591,6 +591,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
             TyKind::Tuple(l) => tcx.tys(l),
             TyKind::Array(x, _) | TyKind::Slice(x) | TyKind::Ref(_, x) => vec![x],
             TyKind::Adt(d, l) => {
+                // `PhantomData<T>` holds a `T`, for what auto traits say.
+                if tcx.lang.get("phantom_data") == Some(&d) {
+                    return tcx.tys(l).first().is_some_and(|&x| self.auto_fails(x, tr, seen));
+                }
                 let Some(adt) = tcx.adts.get(&d) else { return false };
                 let params = tcx.all_params(d);
                 let args = tcx.tys(l);
@@ -601,6 +605,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
             // A closure of this body is what it captured.
             TyKind::Closure(c, _, _) | TyKind::AsyncBlock(c, _, _) if self.closures.contains(&c) => self.captured_types(c),
+            // An associated type of a parameter, that nothing says has it.
+            TyKind::Projection(_, l) if tcx.tys(l).first().is_some_and(|&x| matches!(tcx.kind(self.infer.shallow(x)), TyKind::Param(_))) => return !self.assumed(t, tr, &[]),
             _ => return false,
         };
         parts.into_iter().any(|x| self.auto_fails(x, tr, seen))
@@ -2435,7 +2441,26 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let (t, w) = (self.infer.shallow(t), self.infer.shallow(want));
         match (tcx.kind(t), tcx.kind(w)) {
             (TyKind::Array(e, _), TyKind::Slice(f)) => self.infer.unify(e, f),
-            (TyKind::Dyn(_), TyKind::Dyn(_)) => true,
+            (TyKind::Dyn(a), TyKind::Dyn(b)) => {
+                // Upcasting: the target's trait is the source's or one it has as a
+                // supertrait, and it adds no auto trait the source has not (or has
+                // from a supertrait).
+                let (da, db) = (tcx.dyn_of(a), tcx.dyn_of(b));
+                let is_auto = |d: DefId| tcx.traits.get(&d).is_some_and(|x| x.is_auto);
+                let mut closure: Vec<DefId> = Vec::new();
+                let mut work: Vec<DefId> = da.traits.iter().map(|x| x.def).collect();
+                while let Some(d) = work.pop() {
+                    if closure.contains(&d) || closure.len() > 64 {
+                        continue;
+                    }
+                    closure.push(d);
+                    if let Some(td) = tcx.traits.get(&d) {
+                        work.extend(td.supertraits.iter().map(|x| x.def));
+                    }
+                }
+                let _ = &is_auto;
+                db.traits.iter().all(|x| closure.contains(&x.def))
+            }
             // A struct whose last field unsizes: `S<[T; N]>` to `S<[T]>`,
             // the other arguments the same.
             (TyKind::Adt(a, x), TyKind::Adt(b, y)) if a == b && tcx.adts.get(&a).is_some_and(|d| d.kind == crate::ty::AdtKind::Struct) => {

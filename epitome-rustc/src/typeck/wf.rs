@@ -78,6 +78,15 @@ pub(super) fn is_unsized(tcx: &TyCtxt, env: &Env, context: DefId, t: Ty, depth: 
             }
             true
         }
+        // An associated type declared `type T: ?Sized;`, of a parameter.
+        TyKind::Projection(a, l) => {
+            // (Of a parameter: of a type whose impl is missing, what it is is not known.)
+            if !tcx.tys(l).first().is_some_and(|&x| matches!(tcx.kind(x), TyKind::Param(_))) {
+                return false;
+            }
+            let (k, f, node) = env.at_of(a);
+            env.r.defs[a.0 as usize].kind == crate::resolve::DefKind::AssocType && writes_maybe(env.ast(k, f), node)
+        }
         _ => false,
     }
 }
@@ -450,7 +459,7 @@ fn is_packed(ast: &Ast, item: NodeId) -> bool {
 fn clauses<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, out: &mut Vec<(u32, u32, NodeId, ErrorKind)>) {
     for (i, def) in env.r.defs.iter().enumerate() {
         let d = DefId(i as u32);
-        if def.parent.is_none() || !matches!(def.kind, DefKind::Fn | DefKind::AssocFn | DefKind::Struct | DefKind::Enum | DefKind::Trait) {
+        if def.parent.is_none() || !matches!(def.kind, DefKind::Fn | DefKind::AssocFn | DefKind::Struct | DefKind::Enum | DefKind::Trait | DefKind::TypeAlias | DefKind::Const | DefKind::AssocConst) {
             continue;
         }
         let (k, f, node) = env.at_of(d);

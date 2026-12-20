@@ -406,6 +406,8 @@ pub(super) struct FnCtxt<'a, 's> {
     errors: FastMap<ErrorKind, usize>,
     /// Each error, where it was found.
     pub(super) located: Vec<(NodeId, ErrorKind)>,
+    /// The types written as generic arguments (`f::<Foo<T>>()`): not values, so their size is judged by the item they are arguments of.
+    arg_written: FastSet<NodeId>,
     /// Nodes already counted as errors.
     reported: FastSet<NodeId>,
     /// Checking the ends of a range pattern.
@@ -495,6 +497,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             loops: Vec::new(),
             errors: FastMap::default(),
             located: Vec::new(),
+            arg_written: FastSet::default(),
             reported: FastSet::default(),
             in_range_pat: false,
             env_preds: Vec::new(),
@@ -808,7 +811,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
             // (A value of a type with no size is reported where it is.)
             if super::wf::violations(self.tcx, &self.env, self.owner, t) > 0
-                && !super::wf::is_unsized(self.tcx, &self.env, self.owner, t, 0)
+                && (self.arg_written.contains(&n) || !super::wf::is_unsized(self.tcx, &self.env, self.owner, t, 0))
             {
                 self.err(n, ErrorKind::TraitNotImplemented);
             }
@@ -1250,6 +1253,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// }`, `{ Ordering::Relaxed }`) as a `ConstArg`.
     fn written_arg(&mut self, n: NodeId) -> Ty {
         if !matches!(self.ast.kind(n), Kind::Literal | Kind::Unary | Kind::Block) {
+            self.arg_written.insert(n);
             return self.written_ty(n);
         }
         let mut l = Lower {

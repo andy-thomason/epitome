@@ -173,6 +173,14 @@ impl<'s> Walk<'_, 's> {
 
     fn arguments(&mut self, path: NodeId) {
         let ast = self.ast;
+        // `<X as Fn()>::call`, `impl Fn(u32) -> u32 for S`: the sugar binds `Output`, which is not allowed there.
+        if ast.children(path).iter().any(|&s| ast.child(s, Kind::FnSugar).is_some()) {
+            let n = self.above.len();
+            let as_trait = n >= 2 && self.parent(2) == Some(Kind::QSelf) && ast.children(self.above[n - 2]).get(1) == Some(&self.above[n - 1]);
+            if as_trait || self.parent(2) == Some(Kind::ImplTrait) {
+                self.report(path, ErrorKind::ConstraintHere);
+            }
+        }
         let res = self.r.res_of(self.k as usize, self.f as usize, path);
         let bound = matches!(self.parent(1), Some(Kind::TraitBound));
         let segments: Vec<NodeId> = ast.children(path).iter().copied().filter(|&c| ast.kind(c) == Kind::Segment).collect();

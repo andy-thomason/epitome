@@ -2901,6 +2901,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     }
                     return tcx.error();
                 }
+                // (Nor of a type with an error in it: `AddrVec<H, DeviceId>` with no `DeviceId`.)
+                let r_has_error = {
+                    let mut t = self.infer.resolve(r);
+                    while let TyKind::Ref(_, inner) = tcx.kind(t) {
+                        t = self.infer.resolve(inner);
+                    }
+                    matches!(tcx.kind(t), TyKind::Adt(..)) && tcx.has_error(t)
+                };
                 // A method of a raw pointer to what is not known yet (2018 on).
                 if let TyKind::Ptr(_, x) = tcx.kind(r)
                     && self.infer.var_kind(self.infer.shallow(x)) == Some(VarKind::General)
@@ -2942,7 +2950,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                                 }
                             }
                         }
-                        self.err(n, ErrorKind::MethodNotFound)
+                        if r_has_error { tcx.error() } else { self.err(n, ErrorKind::MethodNotFound) }
                     }
                 }
             }
@@ -3915,6 +3923,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
             if matches!(tcx.kind(t), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char) {
                 return self.err(n, ErrorKind::FieldOfPrimitive);
             }
+        }
+        // (Of a type with an error in it, nothing is said.)
+        if steps.iter().any(|s| tcx.has_error(self.infer.resolve(s.0))) {
+            return tcx.error();
         }
         self.err(n, ErrorKind::FieldNotFound)
     }

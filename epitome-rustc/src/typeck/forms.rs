@@ -382,6 +382,7 @@ impl<'s> Walk<'_, 's> {
         let Some(variant) = variant else { return };
         let mut named = FastSet::default();
         let mut based = false;
+        let mut unknown = false;
         for &c in &kids[1..] {
             match ast.kind(c) {
                 Kind::FieldInit => {
@@ -390,6 +391,7 @@ impl<'s> Walk<'_, 's> {
                     let text = ast.token(first).ident_name();
                     named.insert(text);
                     if !variant.fields.iter().any(|f| f.name == text) {
+                        unknown = true;
                         self.report(c, if adt.kind == AdtKind::Enum { ErrorKind::NoVariantField } else { ErrorKind::NoStructField });
                     }
                 }
@@ -397,7 +399,8 @@ impl<'s> Walk<'_, 's> {
                 _ => based = true,
             }
         }
-        if !based && adt.kind != AdtKind::Union && variant.fields.iter().any(|f| !named.contains(f.name)) {
+        // (A field that is not there is said; what is missing is not, then.)
+        if !unknown && !based && adt.kind != AdtKind::Union && variant.fields.iter().any(|f| !named.contains(f.name)) {
             self.report(path, ErrorKind::MissingField);
         }
     }
@@ -420,7 +423,12 @@ impl<'s> Walk<'_, 's> {
         };
         let Some(variant) = variant else { return };
         let named: Vec<&str> = kids[1..].iter().filter(|&&c| ast.kind(c) == Kind::FieldPat).filter_map(|&c| ast.tokens_of(c).iter().map(|t| t.0).find(|&w| !matches!(w, "ref" | "mut" | "box"))).collect();
-        if variant.fields.iter().any(|f| !named.contains(&f.name)) {
+        // (A field that is not there is said; what is missing is not, then.)
+        let unknown: Vec<NodeId> = kids[1..].iter().copied().filter(|&c| ast.kind(c) == Kind::FieldPat).filter(|&c| ast.tokens_of(c).iter().map(|t| t.0).find(|&w| !matches!(w, "ref" | "mut" | "box")).is_some_and(|w| !variant.fields.iter().any(|f| f.name == w))).collect();
+        let missing = variant.fields.iter().filter(|f| !named.contains(&f.name)).count();
+        // (One written alone for one left out is taken for a misspelling, and said once.)
+        let misspelt = unknown.len() == 1 && missing == 1 && ast.tokens_of(unknown[0]).iter().filter(|t| !matches!(t.0, "ref" | "mut" | "box")).count() == 1;
+        if !misspelt && missing > 0 {
             self.report(n, ErrorKind::PatternMissesField);
         }
     }
@@ -519,6 +527,25 @@ impl<'s> Walk<'_, 's> {
             .filter(|&&c| matches!(ast.kind(c), Kind::NamedFields | Kind::TupleFields | Kind::Variant))
             .flat_map(|&c| ast.tokens_of(c).iter().map(|t| t.0))
             .collect();
+        // A field with an error in it (a name or lifetime that is not there) is
+        // not judged to leave a parameter unused.
+        let declared: FastSet<&str> = ast.children(g).iter().filter(|&&p| ast.kind(p) == Kind::LifetimeParam).flat_map(|&p| ast.children(p).iter().copied().filter(|&c| ast.kind(c) == Kind::Lifetime).map(|c| ast.token(c).0)).collect();
+        let mut stack: Vec<NodeId> = ast.children(n).iter().copied().filter(|&c| matches!(ast.kind(c), Kind::NamedFields | Kind::TupleFields | Kind::Variant)).collect();
+        while let Some(c) = stack.pop() {
+            match ast.kind(c) {
+                Kind::Attribute => continue,
+                Kind::Path if self.r.res_of(self.k as usize, self.f as usize, c).is_none() => return,
+                Kind::RefType if !ast.children(c).iter().any(|&x| ast.kind(x) == Kind::Lifetime) => return,
+                Kind::Lifetime => {
+                    let t = ast.token(c).0;
+                    if t != "'static" && t != "'_" && !declared.contains(t) {
+                        return;
+                    }
+                }
+                _ => {}
+            }
+            stack.extend_from_slice(ast.children(c));
+        }
         for &p in ast.children(g) {
             let name = match ast.kind(p) {
                 Kind::LifetimeParam => ast.children(p).iter().copied().find(|&c| ast.kind(c) == Kind::Lifetime),

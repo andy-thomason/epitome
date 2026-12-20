@@ -1117,7 +1117,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // reference.)
         self.r.defs[tr.0 as usize].krate == k && !self.open_in_fundamental(t, 0) && !args.iter().any(|&a| self.open_in_fundamental(a, 0))
             || ["sized", "fn", "fn_mut", "fn_once", "copy"].iter().any(|l| tcx.lang.get(l) == Some(&tr)) && self.is_primitive(t)
-            || self.names_local(t, k, 0)
+            // (A local type: unless a downstream crate's own type is to come in an argument
+            // behind a `Box` or reference, `A: Trait2<Box<_>>`.)
+            || self.names_local(t, k, 0) && !args.iter().any(|&a| self.open_in_fundamental(a, 0))
     }
 
     /// Whether `t` is, behind `Box`, `Pin` and references, a type not known
@@ -1130,6 +1132,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
         match tcx.kind(t) {
             TyKind::Infer(_) => true,
+            // (What a projection comes to may be a downstream crate's type.)
+            TyKind::Projection(..) => true,
             TyKind::Ref(_, x) => self.open_in_fundamental(x, depth + 1),
             TyKind::Adt(d, l) if tcx.lang.get("owned_box") == Some(&d) || tcx.lang.get("pin") == Some(&d) => {
                 tcx.tys(l).first().is_some_and(|&x| self.open_in_fundamental(x, depth + 1))

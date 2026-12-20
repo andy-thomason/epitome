@@ -68,12 +68,20 @@ impl Session {
         for &k in only {
             // What failed imports would have bound; whether a glob failed.
             let mut unbound: FastSet<&str> = FastSet::default();
+            // (Those of a function's own `use`, which a path through a module does not see.)
+            let mut unbound_local: FastSet<&str> = FastSet::default();
             let mut glob = false;
             let mut failed: Vec<usize> = r.failed_imports.iter().copied().filter(|&i| r.imports[i].krate == k).collect();
             failed.sort_unstable();
             for &i in &failed {
                 match r.imports[i].kind {
-                    ImportKind::Single(n) => _ = unbound.insert(n),
+                    ImportKind::Single(n) => {
+                        if r.modules[r.imports[i].module.0 as usize].block {
+                            unbound_local.insert(n);
+                        } else {
+                            unbound.insert(n);
+                        }
+                    }
                     ImportKind::Glob => glob = true,
                 }
             }
@@ -260,7 +268,7 @@ impl Session {
                         continue;
                     }
                     // (Only a path that starts at a name an import failed to bind is the import's error; `a::f` is its own.)
-                    if glob && first != "self" || unbound.contains(names[0]) {
+                    if glob && first != "self" || unbound.contains(names[0]) || unbound_local.contains(names[0]) || names.iter().any(|n| unbound.contains(n)) {
                         continue;
                     }
                     let value = ast.kind(parents[&n]) == Kind::PathExpr;

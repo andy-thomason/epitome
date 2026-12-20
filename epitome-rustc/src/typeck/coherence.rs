@@ -708,12 +708,13 @@ impl Session {
         let index = Index::new(tcx, r);
         let mut cx = Cx { session: self, tcx, r, crates, index: &index, out: Vec::new(), compatible: FastMap::default() };
         for &k in only {
-            let loose = crates[k as usize].files.first().is_some_and(|f| {
-                f.ast.children(f.ast.root).iter().any(|&a| {
-                    f.ast.kind(a) == Kind::InnerAttribute
-                        && f.ast.tokens_of(a).iter().any(|t| matches!(t.0, "specialization" | "min_specialization" | "marker_trait_attr" | "with_negative_coherence"))
+            let has_feature = |names: &[&str]| {
+                crates[k as usize].files.first().is_some_and(|f| {
+                    f.ast.children(f.ast.root).iter().any(|&a| f.ast.kind(a) == Kind::InnerAttribute && f.ast.tokens_of(a).iter().any(|t| names.contains(&t.0)))
                 })
-            });
+            };
+            let loose = has_feature(&["marker_trait_attr", "with_negative_coherence"]);
+            let specializing = has_feature(&["specialization", "min_specialization"]);
             let mine: Vec<usize> = (0..tcx.impls.len()).filter(|&i| r.defs[tcx.impls[i].def.0 as usize].krate == k).collect();
             for &i in &mine {
                 let imp = &tcx.impls[i];
@@ -755,7 +756,15 @@ impl Session {
                             && if c == k { i < j } else { crates[k as usize].deps.as_ref().is_none_or(|deps| deps.contains(&crates[c as usize].name)) }
                     };
                     let others = if imp.negative { negative } else { others };
-                    if others.into_iter().any(|i| earlier(i) && tcx.impls[i].negative == imp.negative && solver.overlaps(i, j, k)) {
+                    if others.into_iter().any(|i| {
+                        earlier(i)
+                            && tcx.impls[i].negative == imp.negative
+                            && solver.overlaps(i, j, k)
+                            // (With specialization, one that is more specific than the other is fine.)
+                            && !(specializing
+                                && (Solver::for_owner(tcx, r, crates, &index, tcx.impls[j].def).specializes(j, i)
+                                    || Solver::for_owner(tcx, r, crates, &index, tcx.impls[i].def).specializes(i, j)))
+                    }) {
                         let at = ast.child(item, Kind::ImplTrait);
                         cx.report(imp.def, at, ErrorKind::Overlap);
                     }

@@ -253,6 +253,10 @@ impl<'a, 's> Solver<'a, 's> {
         self.cx.overlaps(i, j, k)
     }
 
+    pub(super) fn specializes(&mut self, a: usize, b: usize) -> bool {
+        self.cx.specializes(a, b)
+    }
+
     pub(super) fn self_types_overlap(&mut self, i: usize, j: usize) -> bool {
         self.cx.self_types_overlap(i, j)
     }

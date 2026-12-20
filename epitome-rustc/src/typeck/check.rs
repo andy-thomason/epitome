@@ -4659,7 +4659,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         _ => tcx.error(),
                     };
                     // (`None` against a `Result`; a unit struct where a field is.)
-                    if !self.infer.unify(vt, t) && !tcx.has_error(vt) && !tcx.has_error(self.infer.resolve(t)) {
+                    // (Of a constant, whose type is its own, it is judged where it is used.)
+                    let unit = matches!(res, Res::Def(d) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Variant | DefKind::Struct));
+                    if !self.infer.unify(vt, t) && unit && !tcx.has_error(vt) && !tcx.has_error(self.infer.resolve(t)) {
                         self.err(p, ErrorKind::MismatchedTypes);
                     }
                     return;

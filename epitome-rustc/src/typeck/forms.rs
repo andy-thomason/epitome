@@ -249,7 +249,8 @@ impl<'s> Walk<'_, 's> {
                 self.report(n, ErrorKind::TraitAsType);
             }
             // `x: Foo::Bar`, of a variant: a variant is no type. Nor is a module, a constant, a function.
-            Some(&Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Variant | DefKind::Mod | DefKind::Const | DefKind::Static | DefKind::Fn) => {
+            // (As an argument, `foo::<main>`, it is the arguments' to say.)
+            Some(&Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Variant | DefKind::Mod | DefKind::Const | DefKind::Static | DefKind::Fn) && (self.parent(1) != Some(Kind::GenericArgs) || self.r.defs[d.0 as usize].kind == DefKind::Variant) => {
                 self.report(n, ErrorKind::NotAType);
             }
             // `Trait::Assoc`: which type it is of is not said.

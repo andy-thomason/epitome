@@ -192,7 +192,16 @@ pub(super) fn check_body<'s>(
             let t = tcx.type_of(owner).unwrap_or_else(|| tcx.error());
             let t = cx.fill_holes(t);
             let got = cx.expr(value, Some(t));
-            cx.coerce(value, got, t);
+            // (Of a type with no size, that it is not met by the value is not said: its size is.)
+            let mut last = t;
+            while let TyKind::Tuple(l) = tcx.kind(last)
+                && let Some(&x) = tcx.tys(l).last()
+            {
+                last = x;
+            }
+            if !matches!(tcx.kind(last), TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(_)) {
+                cx.coerce(value, got, t);
+            }
             // A static is shared by every thread.
             if kind == DefKind::Static
                 && !ast.children(item).iter().any(|&c| ast.kind(c) == Kind::Attribute && ast.text(c).contains("thread_local"))
@@ -899,7 +908,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // of it, not a definition.
         let defined: Vec<(Ty, Ty)> = self.defined.values().copied().collect();
         for (v, t) in defined {
-            if self.infer.var_kind(self.infer.shallow(v)) == Some(VarKind::General) {
+            // (Not one a `!` was coerced to, which falls back to `!`, and has to meet its bounds so.)
+            let sv = self.infer.shallow(v);
+            if self.infer.var_kind(sv) == Some(VarKind::General) && !self.diverging.iter().any(|&d| self.infer.shallow(d) == sv) {
                 self.infer.unify(v, t);
             }
         }
@@ -2485,7 +2496,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
             if let Some((item, ..)) = &found
                 && let Some(tr) = crate::regions::sig::parent_of(self.r, *item)
                 && self.r.defs[tr.0 as usize].kind == DefKind::Trait
-                && (self.r.defs[tr.0 as usize].krate == self.k || matches!(self.env.crates[self.r.defs[tr.0 as usize].krate as usize].name.as_str(), "core" | "alloc" | "std"))
+                // (A call a macro of another crate wrote is judged by where that macro is: not here.)
+                && (self.ast.is_original(n) || self.r.defs[tr.0 as usize].krate == self.k || matches!(self.env.crates[self.r.defs[tr.0 as usize].krate as usize].name.as_str(), "core" | "alloc" | "std"))
                 && !self.in_scope(tr)
                 && !self.in_some_block(tr)
                 && !steps.iter().any(|&(t, _)| matches!(self.tcx.kind(self.infer.shallow(t)), TyKind::Dyn(_) | TyKind::Param(_) | TyKind::Opaque(..) | TyKind::Projection(..)))
@@ -2950,7 +2962,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
                                 }
                             }
                         }
-                        if r_has_error { tcx.error() } else { self.err(n, ErrorKind::MethodNotFound) }
+                        if r_has_error {
+                            tcx.error()
+                        } else if self.autoderef(r).last().is_some_and(|&(t, _)| self.infer.var_kind(self.infer.shallow(t)) == Some(VarKind::General)) {
+                            // (A receiver that comes to a type not known is that, not a method that is not there.)
+                            self.err(n, ErrorKind::TypeLeftUnknown)
+                        } else {
+                            self.err(n, ErrorKind::MethodNotFound)
+                        }
                     }
                 }
             }

@@ -864,6 +864,17 @@ impl<'s> Walk<'_, 's> {
                 }
             }
             Kind::PathType => self.path_type(n),
+            // `[u8; _]` in a signature, a constant, a field or a closure's parameter.
+            Kind::Underscore if self.parent(1) == Some(Kind::ArrayType) => {
+                let named = self.above.iter().rev().find_map(|&a| match self.ast.kind(a) {
+                    Kind::LetStmt | Kind::Cast | Kind::PathExpr | Kind::MethodCall | Kind::Call | Kind::Block => Some(false),
+                    Kind::Params | Kind::RetType | Kind::Const | Kind::Static | Kind::NamedFields | Kind::TupleFields | Kind::ClosureParams | Kind::TypeAlias => Some(true),
+                    _ => None,
+                });
+                if named == Some(true) {
+                    self.report(n, ErrorKind::HoleInSignature);
+                }
+            }
             Kind::Cast => self.cast(n),
             // `reuse X::foo`, of a function of a type's own: not found, as a trait's only are.
             Kind::Delegation => {

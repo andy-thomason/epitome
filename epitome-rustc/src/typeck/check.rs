@@ -922,6 +922,19 @@ impl<'a, 's> FnCtxt<'a, 's> {
             // (Not one a `!` was coerced to, which falls back to `!`, and has to meet its bounds so.)
             let sv = self.infer.shallow(v);
             if self.infer.var_kind(sv) == Some(VarKind::General) && !self.diverging.iter().any(|&d| self.infer.shallow(d) == sv) {
+                // What `-> impl Trait` is, when nothing the body does says (`PhantomData`), is not known.
+                let (_, _, node) = self.env.at_of(self.owner);
+                if self.located.is_empty()
+                    && self.ast.kind(node) == Kind::Fn
+                    && self.ast.child(node, Kind::RetType).is_some_and(|r| self.ast.children(r).last().is_some_and(|&t| self.ast.kind(t) == Kind::PathType))
+                    && let Some(b) = self.ast.child(node, Kind::Block)
+                    && let Some(&tail) = self.ast.children(b).last().filter(|&&c| crate::lower::is_expr(self.ast.kind(c)))
+                    && self.infer.var_kind(self.infer.shallow(self.ret)).is_none()
+                    && !matches!(self.tcx.kind(self.infer.resolve(self.ret)), TyKind::Opaque(..) | TyKind::Never)
+                    && self.tcx.has_infer(self.infer.resolve(self.ret))
+                {
+                    self.err(tail, ErrorKind::TypeLeftUnknown);
+                }
                 self.infer.unify(v, t);
             }
         }

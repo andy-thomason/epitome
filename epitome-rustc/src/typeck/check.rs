@@ -1339,7 +1339,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // `Self::T`) is known by now: before it is taken for what is wanted.
         if !self.pending.is_empty()
             && self.infer.var_kind(self.infer.shallow(got)) == Some(VarKind::General)
-            && matches!(self.tcx.kind(self.infer.resolve(want)), TyKind::Param(_) | TyKind::Bool | TyKind::Char | TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_))
+            && {
+                // (Of what is wanted, once its own projections are worked out: one that cannot be, as of a bound not met, is no ground to say what this is.)
+                let w = self.infer.resolve(want);
+                let w = if has_projection_ty(self.tcx, w) { self.normalize(w, 0) } else { w };
+                let w = self.infer.resolve(w);
+                !self.tcx.has_infer(w) && !has_projection_ty(self.tcx, w)
+            }
         {
             self.process_pending();
         }

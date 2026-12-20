@@ -1672,11 +1672,17 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
         let Some(args) = self.methods.iter().rev().find(|m| m.0 == n).map(|m| m.2.clone()) else { return };
         let start = args.len().saturating_sub(own);
+        let mut marks: Vec<(usize, NodeId)> = Vec::new();
         for (i, a) in written.into_iter().enumerate() {
             if let Some(&v) = args.get(start + i) {
                 let t = self.written_arg(a);
                 self.infer.unify(v, t);
+                marks.push((start + i, a));
             }
+        }
+        let all = self.tcx.all_params(item);
+        if all.len() == args.len() {
+            self.const_param_types(&all, &args, &marks);
         }
     }
 
@@ -2030,7 +2036,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
             let declared = l.ty(ty_node);
             let declared = subst(tcx, declared, all, args);
             let want = self.mk(kind);
-            self.infer.unify(declared, want);
+            let declared_now = self.infer.resolve(declared);
+            if !self.infer.unify(declared, want) && !tcx.has_error(declared_now) && !tcx.has_infer(declared_now) {
+                self.err(a, ErrorKind::MismatchedTypes);
+            }
         }
     }
 

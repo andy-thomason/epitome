@@ -131,6 +131,10 @@ impl Walk<'_, '_> {
                     }
                 }
             }
+            // `asm!` is unsafe.
+            Kind::MacroCall if kids.first().is_some_and(|&p| ast.text(p).trim_end_matches('!').rsplit("::").next() == Some("asm")) => {
+                self.report(n, at);
+            }
             Kind::MethodCall => {
                 if let Some(&(d, _)) = self.res.tables[self.k as usize][self.f as usize].methods.get(&n)
                     && self.unsafe_fn(d)

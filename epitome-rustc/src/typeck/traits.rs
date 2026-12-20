@@ -591,6 +591,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
             TyKind::Tuple(l) => tcx.tys(l),
             TyKind::Array(x, _) | TyKind::Slice(x) | TyKind::Ref(_, x) => vec![x],
             TyKind::Adt(d, l) => {
+                // `PhantomData<T>` holds a `T`, for what auto traits say.
+                if tcx.lang.get("phantom_data") == Some(&d) {
+                    return tcx.tys(l).first().is_some_and(|&x| self.auto_fails(x, tr, seen));
+                }
                 let Some(adt) = tcx.adts.get(&d) else { return false };
                 let params = tcx.all_params(d);
                 let args = tcx.tys(l);
@@ -601,6 +605,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
             // A closure of this body is what it captured.
             TyKind::Closure(c, _, _) | TyKind::AsyncBlock(c, _, _) if self.closures.contains(&c) => self.captured_types(c),
+            // An associated type of a parameter, that nothing says has it.
+            TyKind::Projection(..) => return !self.assumed(t, tr, &[]),
             _ => return false,
         };
         parts.into_iter().any(|x| self.auto_fails(x, tr, seen))

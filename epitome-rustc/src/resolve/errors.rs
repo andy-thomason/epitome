@@ -346,12 +346,12 @@ fn private(r: &Resolver, k: u32, module: ModId, rooted: bool, names: &[&str], ed
                     hidden = true;
                     res
                 }
-                None => return false,
+                None => return hidden,
             },
         };
         match r.module_of_res(&res) {
             Some(m) => cur = m,
-            None => return hidden && i + 1 == names.len(),
+            None => return hidden,
         }
     }
     hidden
@@ -392,6 +392,8 @@ fn outer(ast: &Ast, parents: &FastMap<NodeId, NodeId>, n: NodeId, name: &str) ->
         match kind {
             Kind::Fn => crossed = crossed.or(Some(ErrorKind::OuterLocal)),
             Kind::Const | Kind::Static | Kind::ConstBlock => crossed = crossed.or(Some(ErrorKind::LocalInConstant)),
+            // `Bar = foo`: a discriminant is a constant.
+            Kind::Variant if crate::lower::is_expr(ast.kind(at)) => crossed = crossed.or(Some(ErrorKind::LocalInConstant)),
             Kind::ArrayRepeat | Kind::ArrayType if ast.children(up).last() == Some(&at) => crossed = crossed.or(Some(ErrorKind::LocalInConstant)),
             _ => {}
         }

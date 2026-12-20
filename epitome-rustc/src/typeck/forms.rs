@@ -855,6 +855,16 @@ impl<'s> Walk<'_, 's> {
             }
             Kind::PathType => self.path_type(n),
             Kind::Cast => self.cast(n),
+            // `reuse X::foo`, of a function of a type's own: not found, as a trait's only are.
+            Kind::Delegation => {
+                let path = kids.iter().find_map(|&c| ast.child(c, Kind::Path).or((ast.kind(c) == Kind::Path).then_some(c)));
+                if let Some(p) = path
+                    && let Some(Res::Partial(base, 1)) = self.r.res_of(self.k as usize, self.f as usize, p)
+                    && matches!(**base, Res::Def(d) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Enum | DefKind::Union))
+                {
+                    self.report(p, ErrorKind::UnresolvedPath);
+                }
+            }
             Kind::StructExpr => self.fields(n),
             Kind::PathPat => {
                 if let Some(&p) = kids.first()

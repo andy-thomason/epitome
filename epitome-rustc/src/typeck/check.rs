@@ -4743,7 +4743,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 | Kind::GuardPat
         ) || kind == Kind::IdentPat && self.r.res_of(self.k as usize, self.file as usize, p).is_some();
         // A constant is not looked through: its type is the one matched.
-        let is_const = |d: DefId, cx: &Self| matches!(cx.r.defs[d.0 as usize].kind, DefKind::Const | DefKind::AssocConst);
+        let is_const = |d: DefId, cx: &Self| cx.r.defs[d.0 as usize].kind == DefKind::Const;
         let const_pat = match kind {
             Kind::IdentPat => matches!(self.r.res_of(self.k as usize, self.file as usize, p), Some(&Res::Def(d)) if is_const(d, self)),
             Kind::PathPat => matches!(ast.children(p).first().and_then(|&c| self.res(c)), Some(&Res::Def(d)) if is_const(d, self)),

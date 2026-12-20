@@ -20,6 +20,9 @@ struct Check<'a, 's> {
     k: u32,
     f: u32,
     out: Vec<Diagnostic>,
+    /// In the return type of an `async fn` or one with `impl Trait`: lowered twice, so what is wrong there is said twice.
+    twice: bool,
+    fn_twice: bool,
 }
 
 /// A name as hygiene compares it.
@@ -210,18 +213,24 @@ impl<'s> Check<'_, 's> {
             return;
         }
         // (The name written is the item's: not an alias of an import.)
-        let wrong = match ast.child(last, Kind::GenericArgs) {
+        // (The lifetimes and the types and constants are counted, and said, apart.)
+        let (lifetimes_wrong, types_wrong) = match ast.child(last, Kind::GenericArgs) {
             // (An associated type's lifetimes are not elided.)
-            None => in_type && (c.required > 0 || assoc && c.lifetimes > 0),
+            None => (in_type && assoc && c.lifetimes > 0, in_type && c.required > 0),
             Some(g) => {
                 let args = ast.children(g);
                 let lifetimes = args.iter().filter(|&&a| ast.kind(a) == Kind::Lifetime).count();
                 let others = args.iter().filter(|&&a| !matches!(ast.kind(a), Kind::Lifetime | Kind::AssocConstraint)).count();
-                (lifetimes != 0 || assoc) && lifetimes != c.lifetimes || others > c.total || others < c.required && (in_type || others > 0)
+                ((lifetimes != 0 || assoc) && lifetimes != c.lifetimes, others > c.total || others < c.required && (in_type || others > 0))
             }
         };
-        if wrong {
-            self.report(path, ErrorKind::GenericCount);
+        for wrong in [lifetimes_wrong, types_wrong] {
+            if wrong {
+                self.report(path, ErrorKind::GenericCount);
+                if self.twice {
+                    self.report(path, ErrorKind::GenericCount);
+                }
+            }
         }
     }
 
@@ -335,9 +344,24 @@ impl<'s> Check<'_, 's> {
             _ => {}
         }
         self.signature(n);
+        let saved = (self.twice, self.fn_twice);
+        if kind == Kind::Fn {
+            let is_async = ast.children(n).iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == "async");
+            let mut stack: Vec<NodeId> = ast.child(n, Kind::RetType).into_iter().collect();
+            let mut opaque = false;
+            while let Some(x) = stack.pop() {
+                opaque |= ast.kind(x) == Kind::ImplTraitType;
+                stack.extend(ast.children(x).iter().copied());
+            }
+            self.fn_twice = is_async || opaque;
+        }
+        if kind == Kind::RetType {
+            self.twice = self.fn_twice;
+        }
         for &c in ast.children(n) {
             self.walk(c, kind, lifetimes, &inner);
         }
+        (self.twice, self.fn_twice) = saved;
         if item && !member {
             *lifetimes = outer;
         } else {
@@ -462,7 +486,7 @@ impl Session {
         let mut out = Vec::new();
         for &k in only {
             for (f, file) in crates[k as usize].files.iter().enumerate() {
-                let mut c = Check { session: self, r, crates, ast: &file.ast, k, f: f as u32, out: Vec::new() };
+                let mut c = Check { session: self, r, crates, ast: &file.ast, k, f: f as u32, out: Vec::new(), twice: false, fn_twice: false };
                 c.walk(file.ast.root, Kind::Mod, &mut Vec::new(), &[]);
                 out.append(&mut c.out);
             }
@@ -473,7 +497,7 @@ impl Session {
             ast.children(def.node).iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == "default")
         };
         let partial: FastSet<DefId> = tcx.impls.iter().filter(|i| is_default(i.def)).filter_map(|i| i.trait_ref.as_ref().map(|t| t.def)).collect();
-        let check = |k: u32, f: u32| Check { session: self, r, crates, ast: &crates[k as usize].files[f as usize].ast, k, f, out: Vec::new() };
+        let check = |k: u32, f: u32| Check { session: self, r, crates, ast: &crates[k as usize].files[f as usize].ast, k, f, out: Vec::new(), twice: false, fn_twice: false };
         for i in &tcx.impls {
             let def = &r.defs[i.def.0 as usize];
             if let Some(t) = &i.trait_ref

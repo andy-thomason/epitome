@@ -1149,15 +1149,6 @@ pub fn quiet_ambiguity(diags: &mut Vec<crate::borrowck::Diagnostic>) {
     // written is said once.
     let not_dyn: FastSet<(u32, String, usize)> = diags.iter().filter(|d| matches!(d.code, E0572 | E0616 | E0435)).map(|d| (d.krate, d.file.clone(), d.line)).collect();
     diags.retain(|d| !matches!(d.kind, ErrorKind::TraitNotImplemented | ErrorKind::MismatchedTypes) || !not_dyn.contains(&(d.krate, d.file.clone(), d.line)));
-    // (A static or constant of a type with no size: what it is initialised with is not said not to be it.)
-    let unsized_at: FastSet<(u32, String, usize)> = diags.iter().filter(|d| matches!(d.kind, ErrorKind::SizeUnknown | ErrorKind::TraitNotImplemented) && d.code == E0277).map(|d| (d.krate, d.file.clone(), d.line)).collect();
-    diags.retain(|d| d.kind != ErrorKind::MismatchedTypes || !unsized_at.contains(&(d.krate, d.file.clone(), d.line)));
-    // (A name used as a value that is not one: what is called on it is not said not to be there.)
-    let not_value: FastSet<(u32, String, usize)> = diags.iter().filter(|d| matches!(d.code, E0423)).map(|d| (d.krate, d.file.clone(), d.line)).collect();
-    diags.retain(|d| d.kind != ErrorKind::MethodNotFound || !not_value.contains(&(d.krate, d.file.clone(), d.line)));
-    // (An impl that conflicts or is not allowed, or a trait object that is not one: what is asked of it, where it is written, is not said.)
-    let bad_here: FastSet<(u32, String, usize)> = diags.iter().filter(|d| matches!(d.code, E0119 | E0210 | E0225)).map(|d| (d.krate, d.file.clone(), d.line)).collect();
-    diags.retain(|d| d.kind != ErrorKind::TraitNotImplemented || !bad_here.contains(&(d.krate, d.file.clone(), d.line)));
     // Impls that overlap or are not allowed are found before what they leave out is.
     let incoherent: FastSet<u32> = diags.iter().filter(|d| matches!(d.code, E0117 | E0210 | E0119)).map(|d| d.krate).collect();
     diags.retain(|d| d.code != E0046 || !incoherent.contains(&d.krate));

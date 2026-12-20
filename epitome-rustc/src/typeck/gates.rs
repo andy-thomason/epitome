@@ -553,7 +553,7 @@ impl Session {
                 w.walk(file.ast.root, Kind::Mod);
                 out.append(&mut w.out);
             }
-            for file in &crates[k as usize].files {
+            for file in crates[k as usize].files.iter().filter(|_| !enabled.contains("staged_api")) {
                 if let Ok(written) = crate::parse::parse_str(&file.source.text, crates[k as usize].edition) {
                     forms(self, &written, k, written.root, Kind::Mod, false, &enabled, &mut out);
                 }

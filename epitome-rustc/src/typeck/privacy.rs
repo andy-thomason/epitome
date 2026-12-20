@@ -64,6 +64,19 @@ impl Walk<'_, '_> {
         !self.r.visible(vis, from)
     }
 
+    /// Whether the path `n` names a tuple struct some field of which is
+    /// private to `from`: its constructor is as private as its most
+    /// private field.
+    fn private_ctor(&self, n: NodeId, from: ModId) -> bool {
+        let Some(&crate::resolve::Res::Def(d)) = self.r.res_of(self.k as usize, self.f as usize, n) else { return false };
+        if self.r.defs[d.0 as usize].kind != DefKind::Struct {
+            return false;
+        }
+        let Some(adt) = self.tcx.adts.get(&d) else { return false };
+        let Some(v) = adt.variants.first() else { return false };
+        !v.fields.is_empty() && v.fields.iter().all(|x| x.name.parse::<usize>().is_ok()) && v.fields.iter().any(|x| self.hidden_field(d, &x.name, from))
+    }
+
     fn hidden_item(&self, d: DefId, from: ModId) -> bool {
         self.inherent.contains(&d) && !self.r.visible(self.r.defs[d.0 as usize].vis, from)
     }
@@ -98,6 +111,11 @@ impl Walk<'_, '_> {
                 {
                     found.push((n, ErrorKind::PrivateItem));
                 }
+            }
+            Kind::PathExpr if self.private_ctor(n, module) => {
+                // (Written as a path through modules it is the constructor that is private; as a name in scope there is no such function.)
+                let kind = if ast.text(n).contains("::") { ErrorKind::PrivateName } else { ErrorKind::StructAsValue };
+                found.push((n, kind));
             }
             Kind::PathExpr => {
                 let named = tables.consts.get(&n).map(|x| x.0).or_else(|| match types[n.0 as usize].map(|t| self.tcx.kind(t)) {

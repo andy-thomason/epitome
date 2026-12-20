@@ -2596,6 +2596,55 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         {
                             if let Some(imp) = self.inherent_impl_of(item) {
                                 let bounds = bounds_at(tcx, imp, &tcx.all_params(item), &args);
+                                // A bound of a known type that it fails
+                                // (`Some(1u32).as_deref()`): the method is not there.
+                                let fails = bounds.iter().any(|(ty, tr, bargs)| {
+                                    let t = self.infer.resolve(*ty);
+                                    // A number not yet of a type: of none that has the trait.
+                                    if let Some(kind @ (VarKind::Int | VarKind::Float)) = self.infer.var_kind(self.infer.shallow(t))
+                                        && bargs.iter().all(|&a| !tcx.has_infer(self.infer.resolve(a)))
+                                    {
+                                        let kinds: Vec<TyKind> = if kind == VarKind::Int {
+                                            use crate::ty::{IntTy::*, UintTy::*};
+                                            vec![TyKind::Int(I8), TyKind::Int(I16), TyKind::Int(I32), TyKind::Int(I64), TyKind::Int(I128), TyKind::Int(Isize), TyKind::Uint(U8), TyKind::Uint(U16), TyKind::Uint(U32), TyKind::Uint(U64), TyKind::Uint(U128), TyKind::Uint(Usize)]
+                                        } else {
+                                            vec![TyKind::Float(FloatTy::F32), TyKind::Float(FloatTy::F64)]
+                                        };
+                                        return kinds.into_iter().all(|k| {
+                                            let ty = self.mk(k);
+                                            let p = self.probe();
+                                            let no = matches!(self.select(ty, *tr, bargs, 0), super::traits::Select::No);
+                                            self.rollback(p);
+                                            no
+                                        });
+                                    }
+                                    if tcx.has_infer(t) || tcx.has_error(t) || bargs.iter().any(|&a| tcx.has_infer(self.infer.resolve(a))) {
+                                        return false;
+                                    }
+                                    let p = self.probe();
+                                    let no = matches!(self.select(t, *tr, bargs, 0), super::traits::Select::No);
+                                    self.rollback(p);
+                                    no
+                                });
+                                // (The method's own, on the impl's parameters, as well.)
+                                let own_fails = tcx.predicates[item.0 as usize].clone().into_iter().any(|p| {
+                                    let Pred::Trait(t, tr) = p else { return false };
+                                    let params = tcx.all_params(item);
+                                    let t = self.infer.resolve(crate::ty::collect::subst(tcx, t, &params, &args));
+                                    let tr = super::traits::subst_trait_ref(tcx, &tr, &params, &args);
+                                    let targs: Vec<Ty> = tcx.tys(tr.args).into_iter().map(|a| self.infer.resolve(a)).collect();
+                                    if tcx.has_infer(t) || tcx.has_error(t) || targs.iter().any(|&a| tcx.has_infer(a)) {
+                                        return false;
+                                    }
+                                    let p = self.probe();
+                                    let no = matches!(self.select(t, tr.def, &targs, 0), super::traits::Select::No);
+                                    self.rollback(p);
+                                    no
+                                });
+                                if fails || own_fails {
+                                    self.rollback(s);
+                                    continue;
+                                }
                                 // (A number not yet of a type, `Some(42).as_deref()`, is of none that fits: no method.)
                                 if bounds.iter().any(|b| {
                                     let t = self.infer.resolve(b.0);

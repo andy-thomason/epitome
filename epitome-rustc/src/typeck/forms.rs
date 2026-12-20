@@ -653,7 +653,7 @@ impl<'s> Walk<'_, 's> {
                         Some(&Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::TypeAlias) => self.report(n, ErrorKind::NotATrait),
                         // (A trait alias is a trait in a bound, and none as `impl Alias for T`.)
                         Some(&Res::Def(d)) if self.r.defs[d.0 as usize].kind == DefKind::TraitAlias && self.parent(1) == Some(Kind::PathType) => self.report(n, ErrorKind::NotATrait),
-                        Some(&Res::PrimTy(_)) => self.report(n, ErrorKind::NotATrait),
+                        Some(&Res::PrimTy(_)) if self.parent(1) == Some(Kind::PathType) => self.report(n, ErrorKind::NotATrait),
                         Some(&Res::Generic(_)) if self.parent(1) == Some(Kind::TraitBound) && !self.above.iter().any(|&a| matches!(ast.kind(a), Kind::ForLifetimes | Kind::Closure)) => self.report(n, ErrorKind::NotATrait),
                         _ => {}
                     }

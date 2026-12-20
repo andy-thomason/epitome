@@ -423,7 +423,8 @@ impl<'s> Walk<'_, 's> {
         };
         let Some(variant) = variant else { return };
         let named: Vec<&str> = kids[1..].iter().filter(|&&c| ast.kind(c) == Kind::FieldPat).filter_map(|&c| ast.tokens_of(c).iter().map(|t| t.0).find(|&w| !matches!(w, "ref" | "mut" | "box"))).collect();
-        if variant.fields.iter().any(|f| !named.contains(&f.name)) {
+        // (A field that is not there is said; what is missing is not, then.)
+        if named.iter().all(|w| variant.fields.iter().any(|f| f.name == *w)) && variant.fields.iter().any(|f| !named.contains(&f.name)) {
             self.report(n, ErrorKind::PatternMissesField);
         }
     }

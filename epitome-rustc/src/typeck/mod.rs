@@ -1173,6 +1173,9 @@ pub fn quiet_ambiguity(diags: &mut Vec<crate::borrowck::Diagnostic>) {
     // A trait object with two traits has no bounds to speak of on that line.
     let many: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.kind == ErrorKind::ManyTraits).map(|d| (d.krate, d.file.clone(), d.line)).collect();
     diags.retain(|d| d.kind != ErrorKind::TraitNotImplemented || !many.contains(&(d.krate, d.file.clone(), d.line)));
+    // A method of a trait that was not one (`impl Alias for S`) is not missed.
+    let not_trait: FastSet<(u32, String)> = diags.iter().filter(|d| d.code == E0404).map(|d| (d.krate, d.file.clone())).collect();
+    diags.retain(|d| d.kind != ErrorKind::MethodNotFound || !not_trait.contains(&(d.krate, d.file.clone())));
     let bad_copy: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.kind == ErrorKind::NotCopy).map(|d| (d.krate, d.file.clone(), d.line)).collect();
     // An `impl Trait` where it is not allowed (E0562) has no type to be
     // mismatched with.

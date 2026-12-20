@@ -1339,7 +1339,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // `Self::T`) is known by now: before it is taken for what is wanted.
         if !self.pending.is_empty()
             && self.infer.var_kind(self.infer.shallow(got)) == Some(VarKind::General)
-            && !self.tcx.has_infer(self.infer.resolve(want))
+            && matches!(self.tcx.kind(self.infer.resolve(want)), TyKind::Param(_) | TyKind::Bool | TyKind::Char | TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_))
         {
             self.process_pending();
         }

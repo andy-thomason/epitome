@@ -1339,6 +1339,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // `Self::T`) is known by now: before it is taken for what is wanted.
         if !self.pending.is_empty()
             && self.infer.var_kind(self.infer.shallow(got)) == Some(VarKind::General)
+            // (Not where a closure trait's output is pending: an impl of those is said once, as wrong.)
+            && !self.pending.iter().any(|&(a, _, _)| self.trait_of(a).is_some_and(|t| ["fn_once", "fn_mut", "fn"].iter().any(|l| self.tcx.lang.get(l) == Some(&t))))
             && {
                 // (Of what is wanted, once its own projections are worked out: one that cannot be, as of a bound not met, is no ground to say what this is.)
                 let w = self.infer.resolve(want);

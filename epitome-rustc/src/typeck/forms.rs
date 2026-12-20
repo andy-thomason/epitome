@@ -636,7 +636,59 @@ impl<'s> Walk<'_, 's> {
         let ast = self.ast;
         let mut seen: FastMap<(u32, &str, bool), bool> = FastMap::default();
         let mut mine: Vec<_> = r.imports.iter().filter(|i| i.krate == k && i.file == f).collect();
+        // A `use` of the name of an `extern crate` beside it.
+        let mut parent: FastMap<NodeId, NodeId> = FastMap::default();
+        for i in 0..ast.nodes.len() as u32 {
+            for &c in ast.children(NodeId(i)) {
+                parent.insert(c, NodeId(i));
+            }
+        }
+        for imp in &mine {
+            let ImportKind::Single(name) = imp.kind else { continue };
+            if name == "_" || !ast.is_original(imp.node) {
+                continue;
+            }
+            let mut item = imp.node;
+            while ast.kind(item) != Kind::Use {
+                match parent.get(&item) {
+                    Some(&p) => item = p,
+                    None => break,
+                }
+            }
+            let Some(&module) = parent.get(&item) else { continue };
+            for &e in ast.children(module) {
+                if ast.kind(e) != Kind::ExternCrate {
+                    continue;
+                }
+                let bound = ast
+                    .child(e, Kind::Rename)
+                    .and_then(|rn| ast.child(rn, Kind::Name))
+                    .or_else(|| ast.child(e, Kind::Name))
+                    .map(|n| ast.token(n).ident_name());
+                if bound == Some(name) {
+                    let later = ast.node(e).first > ast.node(imp.node).first;
+                    self.report(if later { e } else { imp.node }, ErrorKind::ImportedAndExternCrate);
+                }
+            }
+        }
         mine.sort_by_key(|i| ast.node(i.node).first);
+        // `use self::*;`: a module is not glob-imported into itself.
+        for imp in &mine {
+            if !matches!(imp.kind, ImportKind::Glob) || !ast.is_original(imp.node) {
+                continue;
+            }
+            let Some((mut at, used)) = r.path_start(&imp.path, imp.rooted, imp.module, k, imp.edition) else { continue };
+            let mut found = true;
+            for &s in imp.path.get(used..).unwrap_or_default() {
+                match r.lookup(at, s, Ns::Type, imp.module).and_then(|x| r.module_of_res(&x)) {
+                    Some(m) => at = m,
+                    None => found = false,
+                }
+            }
+            if found && at == imp.module {
+                self.report(imp.node, ErrorKind::UnresolvedImport);
+            }
+        }
         for imp in mine {
             let ImportKind::Single(name) = imp.kind else { continue };
             if name == "_" || !ast.is_original(imp.node) {

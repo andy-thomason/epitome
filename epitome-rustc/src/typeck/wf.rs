@@ -306,8 +306,26 @@ fn impl_bounds(tcx: &TyCtxt, env: &Env, out: &mut Vec<Bound>) {
             if tcx.predicates[tr.def.0 as usize].iter().any(|p| matches!(p, Pred::Trait(_, b) if b.def == sup.def)) {
                 continue;
             }
-            let targs = tcx.tys(sup.args).into_iter().map(s).collect();
-            out.push(Bound { at: (k, f, n), owner: i.def, ty: i.self_ty, tr: sup.def, args: targs, why: ErrorKind::TraitNotImplemented });
+            let targs: Vec<Ty> = tcx.tys(sup.args).into_iter().map(s).collect();
+            out.push(Bound { at: (k, f, n), owner: i.def, ty: i.self_ty, tr: sup.def, args: targs.clone(), why: ErrorKind::TraitNotImplemented });
+            // Its own supertraits too (`Complete: Partial: Copy` wants `T: Copy`).
+            let mut work = vec![(sup.def, targs, 0u8)];
+            while let Some((d, a, depth)) = work.pop() {
+                if depth >= 6 {
+                    continue;
+                }
+                let mut full = vec![i.self_ty];
+                full.extend(a.iter().copied());
+                let ps = tcx.all_params(d);
+                if ps.len() != full.len() {
+                    continue;
+                }
+                for sup2 in tcx.traits.get(&d).into_iter().flat_map(|t| &t.supertraits) {
+                    let a2: Vec<Ty> = tcx.tys(sup2.args).into_iter().map(|t| subst(tcx, t, &ps, &full)).collect();
+                    out.push(Bound { at: (k, f, n), owner: i.def, ty: i.self_ty, tr: sup2.def, args: a2.clone(), why: ErrorKind::TraitNotImplemented });
+                    work.push((sup2.def, a2, depth + 1));
+                }
+            }
         }
         // `type A: Bound;`, for the types given without parameters of
         // their own.

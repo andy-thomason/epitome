@@ -116,7 +116,14 @@ impl Walk<'_, '_> {
             }
             Kind::PathExpr if self.private_ctor(n, module) => {
                 // (Written as a path through modules it is the constructor that is private; as a name in scope there is no such function.)
-                let kind = if ast.text(n).contains("::") { ErrorKind::PrivateName } else { ErrorKind::StructAsValue };
+                let text = ast.text(n);
+                let mut segs = text.rsplit("::").skip(1);
+                // (Through its own module; by a re-export it is a name with no such function.)
+                let own = segs.next().is_some_and(|m| {
+                    let Some(&crate::resolve::Res::Def(d)) = self.r.res_of(self.k as usize, self.f as usize, ast.children(n).first().copied().unwrap_or(n)) else { return false };
+                    self.r.defs[d.0 as usize].parent.and_then(|p| self.r.modules[p.0 as usize].def).is_some_and(|md| self.r.defs[md.0 as usize].name == m.trim())
+                });
+                let kind = if own { ErrorKind::PrivateName } else { ErrorKind::StructAsValue };
                 found.push((n, kind));
             }
             Kind::PathExpr => {
@@ -171,6 +178,10 @@ impl Session {
                 out.append(&mut w.out);
             }
         }
+        // A name that is no constructor, or a path to one that is private, is
+        // found before what is private is checked: that is not said.
+        let early: FastSet<u32> = out.iter().filter(|d| matches!(d.kind, ErrorKind::StructAsValue | ErrorKind::PrivateName)).map(|d| d.krate).collect();
+        out.retain(|d| !early.contains(&d.krate) || !matches!(d.kind, ErrorKind::PrivateField | ErrorKind::PrivateFieldNamed | ErrorKind::PrivateItem));
         out.sort_by(|a, b| (a.krate, &a.file, a.line, a.col).cmp(&(b.krate, &b.file, b.line, b.col)));
         out.dedup();
         out

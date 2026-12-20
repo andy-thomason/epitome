@@ -69,6 +69,10 @@ impl<'s> Index<'s> {
             if tcx.has_error(imp.self_ty) {
                 continue;
             }
+            // (A `default impl` is no impl of its trait: only what specializes it is.)
+            if imp.partial && imp.trait_ref.is_some() {
+                continue;
+            }
             match &imp.trait_ref {
                 None => {
                     if let Some(h) = head(tcx, imp.self_ty) {

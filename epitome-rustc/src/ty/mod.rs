@@ -274,6 +274,8 @@ pub struct ImplDef {
     pub self_ty: Ty,
     pub trait_ref: Option<TraitRef>,
     pub negative: bool,
+    /// `default impl`: gives items to the impls that specialize it, and is no impl of the trait itself.
+    pub partial: bool,
 }
 
 #[derive(Clone, Debug, Default)]

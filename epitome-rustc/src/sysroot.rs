@@ -15,6 +15,12 @@ pub fn rust_src() -> Option<PathBuf> {
     static FOUND: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     FOUND
         .get_or_init(|| {
+            // `EPITOME_RUST_LIBRARY`: a `library/` to use in place of the toolchain's.
+            if let Some(l) = std::env::var_os("EPITOME_RUST_LIBRARY").map(PathBuf::from)
+                && l.join("std/src/lib.rs").exists()
+            {
+                return Some(l);
+            }
             let out = std::process::Command::new("rustc").args(["--print", "sysroot"]).output().ok()?;
             let root = PathBuf::from(String::from_utf8(out.stdout).ok()?.trim());
             let lib = root.join("lib/rustlib/src/rust/library");

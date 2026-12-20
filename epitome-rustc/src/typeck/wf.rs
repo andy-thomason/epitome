@@ -303,11 +303,10 @@ fn impl_bounds(tcx: &TyCtxt, env: &Env, out: &mut Vec<Bound>) {
             out.push(Bound { at, owner: i.def, ty: s(*t), tr: b.def, args: targs, why: ErrorKind::TraitNotImplemented });
         }
         for sup in tcx.traits.get(&tr.def).into_iter().flat_map(|t| &t.supertraits) {
-            if tcx.predicates[tr.def.0 as usize].iter().any(|p| matches!(p, Pred::Trait(_, b) if b.def == sup.def)) {
-                continue;
-            }
             let targs: Vec<Ty> = tcx.tys(sup.args).into_iter().map(s).collect();
-            out.push(Bound { at: (k, f, n), owner: i.def, ty: i.self_ty, tr: sup.def, args: targs.clone(), why: ErrorKind::TraitNotImplemented });
+            if !tcx.predicates[tr.def.0 as usize].iter().any(|p| matches!(p, Pred::Trait(_, b) if b.def == sup.def)) {
+                out.push(Bound { at: (k, f, n), owner: i.def, ty: i.self_ty, tr: sup.def, args: targs.clone(), why: ErrorKind::TraitNotImplemented });
+            }
             // Its own supertraits too (`Complete: Partial: Copy` wants `T: Copy`).
             let mut work = vec![(sup.def, targs, 0u8)];
             while let Some((d, a, depth)) = work.pop() {

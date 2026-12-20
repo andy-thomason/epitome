@@ -899,7 +899,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // of it, not a definition.
         let defined: Vec<(Ty, Ty)> = self.defined.values().copied().collect();
         for (v, t) in defined {
-            if self.infer.var_kind(self.infer.shallow(v)) == Some(VarKind::General) {
+            // (Not one a `!` was coerced to, which falls back to `!`, and has to meet its bounds so.)
+            let sv = self.infer.shallow(v);
+            if self.infer.var_kind(sv) == Some(VarKind::General) && !self.diverging.iter().any(|&d| self.infer.shallow(d) == sv) {
                 self.infer.unify(v, t);
             }
         }

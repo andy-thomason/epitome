@@ -407,6 +407,10 @@ fn classify(r: &Resolver, k: u32, module: ModId, rooted: bool, names: &[&str], v
     if names == ["super"] {
         return ErrorKind::UnresolvedPrefix;
     }
+    // `::name` of 2015 is a name in the crate root: a type or value, not a crate.
+    if names.len() == 1 && rooted && edition == Edition::E2015 {
+        return ErrorKind::UnresolvedPath;
+    }
     if names.len() == 1 && !rooted {
         return if value && around(names[0], Ns::Type).is_some() { ErrorKind::TypeAsValue } else { ErrorKind::UnresolvedPath };
     }

@@ -1714,6 +1714,24 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// not the expected reference type: deref-coerced to it, as each
     /// branch is coerced to what is wanted (`Owned(s) => &s` as a
     /// `&str`).
+    /// A branch against a plain type wanted of the whole (`i32` for a `match` that is a
+    /// function's tail): coerced to it where it is, so a branch of another type is the one
+    /// said to be wrong, whichever comes first.
+    fn arm_to_expected(&mut self, n: NodeId, t: Ty, expect: Option<Ty>) -> Ty {
+        let tcx = self.tcx;
+        let Some(e) = expect.map(|e| self.infer.resolve(e)) else { return t };
+        let plain = !tcx.has_infer(e)
+            && !tcx.has_error(e)
+            && matches!(tcx.kind(e), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char)
+            && matches!(tcx.kind(self.infer.shallow(t)), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char | TyKind::Tuple(_) | TyKind::Adt(..) | TyKind::Str | TyKind::Ref(..));
+        if plain {
+            let ok = self.coerce(n, t, e);
+            let _ = ok;
+            return e;
+        }
+        t
+    }
+
     fn branch_to_expected(&mut self, n: NodeId, t: Ty, expect: Option<Ty>) -> Ty {
         let tcx = self.tcx;
         let Some(e) = expect.map(|e| self.infer.shallow(e)) else { return t };
@@ -3154,6 +3172,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     if let Some(&body) = ak.get(i) {
                         let t = self.expr(body, expect.or(result));
                         let t = self.branch_to_expected(body, t, expect);
+                        let t = self.arm_to_expected(body, t, expect);
                         result = Some(match result {
                             None => t,
                             Some(r) => self.join(body, r, t),

@@ -1447,6 +1447,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
             (TyKind::Ref(m, x), TyKind::Ref(m2, y)) if m == m2 || m == Mutbl::Mut => {
                 let p = self.probe();
                 if self.infer.unify(x, y) {
+                    // A `&mut` place where a `&mut` is wanted is reborrowed, not moved.
+                    if m == Mutbl::Mut
+                        && m2 == Mutbl::Mut
+                        && matches!(self.ast.kind(n), Kind::PathExpr | Kind::Field)
+                        && !self.adjustments.contains_key(&n)
+                    {
+                        self.adjust(n, vec![Adjust::Deref, Adjust::Borrow(Mutbl::Mut)], w);
+                    }
                     return true;
                 }
                 self.rollback(p);

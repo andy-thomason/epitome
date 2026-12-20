@@ -1417,7 +1417,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let name = self.r.defs[assoc.0 as usize].name;
                 let Some(item) = self.impl_item(i, name, Ns::Type) else {
                     // The impl leaves it out: the trait's default (`type A = ();`).
-                    let it = tcx.type_of(assoc)?;
+                    let it = tcx.type_of(assoc).filter(|&t| !tcx.has_error(t) && !matches!(tcx.kind(t), TyKind::Projection(a, _) if a == assoc))?;
                     let params = tcx.all_params(assoc);
                     let mut a: Vec<Ty> = args.to_vec();
                     a.extend_from_slice(own_args);

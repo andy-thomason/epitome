@@ -1334,12 +1334,35 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// Makes `got` (the type of `n`) fit `want`: equal, or coerced (`!` to
     /// anything, `&mut T` to `&T`, `&[T; N]` to `&[T]`, a function item to a
     /// function pointer).
+    /// Whether `t`, if a projection, is of a trait its type has.
+    fn projection_holds(&mut self, t: Ty) -> bool {
+        let TyKind::Projection(a, l) = self.tcx.kind(t) else { return true };
+        let Some(tr) = self.trait_of(a) else { return true };
+        let args = self.tcx.tys(l);
+        let n = self.tcx.all_params(tr).len();
+        if n == 0 || args.len() < n {
+            return true;
+        }
+        match self.select(args[0], tr, &args[1..n], 0) {
+            super::traits::Select::No => false,
+            // One an impl gives, that cannot be worked out (it names itself), is wrong where it is written.
+            super::traits::Select::Yes(super::traits::Source::Impl(..)) => !matches!(self.tcx.kind(self.normalize(t, 0)), TyKind::Projection(..)),
+            _ => true,
+        }
+    }
+
     pub(super) fn coerce(&mut self, n: NodeId, got: Ty, want: Ty) -> bool {
         // A result that is a projection not yet worked out (`a.bar()` of
         // `Self::T`) is known by now: before it is taken for what is wanted.
         if !self.pending.is_empty()
             && self.infer.var_kind(self.infer.shallow(got)) == Some(VarKind::General)
-            && matches!(self.tcx.kind(self.infer.resolve(want)), TyKind::Param(_) | TyKind::Bool | TyKind::Char | TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_))
+            // (Not where a closure trait's output is pending: an impl of those is said once, as wrong.)
+            && !self.pending.iter().any(|&(a, _, _)| self.trait_of(a).is_some_and(|t| ["fn_once", "fn_mut", "fn"].iter().any(|l| self.tcx.lang.get(l) == Some(&t))))
+            && {
+                // (Of what is wanted: not one that names a trait it is not met for, whose error is said once, as that.)
+                let w = self.infer.resolve(want);
+                !self.tcx.has_infer(w) && self.projection_holds(w)
+            }
         {
             self.process_pending();
         }
@@ -2876,6 +2899,17 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     for &a in &args {
                         self.expr(a, None);
                     }
+                    return tcx.error();
+                }
+                // A method of a raw pointer to what is not known yet (2018 on).
+                if let TyKind::Ptr(_, x) = tcx.kind(r)
+                    && self.infer.var_kind(self.infer.shallow(x)) == Some(VarKind::General)
+                    && self.env.crates[self.k as usize].edition >= crate::lexer::Edition::E2018
+                {
+                    for &a in &args {
+                        self.expr(a, None);
+                    }
+                    self.err(n, ErrorKind::TypeLeftUnknown);
                     return tcx.error();
                 }
                 if self.infer.var_kind(r) == Some(VarKind::General)
@@ -4647,7 +4681,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         },
                         _ => tcx.error(),
                     };
-                    self.infer.unify(vt, t);
+                    // (`None` against a `Result`; a unit struct where a field is.)
+                    // (Of a constant, whose type is its own, it is judged where it is used.)
+                    let unit = matches!(res, Res::Def(d) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Variant | DefKind::Struct));
+                    if !self.infer.unify(vt, t) && unit && !tcx.has_error(vt) && !tcx.has_error(self.infer.resolve(t)) {
+                        self.err(p, ErrorKind::MismatchedTypes);
+                    }
                     return;
                 }
                 let words: Vec<&str> =

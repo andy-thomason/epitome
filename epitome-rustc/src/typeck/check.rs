@@ -4007,6 +4007,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         return x;
                     }
                 }
+                // (A number, whichever it comes to, has no fields.)
+                TyKind::Infer(_) if matches!(self.infer.var_kind(steps[k].0), Some(VarKind::Int | VarKind::Float)) => return self.err(n, ErrorKind::FieldOfPrimitive),
                 TyKind::Infer(_) => return self.err(n, ErrorKind::FieldOfUnknown),
                 _ => {}
             }

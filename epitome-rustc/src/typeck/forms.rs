@@ -424,7 +424,11 @@ impl<'s> Walk<'_, 's> {
         let Some(variant) = variant else { return };
         let named: Vec<&str> = kids[1..].iter().filter(|&&c| ast.kind(c) == Kind::FieldPat).filter_map(|&c| ast.tokens_of(c).iter().map(|t| t.0).find(|&w| !matches!(w, "ref" | "mut" | "box"))).collect();
         // (A field that is not there is said; what is missing is not, then.)
-        if named.iter().all(|w| variant.fields.iter().any(|f| f.name == *w)) && variant.fields.iter().any(|f| !named.contains(&f.name)) {
+        let unknown: Vec<NodeId> = kids[1..].iter().copied().filter(|&c| ast.kind(c) == Kind::FieldPat).filter(|&c| ast.tokens_of(c).iter().map(|t| t.0).find(|&w| !matches!(w, "ref" | "mut" | "box")).is_some_and(|w| !variant.fields.iter().any(|f| f.name == w))).collect();
+        let missing = variant.fields.iter().filter(|f| !named.contains(&f.name)).count();
+        // (One written alone for one left out is taken for a misspelling, and said once.)
+        let misspelt = unknown.len() == 1 && missing == 1 && ast.tokens_of(unknown[0]).iter().filter(|t| !matches!(t.0, "ref" | "mut" | "box")).count() == 1;
+        if !misspelt && missing > 0 {
             self.report(n, ErrorKind::PatternMissesField);
         }
     }

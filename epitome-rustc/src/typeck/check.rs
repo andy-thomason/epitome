@@ -2902,7 +2902,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     return tcx.error();
                 }
                 // (Nor of a type with an error in it: `AddrVec<H, DeviceId>` with no `DeviceId`.)
-                let r_has_error = tcx.has_error(self.infer.resolve(r));
+                let r_has_error = {
+                    let mut t = self.infer.resolve(r);
+                    while let TyKind::Ref(_, inner) = tcx.kind(t) {
+                        t = self.infer.resolve(inner);
+                    }
+                    matches!(tcx.kind(t), TyKind::Adt(..)) && tcx.has_error(t)
+                };
                 // A method of a raw pointer to what is not known yet (2018 on).
                 if let TyKind::Ptr(_, x) = tcx.kind(r)
                     && self.infer.var_kind(self.infer.shallow(x)) == Some(VarKind::General)

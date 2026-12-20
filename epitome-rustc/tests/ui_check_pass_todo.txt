@@ -1,6 +1,5 @@
 # rust-lang/rust a69a63265cfd9e006d43137f98301b8d274ad4c9 on x86_64-linux
 # The check-pass UI tests that do not pass yet, and why (tests/ui_check_pass.rs).
-async-await/argument-patterns.rs: type check: method not found
 attributes/duplicated-attributes.rs: import not resolved: : use test::Bencher (as Bencher)
 attributes/z-crate-attr/cfg-false.rs: left out: flags that change the crate
 check-cfg/values-target-json.rs: left out: a target rustc does not know
@@ -8,13 +7,8 @@ compile-flags/invalid/crate-type-flag.rs#proc_dash_macro: left out: proc-macro c
 const-generics/issues/issue-85031-2.rs: type check: type annotations needed
 const-generics/mgca/adt_expr_infers_from_value.rs: type check: type annotations needed
 crate-loading/cross-compiled-proc-macro.rs: left out: proc-macro crates Epitome cannot build
-derives/coercepointee/built-in-proc-macro-scope.rs: error: proc macro `pointee`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (built-in-proc-macro-scope.rs:19:1)
-derives/coercepointee/proc-macro-attribute-mixing.rs: error: proc macro `pointee`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (proc-macro-attribute-mixing.rs:17:1)
 editions/edition-imports-virtual-2015-ambiguity.rs: path not resolved: edition_imports_2015
 editions/nested-macro-rules-edition.rs#e2024: error: expanding `macro_inner_input!`: expected a name, found `gen` (nested-macro-rules-edition.rs:30:5)
-fmt/format-args-capture-issue-106408.rs: error: proc macro `format_args_captures`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (format-args-capture-issue-106408.rs:9:5)
-fmt/indoc-issue-106408.rs: error: proc macro `capture_a_with_prepended_space_preserve_span`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (indoc-issue-106408.rs:8:5)
-frontmatter/location-proc-macro-observer.rs: error: proc macro `check`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (location-proc-macro-observer.rs:9:1)
 higher-ranked/leak-check/leak-check-in-selection-2.rs#next: type check: type annotations needed
 higher-ranked/leak-check/leak-check-in-selection-2.rs#old: type check: type annotations needed
 higher-ranked/leak-check/leak-check-in-selection-4-hr-nested.rs#next: type check: type annotations needed
@@ -24,67 +18,18 @@ higher-ranked/leak-check/leak-check-in-selection-5-ambig.rs#old: type check: typ
 hygiene/cross-crate-define-and-use.rs: type check: struct literal of something that is not a struct or variant
 impl-trait/nested-hkl-lifetime.rs: type check: type annotations needed
 impl-trait/non-defining-uses/ambiguous-ops.rs#next: type check: dereference of something that does not implement `Deref`
-impl-trait/precise-capturing/external-macro.rs: error: proc macro `pm_rpit`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (external-macro.rs:11:1)
-imports/dummy-import-ice.rs: error: proc macro `my_macro`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (dummy-import-ice.rs:18:1)
-lint/unused/unused-parens-trait-obj-proc-macro-144378.rs: error: proc macro `emit_parenthesized_bound`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (unused-parens-trait-obj-proc-macro-144378.rs:23:1)
 macros/issue-34171.rs: error: in `null!`: no rule of the macro matches this input (issue-34171.rs:5:20)
-methods/fulfillment-disqualifies-method.rs#current: type check: method not found
-methods/fulfillment-disqualifies-method.rs#next: type check: method not found
-nll/polonius/nll-problem-case-3-issue-68934.rs#legacy: type check: method not found
-nll/polonius/nll-problem-case-3-issue-68934.rs#polonius: type check: method not found
 pattern/deref-patterns/const-pats-do-not-mislead-inference.rs#deref_patterns: type check: a trait bound is not satisfied
 pin-ergonomics/pattern-matching-deref-pattern.rs#pin_ergonomics: type check: mismatched types
-proc-macro/allowed-attr-stmt-expr.rs: error: proc macro `print_attr`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (allowed-attr-stmt-expr.rs:48:1)
-proc-macro/attr-complex-fn.rs: error: proc macro `print_attr`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (attr-complex-fn.rs:18:1)
-proc-macro/attribute-after-derive.rs: error: proc macro `print_attr`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (attribute-after-derive.rs:14:1)
-proc-macro/attributes-on-definitions.rs: error: proc macro `with_attrs`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (attributes-on-definitions.rs:8:1)
-proc-macro/call-site.rs: error: proc macro `check`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (call-site.rs:9:5)
-proc-macro/capture-macro-rules-invoke.rs: error: proc macro `print_bang`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (capture-macro-rules-invoke.rs:21:9)
-proc-macro/capture-unglued-token.rs: error: proc macro `print_bang_consume`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (capture-unglued-token.rs:15:9)
-proc-macro/cfg-attr-trace.rs: error: proc macro `print_attr`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (cfg-attr-trace.rs:12:1)
-proc-macro/cfg-eval.rs: error: proc macro `print_attr`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (cfg-eval.rs:16:1)
-proc-macro/doc-comment-preserved.rs: error: proc macro `print_bang`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (doc-comment-preserved.rs:11:1)
-proc-macro/dollar-crate-issue-57089.rs: error: proc macro `print_bang`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (dollar-crate-issue-57089.rs:16:9)
-proc-macro/dollar-crate-issue-62325.rs: error: proc macro `print_attr`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (dollar-crate-issue-62325.rs:18:5)
-proc-macro/dollar-crate.rs: error: proc macro `print_bang`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (dollar-crate.rs:19:13)
-proc-macro/edition-imports-2018.rs: path not resolved: Path
-proc-macro/gen-macro-rules.rs: macro not found: m!
-proc-macro/generate-dollar-ident.rs: error: proc macro `dollar_ident`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (generate-dollar-ident.rs:16:1)
+proc-macro/edition-imports-2018.rs: import not resolved: __ui_test_240::check: use import::Path (as Path)
 proc-macro/hygiene_example.rs: macro not found: hello!
-proc-macro/inert-attribute-order.rs: error: proc macro `print_attr`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (inert-attribute-order.rs:16:1)
-proc-macro/input-interpolated.rs: error: proc macro `print_bang`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (input-interpolated.rs:16:13)
-proc-macro/issue-75734-pp-paren.rs: error: proc macro `print_attr`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (issue-75734-pp-paren.rs:22:1)
-proc-macro/issue-75930-derive-cfg.rs: error: proc macro `print_attr`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (issue-75930-derive-cfg.rs:51:1)
-proc-macro/issue-76182-leading-vert-pat.rs: error: proc macro `print_attr`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (issue-76182-leading-vert-pat.rs:13:1)
-proc-macro/issue-78675-captured-inner-attrs.rs: error: proc macro `print_bang`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (issue-78675-captured-inner-attrs.rs:19:5)
-proc-macro/issue-79825.rs: error: proc macro `assert_input`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (issue-79825.rs:7:1)
-proc-macro/issue-80760-empty-stmt.rs: error: proc macro `print_bang`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (issue-80760-empty-stmt.rs:13:9)
-proc-macro/issue-81007-item-attrs.rs: error: proc macro `print_attr`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (issue-81007-item-attrs.rs:15:9)
-proc-macro/literal-to-string.rs: timed out
-proc-macro/macro-crate-multi-decorator.rs: error: proc macro `duplicate`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (macro-crate-multi-decorator.rs:11:1)
-proc-macro/macro_rules_edition_from_pm.rs#edition2021: error: proc macro `make_edition_macro`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (macro_rules_edition_from_pm.rs:13:1)
-proc-macro/macro_rules_edition_from_pm.rs#edition2024: error: proc macro `make_edition_macro`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (macro_rules_edition_from_pm.rs:13:1)
+proc-macro/macro_rules_edition_from_pm.rs#edition2024: borrowck rejects it (E0080@16 E0080@24)
 proc-macro/meta-macro-hygiene.rs: macro not found: print_def_site!
-proc-macro/modules-in-input.rs: error: proc macro `expect_mod_item`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (modules-in-input.rs:10:1)
-proc-macro/nested-empty-proc-macro.rs: error: proc macro `outer_macro`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (nested-empty-proc-macro.rs:11:5)
-proc-macro/nested-nonterminal-tokens.rs: error: proc macro `print_bang`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (nested-nonterminal-tokens.rs:20:9)
-proc-macro/nonterminal-expansion.rs: error: proc macro `print_attr_args`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (nonterminal-expansion.rs:13:9)
-proc-macro/nonterminal-recollect-attr.rs: timed out
-proc-macro/nonterminal-token-hygiene.rs: error: proc macro `print_bang`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (nonterminal-token-hygiene.rs:25:13)
+proc-macro/modules-in-input.rs: path not resolved: attr_outlined
 proc-macro/panic-abort.rs: left out: proc-macro crate
-proc-macro/parse-invis-delim-issue-128895.rs: error: proc macro `main`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (parse-invis-delim-issue-128895.rs:12:1)
-proc-macro/pretty-print-tts.rs: error: proc macro `print_bang_consume`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (pretty-print-tts.rs:14:1)
-proc-macro/test-count-attributes.rs: error: proc macro `assert_no_attributes`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (test-count-attributes.rs:8:1)
-proc-macro/test-re-emit.rs: error: proc macro `remove_span`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (test-re-emit.rs:8:1)
-proc-macro/test.rs: error: proc macro `run`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (test.rs:14:1)
-proc-macro/trailing-plus.rs: error: proc macro `print_attr`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (trailing-plus.rs:10:1)
-proc-macro/weird-braces.rs: error: proc macro `print_target_and_args`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (weird-braces.rs:16:1)
 rfcs/rfc-2565-param-attrs/issue-64682-dropping-first-attrs-in-impl-fns.rs: left out: proc-macro crates Epitome cannot build
 rfcs/rfc-2565-param-attrs/param-attrs-pretty.rs: left out: proc-macro crates Epitome cannot build
-rfcs/rfc-3348-c-string-literals/edition-spans.rs: error: proc macro `number_of_tokens`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (edition-spans.rs:14:13)
-rust-2018/suggestions-not-always-applicable.rs: error: proc macro `foo`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (suggestions-not-always-applicable.rs:17:5)
-rust-2024/unsafe-attributes/unsafe-attributes-from-pm.rs#edition2021: error: proc macro `missing_unsafe`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (unsafe-attributes-from-pm.rs:11:1)
-rust-2024/unsafe-attributes/unsafe-attributes-from-pm.rs#edition2024: error: proc macro `missing_unsafe`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (unsafe-attributes-from-pm.rs:11:1)
+rfcs/rfc-3348-c-string-literals/edition-spans.rs: borrowck rejects it (E0080@14)
 specialization/source-impl-requires-constraining-predicates-ambig.rs#next: type check: mismatched types
 traits/next-solver/cycles/leak-check-coinductive-cycle.rs: type check: type annotations needed
 traits/next-solver/cycles/provisional-result-done.rs: type check: type annotations needed

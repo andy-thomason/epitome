@@ -269,7 +269,7 @@ nll/polonius/nll-problem-case-3-issue-51526.rs#nll: no diagnostics (missing E050
 nll/polonius/nll-problem-case-3-issue-51545.rs#nll: no diagnostics (missing E0499@18)
 nll/polonius/nll-problem-case-3-issue-54663.rs#nll: no diagnostics (missing E0499@21)
 nll/polonius/nll-problem-case-3-issue-58787.rs#nll: no diagnostics (missing E0499@36 E0499@43 E0499@52 E0499@58 E0499@67 E0503@35 E0503@42 E0503@51 E0506@74)
-nll/polonius/nll-problem-case-3-issue-68934.rs#nll: before borrowck: type check: method not found
+nll/polonius/nll-problem-case-3-issue-68934.rs#nll: no diagnostics (missing E0505@36)
 nll/polonius/polonius-smoke-test.rs#legacy: wrong diagnostics (missing E0505@22 E0505@46; extra E0499@22 E0499@46)
 nll/polonius/polonius-smoke-test.rs#polonius: wrong diagnostics (missing E0505@22 E0505@46; extra E0499@22 E0499@46)
 nll/promoted-bounds.rs: no diagnostics (missing E0597@19)

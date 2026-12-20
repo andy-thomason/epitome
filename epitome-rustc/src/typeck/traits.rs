@@ -1415,7 +1415,18 @@ impl<'a, 's> FnCtxt<'a, 's> {
         match sel {
             Select::Yes(Source::Impl(i, iargs)) => {
                 let name = self.r.defs[assoc.0 as usize].name;
-                let item = self.impl_item(i, name, Ns::Type)?;
+                let Some(item) = self.impl_item(i, name, Ns::Type) else {
+                    // The impl leaves it out: the trait's default (`type A = ();`).
+                    let it = tcx.type_of(assoc)?;
+                    let params = tcx.all_params(assoc);
+                    let mut a: Vec<Ty> = args.to_vec();
+                    a.extend_from_slice(own_args);
+                    if a.len() != params.len() {
+                        return None;
+                    }
+                    let it = subst(tcx, it, &params, &a);
+                    return Some(self.normalize(it, depth + 1));
+                };
                 let it = tcx.type_of(item)?;
                 let params = tcx.all_params(item);
                 let mut a = iargs;

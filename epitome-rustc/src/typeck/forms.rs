@@ -729,6 +729,27 @@ impl<'s> Walk<'_, 's> {
     /// scope.
     fn attribute(&mut self, n: NodeId) {
         let ast = self.ast;
+        // `#[define_opaque(Name)]`: a type alias in scope.
+        let toks: Vec<&str> = ast.tokens_of(n).iter().map(|t| t.0).collect();
+        if toks.len() >= 5 && toks[2] == "define_opaque" && toks[3] == "(" && ast.is_original(n) {
+            let module = self.above.iter().rev().find_map(|&a| self.r.module_of.get(&(self.k, self.f, a)).copied()).unwrap_or(self.r.file_modules[self.k as usize][self.f as usize]);
+            let close = toks.iter().rposition(|&t| t == ")").unwrap_or(toks.len());
+            let inner = &toks[4..close];
+            if !inner.contains(&"::") {
+                for &name in inner.iter().filter(|&&t| t.chars().all(|c| c.is_alphanumeric() || c == '_') && !t.is_empty()) {
+                    let mut m = Some(module);
+                    let (mut ty, mut val) = (false, false);
+                    while let Some(id) = m {
+                        ty |= self.r.lookup(id, name, Ns::Type, module).is_some();
+                        val |= self.r.lookup(id, name, Ns::Value, module).is_some();
+                        m = self.r.modules[id.0 as usize].parent;
+                    }
+                    if !ty {
+                        self.report(n, if val { ErrorKind::NotAType } else { ErrorKind::UnresolvedPath });
+                    }
+                }
+            }
+        }
         let Some(path) = ast.child(n, Kind::Path) else { return };
         let text = ast.text(path);
         let mut names = text.split("::");

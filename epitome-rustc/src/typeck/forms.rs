@@ -522,6 +522,25 @@ impl<'s> Walk<'_, 's> {
             .filter(|&&c| matches!(ast.kind(c), Kind::NamedFields | Kind::TupleFields | Kind::Variant))
             .flat_map(|&c| ast.tokens_of(c).iter().map(|t| t.0))
             .collect();
+        // A field with an error in it (a name or lifetime that is not there) is
+        // not judged to leave a parameter unused.
+        let declared: FastSet<&str> = ast.children(g).iter().filter(|&&p| ast.kind(p) == Kind::LifetimeParam).flat_map(|&p| ast.children(p).iter().copied().filter(|&c| ast.kind(c) == Kind::Lifetime).map(|c| ast.token(c).0)).collect();
+        let mut stack: Vec<NodeId> = ast.children(n).iter().copied().filter(|&c| matches!(ast.kind(c), Kind::NamedFields | Kind::TupleFields | Kind::Variant)).collect();
+        while let Some(c) = stack.pop() {
+            match ast.kind(c) {
+                Kind::Attribute => continue,
+                Kind::Path if self.r.res_of(self.k as usize, self.f as usize, c).is_none() => return,
+                Kind::RefType if !ast.children(c).iter().any(|&x| ast.kind(x) == Kind::Lifetime) => return,
+                Kind::Lifetime => {
+                    let t = ast.token(c).0;
+                    if t != "'static" && t != "'_" && !declared.contains(t) {
+                        return;
+                    }
+                }
+                _ => {}
+            }
+            stack.extend_from_slice(ast.children(c));
+        }
         for &p in ast.children(g) {
             let name = match ast.kind(p) {
                 Kind::LifetimeParam => ast.children(p).iter().copied().find(|&c| ast.kind(c) == Kind::Lifetime),

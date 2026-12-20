@@ -577,12 +577,26 @@ impl<'s> Walk<'_, 's> {
         if ast.tokens_of(n).iter().any(|t| t.0 == "lang" || t.0.starts_with("rustc_")) {
             return;
         }
-        let used: FastSet<&str> = ast
+        let mut used: FastSet<&str> = ast
             .children(n)
             .iter()
             .filter(|&&c| matches!(ast.kind(c), Kind::NamedFields | Kind::TupleFields | Kind::Variant))
             .flat_map(|&c| ast.tokens_of(c).iter().map(|t| t.0))
             .collect();
+        // `S: Iterator<Item = T>` with `S` used: `T` is settled by it.
+        for &q in ast.children(g) {
+            if ast.kind(q) != Kind::TypeParam || !ast.child(q, Kind::Name).is_some_and(|x| used.contains(ast.token(x).0)) {
+                continue;
+            }
+            let mut stack = ast.children(q).to_vec();
+            while let Some(c) = stack.pop() {
+                if ast.kind(c) == Kind::AssocConstraint {
+                    used.extend(ast.tokens_of(c).iter().map(|t| t.0));
+                } else {
+                    stack.extend_from_slice(ast.children(c));
+                }
+            }
+        }
         // A field with an error in it (a name or lifetime that is not there) is
         // not judged to leave a parameter unused.
         let declared: FastSet<&str> = ast.children(g).iter().filter(|&&p| ast.kind(p) == Kind::LifetimeParam).flat_map(|&p| ast.children(p).iter().copied().filter(|&c| ast.kind(c) == Kind::Lifetime).map(|c| ast.token(c).0)).collect();

@@ -3101,7 +3101,17 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         }
                         let then = self.branch_to_expected(kids[1], then, expect);
                         let et = self.branch_to_expected(e, et, expect);
-                        self.join(n, then, et)
+                        // (A mismatch is the `else` branch's, where it is written; of one with no tail,
+                        // `{ 6u32; }`, its last statement.)
+                        let at = if ast.kind(e) == Kind::Block {
+                            match self.kids(e).last() {
+                                Some(&t) if ast.kind(t) == Kind::ExprStmt => t,
+                                _ => e,
+                            }
+                        } else {
+                            e
+                        };
+                        self.join(at, then, et)
                     }
                     None => {
                         let unit = self.unit();

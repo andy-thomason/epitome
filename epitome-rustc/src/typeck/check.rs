@@ -1335,6 +1335,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// anything, `&mut T` to `&T`, `&[T; N]` to `&[T]`, a function item to a
     /// function pointer).
     pub(super) fn coerce(&mut self, n: NodeId, got: Ty, want: Ty) -> bool {
+        // A result that is a projection not yet worked out (`a.bar()` of
+        // `Self::T`) is known by now: before it is taken for what is wanted.
+        if !self.pending.is_empty()
+            && self.infer.var_kind(self.infer.shallow(got)) == Some(VarKind::General)
+            && matches!(self.tcx.kind(self.infer.resolve(want)), TyKind::Param(_) | TyKind::Bool | TyKind::Char | TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_))
+        {
+            self.process_pending();
+        }
         // A reference to a type waiting on a projection (a method's `&mut
         // Self::Target`) may be known by now, and must be before it is
         // unified with what is wanted, or an unsizing would be missed.
@@ -4715,7 +4723,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     _ if rest.is_none() => {
                         let v: Vec<Ty> = kids.iter().map(|_| self.infer.fresh()).collect();
                         let tt = self.mk(TyKind::Tuple(tcx.list(v.clone())));
-                        self.infer.unify(tt, t);
+                        // (A parameter, an opaque type, a future: not a tuple.)
+                        if !self.infer.unify(tt, t) && !matches!(tcx.kind(st), TyKind::Never | TyKind::Error) && !tcx.has_error(st) {
+                            self.err(p, ErrorKind::MismatchedTypes);
+                        }
                         v
                     }
                     _ => {

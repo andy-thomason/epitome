@@ -64,6 +64,21 @@ impl Walk<'_, '_> {
         !self.r.visible(vis, from)
     }
 
+    /// Whether the path `n` names a tuple struct some field of which is
+    /// private to `from`: its constructor is as private as its most
+    /// private field.
+    fn private_ctor(&self, n: NodeId, from: ModId) -> bool {
+        let ast = &self.crates[self.k as usize].files[self.f as usize].ast;
+        let path = ast.children(n).first().copied().unwrap_or(n);
+        let Some(&crate::resolve::Res::Def(d)) = self.r.res_of(self.k as usize, self.f as usize, path).or_else(|| self.r.res_of(self.k as usize, self.f as usize, n)) else { return false };
+        if self.r.defs[d.0 as usize].kind != DefKind::Struct {
+            return false;
+        }
+        let Some(adt) = self.tcx.adts.get(&d) else { return false };
+        let Some(v) = adt.variants.first() else { return false };
+        !v.fields.is_empty() && v.fields.iter().all(|x| x.name.parse::<usize>().is_ok()) && v.fields.iter().any(|x| self.hidden_field(d, &x.name, from))
+    }
+
     fn hidden_item(&self, d: DefId, from: ModId) -> bool {
         self.inherent.contains(&d) && !self.r.visible(self.r.defs[d.0 as usize].vis, from)
     }
@@ -98,6 +113,18 @@ impl Walk<'_, '_> {
                 {
                     found.push((n, ErrorKind::PrivateItem));
                 }
+            }
+            Kind::PathExpr if self.private_ctor(n, module) => {
+                // (Written as a path through modules it is the constructor that is private; as a name in scope there is no such function.)
+                let text = ast.text(n);
+                let mut segs = text.rsplit("::").skip(1);
+                // (Through its own module; by a re-export it is a name with no such function.)
+                let own = segs.next().is_some_and(|m| {
+                    let Some(&crate::resolve::Res::Def(d)) = self.r.res_of(self.k as usize, self.f as usize, ast.children(n).first().copied().unwrap_or(n)) else { return false };
+                    self.r.defs[d.0 as usize].parent.and_then(|p| self.r.modules[p.0 as usize].def).is_some_and(|md| self.r.defs[md.0 as usize].name == m.trim())
+                });
+                let kind = if own { ErrorKind::PrivateName } else { ErrorKind::StructAsValue };
+                found.push((n, kind));
             }
             Kind::PathExpr => {
                 let named = tables.consts.get(&n).map(|x| x.0).or_else(|| match types[n.0 as usize].map(|t| self.tcx.kind(t)) {
@@ -151,6 +178,10 @@ impl Session {
                 out.append(&mut w.out);
             }
         }
+        // A name that is no constructor, or a path to one that is private, is
+        // found before what is private is checked: that is not said.
+        let early: FastSet<u32> = out.iter().filter(|d| matches!(d.kind, ErrorKind::StructAsValue | ErrorKind::PrivateName)).map(|d| d.krate).collect();
+        out.retain(|d| !early.contains(&d.krate) || !matches!(d.kind, ErrorKind::PrivateField | ErrorKind::PrivateFieldNamed | ErrorKind::PrivateItem));
         out.sort_by(|a, b| (a.krate, &a.file, a.line, a.col).cmp(&(b.krate, &b.file, b.line, b.col)));
         out.dedup();
         out

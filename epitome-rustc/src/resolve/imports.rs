@@ -66,7 +66,7 @@ impl<'s> Resolver<'s> {
             return self.defs[d.0 as usize].module;
         }
         // (`alloc` is a crate of the program only if it says `extern crate alloc`.)
-        if strict && name == "alloc" && self.crate_deps[krate as usize].is_none() && self.crate_user[krate as usize] {
+        if strict && name == "alloc" && self.crate_user[krate as usize] {
             return None;
         }
         if let Some(deps) = &self.crate_deps[krate as usize]

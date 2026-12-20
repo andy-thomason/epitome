@@ -236,6 +236,25 @@ impl<'s> Walk<'_, 's> {
             Some(&Res::Def(d)) if self.r.defs[d.0 as usize].kind == DefKind::Trait && self.edition >= Edition::E2021 => {
                 self.report(n, ErrorKind::TraitAsType);
             }
+            // `Trait::Assoc`: which type it is of is not said.
+            Some(&Res::Def(d))
+                if self.r.defs[d.0 as usize].kind == DefKind::AssocType
+                    && ast.child(path, Kind::QSelf).is_none()
+                    && ast.children(path).len() == 2
+                    && ast.children(path).first().is_some_and(|&seg| ast.token(seg).0 != "Self")
+                    && self.r.defs[d.0 as usize].parent.is_some_and(|p| self.r.modules[p.0 as usize].def.is_some_and(|t| self.r.defs[t.0 as usize].kind == DefKind::Trait)) =>
+            {
+                self.report(n, ErrorKind::AmbiguousAssoc);
+            }
+            // `Self::Assoc` in an impl that is of no trait.
+            Some(Res::Partial(base, 1))
+                if ast.child(path, Kind::QSelf).is_none()
+                    && ast.children(path).len() == 2
+                    && !self.features.contains("inherent_associated_types")
+                    && matches!(**base, Res::SelfTy(f, node) if f == self.f && ast.kind(node) == Kind::Impl && ast.child(node, Kind::ImplTrait).is_none()) =>
+            {
+                self.report(n, ErrorKind::AmbiguousAssoc);
+            }
             Some(Res::Partial(base, 1)) if ast.child(path, Kind::QSelf).is_none() => {
                 let named = match **base {
                     Res::PrimTy(p) => p != "<qualified>",

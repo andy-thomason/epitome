@@ -1144,6 +1144,9 @@ pub fn quiet_ambiguity(diags: &mut Vec<crate::borrowck::Diagnostic>) {
     // impl that cannot be (E0204), are said once: what else it makes
     // unsized or unbound is not.
     let bad_dyn: FastSet<(u32, String)> = diags.iter().filter(|d| matches!(d.code, E0191 | E0782 | E0117 | E0106)).map(|d| (d.krate, d.file.clone())).collect();
+    // What a `dyn` of a trait that is not dyn compatible gives where it is written is said once.
+    let not_dyn: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.code == E0038).map(|d| (d.krate, d.file.clone(), d.line)).collect();
+    diags.retain(|d| d.kind != ErrorKind::TraitNotImplemented || !not_dyn.contains(&(d.krate, d.file.clone(), d.line)));
     let bad_copy: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.code == E0204).map(|d| (d.krate, d.file.clone(), d.line)).collect();
     // An `impl Trait` where it is not allowed (E0562) has no type to be
     // mismatched with.

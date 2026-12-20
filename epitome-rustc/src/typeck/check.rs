@@ -1334,6 +1334,18 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// Makes `got` (the type of `n`) fit `want`: equal, or coerced (`!` to
     /// anything, `&mut T` to `&T`, `&[T; N]` to `&[T]`, a function item to a
     /// function pointer).
+    /// Whether `t`, if a projection, is of a trait its type has.
+    fn projection_holds(&mut self, t: Ty) -> bool {
+        let TyKind::Projection(a, l) = self.tcx.kind(t) else { return true };
+        let Some(tr) = self.trait_of(a) else { return true };
+        let args = self.tcx.tys(l);
+        let n = self.tcx.all_params(tr).len();
+        if n == 0 || args.len() < n {
+            return true;
+        }
+        !matches!(self.select(args[0], tr, &args[1..n], 0), super::traits::Select::No)
+    }
+
     pub(super) fn coerce(&mut self, n: NodeId, got: Ty, want: Ty) -> bool {
         // A result that is a projection not yet worked out (`a.bar()` of
         // `Self::T`) is known by now: before it is taken for what is wanted.
@@ -1342,11 +1354,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
             // (Not where a closure trait's output is pending: an impl of those is said once, as wrong.)
             && !self.pending.iter().any(|&(a, _, _)| self.trait_of(a).is_some_and(|t| ["fn_once", "fn_mut", "fn"].iter().any(|l| self.tcx.lang.get(l) == Some(&t))))
             && {
-                // (Of what is wanted, once its own projections are worked out: one that cannot be, as of a bound not met, is no ground to say what this is.)
+                // (Of what is wanted: not one that names a trait it is not met for, whose error is said once, as that.)
                 let w = self.infer.resolve(want);
-                let w = if has_projection_ty(self.tcx, w) { self.normalize(w, 0) } else { w };
-                let w = self.infer.resolve(w);
-                !self.tcx.has_infer(w) && !has_projection_ty(self.tcx, w)
+                !self.tcx.has_infer(w) && self.projection_holds(w)
             }
         {
             self.process_pending();

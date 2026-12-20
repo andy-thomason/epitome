@@ -58,7 +58,12 @@ impl<'s> Walk<'_, 's> {
     /// `impl Trait` is for signatures.
     fn impl_trait(&mut self, n: NodeId) {
         let allowed = self.above.iter().rev().find_map(|&a| match self.ast.kind(a) {
+            // (Of an `Fn(..) -> impl Trait`, only with its feature.)
+            Kind::RetType if self.parent_of(a) == Some(Kind::FnSugar) => Some(self.features.contains("impl_trait_in_fn_trait_return")),
             Kind::Params | Kind::RetType => Some(self.parent_of(a) != Some(Kind::FnPtrType)),
+            // Not in the generics of an item (bounds, defaults), nor in a qualified path.
+            Kind::Generics if self.parent_of(a) != Some(Kind::Fn) => Some(false),
+            Kind::QSelf => Some(false),
             Kind::LetStmt | Kind::Static | Kind::Cast => Some(self.features.contains("impl_trait_in_bindings")),
             Kind::NamedFields | Kind::TupleFields | Kind::FnPtrType | Kind::WhereClause | Kind::ClosureParams | Kind::PathExpr => Some(false),
             Kind::TypeAlias | Kind::Const => Some(true),

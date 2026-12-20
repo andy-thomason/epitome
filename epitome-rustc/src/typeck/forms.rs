@@ -168,8 +168,10 @@ impl<'s> Walk<'_, 's> {
         let ast = self.ast;
         let res = self.r.res_of(self.k as usize, self.f as usize, path);
         let bound = matches!(self.parent(1), Some(Kind::TraitBound));
+        let segments: Vec<NodeId> = ast.children(path).iter().copied().filter(|&c| ast.kind(c) == Kind::Segment).collect();
         for &s in ast.children(path) {
             let Some(g) = ast.child(s, Kind::GenericArgs) else { continue };
+            let last = segments.last() == Some(&s);
             let mut other = false;
             // (A wrong number is said first.)
             let counted = match res {
@@ -186,7 +188,9 @@ impl<'s> Walk<'_, 's> {
                     Kind::Lifetime => {}
                     Kind::AssocConstraint => {
                         let trait_ = matches!(res, Some(&Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Trait | DefKind::TraitAlias));
-                        if !bound && !trait_ && matches!(res, Some(Res::Def(_))) || self.parent(1) == Some(Kind::ImplTrait) {
+                        // (Not on a type, a parameter, `Self`, an earlier segment, or the trait of `<T as Trait<..>>`.)
+                        let typed = matches!(res, Some(Res::Def(_) | Res::PrimTy(_) | Res::Generic(_) | Res::SelfTy(..)));
+                        if !bound && !trait_ && typed || self.parent(1) == Some(Kind::ImplTrait) || !last || self.parent(2) == Some(Kind::QSelf) && trait_ {
                             self.report(a, ErrorKind::ConstraintHere);
                         }
                     }
@@ -683,6 +687,16 @@ impl<'s> Walk<'_, 's> {
                         Some(&Res::PrimTy(_)) if self.parent(1) == Some(Kind::PathType) => self.report(n, ErrorKind::NotATrait),
                         Some(&Res::Generic(_)) if self.parent(1) == Some(Kind::TraitBound) && !self.above.iter().any(|&a| matches!(ast.kind(a), Kind::ForLifetimes | Kind::Closure)) => self.report(n, ErrorKind::NotATrait),
                         _ => {}
+                    }
+                }
+            }
+            Kind::MethodCall => {
+                // (`x.m::<T = u8>()`: a method takes no associated item constraints.)
+                if let Some(g) = ast.child(n, Kind::GenericArgs) {
+                    for &a in ast.children(g) {
+                        if ast.kind(a) == Kind::AssocConstraint {
+                            self.report(a, ErrorKind::ConstraintHere);
+                        }
                     }
                 }
             }

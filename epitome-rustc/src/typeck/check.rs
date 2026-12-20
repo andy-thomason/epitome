@@ -3762,9 +3762,15 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let before = self.located.len();
         let wrong_count = args.len() != inputs.len();
         if wrong_count {
-            // (A local called is a closure or `fn` pointer.)
+            // (A closure called, whether it is a local or written there, not a `fn` pointer.)
             let local = self.ast.kind(n) == Kind::Call
-                && self.ast.children(n).first().is_some_and(|&c| self.ast.kind(c) == Kind::PathExpr && matches!(self.ast.children(c).first().and_then(|&p| self.res(p)), Some(Res::Local(_))));
+                && self.ast.children(n).first().is_some_and(|&c| {
+                    let mut c = c;
+                    while self.ast.kind(c) == Kind::Paren {
+                        c = *self.ast.children(c).last().unwrap();
+                    }
+                    self.types.get(&c).is_some_and(|&t| matches!(self.tcx.kind(self.infer.shallow(t)), TyKind::Closure(..)))
+                });
             self.err(n, if local { ErrorKind::ClosureArgCount } else { ErrorKind::WrongArgCount });
         }
         self.check_each_arg(args, inputs, hints);

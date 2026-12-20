@@ -248,8 +248,8 @@ impl<'s> Walk<'_, 's> {
             Some(&Res::Def(d)) if self.r.defs[d.0 as usize].kind == DefKind::Trait && self.edition >= Edition::E2021 => {
                 self.report(n, ErrorKind::TraitAsType);
             }
-            // `x: Foo::Bar`, of a variant: a variant is no type.
-            Some(&Res::Def(d)) if self.r.defs[d.0 as usize].kind == DefKind::Variant => {
+            // `x: Foo::Bar`, of a variant: a variant is no type. Nor is a module, a constant, a function.
+            Some(&Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Variant | DefKind::Mod | DefKind::Const | DefKind::Static | DefKind::Fn) => {
                 self.report(n, ErrorKind::NotAType);
             }
             // `Trait::Assoc`: which type it is of is not said.

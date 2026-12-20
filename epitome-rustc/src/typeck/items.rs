@@ -423,6 +423,16 @@ impl<'s> Check<'_, 's> {
                     self.report(m, ErrorKind::ParamCountDiffers);
                 } else if kind != Kind::Fn && types(ast, m) != types(other, t) {
                     self.report(m, ErrorKind::AssocGenericsDiffer);
+                } else if kind == Kind::Fn && receiver(ast, m) == receiver(other, t) {
+                    // (An `impl Trait` argument is a type parameter of its own.)
+                    let implicit = |a: &Ast, n: NodeId| {
+                        a.child(n, Kind::Params).map_or(0, |p| {
+                            a.children(p).iter().filter(|&&c| a.kind(c) == Kind::Param && a.children(c).iter().any(|&x| a.kind(x) == Kind::ImplTraitType)).count()
+                        })
+                    };
+                    if types(ast, m) + implicit(ast, m) != types(other, t) + implicit(other, t) {
+                        self.report(m, ErrorKind::AssocGenericsDiffer);
+                    }
                 }
             }
             if theirs.iter().any(|t| t.0 == name && t.1 == kind) {

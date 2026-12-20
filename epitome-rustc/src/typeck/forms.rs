@@ -248,8 +248,9 @@ impl<'s> Walk<'_, 's> {
             Some(&Res::Def(d)) if self.r.defs[d.0 as usize].kind == DefKind::Trait && self.edition >= Edition::E2021 => {
                 self.report(n, ErrorKind::TraitAsType);
             }
-            // `x: Foo::Bar`, of a variant: a variant is no type.
-            Some(&Res::Def(d)) if self.r.defs[d.0 as usize].kind == DefKind::Variant => {
+            // `x: Foo::Bar`, of a variant: a variant is no type. Nor is a module, a constant, a function.
+            // (As an argument, `foo::<main>`, it is the arguments' to say.)
+            Some(&Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Variant | DefKind::Mod | DefKind::Const | DefKind::Static | DefKind::Fn) && (self.parent(1) != Some(Kind::GenericArgs) || self.r.defs[d.0 as usize].kind == DefKind::Variant) => {
                 self.report(n, ErrorKind::NotAType);
             }
             // `Trait::Assoc`: which type it is of is not said.
@@ -729,6 +730,27 @@ impl<'s> Walk<'_, 's> {
     /// scope.
     fn attribute(&mut self, n: NodeId) {
         let ast = self.ast;
+        // `#[define_opaque(Name)]`: a type alias in scope.
+        let toks: Vec<&str> = ast.tokens_of(n).iter().map(|t| t.0).collect();
+        if toks.len() >= 5 && toks[2] == "define_opaque" && toks[3] == "(" && ast.is_original(n) {
+            let module = self.above.iter().rev().find_map(|&a| self.r.module_of.get(&(self.k, self.f, a)).copied()).unwrap_or(self.r.file_modules[self.k as usize][self.f as usize]);
+            let close = toks.iter().rposition(|&t| t == ")").unwrap_or(toks.len());
+            let inner = &toks[4..close];
+            if !inner.contains(&"::") {
+                for &name in inner.iter().filter(|&&t| t.chars().all(|c| c.is_alphanumeric() || c == '_') && !t.is_empty()) {
+                    let mut m = Some(module);
+                    let (mut ty, mut val) = (false, false);
+                    while let Some(id) = m {
+                        ty |= self.r.lookup(id, name, Ns::Type, module).is_some();
+                        val |= self.r.lookup(id, name, Ns::Value, module).is_some();
+                        m = self.r.modules[id.0 as usize].parent;
+                    }
+                    if !ty {
+                        self.report(n, if val { ErrorKind::NotAType } else { ErrorKind::UnresolvedPath });
+                    }
+                }
+            }
+        }
         let Some(path) = ast.child(n, Kind::Path) else { return };
         let text = ast.text(path);
         let mut names = text.split("::");
@@ -833,6 +855,16 @@ impl<'s> Walk<'_, 's> {
             }
             Kind::PathType => self.path_type(n),
             Kind::Cast => self.cast(n),
+            // `reuse X::foo`, of a function of a type's own: not found, as a trait's only are.
+            Kind::Delegation => {
+                let path = kids.iter().find_map(|&c| ast.child(c, Kind::Path).or((ast.kind(c) == Kind::Path).then_some(c)));
+                if let Some(p) = path
+                    && let Some(Res::Partial(base, 1)) = self.r.res_of(self.k as usize, self.f as usize, p)
+                    && matches!(**base, Res::Def(d) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Enum | DefKind::Union))
+                {
+                    self.report(p, ErrorKind::UnresolvedPath);
+                }
+            }
             Kind::StructExpr => self.fields(n),
             Kind::PathPat => {
                 if let Some(&p) = kids.first()

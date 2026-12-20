@@ -51,6 +51,29 @@ impl<'a, 's> Cx<'a, 's> {
         (&crates[def.krate as usize].files[def.file as usize].ast, def.node)
     }
 
+    /// How many traits `d` names: one for a trait, those of its bounds for a trait alias.
+    fn trait_count(&self, d: DefId, depth: usize) -> usize {
+        match self.r.defs[d.0 as usize].kind {
+            DefKind::Trait => 1,
+            DefKind::TraitAlias if depth < 8 => {
+                let (other, item) = self.ast(d);
+                let def = &self.r.defs[d.0 as usize];
+                other.child(item, Kind::Bounds).map_or(0, |bs| {
+                    other
+                        .children(bs)
+                        .iter()
+                        .filter_map(|&b| other.child(b, Kind::Path))
+                        .map(|p| match self.r.res_of(def.krate as usize, def.file as usize, p) {
+                            Some(&Res::Def(t)) => self.trait_count(t, depth + 1),
+                            _ => 1,
+                        })
+                        .sum()
+                })
+            }
+            _ => 1,
+        }
+    }
+
     /// Whether a type of trait `d` or of one of its supertraits is left
     /// unspecified by a `dyn` that gives `given` (`top`: the names of the
     /// trait's own, which hide a supertrait's of the same name).
@@ -680,6 +703,24 @@ impl<'a, 's> Cx<'a, 's> {
                     self.once(found);
                     break;
                 }
+            }
+        }
+        // `dyn 'static +`, `dyn Alias` of an alias that names no trait.
+        if ast.kind(n) == Kind::DynTraitType
+            && let Some(bounds) = ast.child(n, Kind::Bounds)
+        {
+            let named: usize = ast
+                .children(bounds)
+                .iter()
+                .filter_map(|&b| ast.child(b, Kind::Path))
+                .map(|p| match self.r.res_of(k as usize, f as usize, p) {
+                    Some(&Res::Def(d)) => self.trait_count(d, 0),
+                    // (Not found: said already.)
+                    _ => 1,
+                })
+                .sum();
+            if named == 0 {
+                self.out.push(self.session.diagnostic_at(ast, n, k, ErrorKind::DynWithoutTrait));
             }
         }
         if ast.kind(n) == Kind::DynTraitType

@@ -1117,7 +1117,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // reference.)
         self.r.defs[tr.0 as usize].krate == k && !self.open_in_fundamental(t, 0) && !args.iter().any(|&a| self.open_in_fundamental(a, 0))
             || ["sized", "fn", "fn_mut", "fn_once", "copy"].iter().any(|l| tcx.lang.get(l) == Some(&tr)) && self.is_primitive(t)
-            || self.names_local(t, k, 0)
+            // (A local type: unless a downstream crate's own type is to come in an argument
+            // behind a `Box` or reference, `A: Trait2<Box<_>>`.)
+            || self.names_local(t, k, 0) && !args.iter().any(|&a| self.open_in_fundamental(a, 0))
     }
 
     /// Whether `t` is, behind `Box`, `Pin` and references, a type not known
@@ -1130,12 +1132,21 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
         match tcx.kind(t) {
             TyKind::Infer(_) => true,
+            // (What a projection comes to may be a downstream crate's type.)
+            TyKind::Projection(..) => true,
             TyKind::Ref(_, x) => self.open_in_fundamental(x, depth + 1),
             TyKind::Adt(d, l) if tcx.lang.get("owned_box") == Some(&d) || tcx.lang.get("pin") == Some(&d) => {
                 tcx.tys(l).first().is_some_and(|&x| self.open_in_fundamental(x, depth + 1))
             }
             _ => false,
         }
+    }
+
+    /// Whether the ADT `d` is `#[fundamental]`.
+    fn is_fundamental(&self, d: DefId) -> bool {
+        let def = &self.r.defs[d.0 as usize];
+        let ast = &self.env.crates[def.krate as usize].files[def.file as usize].ast;
+        crate::session::has_attribute(ast, def.node, "fundamental")
     }
 
     fn is_primitive(&self, t: Ty) -> bool {
@@ -1147,9 +1158,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let t = self.infer.shallow(t);
         depth < 8
             && match tcx.kind(t) {
-                TyKind::Adt(d, l) => self.r.defs[d.0 as usize].krate == k || tcx.tys(l).into_iter().any(|x| self.names_local(x, k, depth + 1)),
-                TyKind::Tuple(l) => tcx.tys(l).into_iter().any(|x| self.names_local(x, k, depth + 1)),
-                TyKind::Ref(_, x) | TyKind::Ptr(_, x) | TyKind::Slice(x) | TyKind::Array(x, _) => self.names_local(x, k, depth + 1),
+                // (As the orphan rule has it: a local type, or what is `#[fundamental]` around one.
+                // `(Local,)` and `Vec<Local>` are not: their crates may implement more for them.)
+                TyKind::Adt(d, l) => {
+                    self.r.defs[d.0 as usize].krate == k
+                        || (tcx.lang.get("owned_box") == Some(&d) || tcx.lang.get("pin") == Some(&d) || self.is_fundamental(d)) && tcx.tys(l).first().is_some_and(|&x| self.names_local(x, k, depth + 1))
+                }
+                TyKind::Ref(_, x) => self.names_local(x, k, depth + 1),
                 TyKind::Closure(..) => true,
                 TyKind::Dyn(d) => tcx.dyn_of(d).traits.iter().any(|x| self.r.defs[x.def.0 as usize].krate == k),
                 _ => false,

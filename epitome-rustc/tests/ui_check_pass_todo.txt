@@ -20,8 +20,8 @@ impl-trait/nested-hkl-lifetime.rs: type check: type annotations needed
 impl-trait/non-defining-uses/ambiguous-ops.rs#next: type check: dereference of something that does not implement `Deref`
 macros/issue-34171.rs: error: in `null!`: no rule of the macro matches this input (issue-34171.rs:5:20)
 pattern/deref-patterns/const-pats-do-not-mislead-inference.rs#deref_patterns: type check: a trait bound is not satisfied
-pin-ergonomics/pattern-matching-deref-pattern.rs#pin_ergonomics: type check: pattern of another type
-proc-macro/edition-imports-2018.rs: import not resolved: __ui_test_130::check: use import::Path (as Path)
+pin-ergonomics/pattern-matching-deref-pattern.rs#pin_ergonomics: type check: mismatched types
+proc-macro/edition-imports-2018.rs: import not resolved: __ui_test_240::check: use import::Path (as Path)
 proc-macro/hygiene_example.rs: macro not found: hello!
 proc-macro/macro_rules_edition_from_pm.rs#edition2024: borrowck rejects it (E0080@16 E0080@24)
 proc-macro/meta-macro-hygiene.rs: macro not found: print_def_site!

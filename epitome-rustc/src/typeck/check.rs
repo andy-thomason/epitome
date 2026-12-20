@@ -1343,7 +1343,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
         if n == 0 || args.len() < n {
             return true;
         }
-        !matches!(self.select(args[0], tr, &args[1..n], 0), super::traits::Select::No)
+        match self.select(args[0], tr, &args[1..n], 0) {
+            super::traits::Select::No => false,
+            // One an impl gives, that cannot be worked out (it names itself), is wrong where it is written.
+            super::traits::Select::Yes(super::traits::Source::Impl(..)) => !matches!(self.tcx.kind(self.normalize(t, 0)), TyKind::Projection(..)),
+            _ => true,
+        }
     }
 
     pub(super) fn coerce(&mut self, n: NodeId, got: Ty, want: Ty) -> bool {

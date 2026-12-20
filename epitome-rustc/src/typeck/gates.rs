@@ -273,9 +273,17 @@ struct Walk<'a, 's> {
     res: &'a TypeckResults,
     enabled: &'a FastSet<&'s str>,
     unstable: &'a mut FastMap<DefId, Option<String>>,
+    /// The features of the `#[unstable]` items the walk is inside: they may use their own.
+    local: Vec<String>,
     k: u32,
     f: u32,
     out: Vec<Diagnostic>,
+}
+
+/// The feature of an `#[unstable(feature = "X")]` on item `n`.
+fn own_unstable(ast: &Ast, n: NodeId) -> Option<String> {
+    let (_, a) = attributes(ast, n).find(|(nm, _)| nm == "unstable")?;
+    words(ast, a).skip_while(|&w| w != "feature").nth(2).map(|w| w.trim_matches('"').to_string())
 }
 
 impl Walk<'_, '_> {
@@ -332,6 +340,18 @@ impl Walk<'_, '_> {
     }
 
     fn walk(&mut self, n: NodeId, parent: Kind) {
+        let own = own_unstable(&self.crates[self.k as usize].files[self.f as usize].ast, n);
+        let pushed = own.is_some();
+        if let Some(f) = own {
+            self.local.push(f);
+        }
+        self.walk_in(n, parent);
+        if pushed {
+            self.local.pop();
+        }
+    }
+
+    fn walk_in(&mut self, n: NodeId, parent: Kind) {
         let (k, f) = (self.k as usize, self.f as usize);
         let ast = &self.crates[k].files[f].ast;
         let kind = ast.kind(n);
@@ -496,7 +516,7 @@ impl Walk<'_, '_> {
                 need.push(feature);
             }
         }
-        if need.iter().any(|f| !self.enabled.contains(f.as_str())) {
+        if need.iter().any(|f| !self.enabled.contains(f.as_str()) && !self.local.contains(f)) {
             self.out.push(self.session.diagnostic_at(ast, n, self.k, ErrorKind::Unstable));
         }
         let inherent = kind == Kind::Impl && ast.child(n, Kind::ImplTrait).is_none();
@@ -525,11 +545,11 @@ impl Session {
                 }
             }
             // (The library's own crates play by other rules.)
-            if enabled.contains("staged_api") {
+            if enabled.contains("staged_api") && matches!(crates[k as usize].name.as_str(), "core" | "alloc" | "std" | "proc_macro" | "test" | "panic_unwind" | "panic_abort" | "unwind") {
                 continue;
             }
             for (f, file) in crates[k as usize].files.iter().enumerate() {
-                let mut w = Walk { session: self, tcx, r, crates, res: types, enabled: &enabled, unstable: &mut unstable, k, f: f as u32, out: Vec::new() };
+                let mut w = Walk { session: self, tcx, r, crates, res: types, enabled: &enabled, unstable: &mut unstable, local: Vec::new(), k, f: f as u32, out: Vec::new() };
                 w.walk(file.ast.root, Kind::Mod);
                 out.append(&mut w.out);
             }
@@ -596,8 +616,8 @@ impl Session {
                 for (at_name, &name) in names.iter().enumerate().skip(used) {
                     let Some(res) = [Ns::Type, Ns::Value, Ns::Macro].iter().find_map(|&ns| r.lookup(at, name, ns, imp.module)) else { break };
                     if let Res::Def(d) = res {
-                        let mut w = Walk { session: self, tcx, r, crates, res: types, enabled: &enabled, unstable: &mut unstable, k, f: imp.file, out: Vec::new() };
-                        if w.waits(d).is_some_and(|f| !enabled.contains(f.as_str())) && paths.insert((imp.file, imp.node)) {
+                        let mut w = Walk { session: self, tcx, r, crates, res: types, enabled: &enabled, unstable: &mut unstable, local: Vec::new(), k, f: imp.file, out: Vec::new() };
+                        if w.waits(d).is_some_and(|f| !enabled.contains(f.as_str()) && own_unstable(ast, imp.node).as_deref() != Some(f.as_str())) && paths.insert((imp.file, imp.node)) {
                             out.push(self.diagnostic_at(ast, imp.node, k, ErrorKind::Unstable));
                         }
                     }

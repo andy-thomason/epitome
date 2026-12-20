@@ -4647,7 +4647,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         },
                         _ => tcx.error(),
                     };
-                    self.infer.unify(vt, t);
+                    // (`None` against a `Result`; a unit struct where a field is.)
+                    if !self.infer.unify(vt, t) && !tcx.has_error(vt) && !tcx.has_error(self.infer.resolve(t)) {
+                        self.err(p, ErrorKind::MismatchedTypes);
+                    }
                     return;
                 }
                 let words: Vec<&str> =

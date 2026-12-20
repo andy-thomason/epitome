@@ -129,6 +129,8 @@ pub enum ErrorKind {
     Unconstrained,
     CopyAndDrop,
     NotCopy,
+    /// `impl Drop for dyn Trait`: only a struct, enum or union has a destructor to write.
+    DropOnNonAdt,
     /// `NotCopy`, of a derived impl: said at the field.
     NotCopyField,
     ImplNeedsUnsafe,
@@ -457,6 +459,7 @@ impl ErrorKind {
             Unconstrained => Code::E0207,
             CopyAndDrop => Code::E0184,
             NotCopy | NotCopyField => Code::E0204,
+            DropOnNonAdt => Code::E0120,
             ImplNeedsUnsafe => Code::E0200,
             ImplNotUnsafe => Code::E0199,
             SelfOnlyInImpl => Code::E0185,
@@ -598,6 +601,7 @@ impl fmt::Display for ErrorKind {
             Unconstrained => "an unconstrained parameter of an impl",
             CopyAndDrop => "`Copy` on a type with a destructor",
             NotCopy | NotCopyField => "`Copy` cannot be implemented for this type",
+            DropOnNonAdt => "`Drop` can only be implemented for a struct, enum or union",
             ImplNeedsUnsafe => "the trait requires an `unsafe impl`",
             ImplNotUnsafe => "an `unsafe impl` of a safe trait",
             SelfOnlyInImpl => "`self` in the impl but not the trait",

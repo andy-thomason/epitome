@@ -200,7 +200,7 @@ impl<'s> Walk<'_, 's> {
         }
         // A constant where the item wants a type.
         if let Some(&Res::Def(d)) = res
-            && matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Trait | DefKind::Fn)
+            && matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Trait | DefKind::Fn | DefKind::TypeAlias)
             && let Some(&last) = ast.children(path).last()
             && let Some(g) = ast.child(last, Kind::GenericArgs)
         {
@@ -212,7 +212,17 @@ impl<'s> Walk<'_, 's> {
                 .copied()
                 .filter(|&a| !matches!(ast.kind(a), Kind::Lifetime | Kind::AssocConstraint))
                 .zip(&params)
-                .filter(|&(a, &p)| p == Kind::TypeParam && matches!(ast.kind(a), Kind::Literal | Kind::Block | Kind::Unary))
+                .filter(|&(a, &p)| {
+                    p == Kind::TypeParam
+                        && (matches!(ast.kind(a), Kind::Literal | Kind::Block | Kind::Unary)
+                            // A constant parameter, or a function, named as a type.
+                            || ast.kind(a) == Kind::PathType
+                                && ast.child(a, Kind::Path).is_some_and(|q| match self.r.res_of(self.k as usize, self.f as usize, q) {
+                                    Some(&Res::Generic(g)) => ast.kind(g) == Kind::ConstParam,
+                                    Some(&Res::Def(d)) => matches!(self.r.defs[d.0 as usize].kind, DefKind::Fn | DefKind::Const | DefKind::Static),
+                                    _ => false,
+                                }))
+                })
                 .map(|x| x.0)
                 .collect();
             for a in wrong {

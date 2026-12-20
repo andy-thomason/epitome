@@ -209,6 +209,10 @@ impl<'a, 's> Cx<'a, 's> {
                 _ => {}
             }
         }
+        if tcx.lang.get("drop") == Some(&tr.def) && !imp.negative && !tcx.has_error(imp.self_ty) && !matches!(tcx.kind(imp.self_ty), TyKind::Adt(..) | TyKind::Param(_)) {
+            let at = ast.child(item, Kind::ImplTrait);
+            self.report(imp.def, at, ErrorKind::DropOnNonAdt);
+        }
         if tcx.lang.get("copy") != Some(&tr.def) || imp.negative {
             return;
         }

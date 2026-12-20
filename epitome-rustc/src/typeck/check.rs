@@ -204,6 +204,8 @@ pub(super) fn check_body<'s>(
             }
             // A static is shared by every thread.
             if kind == DefKind::Static
+                // (Not a `static mut`, which is unsafe to touch instead.)
+                && !ast.children(item).iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == "mut")
                 && !ast.children(item).iter().any(|&c| ast.kind(c) == Kind::Attribute && ast.text(c).contains("thread_local"))
                 && let Some(sync) = cx.lang("sync")
                 && let Some(&written) = ast.children(item).iter().find(|&&c| crate::ty::lower::is_type(ast.kind(c)))
@@ -1138,6 +1140,17 @@ impl<'a, 's> FnCtxt<'a, 's> {
             failed: false,
         };
         let t = l.ty(n);
+        // A length that is a field of a constant (`[u8; TUP.1]`) is an expression like any other.
+        let mut stack = vec![n];
+        while let Some(x) = stack.pop() {
+            if self.ast.kind(x) == Kind::ArrayType
+                && let Some(&len) = self.ast.children(x).iter().rev().find(|&&c| self.ast.kind(c) == Kind::Field)
+            {
+                let usize_ = self.mk(TyKind::Uint(UintTy::Usize));
+                self.expr(len, Some(usize_));
+            }
+            stack.extend(self.ast.children(x).iter().copied());
+        }
         let t = self.fill_holes(t);
         self.wf_projections(t);
         self.written.push((n, t));

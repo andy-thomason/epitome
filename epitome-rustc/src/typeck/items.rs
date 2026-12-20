@@ -514,6 +514,24 @@ impl Session {
                 out.append(&mut c.out);
             }
         }
+        // Two `#[macro_export]` macros of one name are at one place, the crate's root.
+        for &k in only {
+            let mut seen: FastSet<&str> = FastSet::default();
+            for (f, file) in crates[k as usize].files.iter().enumerate() {
+                let ast = &file.ast;
+                let _ = f;
+                for i in 0..ast.nodes.len() as u32 {
+                    let n = NodeId(i);
+                    if ast.kind(n) != Kind::MacroRules || !ast.is_original(n) || !has_attribute(ast, n, "macro_export") {
+                        continue;
+                    }
+                    let Some(at) = ast.child(n, Kind::Name) else { continue };
+                    if !seen.insert(ast.token(at).ident_name()) {
+                        out.push(self.diagnostic_at(ast, at, k, ErrorKind::DefinedTwice));
+                    }
+                }
+            }
+        }
         let is_default = |d: DefId| {
             let def = &r.defs[d.0 as usize];
             let ast = &crates[def.krate as usize].files[def.file as usize].ast;

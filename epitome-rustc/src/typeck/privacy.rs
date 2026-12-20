@@ -143,8 +143,11 @@ impl Walk<'_, '_> {
                             Kind::FieldPat => ast.child(c, Kind::Name).or_else(|| ast.children(c).last().and_then(|&p| ast.child(p, Kind::Name))),
                             _ => None,
                         };
-                        if let Some(name) = name
-                            && self.hidden_field(d, ast.token(name).ident_name(), module)
+                        // (`0: _`: a position, written as a number.)
+                        let numbered = (ast.kind(c) == Kind::FieldPat && ast.children(c).len() == 2).then(|| ast.token(ast.children(c)[0]).ident_name()).filter(|t| t.chars().all(|ch| ch.is_ascii_digit()));
+                        let text = name.map(|n| ast.token(n).ident_name()).or(numbered);
+                        if let Some(text) = text
+                            && self.hidden_field(d, text, module)
                         {
                             found.push((c, ErrorKind::PrivateFieldNamed));
                         }

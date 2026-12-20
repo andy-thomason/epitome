@@ -228,7 +228,7 @@ impl<'s> Check<'_, 's> {
             if wrong {
                 self.report(path, ErrorKind::GenericCount);
                 if self.twice {
-                    self.report(path, ErrorKind::GenericCount);
+                    self.report(path, ErrorKind::GenericCountAgain);
                 }
             }
         }

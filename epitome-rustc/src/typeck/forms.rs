@@ -966,6 +966,7 @@ fn plain(tcx: &TyCtxt, t: Ty, depth: u32) -> bool {
             TyKind::Bool | TyKind::Char | TyKind::Str | TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Never | TyKind::Param(_) | TyKind::Foreign(_) => true,
             TyKind::Tuple(l) | TyKind::Adt(_, l) => all(l),
             TyKind::Ref(_, x) | TyKind::Ptr(_, x) | TyKind::Slice(x) => plain(tcx, x, depth + 1),
+            TyKind::Dyn(d) => tcx.dyn_of(d).traits.iter().all(|t| all(t.args) && t.bindings.iter().all(|b| plain(tcx, b.1, depth + 1))),
             // (An array whose length is a number: any other is an
             // expression two signatures may write differently.)
             TyKind::Array(x, c) => matches!(tcx.const_of(c), crate::ty::Const::Value(_)) && plain(tcx, x, depth + 1),

@@ -468,6 +468,13 @@ impl<'s> Walk<'_, 's> {
             let Some(&Res::Def(v)) = kids.first().and_then(|&p| self.r.res_of(self.k as usize, self.f as usize, p)) else { return };
             adt.variants.iter().find(|x| x.def == Some(v))
         } else {
+            // (Of the struct the pattern names, not of what it was matched against.)
+            if let Some(&Res::Def(s)) = kids.first().and_then(|&p| self.r.res_of(self.k as usize, self.f as usize, p))
+                && matches!(self.r.defs[s.0 as usize].kind, DefKind::Struct | DefKind::Union | DefKind::Variant)
+                && (if self.r.defs[s.0 as usize].kind == DefKind::Variant { self.tcx.generics[s.0 as usize].parent.unwrap_or(s) } else { s }) != d
+            {
+                return;
+            }
             adt.variants.first()
         };
         let Some(variant) = variant else { return };

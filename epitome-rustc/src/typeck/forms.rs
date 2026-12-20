@@ -736,7 +736,12 @@ impl<'s> Walk<'_, 's> {
                 if let (Some(m), Some(name)) = (module, ast.child(n, Kind::Name))
                     && let Some(Res::Def(d)) = self.r.lookup(m, ast.token(name).ident_name(), Ns::Value, m)
                     && (matches!(self.r.defs[d.0 as usize].kind, DefKind::Static | DefKind::ForeignStatic)
-                        || self.r.res_of(self.k as usize, self.f as usize, n).is_none() && matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Variant))
+                        || self.r.res_of(self.k as usize, self.f as usize, n).is_none() && matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Variant)
+                        // A tuple struct is no pattern of its own: it needs its fields.
+                        || matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Variant) && {
+                            let (dast, dnode) = self.def_ast(d);
+                            dast.child(dnode, Kind::TupleFields).is_some()
+                        })
                 {
                     self.report(n, ErrorKind::BindingShadows);
                 }

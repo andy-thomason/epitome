@@ -226,11 +226,25 @@ impl<'a, 's> Cx<'a, 's> {
             return;
         }
         let mut solver = Solver::for_owner(tcx, self.r, self.crates, self.index, imp.def);
-        let moved = adt.variants.iter().flat_map(|v| &v.fields).any(|f| {
+        let first = adt.variants.iter().flat_map(|v| &v.fields).position(|f| {
             let t = subst(tcx, f.ty, &params, &args);
             !solver.may_be_copy(t)
         });
-        if moved {
+        if let Some(first) = first {
+            // A derived impl is the type's own fault: said at the field.
+            if has_attribute(ast, item, "automatically_derived") {
+                let (tast, titem) = self.ast(d);
+                let nodes = if self.r.defs[d.0 as usize].kind == DefKind::Enum { tast.children(titem).iter().copied().filter(|&c| tast.kind(c) == Kind::Variant).collect() } else { vec![titem] };
+                let fields: Vec<NodeId> = nodes
+                    .iter()
+                    .flat_map(|&v| tast.children(v).iter().copied().filter(|&c| matches!(tast.kind(c), Kind::NamedFields | Kind::TupleFields)).collect::<Vec<_>>())
+                    .flat_map(|l| tast.children(l).iter().copied().filter(|&c| matches!(tast.kind(c), Kind::FieldDef | Kind::TupleField)).collect::<Vec<_>>())
+                    .collect();
+                if fields.len() == adt.variants.iter().map(|v| v.fields.len()).sum::<usize>() {
+                    self.report(d, Some(fields[first]), ErrorKind::NotCopy);
+                    return;
+                }
+            }
             let at = ast.child(item, Kind::ImplTrait);
             self.report(imp.def, at, ErrorKind::NotCopy);
         }

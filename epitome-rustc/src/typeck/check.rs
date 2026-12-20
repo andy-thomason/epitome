@@ -385,6 +385,7 @@ pub(super) struct FnCtxt<'a, 's> {
     pub(super) closures: Vec<crate::ty::ClosureId>,
     /// Closures coerced to function pointers, with where.
     pub(super) fn_ptr_closures: Vec<(NodeId, crate::ty::ClosureId)>,
+    cast_closures: Vec<(NodeId, crate::ty::ClosureId)>,
     pub(super) ret: Ty,
     /// In a coroutine: its resume and yield types, for `yield`.
     coroutine: Option<(Ty, Ty)>,
@@ -482,6 +483,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             hidden: Vec::new(),
             closures: Vec::new(),
             fn_ptr_closures: Vec::new(),
+            cast_closures: Vec::new(),
             where_depth: 2,
             select_nesting: 0,
             projecting: false,
@@ -950,6 +952,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
             if captures.iter().any(|(x, v)| *x == c && !v.is_empty()) {
                 let at = self.value_node(n);
                 self.err(at, ErrorKind::MismatchedTypes);
+            }
+        }
+        // Nor is a cast to one.
+        for (n, c) in std::mem::take(&mut self.cast_closures) {
+            if captures.iter().any(|(x, v)| *x == c && !v.is_empty()) {
+                self.err(n, ErrorKind::NonPrimitiveCast);
             }
         }
         let mut types = Vec::with_capacity(self.types.len());
@@ -1511,12 +1519,15 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
             (TyKind::Closure(cid, cs, _), TyKind::FnPtr(s)) => {
                 let (c, s) = (tcx.sig_of(cs), tcx.sig_of(s));
+                let p = self.probe();
                 let ok = self.infer.unify(self.mk(TyKind::FnPtr(tcx.sig(crate::ty::FnSig { unsafety: s.unsafety, abi: s.abi, ..c }))), w);
                 if ok {
                     self.adjust(n, vec![Adjust::ClosureFnPointer], w);
                     self.fn_ptr_closures.push((n, cid));
+                    return true;
                 }
-                return ok;
+                // (Said as a mismatch, below, like any other.)
+                self.rollback(p);
             }
             _ => {}
         }
@@ -2792,6 +2803,21 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let fn_ptr = ast.kind(op) == Kind::Closure && matches!(tcx.kind(target), TyKind::FnPtr(_));
                 let src_expect = (fn_ptr || has_dyn(tcx, target)).then_some(target);
                 let src = self.expr(kids[0], src_expect);
+                // A number written in the cast (`-1 as usize`) is of the
+                // type it is cast to, as far as it can be one.
+                if let TyKind::Int(_) | TyKind::Uint(_) = tcx.kind(self.infer.shallow(target)) {
+                    let mut lit = op;
+                    while ast.kind(lit) == Kind::Unary && ast.token(ast.children(lit)[0]).0 == "-" {
+                        lit = *ast.children(lit).last().unwrap();
+                        while ast.kind(lit) == Kind::Paren {
+                            lit = *ast.children(lit).last().unwrap();
+                        }
+                    }
+                    let v = self.infer.shallow(src);
+                    if ast.kind(lit) == Kind::Literal && self.infer.var_kind(v) == Some(VarKind::Int) {
+                        self.infer.unify(src, target);
+                    }
+                }
                 // A `_` in the target: a pointer cast keeps the pointee
                 // (`r as *const _`); otherwise the context says (`n as _`).
                 if tcx.has_infer(self.infer.resolve(target)) {
@@ -2813,6 +2839,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
                 // `&[T; N] as &[U]`, `Box<[T; N]> as Box<[U]>`: `T` is `U`.
                 let s = self.norm(src);
+                if let (TyKind::Closure(cid, ..), TyKind::FnPtr(_)) = (tcx.kind(s), tcx.kind(self.infer.shallow(target))) {
+                    self.cast_closures.push((n, cid));
+                }
                 // What is made a trait object has a size.
                 if let (TyKind::Ref(_, x), TyKind::Ref(_, y)) = (tcx.kind(s), tcx.kind(self.infer.shallow(target)))
                     && matches!(tcx.kind(self.infer.shallow(x)), TyKind::Str | TyKind::Slice(_))

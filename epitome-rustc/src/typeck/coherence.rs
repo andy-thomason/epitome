@@ -215,6 +215,30 @@ impl<'a, 's> Cx<'a, 's> {
                 self.report(imp.def, Some(name), ErrorKind::Unconstrained);
             }
         }
+        // A lifetime the header does not name, that an associated type does.
+        let header: Vec<&str> = ast
+            .children(item)
+            .iter()
+            .filter(|&&c| crate::lower::is_type(ast.kind(c)) || ast.kind(c) == Kind::ImplTrait)
+            .flat_map(|&c| ast.tokens_of(c).iter().map(|t| t.0))
+            .collect();
+        let in_assoc: Vec<&str> = ast
+            .children(item)
+            .iter()
+            .filter(|&&c| ast.kind(c) == Kind::TypeAlias)
+            .flat_map(|&c| ast.tokens_of(c).iter().map(|t| t.0))
+            .collect();
+        let where_text: Vec<&str> = ast.child(item, Kind::WhereClause).map_or(Vec::new(), |w| ast.tokens_of(w).iter().map(|t| t.0).collect());
+        for &p in ast.children(generics) {
+            if ast.kind(p) != Kind::LifetimeParam {
+                continue;
+            }
+            let Some(&lt) = ast.children(p).iter().find(|&&c| ast.kind(c) == Kind::Lifetime) else { continue };
+            let text = ast.token(lt).0;
+            if !header.contains(&text) && !where_text.contains(&text) && in_assoc.contains(&text) && !tcx.has_error(imp.self_ty) {
+                self.report(imp.def, Some(lt), ErrorKind::Unconstrained);
+            }
+        }
     }
 
     fn marked(&mut self, imp: &ImplDef) {
@@ -665,6 +689,21 @@ impl<'a, 's> Cx<'a, 's> {
             for &b in ast.children(bounds) {
                 let Some(p) = ast.child(b, Kind::Path) else { continue };
                 let Some(&Res::Def(d)) = self.r.res_of(k as usize, f as usize, p) else { continue };
+                // (A trait alias is the traits it names.)
+                if self.r.defs[d.0 as usize].kind == DefKind::TraitAlias {
+                    let (other, item) = self.ast(d);
+                    let def = &self.r.defs[d.0 as usize];
+                    let named = other.child(item, Kind::Bounds).map_or(0, |bs| {
+                        other
+                            .children(bs)
+                            .iter()
+                            .filter_map(|&b| other.child(b, Kind::Path))
+                            .filter(|&bp| matches!(self.r.res_of(def.krate as usize, def.file as usize, bp), Some(&Res::Def(t)) if self.r.defs[t.0 as usize].kind == DefKind::Trait && !self.tcx.traits.get(&t).is_some_and(|x| x.is_auto)))
+                            .count()
+                    });
+                    plain += named;
+                    continue;
+                }
                 if self.r.defs[d.0 as usize].kind != DefKind::Trait || self.tcx.traits.get(&d).is_some_and(|t| t.is_auto) {
                     continue;
                 }

@@ -432,6 +432,8 @@ impl<'s> Check<'_, 's> {
                     self.report(m, ErrorKind::ParamCountDiffers);
                 } else if kind != Kind::Fn && types(ast, m) != types(other, t) {
                     self.report(m, ErrorKind::AssocGenericsDiffer);
+                } else if kind == Kind::Fn && lifetime_bindings(ast, m) != lifetime_bindings(other, t) {
+                    self.report(m, ErrorKind::LifetimeBindingDiffers);
                 } else if kind == Kind::Fn && receiver(ast, m) == receiver(other, t) {
                     // (An `impl Trait` argument is a type parameter of its own.)
                     let implicit = |a: &Ast, n: NodeId| {
@@ -512,6 +514,24 @@ impl Session {
                 out.append(&mut c.out);
             }
         }
+        // Two `#[macro_export]` macros of one name are at one place, the crate's root.
+        for &k in only {
+            let mut seen: FastSet<&str> = FastSet::default();
+            for (f, file) in crates[k as usize].files.iter().enumerate() {
+                let ast = &file.ast;
+                let _ = f;
+                for i in 0..ast.nodes.len() as u32 {
+                    let n = NodeId(i);
+                    if ast.kind(n) != Kind::MacroRules || !ast.is_original(n) || !has_attribute(ast, n, "macro_export") {
+                        continue;
+                    }
+                    let Some(at) = ast.child(n, Kind::Name) else { continue };
+                    if !seen.insert(ast.token(at).ident_name()) {
+                        out.push(self.diagnostic_at(ast, at, k, ErrorKind::DefinedTwice));
+                    }
+                }
+            }
+        }
         let is_default = |d: DefId| {
             let def = &r.defs[d.0 as usize];
             let ast = &crates[def.krate as usize].files[def.file as usize].ast;
@@ -564,4 +584,21 @@ impl Session {
         out.dedup();
         out
     }
+}
+
+/// For each lifetime parameter of a function, whether it is early-bound: named in a bound or
+/// `where` clause (`'b: 'a`, `T: Tr<'a>`, `K: 'a`).
+fn lifetime_bindings(ast: &Ast, f: NodeId) -> Vec<bool> {
+    let Some(g) = ast.child(f, Kind::Generics) else { return Vec::new() };
+    let params = ast.children(g);
+    let wh: Vec<&str> = ast.child(f, Kind::WhereClause).map_or(Vec::new(), |w| ast.tokens_of(w).iter().map(|t| t.0).collect());
+    params
+        .iter()
+        .filter(|&&p| ast.kind(p) == Kind::LifetimeParam)
+        .map(|&p| {
+            let name = ast.tokens_of(p).first().map_or("", |t| t.0);
+            let own_bounds = ast.tokens_of(p).len() > 1;
+            own_bounds || wh.contains(&name) || params.iter().any(|&q| q != p && ast.tokens_of(q).iter().any(|t| t.0 == name))
+        })
+        .collect()
 }

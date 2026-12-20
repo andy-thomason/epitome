@@ -1170,6 +1170,9 @@ pub fn quiet_ambiguity(diags: &mut Vec<crate::borrowck::Diagnostic>) {
     // What is made of `Self` of an outer item is not typed.
     let outer: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.kind == ErrorKind::OuterGeneric).map(|d| (d.krate, d.file.clone(), d.line)).collect();
     diags.retain(|d| d.kind != ErrorKind::MismatchedTypes || !outer.contains(&(d.krate, d.file.clone(), d.line)));
+    // A trait object with two traits has no bounds to speak of on that line.
+    let many: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.kind == ErrorKind::ManyTraits).map(|d| (d.krate, d.file.clone(), d.line)).collect();
+    diags.retain(|d| d.kind != ErrorKind::TraitNotImplemented || !many.contains(&(d.krate, d.file.clone(), d.line)));
     let bad_copy: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.kind == ErrorKind::NotCopy).map(|d| (d.krate, d.file.clone(), d.line)).collect();
     // An `impl Trait` where it is not allowed (E0562) has no type to be
     // mismatched with.

@@ -304,6 +304,8 @@ impl<'s> Walk<'_, 's> {
         let why = match (tcx.kind(from), tcx.kind(to)) {
             (f, Int(_) | Uint(_)) if compound(f) => Some(ErrorKind::NonPrimitiveCast),
             (Ref(..), Int(_) | Uint(_) | Float(_)) => Some(ErrorKind::InvalidCast),
+            // A shared reference does not become a mutable pointer.
+            (Ref(crate::ty::Mutbl::Not, _), Ptr(crate::ty::Mutbl::Mut, _)) => Some(ErrorKind::InvalidCast),
             (Bool | Char | Ptr(..) | FnPtr(_) | FnDef(..), Float(_)) => Some(ErrorKind::InvalidCast),
             (f, Float(_)) if compound(f) => Some(ErrorKind::NonPrimitiveCast),
             (Float(_), Ptr(..)) => Some(ErrorKind::InvalidCast),
@@ -636,7 +638,45 @@ impl<'s> Walk<'_, 's> {
         let ast = self.ast;
         let mut seen: FastMap<(u32, &str, bool), bool> = FastMap::default();
         let mut mine: Vec<_> = r.imports.iter().filter(|i| i.krate == k && i.file == f).collect();
-        mine.sort_by_key(|i| ast.node(i.node).first);
+        // A `use` of the name of an `extern crate` beside it.
+        let mut parent: FastMap<NodeId, NodeId> = FastMap::default();
+        for i in 0..ast.nodes.len() as u32 {
+            for &c in ast.children(NodeId(i)) {
+                parent.insert(c, NodeId(i));
+            }
+        }
+        let extern_of = |imp: &crate::resolve::Import, name: &str| -> Option<NodeId> {
+            let mut item = imp.node;
+            while ast.kind(item) != Kind::Use {
+                item = *parent.get(&item)?;
+            }
+            let module = *parent.get(&item)?;
+            ast.children(module).iter().copied().find(|&e| {
+                ast.kind(e) == Kind::ExternCrate
+                    && ast
+                        .child(e, Kind::Rename)
+                        .and_then(|rn| ast.child(rn, Kind::Name))
+                        .or_else(|| ast.child(e, Kind::Name))
+                        .is_some_and(|n| ast.token(n).ident_name() == name)
+            })
+        };
+        // `use self::*;`: a module is not glob-imported into itself.
+        for imp in &mine {
+            if !matches!(imp.kind, ImportKind::Glob) || !ast.is_original(imp.node) {
+                continue;
+            }
+            let Some((mut at, used)) = r.path_start(&imp.path, imp.rooted, imp.module, k, imp.edition) else { continue };
+            let mut found = true;
+            for &s in imp.path.get(used..).unwrap_or_default() {
+                match r.lookup(at, s, Ns::Type, imp.module).and_then(|x| r.module_of_res(&x)) {
+                    Some(m) => at = m,
+                    None => found = false,
+                }
+            }
+            if found && at == imp.module {
+                self.report(imp.node, ErrorKind::UnresolvedImport);
+            }
+        }
         for imp in mine {
             let ImportKind::Single(name) = imp.kind else { continue };
             if name == "_" || !ast.is_original(imp.node) {
@@ -660,6 +700,12 @@ impl<'s> Walk<'_, 's> {
             for (ns, value) in [(Ns::Type, false), (Ns::Value, true)] {
                 if r.lookup(at, last, ns, imp.module).is_none() {
                     continue;
+                }
+                // (A name of the type namespace: an `extern crate` of it clashes.)
+                if !value && let Some(e) = extern_of(imp, name) {
+                    let later = ast.node(e).first > ast.node(imp.node).first;
+                    self.report(if later { e } else { imp.node }, ErrorKind::ImportedAndExternCrate);
+                    break;
                 }
                 if seen.insert((imp.module.0, name, value), true).is_some() {
                     self.report(imp.node, ErrorKind::ImportedTwice);
@@ -920,6 +966,7 @@ fn plain(tcx: &TyCtxt, t: Ty, depth: u32) -> bool {
             TyKind::Bool | TyKind::Char | TyKind::Str | TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Never | TyKind::Param(_) | TyKind::Foreign(_) => true,
             TyKind::Tuple(l) | TyKind::Adt(_, l) => all(l),
             TyKind::Ref(_, x) | TyKind::Ptr(_, x) | TyKind::Slice(x) => plain(tcx, x, depth + 1),
+            TyKind::Dyn(d) => tcx.dyn_of(d).traits.iter().all(|t| all(t.args) && t.bindings.iter().all(|b| plain(tcx, b.1, depth + 1))),
             // (An array whose length is a number: any other is an
             // expression two signatures may write differently.)
             TyKind::Array(x, c) => matches!(tcx.const_of(c), crate::ty::Const::Value(_)) && plain(tcx, x, depth + 1),

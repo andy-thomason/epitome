@@ -199,10 +199,19 @@ impl<'s> Check<'_, 's> {
 
     fn arguments(&mut self, path: NodeId, in_type: bool) {
         let ast = self.ast;
-        let Some(&Res::Def(d)) = self.r.res_of(self.k as usize, self.f as usize, path) else { return };
+        let segments: Vec<NodeId> = ast.children(path).iter().copied().filter(|&s| ast.kind(s) == Kind::Segment).collect();
+        // (`Vec::<A, B>::new`: the type's segment, with the item it names left over.)
+        let (d, left) = match self.r.res_of(self.k as usize, self.f as usize, path) {
+            Some(&Res::Def(d)) => (d, 0),
+            Some(Res::Partial(base, n)) if !in_type => match **base {
+                Res::Def(d) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Enum | DefKind::Union) => (d, *n as usize),
+                _ => return,
+            },
+            _ => return,
+        };
         let Some(c) = self.counts(d) else { return };
         let assoc = self.r.defs[d.0 as usize].kind == DefKind::AssocType;
-        let Some(&last) = ast.children(path).iter().rev().find(|&&s| ast.kind(s) == Kind::Segment) else { return };
+        let Some(&last) = segments.len().checked_sub(left + 1).and_then(|i| segments.get(i)) else { return };
         if ast.child(last, Kind::FnSugar).is_some() {
             // `Trait(A) -> B` is for the `Fn` traits only.
             let def = &self.r.defs[d.0 as usize];

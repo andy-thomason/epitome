@@ -189,6 +189,11 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
     pub fn konst(&mut self, e: NodeId) -> super::ConstId {
         let ast = self.ast();
         let c = match ast.kind(e) {
+            // `true` and `false`, and a `char`, are values too.
+            Kind::Literal if matches!(ast.token(e).0, "true" | "false") => Const::Value((ast.token(e).0 == "true") as u128),
+            Kind::Literal if ast.token(e).0.len() >= 3 && ast.token(e).0.starts_with('\'') && ast.token(e).0.ends_with('\'') && ast.token(e).0.chars().count() == 3 => {
+                Const::Value(ast.token(e).0.chars().nth(1).map_or(0, |c| c as u128))
+            }
             Kind::Literal => {
                 let t = ast.token(e).0;
                 let digits: String = t

@@ -2544,6 +2544,18 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     }
                     unsized_at = Some(i);
                 }
+                // (Only the last field may hold what changes: `Foo<T>(Box<T>, T)` does not unsize.)
+                if unsized_at.is_some() {
+                    let params = tcx.all_params(a);
+                    if params.len() == xs.len()
+                        && let Some(adt) = tcx.adts.get(&a)
+                        && let Some(v) = adt.variants.first()
+                        && v.fields.len() >= 2
+                        && v.fields[..v.fields.len() - 1].iter().any(|f| subst(tcx, f.ty, &params, &xs) != subst(tcx, f.ty, &params, &ys))
+                    {
+                        return false;
+                    }
+                }
                 match unsized_at {
                     Some(i) => self.unsizes_to(xs[i], ys[i]),
                     None => false,

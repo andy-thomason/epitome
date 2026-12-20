@@ -58,7 +58,12 @@ impl<'s> Walk<'_, 's> {
     /// `impl Trait` is for signatures.
     fn impl_trait(&mut self, n: NodeId) {
         let allowed = self.above.iter().rev().find_map(|&a| match self.ast.kind(a) {
+            // (Of an `Fn(..) -> impl Trait`, only with its feature.)
+            Kind::RetType if self.parent_of(a) == Some(Kind::FnSugar) => Some(self.features.contains("impl_trait_in_fn_trait_return")),
             Kind::Params | Kind::RetType => Some(self.parent_of(a) != Some(Kind::FnPtrType)),
+            // Not in the generics of an item (bounds, defaults), nor in a qualified path.
+            Kind::Generics if self.parent_of(a) != Some(Kind::Fn) => Some(false),
+            Kind::QSelf => Some(false),
             Kind::LetStmt | Kind::Static | Kind::Cast => Some(self.features.contains("impl_trait_in_bindings")),
             Kind::NamedFields | Kind::TupleFields | Kind::FnPtrType | Kind::WhereClause | Kind::ClosureParams | Kind::PathExpr => Some(false),
             Kind::TypeAlias | Kind::Const => Some(true),
@@ -168,6 +173,14 @@ impl<'s> Walk<'_, 's> {
 
     fn arguments(&mut self, path: NodeId) {
         let ast = self.ast;
+        // `<X as Fn()>::call`, `impl Fn(u32) -> u32 for S`: the sugar binds `Output`, which is not allowed there.
+        if ast.children(path).iter().any(|&s| ast.child(s, Kind::FnSugar).is_some()) {
+            let n = self.above.len();
+            let as_trait = n >= 2 && self.parent(2) == Some(Kind::QSelf) && ast.children(self.above[n - 2]).get(1) == Some(&self.above[n - 1]);
+            if as_trait || self.parent(2) == Some(Kind::ImplTrait) {
+                self.report(path, ErrorKind::ConstraintHere);
+            }
+        }
         let res = self.r.res_of(self.k as usize, self.f as usize, path);
         let bound = matches!(self.parent(1), Some(Kind::TraitBound));
         let segments: Vec<NodeId> = ast.children(path).iter().copied().filter(|&c| ast.kind(c) == Kind::Segment).collect();
@@ -859,6 +872,17 @@ impl<'s> Walk<'_, 's> {
                 }
             }
             Kind::PathType => self.path_type(n),
+            // `[u8; _]` in a signature, a constant, a field or a closure's parameter.
+            Kind::Underscore if self.parent(1) == Some(Kind::ArrayType) => {
+                let named = self.above.iter().rev().find_map(|&a| match self.ast.kind(a) {
+                    Kind::LetStmt | Kind::Cast | Kind::PathExpr | Kind::MethodCall | Kind::Call | Kind::Block => Some(false),
+                    Kind::Params | Kind::RetType | Kind::Const | Kind::Static | Kind::NamedFields | Kind::TupleFields | Kind::ClosureParams | Kind::TypeAlias => Some(true),
+                    _ => None,
+                });
+                if named == Some(true) {
+                    self.report(n, ErrorKind::HoleInSignature);
+                }
+            }
             Kind::Cast => self.cast(n),
             // `reuse X::foo`, of a function of a type's own: not found, as a trait's only are.
             Kind::Delegation => {

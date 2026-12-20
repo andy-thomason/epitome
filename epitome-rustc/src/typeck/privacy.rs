@@ -68,7 +68,9 @@ impl Walk<'_, '_> {
     /// private to `from`: its constructor is as private as its most
     /// private field.
     fn private_ctor(&self, n: NodeId, from: ModId) -> bool {
-        let Some(&crate::resolve::Res::Def(d)) = self.r.res_of(self.k as usize, self.f as usize, n) else { return false };
+        let ast = &self.crates[self.k as usize].files[self.f as usize].ast;
+        let path = ast.children(n).first().copied().unwrap_or(n);
+        let Some(&crate::resolve::Res::Def(d)) = self.r.res_of(self.k as usize, self.f as usize, path).or_else(|| self.r.res_of(self.k as usize, self.f as usize, n)) else { return false };
         if self.r.defs[d.0 as usize].kind != DefKind::Struct {
             return false;
         }

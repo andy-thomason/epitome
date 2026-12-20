@@ -305,16 +305,23 @@ fn impl_bounds(tcx: &TyCtxt, env: &Env, out: &mut Vec<Bound>) {
             TyKind::Projection(a, _) => given.iter().find(|g| g.0 == a).map(|g| g.2),
             _ => None,
         };
+        let mut here = 0u32;
         for p in &tcx.predicates[tr.def.0 as usize] {
             let Pred::Trait(t, b) = p else { continue };
-            let at = anchor(*t).unwrap_or((k, f, n));
+            let found = anchor(*t);
+            let at = found.unwrap_or((k, f, n));
             let targs = tcx.tys(b.args).into_iter().map(s).collect();
-            out.push(Bound { at, owner: i.def, ty: s(*t), tr: b.def, args: targs, why: ErrorKind::TraitNotImplemented });
+            // (Each one unmet at the impl itself is an error of its own.)
+            let why = if found.is_none() && here > 0 { ErrorKind::TraitAlsoNotImplemented(here) } else { ErrorKind::TraitNotImplemented };
+            here += found.is_none() as u32;
+            out.push(Bound { at, owner: i.def, ty: s(*t), tr: b.def, args: targs, why });
         }
-        for sup in tcx.traits.get(&tr.def).into_iter().flat_map(|t| &t.supertraits) {
+        for (si, sup) in tcx.traits.get(&tr.def).into_iter().flat_map(|t| &t.supertraits).enumerate() {
             let targs: Vec<Ty> = tcx.tys(sup.args).into_iter().map(s).collect();
             if !tcx.predicates[tr.def.0 as usize].iter().any(|p| matches!(p, Pred::Trait(_, b) if b.def == sup.def)) {
-                out.push(Bound { at: (k, f, n), owner: i.def, ty: i.self_ty, tr: sup.def, args: targs.clone(), why: ErrorKind::TraitNotImplemented });
+                // (Each supertrait it lacks is an error of its own, at the one place.)
+                let why = if si == 0 { ErrorKind::TraitNotImplemented } else { ErrorKind::TraitAlsoNotImplemented(si as u32) };
+                out.push(Bound { at: (k, f, n), owner: i.def, ty: i.self_ty, tr: sup.def, args: targs.clone(), why });
             }
             // Its own supertraits too (`Complete: Partial: Copy` wants `T: Copy`).
             let mut work = vec![(sup.def, targs, 0u8)];

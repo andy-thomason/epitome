@@ -272,7 +272,8 @@ impl Session {
                         continue;
                     }
                     let value = ast.kind(parents[&n]) == Kind::PathExpr;
-                    let bound = matches!(ast.kind(parents[&n]), Kind::TraitBound | Kind::ImplTrait);
+                    let bound = matches!(ast.kind(parents[&n]), Kind::TraitBound | Kind::ImplTrait)
+                        || ast.kind(parents[&n]) == Kind::PathType && parents.get(&parents[&n]).is_some_and(|&g| ast.kind(g) == Kind::ImplTrait);
                     let kind = if private(r, k, module, rooted, &names, crates[k as usize].edition) {
                         ErrorKind::PrivateName
                     } else {

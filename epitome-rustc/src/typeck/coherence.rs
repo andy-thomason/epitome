@@ -241,7 +241,7 @@ impl<'a, 's> Cx<'a, 's> {
                     .flat_map(|l| tast.children(l).iter().copied().filter(|&c| matches!(tast.kind(c), Kind::FieldDef | Kind::TupleField)).collect::<Vec<_>>())
                     .collect();
                 if fields.len() == adt.variants.iter().map(|v| v.fields.len()).sum::<usize>() {
-                    self.report(d, Some(fields[first]), ErrorKind::NotCopy);
+                    self.report(d, Some(fields[first]), ErrorKind::NotCopyField);
                     return;
                 }
             }

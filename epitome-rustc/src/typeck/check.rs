@@ -2596,22 +2596,6 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         {
                             if let Some(imp) = self.inherent_impl_of(item) {
                                 let bounds = bounds_at(tcx, imp, &tcx.all_params(item), &args);
-                                // A bound of a known type that it fails
-                                // (`Some(1u32).as_deref()`): the method is not there.
-                                let fails = bounds.iter().any(|(ty, tr, bargs)| {
-                                    let t = self.infer.resolve(*ty);
-                                    if tcx.has_infer(t) || tcx.has_error(t) || bargs.iter().any(|&a| tcx.has_infer(self.infer.resolve(a))) {
-                                        return false;
-                                    }
-                                    let p = self.probe();
-                                    let no = matches!(self.select(t, *tr, bargs, 0), super::traits::Select::No);
-                                    self.rollback(p);
-                                    no
-                                });
-                                if fails {
-                                    self.rollback(s);
-                                    continue;
-                                }
                                 // (A number not yet of a type, `Some(42).as_deref()`, is of none that fits: no method.)
                                 if bounds.iter().any(|b| {
                                     let t = self.infer.resolve(b.0);

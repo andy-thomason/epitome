@@ -51,6 +51,45 @@ impl<'a, 's> Cx<'a, 's> {
         (&crates[def.krate as usize].files[def.file as usize].ast, def.node)
     }
 
+    /// Whether a type of trait `d` or of one of its supertraits is left
+    /// unspecified by a `dyn` that gives `given` (`top`: the names of the
+    /// trait's own, which hide a supertrait's of the same name).
+    fn unspecified(&self, d: DefId, given: &[&str], top: &[&str], depth: usize) -> bool {
+        if depth > 8 {
+            return false;
+        }
+        let (other, item) = self.ast(d);
+        let def = &self.r.defs[d.0 as usize];
+        for &m in other.children(item) {
+            if !(other.kind(m) == Kind::TypeAlias || other.kind(m) == Kind::Const && keyword(other, m, "type")) {
+                continue;
+            }
+            // (Only `where Self: Sized` takes a type out of the object.)
+            if other.child(m, Kind::WhereClause).is_some_and(|w| other.text(w).contains("Sized")) {
+                continue;
+            }
+            let Some(name) = other.child(m, Kind::Name).map(|x| other.token(x).0) else { continue };
+            if !given.contains(&name) || depth > 0 && top.contains(&name) {
+                return true;
+            }
+        }
+        if let Some(bounds) = other.child(item, Kind::Bounds) {
+            for &b in other.children(bounds) {
+                let Some(p) = other.child(b, Kind::Path) else { continue };
+                let Some(&Res::Def(s)) = self.r.res_of(def.krate as usize, def.file as usize, p) else { continue };
+                if self.r.defs[s.0 as usize].kind != DefKind::Trait || self.tcx.traits.get(&s).is_some_and(|t| t.is_auto) {
+                    continue;
+                }
+                let mut all: Vec<&str> = given.to_vec();
+                all.extend(other.tokens_of(p).iter().map(|t| t.0));
+                if self.unspecified(s, &all, top, depth + 1) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// Reports `kind` at item `d`, past its attributes.
     fn report(&mut self, d: DefId, node: Option<NodeId>, kind: ErrorKind) {
         let (ast, item) = self.ast(d);
@@ -209,7 +248,7 @@ impl<'a, 's> Cx<'a, 's> {
                 _ => {}
             }
         }
-        if tcx.lang.get("drop") == Some(&tr.def) && !imp.negative && !tcx.has_error(imp.self_ty) && !matches!(tcx.kind(imp.self_ty), TyKind::Adt(..) | TyKind::Param(_)) {
+        if tcx.lang.get("drop") == Some(&tr.def) && !imp.negative && !tcx.has_error(imp.self_ty) && !matches!(tcx.kind(imp.self_ty), TyKind::Adt(..)) {
             let at = ast.child(item, Kind::ImplTrait);
             self.report(imp.def, at, ErrorKind::DropOnNonAdt);
         }
@@ -633,12 +672,13 @@ impl<'a, 's> Cx<'a, 's> {
                 let (other, item) = self.ast(d);
                 let given: Vec<&str> = ast.tokens_of(p).iter().map(|t| t.0).collect();
                 let sugar = ast.children(p).iter().any(|&s| ast.child(s, Kind::FnSugar).is_some());
-                let missing = plain == 1 && !sugar && bounds_count(self, ast, bounds, k, f) == 1
-                    && other.children(item).iter().any(|&m| {
-                        (other.kind(m) == Kind::TypeAlias || other.kind(m) == Kind::Const && keyword(other, m, "type"))
-                            && other.child(m, Kind::WhereClause).is_none()
-                            && other.child(m, Kind::Name).is_some_and(|x| !given.contains(&other.token(x).0))
-                    });
+                let top: Vec<&str> = other
+                    .children(item)
+                    .iter()
+                    .filter(|&&m| other.kind(m) == Kind::TypeAlias || other.kind(m) == Kind::Const && keyword(other, m, "type"))
+                    .filter_map(|&m| other.child(m, Kind::Name).map(|x| other.token(x).0))
+                    .collect();
+                let missing = plain == 1 && !sugar && bounds_count(self, ast, bounds, k, f) == 1 && self.unspecified(d, &given, &top, 0);
                 // (rustc says no more of a trait that `dyn` may not name.)
                 if missing && self.dyn_compatible(d, 0) {
                     self.out.push(self.session.diagnostic_at(ast, b, k, ErrorKind::AssocNotGiven));

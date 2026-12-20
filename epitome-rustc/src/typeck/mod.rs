@@ -1160,6 +1160,9 @@ pub fn quiet_ambiguity(diags: &mut Vec<crate::borrowck::Diagnostic>) {
     // A type of infinite size has no parameters left unused to say.
     let infinite: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.kind == ErrorKind::InfiniteSize).map(|d| (d.krate, d.file.clone(), d.line)).collect();
     diags.retain(|d| d.code != Code::E0392 || !infinite.contains(&(d.krate, d.file.clone(), d.line)));
+    // The `Clone` a `Copy` needs is not said of one that cannot be `Copy` for a `Drop`.
+    let copy_drop: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.code == E0184).flat_map(|d| [(d.krate, d.file.clone(), d.line), (d.krate, d.file.clone(), d.line.saturating_sub(1))]).collect();
+    diags.retain(|d| d.kind != ErrorKind::TraitNotImplemented || !copy_drop.contains(&(d.krate, d.file.clone(), d.line)));
     let bad_copy: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.kind == ErrorKind::NotCopy).map(|d| (d.krate, d.file.clone(), d.line)).collect();
     // An `impl Trait` where it is not allowed (E0562) has no type to be
     // mismatched with.

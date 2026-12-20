@@ -2596,7 +2596,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         {
                             if let Some(imp) = self.inherent_impl_of(item) {
                                 let bounds = bounds_at(tcx, imp, &tcx.all_params(item), &args);
-                                if bounds.iter().any(|b| tcx.has_infer(self.infer.resolve(b.0))) {
+                                // (A number not yet of a type, `Some(42).as_deref()`, is of none that fits: no method.)
+                                if bounds.iter().any(|b| {
+                                    let t = self.infer.resolve(b.0);
+                                    tcx.has_infer(t) && !matches!(self.infer.var_kind(self.infer.shallow(t)), Some(VarKind::Int | VarKind::Float))
+                                }) {
                                     self.late_bounds.insert(n);
                                 }
                             }
@@ -4722,6 +4726,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 | Kind::ParenPat
                 | Kind::GuardPat
         ) || kind == Kind::IdentPat && self.r.res_of(self.k as usize, self.file as usize, p).is_some();
+        // A constant is not looked through: its type is the one matched.
+        let is_const = |d: DefId, cx: &Self| matches!(cx.r.defs[d.0 as usize].kind, DefKind::Const | DefKind::AssocConst);
+        let const_pat = match kind {
+            Kind::IdentPat => matches!(self.r.res_of(self.k as usize, self.file as usize, p), Some(&Res::Def(d)) if is_const(d, self)),
+            Kind::PathPat => matches!(ast.children(p).first().and_then(|&c| self.res(c)), Some(&Res::Def(d)) if is_const(d, self)),
+            _ => false,
+        };
+        let peels = peels && !const_pat;
         let t = if peels || kind == Kind::RefPat { self.norm(t) } else { t };
         if peels && let TyKind::Ref(m, inner) = tcx.kind(self.infer.shallow(t)) {
             let bm = if by_ref && bm == Mutbl::Not { Mutbl::Not } else { m };
@@ -4748,7 +4760,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     // (`None` against a `Result`; a unit struct where a field is.)
                     // (Of a constant, whose type is its own, it is judged where it is used.)
                     let unit = matches!(res, Res::Def(d) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Variant | DefKind::Struct));
-                    if !self.infer.unify(vt, t) && unit && !tcx.has_error(vt) && !tcx.has_error(self.infer.resolve(t)) {
+                    if !self.infer.unify(vt, t) && (unit || const_pat) && !tcx.has_error(vt) && !tcx.has_error(self.infer.resolve(t)) {
                         self.err(p, ErrorKind::MismatchedTypes);
                     }
                     return;
@@ -4858,7 +4870,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         let ast = &self.env.crates[def.krate as usize].files[def.file as usize].ast;
                         ast.child(def.node, Kind::TupleFields).is_some()
                     });
-                if constructor && !tuple {
+                // (A constant or a function is none either: `let C(a) = s`.)
+                let not_ctor = matches!(self.res(kids[0]), Some(Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Const | DefKind::Static | DefKind::Fn));
+                if not_ctor {
+                    self.err(p, ErrorKind::NotAPatternCtor);
+                } else if constructor && !tuple {
                     self.err(p, ErrorKind::NotAPatternCtor);
                 } else if constructor && wrong && !fields.iter().any(|&x| tcx.has_error(x)) {
                     self.err(p, ErrorKind::PatternFieldCount);
@@ -4901,7 +4917,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let vt = self.path_value(p, kids[0]);
                 // (A unit struct's, its arguments written or not.)
                 let unit = matches!(self.res(kids[0]), Some(Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Variant));
-                if !self.infer.unify(vt, t) && unit {
+                if !self.infer.unify(vt, t) && (unit || const_pat) && !tcx.has_error(vt) && !tcx.has_error(self.infer.resolve(t)) {
                     self.err(p, ErrorKind::MismatchedTypes);
                 }
             }

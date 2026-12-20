@@ -2,7 +2,7 @@
 //! or an import (E0432).
 
 use super::paths::segments;
-use super::{ImportKind, ModId, Ns, Res, Resolver};
+use super::{DefKind, ImportKind, ModId, Ns, Res, Resolver};
 use crate::ast::{Ast, Kind, NodeId};
 use crate::borrowck::Diagnostic;
 use crate::error::ErrorKind;
@@ -459,12 +459,18 @@ fn classify(r: &Resolver, k: u32, module: ModId, rooted: bool, names: &[&str], v
             }
         }
     };
+    let mut last = if matches!(names[0], "crate" | "self" | "super") { None } else { around(names[0], Ns::Type) };
     for (i, &name) in names.iter().enumerate().skip(1) {
         let Some(m) = cur else { return ErrorKind::UnresolvedPrefix };
         if i == names.len() - 1 {
+            // `Trait::missing`: that is `<dyn Trait>::missing`, and a trait is no type.
+            if value && edition >= Edition::E2021 && matches!(last, Some(Res::Def(d)) if r.defs[d.0 as usize].kind == DefKind::Trait) {
+                return ErrorKind::TraitAsType;
+            }
             return ErrorKind::UnresolvedPath;
         }
-        cur = r.lookup(m, name, Ns::Type, module).and_then(|res: Res| r.module_of_res(&res));
+        last = r.lookup(m, name, Ns::Type, module);
+        cur = last.as_ref().and_then(|res: &Res| r.module_of_res(res));
     }
     ErrorKind::UnresolvedPrefix
 }

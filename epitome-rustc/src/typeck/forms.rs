@@ -236,6 +236,10 @@ impl<'s> Walk<'_, 's> {
             Some(&Res::Def(d)) if self.r.defs[d.0 as usize].kind == DefKind::Trait && self.edition >= Edition::E2021 => {
                 self.report(n, ErrorKind::TraitAsType);
             }
+            // `x: Foo::Bar`, of a variant: a variant is no type.
+            Some(&Res::Def(d)) if self.r.defs[d.0 as usize].kind == DefKind::Variant => {
+                self.report(n, ErrorKind::NotAType);
+            }
             // `Trait::Assoc`: which type it is of is not said.
             Some(&Res::Def(d))
                 if self.r.defs[d.0 as usize].kind == DefKind::AssocType
@@ -293,6 +297,16 @@ impl<'s> Walk<'_, 's> {
             (Float(_), Ptr(..)) => Some(ErrorKind::InvalidCast),
             (f, Ptr(..)) if compound(f) => Some(ErrorKind::NonPrimitiveCast),
             (f, Adt(..) | Tuple(_)) if plain(f) => Some(ErrorKind::NonPrimitiveCast),
+            (Ref(..), Adt(..) | Tuple(_)) => Some(ErrorKind::NonPrimitiveCast),
+            // A function of another arity or ABI is not that pointer.
+            (FnDef(d, _), FnPtr(s))
+                if tcx.fn_sig[d.0 as usize].is_some_and(|f| {
+                    let (f, s) = (tcx.sig_of(f), tcx.sig_of(s));
+                    f.inputs != s.inputs && tcx.tys(f.inputs).len() != tcx.tys(s.inputs).len() || f.abi != s.abi
+                }) =>
+            {
+                Some(ErrorKind::NonPrimitiveCast)
+            }
             (Adt(..), Float(_) | Ptr(..)) => Some(ErrorKind::InvalidCast),
             (f, Bool | Char) if compound(f) => Some(ErrorKind::NonPrimitiveCast),
             (Int(_) | Uint(_) | Ptr(..) | Adt(..), Ref(..)) => Some(ErrorKind::NonPrimitiveCast),

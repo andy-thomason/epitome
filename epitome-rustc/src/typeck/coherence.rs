@@ -216,6 +216,11 @@ impl<'a, 's> Cx<'a, 's> {
         let Some(adt) = tcx.adts.get(&d) else { return };
         let drops = tcx.lang.get("drop").is_some_and(|dr| tcx.impls.iter().any(|i| i.trait_ref.as_ref().is_some_and(|t| t.def == *dr) && matches!(tcx.kind(i.self_ty), TyKind::Adt(x, _) if x == d)));
         if drops {
+            // (A derived impl is the type's own fault.)
+            if has_attribute(ast, item, "automatically_derived") {
+                self.report(d, None, ErrorKind::CopyAndDrop);
+                return;
+            }
             let at = ast.child(item, Kind::ImplTrait);
             self.report(imp.def, at, ErrorKind::CopyAndDrop);
             return;

@@ -1149,6 +1149,9 @@ pub fn quiet_ambiguity(diags: &mut Vec<crate::borrowck::Diagnostic>) {
     // written is said once.
     let not_dyn: FastSet<(u32, String, usize)> = diags.iter().filter(|d| matches!(d.code, E0572 | E0616 | E0435)).map(|d| (d.krate, d.file.clone(), d.line)).collect();
     diags.retain(|d| !matches!(d.kind, ErrorKind::TraitNotImplemented | ErrorKind::MismatchedTypes) || !not_dyn.contains(&(d.krate, d.file.clone(), d.line)));
+    // (A static or constant of a type with no size: what it is initialised with is not said not to be it.)
+    let unsized_at: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.kind == ErrorKind::SizeUnknown).map(|d| (d.krate, d.file.clone(), d.line)).collect();
+    diags.retain(|d| d.kind != ErrorKind::MismatchedTypes || !unsized_at.contains(&(d.krate, d.file.clone(), d.line)));
     // Impls that overlap or are not allowed are found before what they leave out is.
     let incoherent: FastSet<u32> = diags.iter().filter(|d| matches!(d.code, E0117 | E0210 | E0119)).map(|d| d.krate).collect();
     diags.retain(|d| d.code != E0046 || !incoherent.contains(&d.krate));

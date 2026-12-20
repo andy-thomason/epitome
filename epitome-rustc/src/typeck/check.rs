@@ -2951,7 +2951,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
                                 }
                             }
                         }
-                        if r_has_error { tcx.error() } else { self.err(n, ErrorKind::MethodNotFound) }
+                        if r_has_error {
+                            tcx.error()
+                        } else if self.autoderef(r).last().is_some_and(|&(t, _)| self.infer.var_kind(self.infer.shallow(t)) == Some(VarKind::General)) {
+                            // (A receiver that comes to a type not known is that, not a method that is not there.)
+                            self.err(n, ErrorKind::TypeLeftUnknown)
+                        } else {
+                            self.err(n, ErrorKind::MethodNotFound)
+                        }
                     }
                 }
             }

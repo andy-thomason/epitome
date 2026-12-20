@@ -79,7 +79,11 @@ pub(super) fn is_unsized(tcx: &TyCtxt, env: &Env, context: DefId, t: Ty, depth: 
             true
         }
         // An associated type declared `type T: ?Sized;`, of a parameter.
-        TyKind::Projection(a, _) => {
+        TyKind::Projection(a, l) => {
+            // (Of a parameter: of a type whose impl is missing, what it is is not known.)
+            if !tcx.tys(l).first().is_some_and(|&x| matches!(tcx.kind(x), TyKind::Param(_))) {
+                return false;
+            }
             let (k, f, node) = env.at_of(a);
             env.r.defs[a.0 as usize].kind == crate::resolve::DefKind::AssocType && writes_maybe(env.ast(k, f), node)
         }

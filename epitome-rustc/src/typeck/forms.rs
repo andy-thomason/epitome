@@ -304,6 +304,8 @@ impl<'s> Walk<'_, 's> {
         let why = match (tcx.kind(from), tcx.kind(to)) {
             (f, Int(_) | Uint(_)) if compound(f) => Some(ErrorKind::NonPrimitiveCast),
             (Ref(..), Int(_) | Uint(_) | Float(_)) => Some(ErrorKind::InvalidCast),
+            // A shared reference does not become a mutable pointer.
+            (Ref(crate::ty::Mutbl::Not, _), Ptr(crate::ty::Mutbl::Mut, _)) => Some(ErrorKind::InvalidCast),
             (Bool | Char | Ptr(..) | FnPtr(_) | FnDef(..), Float(_)) => Some(ErrorKind::InvalidCast),
             (f, Float(_)) if compound(f) => Some(ErrorKind::NonPrimitiveCast),
             (Float(_), Ptr(..)) => Some(ErrorKind::InvalidCast),

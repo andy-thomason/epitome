@@ -1138,6 +1138,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
     }
 
+    /// Whether the ADT `d` is `#[fundamental]`.
+    fn is_fundamental(&self, d: DefId) -> bool {
+        let def = &self.r.defs[d.0 as usize];
+        let ast = &self.env.crates[def.krate as usize].files[def.file as usize].ast;
+        crate::session::has_attribute(ast, def.node, "fundamental")
+    }
+
     fn is_primitive(&self, t: Ty) -> bool {
         matches!(self.tcx.kind(t), TyKind::Bool | TyKind::Char | TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Str)
     }
@@ -1147,9 +1154,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let t = self.infer.shallow(t);
         depth < 8
             && match tcx.kind(t) {
-                TyKind::Adt(d, l) => self.r.defs[d.0 as usize].krate == k || tcx.tys(l).into_iter().any(|x| self.names_local(x, k, depth + 1)),
-                TyKind::Tuple(l) => tcx.tys(l).into_iter().any(|x| self.names_local(x, k, depth + 1)),
-                TyKind::Ref(_, x) | TyKind::Ptr(_, x) | TyKind::Slice(x) | TyKind::Array(x, _) => self.names_local(x, k, depth + 1),
+                // (As the orphan rule has it: a local type, or what is `#[fundamental]` around one.
+                // `(Local,)` and `Vec<Local>` are not: their crates may implement more for them.)
+                TyKind::Adt(d, l) => {
+                    self.r.defs[d.0 as usize].krate == k
+                        || (tcx.lang.get("owned_box") == Some(&d) || tcx.lang.get("pin") == Some(&d) || self.is_fundamental(d)) && tcx.tys(l).first().is_some_and(|&x| self.names_local(x, k, depth + 1))
+                }
+                TyKind::Ref(_, x) => self.names_local(x, k, depth + 1),
                 TyKind::Closure(..) => true,
                 TyKind::Dyn(d) => tcx.dyn_of(d).traits.iter().any(|x| self.r.defs[x.def.0 as usize].krate == k),
                 _ => false,

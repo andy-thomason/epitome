@@ -2878,6 +2878,17 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     }
                     return tcx.error();
                 }
+                // A method of a raw pointer to what is not known yet (2018 on).
+                if let TyKind::Ptr(_, x) = tcx.kind(r)
+                    && self.infer.var_kind(self.infer.shallow(x)) == Some(VarKind::General)
+                    && self.env.crates[self.k as usize].edition >= crate::lexer::Edition::E2018
+                {
+                    for &a in &args {
+                        self.expr(a, None);
+                    }
+                    self.err(n, ErrorKind::TypeLeftUnknown);
+                    return tcx.error();
+                }
                 if self.infer.var_kind(r) == Some(VarKind::General)
                     && self.diverging.iter().any(|&v| self.infer.shallow(v) == r)
                 {

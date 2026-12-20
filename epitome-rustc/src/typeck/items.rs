@@ -448,11 +448,11 @@ impl<'s> Check<'_, 's> {
 
 /// Whether a value of `t` holds one of `of` with no pointer between: the
 /// ADTs on the way there.
-fn holds(tcx: &TyCtxt, t: Ty, args: &[Ty], of: DefId, path: &mut Vec<DefId>, seen: &mut FastSet<(DefId, Vec<Ty>)>) -> bool {
+fn holds(tcx: &TyCtxt, t: Ty, args: &[Ty], params: &[crate::ty::ParamId], of: DefId, path: &mut Vec<DefId>, seen: &mut FastSet<(DefId, Vec<Ty>)>) -> bool {
     match tcx.kind(t) {
-        TyKind::Tuple(l) => tcx.tys(l).iter().any(|&e| holds(tcx, e, args, of, path, seen)),
-        TyKind::Array(e, _) => holds(tcx, e, args, of, path, seen),
-        TyKind::Param(p) => args.get(tcx.params[p.0 as usize].index as usize).is_some_and(|&a| !matches!(tcx.kind(a), TyKind::Param(_)) && holds(tcx, a, &[], of, path, seen)),
+        TyKind::Tuple(l) => tcx.tys(l).iter().any(|&e| holds(tcx, e, args, params, of, path, seen)),
+        TyKind::Array(e, _) => holds(tcx, e, args, params, of, path, seen),
+        TyKind::Param(p) => args.get(tcx.params[p.0 as usize].index as usize).is_some_and(|&a| !matches!(tcx.kind(a), TyKind::Param(_)) && holds(tcx, a, &[], &[], of, path, seen)),
         TyKind::Adt(d, l) => {
             if d == of {
                 return true;
@@ -462,6 +462,8 @@ fn holds(tcx: &TyCtxt, t: Ty, args: &[Ty], of: DefId, path: &mut Vec<DefId>, see
                 .iter()
                 .map(|&a| match tcx.kind(a) {
                     TyKind::Param(p) => args.get(tcx.params[p.0 as usize].index as usize).copied().unwrap_or(a),
+                    // (`UnsafeCell<MaybeUninit<T>>`: the `T` is the enclosing type's.)
+                    _ if !args.is_empty() && params.len() == args.len() => crate::ty::collect::subst(tcx, a, params, args),
                     _ => a,
                 })
                 .collect();
@@ -470,7 +472,7 @@ fn holds(tcx: &TyCtxt, t: Ty, args: &[Ty], of: DefId, path: &mut Vec<DefId>, see
             }
             let Some(adt) = tcx.adts.get(&d) else { return false };
             path.push(d);
-            let found = adt.variants.iter().flat_map(|v| &v.fields).any(|f| holds(tcx, f.ty, &inner, of, path, seen));
+            let found = adt.variants.iter().flat_map(|v| &v.fields).any(|f| holds(tcx, f.ty, &inner, &tcx.all_params(d), of, path, seen));
             if !found {
                 path.pop();
             }
@@ -523,7 +525,7 @@ impl Session {
             }
             let mut path = Vec::new();
             let mut seen = FastSet::default();
-            if adt.variants.iter().flat_map(|v| &v.fields).any(|f| holds(tcx, f.ty, &[], d, &mut path, &mut seen)) {
+            if adt.variants.iter().flat_map(|v| &v.fields).any(|f| holds(tcx, f.ty, &[], &[], d, &mut path, &mut seen)) {
                 // (Through one already reported is the same fault.)
                 // (Only the crate's own types: others are every crate's.)
                 path.retain(|x| r.defs[x.0 as usize].krate == r.defs[d.0 as usize].krate);

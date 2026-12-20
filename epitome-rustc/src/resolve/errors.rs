@@ -2,7 +2,7 @@
 //! or an import (E0432).
 
 use super::paths::segments;
-use super::{ImportKind, ModId, Ns, Res, Resolver};
+use super::{DefKind, ImportKind, ModId, Ns, Res, Resolver};
 use crate::ast::{Ast, Kind, NodeId};
 use crate::borrowck::Diagnostic;
 use crate::error::ErrorKind;
@@ -272,7 +272,8 @@ impl Session {
                         continue;
                     }
                     let value = ast.kind(parents[&n]) == Kind::PathExpr;
-                    let bound = matches!(ast.kind(parents[&n]), Kind::TraitBound | Kind::ImplTrait);
+                    let bound = matches!(ast.kind(parents[&n]), Kind::TraitBound | Kind::ImplTrait)
+                        || ast.kind(parents[&n]) == Kind::PathType && parents.get(&parents[&n]).is_some_and(|&g| ast.kind(g) == Kind::ImplTrait);
                     let kind = if private(r, k, module, rooted, &names, crates[k as usize].edition) {
                         ErrorKind::PrivateName
                     } else {
@@ -345,12 +346,12 @@ fn private(r: &Resolver, k: u32, module: ModId, rooted: bool, names: &[&str], ed
                     hidden = true;
                     res
                 }
-                None => return false,
+                None => return hidden,
             },
         };
         match r.module_of_res(&res) {
             Some(m) => cur = m,
-            None => return hidden && i + 1 == names.len(),
+            None => return hidden,
         }
     }
     hidden
@@ -391,6 +392,8 @@ fn outer(ast: &Ast, parents: &FastMap<NodeId, NodeId>, n: NodeId, name: &str) ->
         match kind {
             Kind::Fn => crossed = crossed.or(Some(ErrorKind::OuterLocal)),
             Kind::Const | Kind::Static | Kind::ConstBlock => crossed = crossed.or(Some(ErrorKind::LocalInConstant)),
+            // `Bar = foo`: a discriminant is a constant.
+            Kind::Variant if crate::lower::is_expr(ast.kind(at)) => crossed = crossed.or(Some(ErrorKind::LocalInConstant)),
             Kind::ArrayRepeat | Kind::ArrayType if ast.children(up).last() == Some(&at) => crossed = crossed.or(Some(ErrorKind::LocalInConstant)),
             _ => {}
         }
@@ -420,7 +423,11 @@ fn classify(r: &Resolver, k: u32, module: ModId, rooted: bool, names: &[&str], v
         return ErrorKind::UnresolvedPath;
     }
     if names.len() == 1 && !rooted {
-        return if value && around(names[0], Ns::Type).is_some() { ErrorKind::TypeAsValue } else { ErrorKind::UnresolvedPath };
+        // (A primitive type, a macro or a built-in attribute is no value either.)
+        const PRIMS: &[&str] = &["i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize", "f16", "f32", "f64", "f128", "bool", "char", "str"];
+        const ATTRS: &[&str] = &["path", "derive", "inline", "test", "cfg", "allow", "deny", "warn", "forbid", "doc", "repr", "must_use", "no_mangle", "cold", "macro_use", "global_allocator", "file", "line", "column", "assert_eq", "assert_ne", "assert", "println", "print", "eprintln", "format", "vec", "panic", "write", "writeln", "env", "concat", "stringify", "include", "matches", "todo", "unimplemented", "unreachable"];
+        let named = around(names[0], Ns::Type).is_some() || PRIMS.contains(&names[0]) || ATTRS.contains(&names[0]) || around(names[0], Ns::Macro).is_some();
+        return if value && named { ErrorKind::TypeAsValue } else { ErrorKind::UnresolvedPath };
     }
     // `super`s and `crate` where they cannot be.
     let mut depth = 0;
@@ -458,12 +465,18 @@ fn classify(r: &Resolver, k: u32, module: ModId, rooted: bool, names: &[&str], v
             }
         }
     };
+    let mut last = if matches!(names[0], "crate" | "self" | "super") { None } else { around(names[0], Ns::Type) };
     for (i, &name) in names.iter().enumerate().skip(1) {
         let Some(m) = cur else { return ErrorKind::UnresolvedPrefix };
         if i == names.len() - 1 {
+            // `Trait::missing`: that is `<dyn Trait>::missing`, and a trait is no type.
+            if value && edition >= Edition::E2021 && matches!(last, Some(Res::Def(d)) if r.defs[d.0 as usize].kind == DefKind::Trait) {
+                return ErrorKind::TraitAsType;
+            }
             return ErrorKind::UnresolvedPath;
         }
-        cur = r.lookup(m, name, Ns::Type, module).and_then(|res: Res| r.module_of_res(&res));
+        last = r.lookup(m, name, Ns::Type, module);
+        cur = last.as_ref().and_then(|res: &Res| r.module_of_res(res));
     }
     ErrorKind::UnresolvedPrefix
 }

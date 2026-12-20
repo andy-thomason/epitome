@@ -27,6 +27,8 @@ struct Walk<'a, 's> {
     above: Vec<NodeId>,
     /// The labels in scope.
     labels: Vec<(&'s str, bool)>,
+    /// The items whose constant parameter a binding has shadowed (said once).
+    shadowed: FastSet<NodeId>,
     out: Vec<Diagnostic>,
 }
 
@@ -200,7 +202,7 @@ impl<'s> Walk<'_, 's> {
         }
         // A constant where the item wants a type.
         if let Some(&Res::Def(d)) = res
-            && matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Trait | DefKind::Fn)
+            && matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Trait | DefKind::Fn | DefKind::TypeAlias)
             && let Some(&last) = ast.children(path).last()
             && let Some(g) = ast.child(last, Kind::GenericArgs)
         {
@@ -212,7 +214,17 @@ impl<'s> Walk<'_, 's> {
                 .copied()
                 .filter(|&a| !matches!(ast.kind(a), Kind::Lifetime | Kind::AssocConstraint))
                 .zip(&params)
-                .filter(|&(a, &p)| p == Kind::TypeParam && matches!(ast.kind(a), Kind::Literal | Kind::Block | Kind::Unary))
+                .filter(|&(a, &p)| {
+                    p == Kind::TypeParam
+                        && (matches!(ast.kind(a), Kind::Literal | Kind::Block | Kind::Unary)
+                            // A constant parameter, or a function, named as a type.
+                            || ast.kind(a) == Kind::PathType
+                                && ast.child(a, Kind::Path).is_some_and(|q| match self.r.res_of(self.k as usize, self.f as usize, q) {
+                                    Some(&Res::Generic(g)) => ast.kind(g) == Kind::ConstParam,
+                                    Some(&Res::Def(d)) => matches!(self.r.defs[d.0 as usize].kind, DefKind::Fn | DefKind::Const | DefKind::Static),
+                                    _ => false,
+                                }))
+                })
                 .map(|x| x.0)
                 .collect();
             for a in wrong {
@@ -235,6 +247,10 @@ impl<'s> Walk<'_, 's> {
         match self.r.res_of(self.k as usize, self.f as usize, path) {
             Some(&Res::Def(d)) if self.r.defs[d.0 as usize].kind == DefKind::Trait && self.edition >= Edition::E2021 => {
                 self.report(n, ErrorKind::TraitAsType);
+            }
+            // `x: Foo::Bar`, of a variant: a variant is no type.
+            Some(&Res::Def(d)) if self.r.defs[d.0 as usize].kind == DefKind::Variant => {
+                self.report(n, ErrorKind::NotAType);
             }
             // `Trait::Assoc`: which type it is of is not said.
             Some(&Res::Def(d))
@@ -293,6 +309,16 @@ impl<'s> Walk<'_, 's> {
             (Float(_), Ptr(..)) => Some(ErrorKind::InvalidCast),
             (f, Ptr(..)) if compound(f) => Some(ErrorKind::NonPrimitiveCast),
             (f, Adt(..) | Tuple(_)) if plain(f) => Some(ErrorKind::NonPrimitiveCast),
+            (Ref(..), Adt(..) | Tuple(_)) => Some(ErrorKind::NonPrimitiveCast),
+            // A function of another arity or ABI is not that pointer.
+            (FnDef(d, _), FnPtr(s))
+                if tcx.fn_sig[d.0 as usize].is_some_and(|f| {
+                    let (f, s) = (tcx.sig_of(f), tcx.sig_of(s));
+                    f.inputs != s.inputs && tcx.tys(f.inputs).len() != tcx.tys(s.inputs).len() || f.abi != s.abi
+                }) =>
+            {
+                Some(ErrorKind::NonPrimitiveCast)
+            }
             (Adt(..), Float(_) | Ptr(..)) => Some(ErrorKind::InvalidCast),
             (f, Bool | Char) if compound(f) => Some(ErrorKind::NonPrimitiveCast),
             (Int(_) | Uint(_) | Ptr(..) | Adt(..), Ref(..)) => Some(ErrorKind::NonPrimitiveCast),
@@ -689,6 +715,25 @@ impl<'s> Walk<'_, 's> {
             self.bound_lifetimes(n);
         }
         self.sizes(n);
+        // `Self` of an impl or trait, used in an item nested in one of its methods.
+        if kind == Kind::Path
+            && ast.children(n).first().is_some_and(|&seg| ast.kind(seg) == Kind::Segment && ast.token(seg).0 == "Self")
+        {
+            let at = match self.r.res_of(self.k as usize, self.f as usize, n) {
+                Some(&Res::SelfTy(f, node)) if f == self.f => Some(node),
+                Some(Res::Partial(base, _)) => match **base {
+                    Res::SelfTy(f, node) if f == self.f => Some(node),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(node) = at
+                && let Some(pos) = self.above.iter().position(|&a| a == node)
+                && self.above[pos + 1..].iter().filter(|&&a| matches!(ast.kind(a), Kind::Fn | Kind::Struct | Kind::Enum | Kind::Union | Kind::Const | Kind::Static | Kind::TypeAlias | Kind::Trait | Kind::Impl)).count() >= 2
+            {
+                self.report(n, ErrorKind::OuterGeneric);
+            }
+        }
         match kind {
             Kind::RefType if in_generics && !kids.iter().any(|&c| ast.kind(c) == Kind::Lifetime) => self.report(n, ErrorKind::AnonymousHere),
             Kind::Lifetime if in_generics && ast.token(n).0 == "'_" => self.report(n, ErrorKind::AnonymousHere),
@@ -731,12 +776,30 @@ impl<'s> Walk<'_, 's> {
                     self.report(n, ErrorKind::BindingShadows);
                 }
             }
+            // `N @ _`, of a constant parameter `N`.
+            Kind::IdentPat
+                if ast.children(n).iter().any(|&c| !matches!(ast.kind(c), Kind::Keyword | Kind::Name))
+                    && ast.child(n, Kind::Name).is_some_and(|nm| {
+                        let name = ast.token(nm).ident_name();
+                        let owner = self.above.iter().copied().find(|&a| {
+                            ast.child(a, Kind::Generics).is_some_and(|g| ast.children(g).iter().any(|&p| ast.kind(p) == Kind::ConstParam && ast.child(p, Kind::Name).is_some_and(|x| ast.token(x).ident_name() == name)))
+                        });
+                        owner.is_some_and(|o| self.shadowed.insert(o))
+                    }) =>
+            {
+                self.report(n, ErrorKind::BindingShadows);
+            }
             Kind::IdentPat if matches!(self.r.res_of(self.k as usize, self.f as usize, n), None | Some(Res::Def(_))) => {
                 let module = self.above.iter().rev().find_map(|&a| self.r.module_of.get(&(self.k, self.f, a)).copied()).or_else(|| Some(self.r.file_modules[self.k as usize][self.f as usize]));
                 if let (Some(m), Some(name)) = (module, ast.child(n, Kind::Name))
                     && let Some(Res::Def(d)) = self.r.lookup(m, ast.token(name).ident_name(), Ns::Value, m)
                     && (matches!(self.r.defs[d.0 as usize].kind, DefKind::Static | DefKind::ForeignStatic)
-                        || self.r.res_of(self.k as usize, self.f as usize, n).is_none() && matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Variant))
+                        || self.r.res_of(self.k as usize, self.f as usize, n).is_none() && matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Variant)
+                        // A tuple struct is no pattern of its own: it needs its fields.
+                        || matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Variant) && {
+                            let (dast, dnode) = self.def_ast(d);
+                            dast.child(dnode, Kind::TupleFields).is_some()
+                        })
                 {
                     self.report(n, ErrorKind::BindingShadows);
                 }
@@ -970,7 +1033,7 @@ impl Session {
                 }
             }
             for (f, file) in crates[k as usize].files.iter().enumerate() {
-                let mut w = Walk { session: self, tcx, r, crates, res, ast: &file.ast, k, f: f as u32, edition: crates[k as usize].edition, features: &features, above: Vec::new(), labels: Vec::new(), out: Vec::new() };
+                let mut w = Walk { session: self, tcx, r, crates, res, ast: &file.ast, k, f: f as u32, edition: crates[k as usize].edition, features: &features, above: Vec::new(), labels: Vec::new(), shadowed: FastSet::default(), out: Vec::new() };
                 w.walk(file.ast.root);
                 w.imports();
                 out.append(&mut w.out);

@@ -204,6 +204,8 @@ pub(super) fn check_body<'s>(
             }
             // A static is shared by every thread.
             if kind == DefKind::Static
+                // (Not a `static mut`, which is unsafe to touch instead.)
+                && !ast.children(item).iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == "mut")
                 && !ast.children(item).iter().any(|&c| ast.kind(c) == Kind::Attribute && ast.text(c).contains("thread_local"))
                 && let Some(sync) = cx.lang("sync")
                 && let Some(&written) = ast.children(item).iter().find(|&&c| crate::ty::lower::is_type(ast.kind(c)))
@@ -385,6 +387,7 @@ pub(super) struct FnCtxt<'a, 's> {
     pub(super) closures: Vec<crate::ty::ClosureId>,
     /// Closures coerced to function pointers, with where.
     pub(super) fn_ptr_closures: Vec<(NodeId, crate::ty::ClosureId)>,
+    cast_closures: Vec<(NodeId, crate::ty::ClosureId)>,
     pub(super) ret: Ty,
     /// In a coroutine: its resume and yield types, for `yield`.
     coroutine: Option<(Ty, Ty)>,
@@ -482,6 +485,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             hidden: Vec::new(),
             closures: Vec::new(),
             fn_ptr_closures: Vec::new(),
+            cast_closures: Vec::new(),
             where_depth: 2,
             select_nesting: 0,
             projecting: false,
@@ -952,6 +956,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 self.err(at, ErrorKind::MismatchedTypes);
             }
         }
+        // Nor is a cast to one.
+        for (n, c) in std::mem::take(&mut self.cast_closures) {
+            if captures.iter().any(|(x, v)| *x == c && !v.is_empty()) {
+                self.err(n, ErrorKind::NonPrimitiveCast);
+            }
+        }
         let mut types = Vec::with_capacity(self.types.len());
         let (mut error_nodes, mut unknown_nodes) = (0, 0);
         let mut nodes: Vec<(NodeId, Ty)> = self.types.iter().map(|(&n, &t)| (n, t)).collect();
@@ -1130,6 +1140,17 @@ impl<'a, 's> FnCtxt<'a, 's> {
             failed: false,
         };
         let t = l.ty(n);
+        // A length that is a field of a constant (`[u8; TUP.1]`) is an expression like any other.
+        let mut stack = vec![n];
+        while let Some(x) = stack.pop() {
+            if self.ast.kind(x) == Kind::ArrayType
+                && let Some(&len) = self.ast.children(x).iter().rev().find(|&&c| self.ast.kind(c) == Kind::Field)
+            {
+                let usize_ = self.mk(TyKind::Uint(UintTy::Usize));
+                self.expr(len, Some(usize_));
+            }
+            stack.extend(self.ast.children(x).iter().copied());
+        }
         let t = self.fill_holes(t);
         self.wf_projections(t);
         self.written.push((n, t));
@@ -1511,12 +1532,15 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
             (TyKind::Closure(cid, cs, _), TyKind::FnPtr(s)) => {
                 let (c, s) = (tcx.sig_of(cs), tcx.sig_of(s));
+                let p = self.probe();
                 let ok = self.infer.unify(self.mk(TyKind::FnPtr(tcx.sig(crate::ty::FnSig { unsafety: s.unsafety, abi: s.abi, ..c }))), w);
                 if ok {
                     self.adjust(n, vec![Adjust::ClosureFnPointer], w);
                     self.fn_ptr_closures.push((n, cid));
+                    return true;
                 }
-                return ok;
+                // (Said as a mismatch, below, like any other.)
+                self.rollback(p);
             }
             _ => {}
         }
@@ -2585,7 +2609,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         {
                             if let Some(imp) = self.inherent_impl_of(item) {
                                 let bounds = bounds_at(tcx, imp, &tcx.all_params(item), &args);
-                                if bounds.iter().any(|b| tcx.has_infer(self.infer.resolve(b.0))) {
+                                // (A number not yet of a type, `Some(42).as_deref()`, is of none that fits: no method.)
+                                if bounds.iter().any(|b| {
+                                    let t = self.infer.resolve(b.0);
+                                    tcx.has_infer(t) && !matches!(self.infer.var_kind(self.infer.shallow(t)), Some(VarKind::Int | VarKind::Float))
+                                }) {
                                     self.late_bounds.insert(n);
                                 }
                             }
@@ -2792,6 +2820,21 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let fn_ptr = ast.kind(op) == Kind::Closure && matches!(tcx.kind(target), TyKind::FnPtr(_));
                 let src_expect = (fn_ptr || has_dyn(tcx, target)).then_some(target);
                 let src = self.expr(kids[0], src_expect);
+                // A number written in the cast (`-1 as usize`) is of the
+                // type it is cast to, as far as it can be one.
+                if let TyKind::Int(_) | TyKind::Uint(_) = tcx.kind(self.infer.shallow(target)) {
+                    let mut lit = op;
+                    while ast.kind(lit) == Kind::Unary && ast.token(ast.children(lit)[0]).0 == "-" {
+                        lit = *ast.children(lit).last().unwrap();
+                        while ast.kind(lit) == Kind::Paren {
+                            lit = *ast.children(lit).last().unwrap();
+                        }
+                    }
+                    let v = self.infer.shallow(src);
+                    if ast.kind(lit) == Kind::Literal && self.infer.var_kind(v) == Some(VarKind::Int) {
+                        self.infer.unify(src, target);
+                    }
+                }
                 // A `_` in the target: a pointer cast keeps the pointee
                 // (`r as *const _`); otherwise the context says (`n as _`).
                 if tcx.has_infer(self.infer.resolve(target)) {
@@ -2813,6 +2856,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
                 // `&[T; N] as &[U]`, `Box<[T; N]> as Box<[U]>`: `T` is `U`.
                 let s = self.norm(src);
+                if let (TyKind::Closure(cid, ..), TyKind::FnPtr(_)) = (tcx.kind(s), tcx.kind(self.infer.shallow(target))) {
+                    self.cast_closures.push((n, cid));
+                }
                 // What is made a trait object has a size.
                 if let (TyKind::Ref(_, x), TyKind::Ref(_, y)) = (tcx.kind(s), tcx.kind(self.infer.shallow(target)))
                     && matches!(tcx.kind(self.infer.shallow(x)), TyKind::Str | TyKind::Slice(_))
@@ -4693,6 +4739,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 | Kind::ParenPat
                 | Kind::GuardPat
         ) || kind == Kind::IdentPat && self.r.res_of(self.k as usize, self.file as usize, p).is_some();
+        // A constant is not looked through: its type is the one matched.
+        let is_const = |d: DefId, cx: &Self| cx.r.defs[d.0 as usize].kind == DefKind::Const;
+        let const_pat = match kind {
+            Kind::IdentPat => matches!(self.r.res_of(self.k as usize, self.file as usize, p), Some(&Res::Def(d)) if is_const(d, self)),
+            Kind::PathPat => matches!(ast.children(p).first().and_then(|&c| self.res(c)), Some(&Res::Def(d)) if is_const(d, self)),
+            _ => false,
+        };
+        let peels = peels && !const_pat;
         let t = if peels || kind == Kind::RefPat { self.norm(t) } else { t };
         if peels && let TyKind::Ref(m, inner) = tcx.kind(self.infer.shallow(t)) {
             let bm = if by_ref && bm == Mutbl::Not { Mutbl::Not } else { m };
@@ -4719,7 +4773,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     // (`None` against a `Result`; a unit struct where a field is.)
                     // (Of a constant, whose type is its own, it is judged where it is used.)
                     let unit = matches!(res, Res::Def(d) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Variant | DefKind::Struct));
-                    if !self.infer.unify(vt, t) && unit && !tcx.has_error(vt) && !tcx.has_error(self.infer.resolve(t)) {
+                    if !self.infer.unify(vt, t) && (unit || const_pat) && !tcx.has_error(vt) && !tcx.has_error(self.infer.resolve(t)) {
                         self.err(p, ErrorKind::MismatchedTypes);
                     }
                     return;
@@ -4829,7 +4883,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         let ast = &self.env.crates[def.krate as usize].files[def.file as usize].ast;
                         ast.child(def.node, Kind::TupleFields).is_some()
                     });
-                if constructor && !tuple {
+                // (A constant or a function is none either: `let C(a) = s`.)
+                let not_ctor = matches!(self.res(kids[0]), Some(Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Const | DefKind::Static | DefKind::Fn));
+                if not_ctor {
+                    self.err(p, ErrorKind::NotAPatternCtor);
+                } else if constructor && !tuple {
                     self.err(p, ErrorKind::NotAPatternCtor);
                 } else if constructor && wrong && !fields.iter().any(|&x| tcx.has_error(x)) {
                     self.err(p, ErrorKind::PatternFieldCount);
@@ -4872,7 +4930,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let vt = self.path_value(p, kids[0]);
                 // (A unit struct's, its arguments written or not.)
                 let unit = matches!(self.res(kids[0]), Some(Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Variant));
-                if !self.infer.unify(vt, t) && unit {
+                if !self.infer.unify(vt, t) && (unit || const_pat) && !tcx.has_error(vt) && !tcx.has_error(self.infer.resolve(t)) {
                     self.err(p, ErrorKind::MismatchedTypes);
                 }
             }

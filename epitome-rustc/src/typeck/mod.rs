@@ -1155,7 +1155,18 @@ pub fn quiet_ambiguity(diags: &mut Vec<crate::borrowck::Diagnostic>) {
     // A `_` written in a signature has no size to say is not known.
     let holes: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.code == E0121).map(|d| (d.krate, d.file.clone(), d.line)).collect();
     diags.retain(|d| d.kind != ErrorKind::TraitNotImplemented || !holes.contains(&(d.krate, d.file.clone(), d.line)));
-    let bad_copy: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.code == E0204).map(|d| (d.krate, d.file.clone(), d.line)).collect();
+    let shadows: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.code == E0530).map(|d| (d.krate, d.file.clone(), d.line)).collect();
+    diags.retain(|d| d.kind != ErrorKind::MismatchedTypes || !shadows.contains(&(d.krate, d.file.clone(), d.line)));
+    // A type of infinite size has no parameters left unused to say.
+    let infinite: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.kind == ErrorKind::InfiniteSize).map(|d| (d.krate, d.file.clone(), d.line)).collect();
+    diags.retain(|d| d.code != Code::E0392 || !infinite.contains(&(d.krate, d.file.clone(), d.line)));
+    // The `Clone` a `Copy` needs is not said of one that cannot be `Copy` for a `Drop`.
+    let copy_drop: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.code == E0184).flat_map(|d| [(d.krate, d.file.clone(), d.line), (d.krate, d.file.clone(), d.line.saturating_sub(1))]).collect();
+    diags.retain(|d| d.kind != ErrorKind::TraitNotImplemented || !copy_drop.contains(&(d.krate, d.file.clone(), d.line)));
+    // What is made of `Self` of an outer item is not typed.
+    let outer: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.kind == ErrorKind::OuterGeneric).map(|d| (d.krate, d.file.clone(), d.line)).collect();
+    diags.retain(|d| d.kind != ErrorKind::MismatchedTypes || !outer.contains(&(d.krate, d.file.clone(), d.line)));
+    let bad_copy: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.kind == ErrorKind::NotCopy).map(|d| (d.krate, d.file.clone(), d.line)).collect();
     // An `impl Trait` where it is not allowed (E0562) has no type to be
     // mismatched with.
     let bad_impl: FastSet<(u32, String)> = diags.iter().filter(|d| matches!(d.code, E0562 | E0261 | E0405 | E0201)).map(|d| (d.krate, d.file.clone())).collect();

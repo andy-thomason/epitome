@@ -2975,6 +2975,27 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         self.rollback(p);
                     }
                 }
+                // A function item cast to a `fn` pointer: the pointer it makes is the target
+                // (`A as fn(str) -> A<str>` settles `A`'s parameter).
+                let src_norm = self.norm(src);
+                if let (TyKind::FnDef(..), TyKind::FnPtr(_)) = (tcx.kind(src_norm), tcx.kind(self.infer.shallow(target)))
+                    && let Some(ptr) = self.fn_pointer_of(src_norm)
+                {
+                    let p = self.probe();
+                    if !self.infer.unify(ptr, target) {
+                        self.rollback(p);
+                    }
+                }
+                // (A `fn` pointer's parameters are values: they have a size.)
+                if let TyKind::FnPtr(sig) = tcx.kind(self.infer.shallow(target)) {
+                    let inputs = tcx.tys(tcx.sig_of(sig).inputs);
+                    if inputs.into_iter().any(|t| {
+                        let t = self.infer.resolve(t);
+                        !tcx.has_infer(t) && super::wf::is_unsized(tcx, &self.env, self.owner, t, 0)
+                    }) {
+                        self.err(n, ErrorKind::TraitNotImplemented);
+                    }
+                }
                 // A cast to a struct or enum is a coercion: `Err(()) as
                 // Result<(), _>` settles both sides.
                 if let TyKind::Adt(..) = tcx.kind(self.infer.shallow(target)) {

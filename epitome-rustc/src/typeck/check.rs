@@ -241,13 +241,17 @@ pub(super) fn check_item_consts<'s>(tcx: &TyCtxt<'s>, r: &Resolver<'s>, crates: 
         // (Each expression, and the type it is to have, if one is.)
         let mut wanted: Vec<(NodeId, Option<Ty>)> = Vec::new();
         // (With an integer `repr`, the discriminants are of that type.)
-        let repr_int = def.kind == DefKind::Enum
-            && ast.children(def.node).iter().any(|&c| {
-                ast.kind(c) == Kind::Attribute && {
-                    let text = ast.text(c);
-                    text.contains("repr") && ["i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize"].iter().any(|t| text.contains(t))
+        let repr_int: Option<Ty> = if def.kind == DefKind::Enum {
+            ast.children(def.node).iter().filter(|&&c| ast.kind(c) == Kind::Attribute).find_map(|&c| {
+                let text = ast.text(c);
+                if !text.contains("repr") {
+                    return None;
                 }
-            });
+                text.split(|ch: char| !ch.is_alphanumeric()).find(|t| ["i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize"].contains(t)).map(|t| crate::ty::lower::prim(tcx, t))
+            })
+        } else {
+            None
+        };
         let mut stack: Vec<NodeId> = ast.children(def.node).to_vec();
         while let Some(n) = stack.pop() {
             match ast.kind(n) {
@@ -258,9 +262,9 @@ pub(super) fn check_item_consts<'s>(tcx: &TyCtxt<'s>, r: &Resolver<'s>, crates: 
                         wanted.push((len, Some(tcx.mk(TyKind::Uint(UintTy::Usize)))));
                     }
                 }
-                Kind::Variant if def.kind == DefKind::Enum && !repr_int => {
+                Kind::Variant if def.kind == DefKind::Enum => {
                     if let Some(&v) = ast.children(n).iter().find(|&&c| is_expr(ast.kind(c))) {
-                        wanted.push((v, Some(tcx.mk(TyKind::Int(IntTy::Isize)))));
+                        wanted.push((v, Some(repr_int.unwrap_or_else(|| tcx.mk(TyKind::Int(IntTy::Isize))))));
                     }
                 }
                 _ => {}
@@ -2258,7 +2262,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     }
                     subst(tcx, ty, &params, &args)
                 } else {
-                    let Some(at) = self.assoc_type_of(bt, mid) else { return self.err(n, ErrorKind::AssocTypeNotFound) };
+                    let Some(at) = self.assoc_type_of(bt, mid) else {
+                        // (A type that is no parameter does not say which trait's it is.)
+                        let concrete = matches!(tcx.kind(bt), TyKind::Adt(..) | TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char | TyKind::Str | TyKind::Tuple(_) | TyKind::Slice(_) | TyKind::Array(..) | TyKind::Dyn(_));
+                        return self.err(n, if concrete { ErrorKind::AmbiguousAssoc } else { ErrorKind::AssocTypeNotFound });
+                    };
                     at
                 };
                 let at = self.norm(at);
@@ -5035,6 +5043,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
             Kind::PathPat => {
                 let vt = self.path_value(p, kids[0]);
+                // A static is no constant to match against.
+                if matches!(self.res(kids[0]), Some(Res::Def(d)) if self.r.defs[d.0 as usize].kind == DefKind::Static) {
+                    self.err(p, ErrorKind::NotAPatternCtor);
+                }
                 // (A unit struct's, its arguments written or not.)
                 let unit = matches!(self.res(kids[0]), Some(Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Variant));
                 if !self.infer.unify(vt, t) && (unit || const_pat) && !tcx.has_error(vt) && !tcx.has_error(self.infer.resolve(t)) {

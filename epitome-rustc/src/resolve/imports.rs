@@ -1,7 +1,7 @@
 //! Resolving `use` declarations to a fixed point, and finding each crate's
 //! prelude.
 
-use super::{ImportKind, ModId, Ns, Res, Resolver, Vis};
+use super::{DefKind, ImportKind, ModId, Ns, Res, Resolver, Vis};
 use crate::lexer::Edition;
 
 /// What trying an import gave.
@@ -169,6 +169,9 @@ fn try_import(r: &mut Resolver, i: usize) -> Outcome {
             Outcome::Done
         }
         ImportKind::Single(name) => {
+            // (`use a::{};`: `a` is to be a module, an enum or a trait, and binds nothing.)
+            let empty = name == "{}";
+            let name = if empty { "_" } else { name };
             // `use a;` with one segment: a crate, or a name here.
             let (found, last) = if path.len() == 1 && !matches!(path[0], "crate" | "self" | "super") {
                 let n = path[0];
@@ -243,6 +246,10 @@ fn try_import(r: &mut Resolver, i: usize) -> Outcome {
                 }
             };
             let _ = last;
+            let mut found = found;
+            if empty {
+                found.retain(|(_, res)| !matches!(res, Res::Def(d) if matches!(r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Union | DefKind::Fn | DefKind::Const | DefKind::Static | DefKind::TypeAlias | DefKind::Variant)));
+            }
             if found.is_empty() {
                 return Outcome::Wait;
             }

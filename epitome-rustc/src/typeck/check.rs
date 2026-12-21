@@ -380,6 +380,8 @@ pub(super) struct FnCtxt<'a, 's> {
     pub(super) consts: Vec<(NodeId, DefId, Vec<Ty>)>,
     adjustments: FastMap<NodeId, Vec<Adjust>>,
     pat_derefs: FastMap<NodeId, u32>,
+    /// `#![feature(deref_patterns)]`: a pattern of what a `Box` holds matches the `Box`.
+    deref_patterns: bool,
     bindings: FastMap<NodeId, BindingMode>,
     /// The patterns of the parameters, whose types are judged with the
     /// signature.
@@ -486,6 +488,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
             consts: Vec::new(),
             adjustments: FastMap::default(),
             pat_derefs: FastMap::default(),
+            deref_patterns: crates[k as usize].files.first().is_some_and(|f| {
+                let a = &f.ast;
+                a.children(a.root).iter().any(|&c| a.kind(c) == Kind::InnerAttribute && a.text(c).contains("deref_patterns"))
+            }),
             bindings: FastMap::default(),
             param_pats: FastSet::default(),
             adjusted: FastMap::default(),
@@ -748,6 +754,16 @@ impl<'a, 's> FnCtxt<'a, 's> {
         match self.ast.kind(e) {
             Kind::Literal | Kind::MethodCall | Kind::Binary | Kind::Borrow | Kind::Cast | Kind::Block | Kind::If | Kind::Match => false,
             Kind::Paren => self.ast.children(e).first().is_none_or(|&c| self.assignable(c)),
+            // `S(a, b) = x`: a tuple constructor, of places; any other call is a value.
+            Kind::Call => {
+                let kids = self.ast.children(e);
+                let ctor = kids.first().is_some_and(|&c| {
+                    self.ast.kind(c) == Kind::PathExpr
+                        && !matches!(self.ast.children(c).first().and_then(|&p| self.res(p)), Some(&Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Fn | DefKind::AssocFn | DefKind::Const | DefKind::Static))
+                });
+                ctor && self.ast.child(e, Kind::Args).is_none_or(|a| self.ast.children(a).iter().all(|&x| self.assignable(x)))
+            }
+            Kind::Tuple => self.ast.children(e).iter().all(|&x| self.assignable(x)),
             Kind::PathExpr => {
                 let named = self.ast.children(e).first().and_then(|&p| self.res(p));
                 !matches!(named, Some(&Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Const | DefKind::AssocConst | DefKind::Fn))

@@ -154,13 +154,90 @@ impl FnCtxt<'_, '_> {
             let t = cx.infer.resolve(t);
             (!cx.tcx.has_infer(t) && !cx.tcx.has_error(t) && (auto || cx.is_judged(t))).then_some(t)
         };
+        // A trait of this crate that no type of the head of `t` has an impl of, nor does a parameter: no
+        // matter what is inside (`&_: Ref` of an impl for `&mut [_]`).
+        {
+            let rt = self.infer.resolve(t);
+            let tcx = self.tcx;
+            if tcx.has_infer(rt)
+                && !tcx.has_error(rt)
+                && self.located.is_empty()
+                && !auto
+                && self.r.defs[tr.0 as usize].krate == self.k
+                && self.r.defs[tr.0 as usize].kind == DefKind::Trait
+                && let Some(h) = (match tcx.kind(rt) {
+                    TyKind::Ref(m, _) => Some((2u8, m as u32)),
+                    TyKind::Tuple(l) => Some((1, tcx.tys(l).len() as u32)),
+                    TyKind::Adt(d, _) => Some((0, d.0)),
+                    TyKind::Slice(_) => Some((4, 0)),
+                    TyKind::Array(..) => Some((5, 0)),
+                    _ => None,
+                })
+            {
+                let head = |x: Ty| -> Option<(u8, u32)> {
+                    Some(match tcx.kind(x) {
+                        TyKind::Ref(m, _) => (2, m as u32),
+                        TyKind::Tuple(l) => (1, tcx.tys(l).len() as u32),
+                        TyKind::Adt(d, _) => (0, d.0),
+                        TyKind::Slice(_) => (4, 0),
+                        TyKind::Array(..) => (5, 0),
+                        TyKind::Ptr(..) => (3, 0),
+                        TyKind::Str => (6, 0),
+                        TyKind::Bool => (7, 0),
+                        TyKind::Char => (8, 0),
+                        TyKind::Int(_) => (9, 0),
+                        TyKind::Uint(_) => (10, 0),
+                        TyKind::Float(_) => (11, 0),
+                        _ => return None,
+                    })
+                };
+                let blanket_or_same = tcx.impls.iter().any(|i| i.trait_ref.as_ref().is_some_and(|x| x.def == tr) && !i.negative && head(i.self_ty).is_none_or(|x| x == h));
+                if !blanket_or_same && !self.assumed(rt, tr, args) {
+                    return Some((rt, args.to_vec()));
+                }
+            }
+        }
         let t = settled(self, t)?;
         // `T: PartialEq` is `T: PartialEq<T>`; a trait missing arguments
         // has them filled in here, and is judged only if they are known.
+        let args_in = args.to_vec();
         let args = self.full_trait_args(tr, t, args.to_vec());
         // (What may be assumed need not be known to say that nothing is
         // transmutable between parameters.)
-        let args = args.into_iter().enumerate().map(|(i, a)| settled(self, a).or((transmute && i == 1).then_some(a))).collect::<Option<Vec<Ty>>>()?;
+        let args = args.into_iter().enumerate().map(|(i, a)| settled(self, a).or((transmute && i == 1).then_some(a))).collect::<Option<Vec<Ty>>>();
+        let Some(args) = args else {
+            // (Of a type that is known, with arguments that are not: no impl of the trait for it, whatever they are, is none.)
+            if auto || transmute {
+                return None;
+            }
+            let args = self.full_trait_args(tr, t, args_in);
+            let open: Vec<Ty> = args.iter().map(|&a| if self.tcx.has_infer(self.infer.resolve(a)) { self.infer.fresh() } else { self.infer.resolve(a) }).collect();
+            // (Only where no impl could be for it, even by a parameter: what an impl's `where` needs of the unknown is another matter.)
+            let tcx = self.tcx;
+            let head = |x: Ty| -> Option<(u8, u32)> {
+                Some(match tcx.kind(x) {
+                    TyKind::Adt(d, _) => (0, d.0),
+                    TyKind::Tuple(l) => (1, tcx.tys(l).len() as u32),
+                    TyKind::Ref(..) => (2, 0),
+                    TyKind::Ptr(..) => (3, 0),
+                    TyKind::Slice(_) => (4, 0),
+                    TyKind::Array(..) => (5, 0),
+                    TyKind::Str => (6, 0),
+                    TyKind::Bool => (7, 0),
+                    TyKind::Char => (8, 0),
+                    TyKind::Int(_) => (9, 0),
+                    TyKind::Uint(_) => (10, 0),
+                    TyKind::Float(_) => (11, 0),
+                    _ => return None,
+                })
+            };
+            let Some(h) = head(t) else { return None };
+            let candidate = tcx.impls.iter().any(|i| i.trait_ref.as_ref().is_some_and(|x| x.def == tr) && !i.negative && head(i.self_ty).is_none_or(|x| x == h));
+            if candidate {
+                return None;
+            }
+            return (!open.iter().any(|&a| self.tcx.has_error(a)) && self.unmet(t, tr, &open)).then_some((t, args.iter().map(|&a| self.infer.resolve(a)).collect()));
+        };
         self.unmet(t, tr, &args).then_some((t, args))
     }
 

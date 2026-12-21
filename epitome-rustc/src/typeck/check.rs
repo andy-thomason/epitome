@@ -748,6 +748,16 @@ impl<'a, 's> FnCtxt<'a, 's> {
         match self.ast.kind(e) {
             Kind::Literal | Kind::MethodCall | Kind::Binary | Kind::Borrow | Kind::Cast | Kind::Block | Kind::If | Kind::Match => false,
             Kind::Paren => self.ast.children(e).first().is_none_or(|&c| self.assignable(c)),
+            // `S(a, b) = x`: a tuple constructor, of places; any other call is a value.
+            Kind::Call => {
+                let kids = self.ast.children(e);
+                let ctor = kids.first().is_some_and(|&c| {
+                    self.ast.kind(c) == Kind::PathExpr
+                        && !matches!(self.ast.children(c).first().and_then(|&p| self.res(p)), Some(&Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Fn | DefKind::AssocFn | DefKind::Const | DefKind::Static))
+                });
+                ctor && self.ast.child(e, Kind::Args).is_none_or(|a| self.ast.children(a).iter().all(|&x| self.assignable(x)))
+            }
+            Kind::Tuple => self.ast.children(e).iter().all(|&x| self.assignable(x)),
             Kind::PathExpr => {
                 let named = self.ast.children(e).first().and_then(|&p| self.res(p));
                 !matches!(named, Some(&Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Const | DefKind::AssocConst | DefKind::Fn))

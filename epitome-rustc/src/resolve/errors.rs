@@ -133,8 +133,12 @@ impl Session {
                 let misplaced = imp.path.iter().skip(lead).skip_while(|&&s| s == "super" || s == "self").any(|&s| s == "super" || s == "crate");
                 let unknown = imp.path.len() > 2
                     && !matches!(first, "crate" | "self" | "super" | "Self")
-                    && r.path_start(&imp.path, imp.rooted, imp.module, k, imp.edition).is_none()
-                    && r.lookup(imp.module, first, Ns::Type, imp.module).is_none();
+                    && match r.path_start(&imp.path, imp.rooted, imp.module, k, imp.edition) {
+                        None => r.lookup(imp.module, first, Ns::Type, imp.module).is_none(),
+                        // (2015: from the crate root, the first segment not yet taken.)
+                        Some((start, 0)) => r.lookup(start, first, Ns::Type, imp.module).is_none() && r.lookup(imp.module, first, Ns::Type, imp.module).is_none(),
+                        Some(_) => false,
+                    };
                 let kind = if supers > depth || misplaced || unknown {
                     ErrorKind::UnresolvedPrefix
                 } else if private(r, k, imp.module, imp.rooted, &imp.path, imp.edition) {
@@ -337,6 +341,33 @@ impl Session {
                         ErrorKind::TypeAsValue | ErrorKind::UnresolvedPath if parent == Kind::TupleStructPat && r.lookup(module, names[names.len() - 1], Ns::Type, module).is_some() => ErrorKind::NotAPatternCtor,
                         ErrorKind::UnresolvedPath if matches!(parent, Kind::StructExpr | Kind::StructPat) => ErrorKind::NoSuchStruct,
                         ErrorKind::UnresolvedPath if parent == Kind::PathType && names.len() == 1 && r.lookup(module, names[0], Ns::Value, module).is_some() => ErrorKind::NotAType,
+                        // A parameter of the function or closure around, or the name of a built-in attribute: no type.
+                        ErrorKind::UnresolvedPath
+                            if parent == Kind::PathType
+                                && names.len() == 1
+                                && (matches!(names[0], "cfg_attr" | "path" | "derive" | "inline" | "test" | "cfg" | "allow" | "deny" | "warn" | "forbid" | "doc" | "repr" | "must_use" | "no_mangle" | "cold" | "macro_use")
+                                    || {
+                                        let mut at = n;
+                                        let mut found = false;
+                                        while let Some(&up) = parents.get(&at) {
+                                            if matches!(ast.kind(up), Kind::Fn | Kind::Closure)
+                                                && let Some(ps) = ast.child(up, Kind::Params).or_else(|| ast.child(up, Kind::ClosureParams))
+                                            {
+                                                let mut stack = vec![ps];
+                                                while let Some(c) = stack.pop() {
+                                                    if ast.kind(c) == Kind::IdentPat && ast.child(c, Kind::Name).is_some_and(|x| ast.token(x).ident_name() == names[0]) {
+                                                        found = true;
+                                                    }
+                                                    stack.extend_from_slice(ast.children(c));
+                                                }
+                                            }
+                                            at = up;
+                                        }
+                                        found
+                                    }) =>
+                        {
+                            ErrorKind::NotAType
+                        }
                         // A type named where a trait is wanted.
                         ErrorKind::UnresolvedPath if bound && names.len() == 1 && (r.lookup(module, names[0], Ns::Type, module).is_some() || matches!(names[0], "Debug" | "Clone" | "Copy" | "PartialEq" | "Eq" | "PartialOrd" | "Ord" | "Hash" | "Default")) => ErrorKind::NotATrait,
                         ErrorKind::UnresolvedPath if bound => ErrorKind::NoSuchTrait,

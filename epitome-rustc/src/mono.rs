@@ -899,7 +899,11 @@ pub(crate) fn instance(r: &Resolver, crates: &[ParsedCrate], tcx: &TyCtxt, solve
             let l = tcx.list(a);
             let def = &r.defs[f.0 as usize];
             let ast = &crates[def.krate as usize].files[def.file as usize].ast;
-            Resolved::Item(if is_intrinsic(r, crates, f) {
+            // (An intrinsic with a body of its own for the machines that have
+            // nothing better: `prefetch`es, the contract checks, `return_address`.)
+            let fallback = matches!(def.name, "prefetch_read_data" | "prefetch_read_instruction" | "prefetch_write_data" | "prefetch_write_instruction" | "contract_check_requires" | "contract_check_ensures" | "return_address" | "va_copy" | "va_end")
+                && ast.child(def.node, Kind::Block).is_some();
+            Resolved::Item(if is_intrinsic(r, crates, f) && !fallback {
                 Item::Intrinsic(f, l)
             } else if ast.child(def.node, Kind::Block).is_none() {
                 Item::Foreign(f)

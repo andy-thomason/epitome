@@ -475,7 +475,8 @@ fn classify(r: &Resolver, k: u32, module: ModId, rooted: bool, names: &[&str], v
         // (A primitive type, a macro or a built-in attribute is no value either.)
         const PRIMS: &[&str] = &["i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize", "f16", "f32", "f64", "f128", "bool", "char", "str"];
         const ATTRS: &[&str] = &["path", "derive", "inline", "test", "cfg", "allow", "deny", "warn", "forbid", "doc", "repr", "must_use", "no_mangle", "cold", "macro_use", "global_allocator", "file", "line", "column", "assert_eq", "assert_ne", "assert", "println", "print", "eprintln", "format", "vec", "panic", "write", "writeln", "env", "concat", "stringify", "include", "matches", "todo", "unimplemented", "unreachable"];
-        let named = around(names[0], Ns::Type).is_some() || PRIMS.contains(&names[0]) || ATTRS.contains(&names[0]) || around(names[0], Ns::Macro).is_some();
+        let in_prelude = super::imports::prelude_module(r, k as usize).is_some_and(|p| r.lookup(p, names[0], Ns::Type, module).is_some());
+        let named = in_prelude || around(names[0], Ns::Type).is_some() || PRIMS.contains(&names[0]) || ATTRS.contains(&names[0]) || around(names[0], Ns::Macro).is_some();
         return if value && named { ErrorKind::TypeAsValue } else { ErrorKind::UnresolvedPath };
     }
     // `super`s and `crate` where they cannot be.

@@ -5033,6 +5033,15 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 {
                     self.err(p, ErrorKind::AssocItemNotFound);
                 }
+                // `Enum { x }`, `T { x }` with `T` a parameter: no struct.
+                let non_struct = match self.res(kids[0]) {
+                    Some(Res::Def(d)) => matches!(self.r.defs[d.0 as usize].kind, DefKind::Enum | DefKind::Trait | DefKind::Mod),
+                    Some(Res::Generic(_) | Res::PrimTy(_)) => true,
+                    _ => false,
+                };
+                if non_struct {
+                    self.err(p, ErrorKind::StructLiteralOfNonStruct);
+                }
                 let (adt, fields) = self.named_fields(kids[0], t);
                 // A pattern of one struct against a value of another.
                 if !tcx.has_error(adt) && !tcx.has_error(self.infer.resolve(t)) {
@@ -5054,7 +5063,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         let sub = fk[0];
                         (ast.child(sub, Kind::Name).map_or("", |n| ast.token(n).ident_name()), sub)
                     };
-                    let ft = fields.iter().find(|x| x.0 == name).map(|x| x.1).unwrap_or_else(|| self.err(f, ErrorKind::NoSuchPatternField));
+                    let ft = fields.iter().find(|x| x.0 == name).map(|x| x.1).unwrap_or_else(|| if non_struct { tcx.error() } else { self.err(f, ErrorKind::NoSuchPatternField) });
                     self.pat(sub, ft, bm, by_ref);
                 }
             }
@@ -5063,6 +5072,16 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 // A static is no constant to match against.
                 if matches!(self.res(kids[0]), Some(Res::Def(d)) if self.r.defs[d.0 as usize].kind == DefKind::Static) {
                     self.err(p, ErrorKind::NotAPatternCtor);
+                }
+                // A tuple struct or variant named without its fields is a function.
+                let tuple_ctor = matches!(self.res(kids[0]), Some(&Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Variant) && {
+                    let def = &self.r.defs[d.0 as usize];
+                    let dast = &self.env.crates[def.krate as usize].files[def.file as usize].ast;
+                    dast.child(def.node, Kind::TupleFields).is_some()
+                });
+                if tuple_ctor {
+                    self.err(p, ErrorKind::NotAPatternCtor);
+                    return;
                 }
                 // (A unit struct's, its arguments written or not.)
                 let unit = matches!(self.res(kids[0]), Some(Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Variant));

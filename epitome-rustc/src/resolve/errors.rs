@@ -337,6 +337,7 @@ impl Session {
                         ErrorKind::UnresolvedPath if names.len() == 1 && outer(ast, &parents, n, names[0]).is_some() => outer(ast, &parents, n, names[0]).unwrap(),
                         // `T::C` where `T` is a parameter of an item around, not this one.
                         ErrorKind::UnresolvedPrefix if names.len() > 1 && outer(ast, &parents, n, names[0]) == Some(ErrorKind::OuterGeneric) => ErrorKind::OuterGeneric,
+                        ErrorKind::UnresolvedPath if names == ["self"] && outer(ast, &parents, n, "self").is_some() => outer(ast, &parents, n, "self").unwrap(),
                         ErrorKind::UnresolvedPath if names == ["self"] => ErrorKind::SelfOutside,
                         ErrorKind::TypeAsValue | ErrorKind::UnresolvedPath if parent == Kind::TupleStructPat && r.lookup(module, names[names.len() - 1], Ns::Type, module).is_some() => ErrorKind::NotAPatternCtor,
                         ErrorKind::UnresolvedPath if matches!(parent, Kind::StructExpr | Kind::StructPat) => ErrorKind::NoSuchStruct,
@@ -371,6 +372,12 @@ impl Session {
                         // A type named where a trait is wanted.
                         ErrorKind::UnresolvedPath if bound && names.len() == 1 && (r.lookup(module, names[0], Ns::Type, module).is_some() || matches!(names[0], "Debug" | "Clone" | "Copy" | "PartialEq" | "Eq" | "PartialOrd" | "Ord" | "Hash" | "Default")) => ErrorKind::NotATrait,
                         ErrorKind::UnresolvedPath if bound => ErrorKind::NoSuchTrait,
+                        // `<T as Unresolved>::A`: the trait of a qualified path.
+                        ErrorKind::UnresolvedPath
+                            if parent == Kind::PathType && parents.get(&parents[&n]).is_some_and(|&q| ast.kind(q) == Kind::QSelf && ast.children(q).get(1) == Some(&parents[&n])) =>
+                        {
+                            ErrorKind::NoSuchTrait
+                        }
                         ErrorKind::TypeAsValue if bound => ErrorKind::NotATrait,
                         _ => kind,
                     };
@@ -466,7 +473,7 @@ fn outer(ast: &Ast, parents: &FastMap<NodeId, NodeId>, n: NodeId, name: &str) ->
             };
             let local = ast.children(up).iter().any(|&c| match ast.kind(c) {
                 Kind::LetStmt => ast.children(c).iter().any(|&p| crate::lower::is_pattern(ast.kind(p)) && binds(p)),
-                Kind::Params => binds(c),
+                Kind::Params => binds(c) || name == "self" && ast.child(c, Kind::SelfParam).is_some(),
                 _ => false,
             });
             if local {

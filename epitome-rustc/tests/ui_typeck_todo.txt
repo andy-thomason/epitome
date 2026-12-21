@@ -506,7 +506,6 @@ eii/static/subtype_wrong.rs: no diagnostics (missing E0308@13)
 entry-point/imported_main_const_fn_item_type_forbidden.rs: no diagnostics (missing E0601@14)
 entry-point/imported_main_const_forbidden.rs: no diagnostics (missing E0601@5)
 enum-discriminant/ice-from-type-error-issue-148515.rs: wrong diagnostics (missing ; extra E0600@9)
-enum/assoc-fn-call-on-variant.rs: cannot check: associated item of something that is not a type
 ergonomic-clones/async/local-type.rs: wrong diagnostics (missing E0573@8 E0573@9; extra E0425@8)
 ergonomic-clones/closure/local-type.rs: wrong diagnostics (missing E0573@7 E0573@8; extra E0425@7)
 error-codes/E0038.rs: wrong diagnostics (missing ; extra E0277@7)
@@ -735,7 +734,6 @@ imports/macro-export-nested-import-visibility-issue-141134.rs: no diagnostics (m
 imports/nested-import-root-symbol-150103.rs: wrong diagnostics (missing E0433@6 E0433@10; extra E0432@6)
 imports/private-from-decl-macro.rs#fail: no diagnostics (missing E0364@18)
 imports/reexports.rs: no diagnostics (missing E0603@36)
-imports/remove-unused-private-import-errors.rs#remove: cannot check: associated item of something that is not a type
 imports/tool-mod-child.rs: wrong diagnostics (missing E0433@3 E0433@6; extra E0432@3 E0432@6)
 indexing/ambiguity-after-deref-step.rs: wrong diagnostics (missing E0282@5; extra E0282@7)
 indexing/index-with-wrong-type.rs: wrong diagnostics (missing E0308@27; extra E0277@27)
@@ -854,7 +852,6 @@ mismatched_types/issue-26480.rs: wrong diagnostics (missing E0308@16 E0605@22; e
 mismatched_types/mismatched-types-issue-126222.rs: wrong diagnostics (missing E0308@7 E0308@15 E0308@23 E0308@30; extra E0308@6 E0308@13 E0308@22 E0308@29)
 mismatched_types/overloaded-calls-bad.rs: wrong diagnostics (missing E0057@35 E0057@37; extra E0618@35 E0618@37)
 modules/issue-56411.rs: no diagnostics (missing E0255@6 E0365@6)
-namespace/namespace-mix.rs: cannot check: path to something that is not a value
 never_type/diverging-place-match.rs: no diagnostics (missing E0308@2 E0308@12 E0308@20 E0308@23 E0308@37 E0308@46 E0308@56 E0308@67)
 never_type/exhaustive_patterns.rs: no diagnostics (missing E0005@22)
 never_type/fallback_change/dependency-on-fallback-to-unit.rs: no diagnostics (missing E0277@8)
@@ -932,13 +929,10 @@ pin-ergonomics/pinned-drop-unsafety-check.rs: no diagnostics (missing E0133@14 E
 privacy/crate-private-reexport.rs: no diagnostics (missing E0364@11 E0364@26 E0364@42)
 privacy/ctor-not-accessible-due-to-inaccessible-field-in-reexport.rs: no diagnostics (missing E0423@12 E0532@12)
 privacy/decl-macro.rs: before type check: macro not found: mac!
-privacy/destructure-box-private-fields.rs: wrong diagnostics (missing E0532@5; extra E0308@5 E0614@12)
+privacy/destructure-box-private-fields.rs: wrong diagnostics (missing E0532@5; extra E0425@5 E0614@12)
 privacy/issue-111220-2-tuple-struct-fields-projection.rs: cannot check: `Self` used as a value
 privacy/issue-111220-tuple-struct-fields.rs: cannot check: `Self` used as a value
 privacy/issue-119463.rs: no diagnostics (missing E0407@11)
-privacy/issue-75907.rs: no diagnostics (missing E0532@15 E0532@15)
-privacy/issue-75907_b.rs: no diagnostics (missing E0532@9 E0532@12)
-privacy/legacy-ctor-visibility.rs: no diagnostics (missing E0423@9)
 privacy/locally-pub-private-module-access.rs: no diagnostics (missing E0433@5)
 privacy/privacy-in-paths.rs: cannot check: trait in qualified path not found
 privacy/privacy-ns2.rs: no diagnostics (missing E0423@21 E0423@27)
@@ -987,7 +981,6 @@ regions/regions-name-undeclared.rs: wrong diagnostics (missing E0401@26 E0401@28
 repeat-expr/copy-check-deferred-after-fallback.rs: no diagnostics (missing E0282@37)
 repeat-expr/copy-check-inference-side-effects.rs: wrong diagnostics (missing E0282@15 E0282@25; extra E0277@17 E0277@25)
 repeat-expr/copy-inference-side-effects-are-lazy.rs: no diagnostics (missing E0282@17)
-resolve/builtin-attribute-not-value.rs: wrong diagnostics (missing E0423@24; extra E0425@24)
 resolve/change-ty-to-const-param-sugg-0.rs: wrong diagnostics (missing E0404@1 E0404@5 E0423@5; extra E0401@5)
 resolve/change-ty-to-const-param-sugg-1.rs: wrong diagnostics (missing ; extra E0392@6 E0392@6 E0658@4)
 resolve/decl-macro-use-no-ice.rs: wrong diagnostics (missing E0364@13; extra E0432@13)
@@ -995,10 +988,8 @@ resolve/dot-notation-type-namespace-suggest-path-sep.rs: no diagnostics (missing
 resolve/editions-crate-root-2018.rs: wrong diagnostics (missing E0425@11; extra E0433@11)
 resolve/export-fully-qualified.rs: wrong diagnostics (missing E0433@8; extra E0425@8)
 resolve/false-self-in-macro-issue-143134.rs: no diagnostics (missing E0424@6)
-resolve/generic-params-from-outer-item-in-const-item.rs#default: wrong diagnostics (missing E0401@12 E0401@20 E0401@29; extra E0433@12 E0433@20 E0433@29)
-resolve/generic-params-from-outer-item-in-const-item.rs#generic_const_items: wrong diagnostics (missing E0401@12 E0401@20 E0401@29; extra E0433@12 E0433@20 E0433@29)
 resolve/ice-inconsistent-resolution-with-import-separators-issue-147208.rs: no diagnostics (missing E0425@12 E0432@8)
-resolve/issue-100365.rs: cannot check: path to something that is not a value
+resolve/issue-100365.rs: no diagnostics (missing E0423@17)
 resolve/issue-21221-1.rs: wrong diagnostics (missing ; extra E0618@74)
 resolve/issue-3214.rs: wrong diagnostics (missing E0401@3; extra E0207@6 E0425@3)
 resolve/issue-6642.rs: wrong diagnostics (missing E0434@5; extra E0424@5)
@@ -1008,9 +999,8 @@ resolve/no-implicit-prelude-nested.rs: wrong diagnostics (missing E0404@12 E0404
 resolve/no-implicit-prelude.rs: wrong diagnostics (missing E0404@11 E0405@12 E0405@13 E0425@17; extra E0046@11 E0046@12 E0046@13)
 resolve/prelude-order.rs: left out: proc-macro crates Epitome cannot build
 resolve/resolve-conflict-import-vs-extern-crate.rs: no diagnostics (missing E0254@2)
-resolve/resolve-variant-assoc-item.rs: cannot check: associated item of something that is not a type
 resolve/suggest-range-struct-destructuring.rs: wrong diagnostics (missing ; extra E0029@4 E0029@10 E0029@16 E0029@21 E0029@26 E0029@35)
-resolve/suggestions/suggest-path-instead-of-mod-dot-item.rs: cannot check: path to something that is not a value
+resolve/suggestions/suggest-path-instead-of-mod-dot-item.rs: no diagnostics (missing E0423@72)
 return/return-match-array-const.rs: no diagnostics (missing E0308@13)
 return/return-ty-mismatch-note.rs: no diagnostics (missing E0308@9)
 return/tail-expr-as-potential-return.rs: no diagnostics (missing E0282@60)

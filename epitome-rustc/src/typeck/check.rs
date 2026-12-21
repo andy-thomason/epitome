@@ -2175,7 +2175,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                             None => self.err(n, ErrorKind::ConstWithoutType),
                         }
                     }
-                    _ => self.err(n, ErrorKind::PathNotValue),
+                    _ => self.err(n, ErrorKind::TypeAsValue),
                 }
             }
             Res::Generic(p) => {
@@ -2475,7 +2475,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// `Type::name` as a value: an associated function or constant of an
     /// inherent impl of the type.
     fn assoc_value(&mut self, n: NodeId, path: NodeId, base: &Res, name: &str) -> Ty {
-        let Some(bt) = self.base_ty(path, base) else { return self.err(n, ErrorKind::AssocItemOfNonType) };
+        let Some(bt) = self.base_ty(path, base) else {
+            // A path through a variant, a function or a constant: no module.
+            let not_module = matches!(base, Res::Def(d) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Variant | DefKind::Fn | DefKind::Const | DefKind::Static));
+            return self.err(n, if not_module { ErrorKind::UnresolvedPrefix } else { ErrorKind::AssocItemOfNonType });
+        };
         let bt = self.norm(bt);
         let tcx = self.tcx;
         // `Self::Variant` and `Alias::Variant`.

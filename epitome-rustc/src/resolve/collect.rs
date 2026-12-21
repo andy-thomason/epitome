@@ -316,8 +316,12 @@ impl<'c, 'r, 's> Collector<'c, 'r, 's> {
                 let d = self.def(dk, name, m, item, vis, None);
                 self.r.bind(m, name, Ns::Type, Res::Def(d), vis);
                 if kind == Kind::Struct && self.ast.child(item, Kind::NamedFields).is_none() {
-                    // A tuple or unit struct is also its constructor.
-                    self.r.bind(m, name, Ns::Value, Res::Def(d), vis);
+                    // A tuple or unit struct is also its constructor: as private as its most private field.
+                    let private_field = self.ast.child(item, Kind::TupleFields).is_some_and(|f| {
+                        self.ast.children(f).iter().any(|&x| self.ast.kind(x) == Kind::TupleField && self.ast.child(x, Kind::Visibility).is_none())
+                    });
+                    let ctor = if private_field { Vis::Restricted(self.r.modules[m.0 as usize].normal) } else { vis };
+                    self.r.bind(m, name, Ns::Value, Res::Def(d), ctor);
                 }
                 self.blocks(item, m);
             }

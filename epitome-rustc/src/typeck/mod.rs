@@ -1146,6 +1146,8 @@ pub fn quiet_ambiguity(diags: &mut Vec<crate::borrowck::Diagnostic>) {
     diags.retain(|d| {
         d.code != E0282 || !named.contains(&d.krate) && !others.iter().any(|o| o.0 == d.krate && o.1 == d.file && o.2 <= d.line)
     });
+    // (A private field of a struct literal is found by a later pass, which a name that is not there stops.)
+    diags.retain(|d| d.kind != ErrorKind::PrivateFieldNamed || !named.contains(&d.krate));
     // A trait object of a trait that cannot be one (E0038), and a `Copy`
     // impl that cannot be (E0204), are said once: what else it makes
     // unsized or unbound is not.

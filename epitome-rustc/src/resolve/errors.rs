@@ -194,7 +194,9 @@ impl Session {
                             && ast.kind(name) == Kind::Name
                             && r.res_of(k as usize, f, name).is_none()
                         {
-                            out.push(self.diagnostic_at(ast, name, k, ErrorKind::UnresolvedPath));
+                            // (A built-in attribute's name is a name, though no value.)
+                            let attribute = matches!(ast.token(name).ident_name(), "path" | "derive" | "inline" | "test" | "cfg" | "allow" | "deny" | "warn" | "forbid" | "doc" | "repr" | "must_use" | "no_mangle" | "cold" | "macro_use");
+                            out.push(self.diagnostic_at(ast, name, k, if attribute { ErrorKind::TypeAsValue } else { ErrorKind::UnresolvedPath }));
                         }
                     }
                     stack.extend_from_slice(ast.children(n));
@@ -329,6 +331,8 @@ impl Session {
                     let parent = ast.kind(parents[&n]);
                     let kind = match kind {
                         ErrorKind::UnresolvedPath if names.len() == 1 && outer(ast, &parents, n, names[0]).is_some() => outer(ast, &parents, n, names[0]).unwrap(),
+                        // `T::C` where `T` is a parameter of an item around, not this one.
+                        ErrorKind::UnresolvedPrefix if names.len() > 1 && outer(ast, &parents, n, names[0]) == Some(ErrorKind::OuterGeneric) => ErrorKind::OuterGeneric,
                         ErrorKind::UnresolvedPath if names == ["self"] => ErrorKind::SelfOutside,
                         ErrorKind::TypeAsValue | ErrorKind::UnresolvedPath if parent == Kind::TupleStructPat && r.lookup(module, names[names.len() - 1], Ns::Type, module).is_some() => ErrorKind::NotAPatternCtor,
                         ErrorKind::UnresolvedPath if matches!(parent, Kind::StructExpr | Kind::StructPat) => ErrorKind::NoSuchStruct,

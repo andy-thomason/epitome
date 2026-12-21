@@ -2927,7 +2927,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
                 // What is made a trait object has a size.
                 if let (TyKind::Ref(_, x), TyKind::Ref(_, y)) = (tcx.kind(s), tcx.kind(self.infer.shallow(target)))
-                    && matches!(tcx.kind(self.infer.shallow(x)), TyKind::Str | TyKind::Slice(_))
+                    && {
+                        let x = self.infer.shallow(x);
+                        matches!(tcx.kind(x), TyKind::Str | TyKind::Slice(_)) || matches!(tcx.kind(x), TyKind::Param(_)) && super::wf::is_unsized(tcx, &self.env, self.owner, x, 0)
+                    }
                     && matches!(tcx.kind(self.infer.shallow(y)), TyKind::Dyn(_))
                 {
                     self.err(n, ErrorKind::TraitNotImplemented);
@@ -3613,6 +3616,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 _ => {
                     self.rollback(p);
                     let before = self.located.len();
+                    // `f == g` of two functions: two types, too.
+                    if let (TyKind::FnDef(x, _), TyKind::FnDef(y, _)) = (tcx.kind(sa), tcx.kind(self.infer.shallow(sb)))
+                        && x != y
+                    {
+                        self.err(kids[2], ErrorKind::MismatchedTypes);
+                    }
                     self.compare_without_impl(n, kids[2], lang, sa, a, b);
                     // The sides made one type: it must still compare.
                     if self.located.len() == before

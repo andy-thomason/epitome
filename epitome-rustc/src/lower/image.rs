@@ -709,7 +709,11 @@ impl<'m> Run<'m> {
     /// Calls function `g` with `args`: its result, if it gives one.
     fn call(&mut self, g: GlobalId, args: Vec<V>) -> Option<Option<V>> {
         let GlobalKind::Function(f) = &self.m.global(g).kind else { return None };
-        if !f.has_body || self.depth >= DEPTH {
+        if !f.has_body {
+            return None;
+        }
+        if self.depth >= DEPTH {
+            self.panic.get_or_insert_with(|| "reached the configured maximum number of stack frames".to_string());
             return None;
         }
         self.depth += 1;
@@ -1002,6 +1006,9 @@ impl<'m> Run<'m> {
                             None
                         } else if name.starts_with("llvm.threadlocal.address") {
                             Some(args[0])
+                        } else if name.starts_with("llvm.assume") && matches!(args.first(), Some(V::Int(0))) {
+                            self.panic = Some("`assume` called with `false`".to_string());
+                            return None;
                         } else if name.starts_with("llvm.lifetime") || name.starts_with("llvm.assume") || name.starts_with("llvm.dbg") {
                             None
                         } else if name.starts_with("llvm.") {

@@ -322,6 +322,8 @@ impl<'s> Check<'_, 's> {
                     {
                         let inherent = kind == Kind::Impl && ast.child(n, Kind::ImplTrait).is_none();
                         let why = if inherent && ast.kind(m) == Kind::Fn { ErrorKind::TwoImplsDefine } else { again.clone() };
+                        // (Of a trait's, hygiene does not tell items apart: they are the trait's.)
+                        let name = if inherent { name } else { (name.0, 0) };
                         self.once(&mut seen, (name, ast.kind(m) == Kind::TypeAlias), at, why);
                     }
                 }
@@ -332,6 +334,8 @@ impl<'s> Check<'_, 's> {
                     if ast.kind(f) == Kind::FieldDef
                         && let Some((at, name)) = self.name(f)
                     {
+                        // (Only a macro 2.0's own fields are told apart.)
+                        let name = if self.r.in_opaque_body(self.ast.token(at).0) { name } else { (name.0, 0) };
                         self.once(&mut seen, name, at, ErrorKind::FieldTwice);
                     }
                 }
@@ -445,6 +449,11 @@ impl<'s> Check<'_, 's> {
                     self.report(m, ErrorKind::ParamCountDiffers);
                 } else if kind != Kind::Fn && types(ast, m) != types(other, t) {
                     self.report(m, ErrorKind::AssocGenericsDiffer);
+                } else if kind == Kind::TypeAlias && {
+                    let lts = |a: &Ast, n: NodeId| a.child(n, Kind::Generics).map_or(0, |g| a.children(g).iter().filter(|&&c| a.kind(c) == Kind::LifetimeParam).count());
+                    lts(ast, m) != lts(other, t)
+                } {
+                    self.report(m, ErrorKind::LifetimeBindingDiffers);
                 } else if kind == Kind::Fn && lifetime_bindings(ast, m) != lifetime_bindings(other, t) {
                     self.report(m, ErrorKind::LifetimeBindingDiffers);
                 } else if kind == Kind::Fn && receiver(ast, m) == receiver(other, t) {

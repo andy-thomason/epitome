@@ -70,6 +70,8 @@ impl Session {
             let mut unbound: FastSet<&str> = FastSet::default();
             // (Those of a function's own `use`, which a path through a module does not see.)
             let mut unbound_local: FastSet<&str> = FastSet::default();
+            // (And where: a module's own names are not those of another.)
+            let mut unbound_in: FastSet<(usize, &str)> = FastSet::default();
             let mut glob = false;
             let mut failed: Vec<usize> = r.failed_imports.iter().copied().filter(|&i| r.imports[i].krate == k).collect();
             failed.sort_unstable();
@@ -80,6 +82,7 @@ impl Session {
                             unbound_local.insert(n);
                         } else {
                             unbound.insert(n);
+                            unbound_in.insert((r.modules[r.imports[i].module.0 as usize].normal.0 as usize, n));
                         }
                     }
                     ImportKind::Glob => glob = true,
@@ -268,7 +271,10 @@ impl Session {
                         continue;
                     }
                     // (Only a path that starts at a name an import failed to bind is the import's error; `a::f` is its own.)
-                    if glob && first != "self" || unbound.contains(names[0]) || unbound_local.contains(names[0]) || names.iter().any(|n| unbound.contains(n)) {
+                    let here = r.modules[module.0 as usize].normal.0 as usize;
+                    let starts_unbound = unbound_in.contains(&(here, names[0]));
+                    let through_unbound = names.len() > 1 && r.lookup(module, names[0], Ns::Type, module).is_some() && names.iter().skip(1).any(|n| unbound.contains(n));
+                    if glob && first != "self" || starts_unbound || unbound_local.contains(names[0]) || through_unbound {
                         continue;
                     }
                     let value = ast.kind(parents[&n]) == Kind::PathExpr;

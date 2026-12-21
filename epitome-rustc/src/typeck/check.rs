@@ -4075,7 +4075,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     }
                 }
                 TyKind::Tuple(l) => {
-                    if let Some(x) = name.parse::<usize>().ok().and_then(|i| tcx.tys(l).get(i).copied()) {
+                    if let Some(x) = name.parse::<usize>().ok().filter(|_| name == "0" || !name.starts_with('0')).and_then(|i| tcx.tys(l).get(i).copied()) {
                         self.adjust(base_node, Self::step_adjustments(&steps, k, None), steps[k].0);
                         return x;
                     }

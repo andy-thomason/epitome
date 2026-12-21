@@ -8,6 +8,7 @@ use crate::borrowck::Diagnostic;
 use crate::error::ErrorKind;
 use crate::hash::{FastMap, FastSet};
 use crate::lexer::Edition;
+use crate::resolve::Vis;
 use crate::resolve::{DefId, DefKind, ImportKind, Ns, Res, Resolver};
 use crate::session::{ParsedCrate, Session};
 use crate::ty::{AdtKind, Ty, TyCtxt, TyKind};
@@ -733,6 +734,7 @@ impl<'s> Walk<'_, 's> {
                 self.report(imp.node, ErrorKind::UnresolvedImport);
             }
         }
+        self.reexports(&mine);
         for imp in mine {
             let ImportKind::Single(name) = imp.kind else { continue };
             if name == "_" || name == "{}" || !ast.is_original(imp.node) {
@@ -777,6 +779,83 @@ impl<'s> Walk<'_, 's> {
                         break;
                     }
                 }
+            }
+        }
+    }
+
+    /// `pub use` of what is not that public (E0364, E0365).
+    fn reexports(&mut self, mine: &[&crate::resolve::Import<'s>]) {
+        let (ast, r, k) = (self.ast, self.r, self.k);
+        for imp in mine {
+            let ImportKind::Single(_) = imp.kind else { continue };
+            if !ast.is_original(imp.node) || imp.vis == Vis::Restricted(imp.module) {
+                continue;
+            }
+            let (mut at, last, middle): (_, &str, &[&str]) = if imp.path.len() == 1 && !matches!(imp.path[0], "crate" | "self" | "super") {
+                // (A name in scope here.)
+                (r.modules[imp.module.0 as usize].normal, imp.path[0], &[])
+            } else {
+                let Some((at, used)) = r.path_start(&imp.path, imp.rooted, imp.module, k, imp.edition) else { continue };
+                let Some((&last, middle)) = imp.path.get(used..).and_then(<[_]>::split_last) else { continue };
+                (at, last, middle)
+            };
+            if last == "self" || r.modules[at.0 as usize].krate != k {
+                continue;
+            }
+            let mut found = true;
+            for &s in middle {
+                match r.lookup(at, s, Ns::Type, imp.module).and_then(|x| r.module_of_res(&x)) {
+                    Some(m) => at = m,
+                    None => found = false,
+                }
+            }
+            if !found || r.modules[at.0 as usize].krate != k {
+                continue;
+            }
+            // Whether `have` shows at least as far as the import's.
+            let wide = |have: Vis, def: Option<DefId>| {
+                // (A `macro_rules!` that is not exported is `pub(crate)`.)
+                let have = match def {
+                    Some(d) if r.defs[d.0 as usize].kind == DefKind::Macro && have != Vis::Public && { let (a, node) = self.def_ast(d); a.kind(node) == Kind::MacroRules } => {
+                        let (a, node) = self.def_ast(d);
+                        if crate::session::has_attribute(a, node, "macro_export") { Vis::Public } else { Vis::Restricted(r.roots[k as usize]) }
+                    }
+                    _ => have,
+                };
+                match (have, imp.vis) {
+                    (Vis::Public, _) => true,
+                    (_, Vis::Public) => false,
+                    (Vis::Restricted(h), Vis::Restricted(w)) => {
+                        let mut cur = Some(w);
+                        while let Some(c) = cur {
+                            if c == h {
+                                return true;
+                            }
+                            cur = r.modules[c.0 as usize].parent;
+                        }
+                        false
+                    }
+                }
+            };
+            let mut any = false;
+            let mut all_narrow = true;
+            let mut module = true; // (every name only public in the crate)
+            for ns in [Ns::Type, Ns::Value, Ns::Macro] {
+                let Some(b) = r.modules[at.0 as usize].names.get(&(last, ns)) else { continue };
+                any = true;
+                let def = if let Res::Def(d) = b.res { Some(d) } else { None };
+                if wide(b.vis, def) {
+                    all_narrow = false;
+                }
+                // (One that cannot be reached is said so by `E0603`.)
+                if !r.visible(b.vis, imp.module) {
+                    all_narrow = false;
+                }
+                // (A type or a module is `E0365`; a function, a variant or a macro `E0364`.)
+                module &= def.is_some_and(|d| matches!(r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Trait | DefKind::TraitAlias | DefKind::Mod | DefKind::TypeAlias));
+            }
+            if any && all_narrow {
+                self.report(imp.node, if module { ErrorKind::CannotReexportModule } else { ErrorKind::CannotReexport });
             }
         }
     }
@@ -987,7 +1066,7 @@ impl<'s> Walk<'_, 's> {
             }
             Kind::StructPat => self.pattern_fields(n),
             Kind::RangePat => self.range(n),
-            Kind::Return => {
+            Kind::Return | Kind::Become => {
                 let inside = self.above.iter().rev().find_map(|&a| match ast.kind(a) {
                     Kind::Fn | Kind::Closure => Some(true),
                     Kind::Const | Kind::Static | Kind::ConstBlock => Some(false),
@@ -1000,11 +1079,17 @@ impl<'s> Walk<'_, 's> {
             }
             Kind::Generics => {
                 let name = |p: NodeId| ast.child(p, Kind::Name).map(|x| ast.token(x).0);
-                for (i, &p) in kids.iter().enumerate() {
-                    if ast.kind(p) != Kind::TypeParam {
-                        continue;
-                    }
-                    let Some(&default) = ast.children(p).iter().find(|&&c| crate::lower::is_type(ast.kind(c))) else { continue };
+                // (A name declared twice is said so, not that its default names it.)
+                let names: Vec<&str> = kids.iter().filter_map(|&q| name(q)).collect();
+                let twice = names.iter().enumerate().any(|(i, n)| names[..i].contains(n));
+                for (i, &p) in kids.iter().enumerate().filter(|_| !twice) {
+                    let default = match ast.kind(p) {
+                        Kind::TypeParam => ast.children(p).iter().find(|&&c| crate::lower::is_type(ast.kind(c))).copied(),
+                        // (After its own type.)
+                        Kind::ConstParam => ast.children(p).iter().filter(|&&c| !matches!(ast.kind(c), Kind::Name | Kind::Attribute)).nth(1).copied(),
+                        _ => None,
+                    };
+                    let Some(default) = default else { continue };
                     let later: Vec<&str> = kids[i..].iter().filter_map(|&q| name(q)).collect();
                     if ast.tokens_of(default).iter().any(|t| later.contains(&t.0)) {
                         self.report(default, ErrorKind::DefaultNamesLater);

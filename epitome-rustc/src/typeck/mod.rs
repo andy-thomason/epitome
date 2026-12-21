@@ -400,6 +400,8 @@ pub const CODES: &[Code] = &[
     Code::E0004,
     Code::E0005,
     Code::E0133,
+    Code::E0364,
+    Code::E0365,
 
     Code::E0023,
     Code::E0027,

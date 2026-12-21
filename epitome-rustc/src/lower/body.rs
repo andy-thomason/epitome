@@ -322,6 +322,23 @@ pub(crate) fn lower_fn(cx: &Cx, m: &mut Module, it: Item, decl: &Decl, owns_env:
             }
         }
     }
+    // `mut args: ...`: a `VaList`, started with `va_start`.
+    if closure.is_none()
+        && let Some(pnode) = ast.child(node, Kind::Params)
+        && let Some(variadic) = ast.children(pnode).iter().copied().find(|&c| ast.kind(c) == Kind::Variadic)
+        && let Some(pat) = ast.children(variadic).iter().copied().find(|&c| super::pat::is_pattern(ast.kind(c)))
+        && let Some(&va) = cx.tcx.lang.get("va_list")
+    {
+        let t = cx.tcx.mk(TyKind::Adt(va, cx.tcx.list(Vec::new())));
+        let slot = fx.temp(t)?;
+        let ptr = fx.ptr_t();
+        let void = fx.b.module().types.void();
+        let start = fx.b.module().declare("llvm.va_start", void, &[ptr], false);
+        fx.b.call(start, &[slot.addr]);
+        fx.drops.pat_path = None;
+        fx.bind_irrefutable(pat, slot)?;
+        fx.commit_bindings(0)?;
+    }
     let v = fx.expr(body_node)?;
     // (A closure's body that is not a block, `|(_, v)| v`: a place it names
     // is moved out of, as a block's last expression would be.)

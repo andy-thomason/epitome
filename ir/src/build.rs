@@ -693,6 +693,11 @@ impl<'m> FunctionBuilder<'m> {
         self.value(Op::FCmp { pred, fmf: FastMath::default(), lhs: a, rhs: b }, r)
     }
 
+    /// `va_arg ptr %list, ty`: the next variable argument, a `ty`.
+    pub fn va_arg(&mut self, list: Value, ty: TypeId) -> Value {
+        self.value(Op::VaArg { list }, ty)
+    }
+
     pub fn select(&mut self, cond: Value, a: Value, b: Value) -> Value {
         let ty = self.same("select", a, b);
         let ct = self.type_of(cond);

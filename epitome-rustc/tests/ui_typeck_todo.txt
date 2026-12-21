@@ -131,7 +131,7 @@ binop/function-comparison-errors-59488.rs: no diagnostics (missing E0277@31 E030
 block-result/issue-22645.rs: wrong diagnostics (missing E0277@15 E0308@15; extra E0369@15)
 borrowck/bad-drop-side-effects.rs: wrong diagnostics (missing ; extra E0277@16)
 box/into-boxed-slice-fail.rs: no diagnostics (missing E0277@7 E0277@11)
-c-variadic/not-dyn-compatible.rs: cannot check: local without a type
+c-variadic/not-dyn-compatible.rs: wrong diagnostics (missing E0038@26; extra E0061@28 E0061@30)
 cast/casts-differing-anon.rs: no diagnostics (missing E0606@21)
 cast/dyn-any-to-fn-with-missing-generics.rs: wrong diagnostics (missing E0658@9; extra E0191@9)
 cast/func-pointer-issue-140491.rs: no diagnostics (missing E0605@6)
@@ -300,7 +300,7 @@ consts/const-err-multi.rs: wrong diagnostics (missing ; extra E0080@8)
 consts/const-eval-fail-too-big.rs: no diagnostics (missing E0080@4)
 consts/const-eval/array-len-mismatch-type.rs: wrong diagnostics (missing ; extra E0277@2)
 consts/const-eval/assign-to-static-within-other-static.rs: no diagnostics (missing E0080@8)
-consts/const-eval/c-variadic-fail.rs: cannot check: local without a type
+consts/const-eval/c-variadic-fail.rs: no diagnostics (missing E0080@27 E0080@31 E0080@71 E0080@73 E0080@75 E0080@77 E0080@79 E0080@81 E0080@84 E0080@87 E0080@110 E0080@112 E0080@114 E0080@117 E0080@126 E0080@139 E0080@161 E0080@177 E0080@190 E0080@198)
 consts/const-eval/const-eval-overflow-2.rs: wrong diagnostics (missing ; extra E0080@10)
 consts/const-eval/const-eval-overflow-3.rs: no diagnostics (missing E0080@18)
 consts/const-eval/const-eval-overflow-4.rs: no diagnostics (missing E0080@11)

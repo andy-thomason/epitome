@@ -21,7 +21,6 @@ async-await/issue-67765-async-diagnostic.rs: no diagnostics (missing E0515@13)
 async-await/issues/issue-72312.rs: no diagnostics (missing E0521@12)
 async-await/issues/issue-78938-async-block.rs: no diagnostics (missing E0373@8)
 async-await/multiple-lifetimes/ret-ref.rs: no diagnostics (missing E0506@17 E0506@28)
-binop/binop-move-semantics.rs: no diagnostics (missing E0382@15)
 borrowck/alias-liveness/escaping-bounds-2.rs: no diagnostics (missing E0716@10)
 borrowck/alias-liveness/gat-hide-lifetime-for-swap.rs#edition2015: before borrowck: type check: type annotations needed
 borrowck/alias-liveness/gat-hide-lifetime-for-swap.rs#edition2024: before borrowck: type check: type annotations needed

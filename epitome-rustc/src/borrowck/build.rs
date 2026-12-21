@@ -1306,9 +1306,10 @@ impl<'a, 's> Builder<'a, 's> {
                     return Ok(());
                 }
                 let a = self.expr_operand(kids[0])?;
-                let a = if self.is_pure(kids[2]) { a } else { self.freeze(a, kids[0]) };
-                let b = self.expr_operand(kids[2])?;
                 let cmp = matches!(op.as_str(), "==" | "!=" | "<" | "<=" | ">" | ">=");
+                // (An operator that takes its operands by value moves the left one before the right is evaluated.)
+                let a = if self.is_pure(kids[2]) { a } else { self.freeze_in(a, kids[0], !cmp) };
+                let b = self.expr_operand(kids[2])?;
                 if let Some(&(m, margs)) = self.tables.methods.get(&n)
                     && !(self.is_prim(self.operand_ty(&a)) && self.is_prim(self.operand_ty(&b)))
                 {

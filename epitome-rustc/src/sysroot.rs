@@ -66,7 +66,7 @@ pub fn std_crates(library: &Path, unwind: bool) -> Result<Vec<CrateRoot>, String
     };
     add("core", library.join("core"));
     add("alloc", library.join("alloc"));
-    for (name, dir) in [("libc", "libc"), ("cfg_if", "cfg-if"), ("hashbrown", "hashbrown"), ("rustc_demangle", "rustc-demangle")] {
+    for (name, dir) in [("libc", "libc"), ("cfg_if", "cfg-if"), ("hashbrown", "hashbrown"), ("rustc_demangle", "rustc-demangle"), ("adler2", "adler2"), ("memchr", "memchr"), ("miniz_oxide", "miniz_oxide"), ("gimli", "gimli"), ("object", "object"), ("addr2line", "addr2line")] {
         add(name, vendored(library, dir)?);
     }
     for name in ["std_detect", "unwind", if unwind { "panic_unwind" } else { "panic_abort" }, "std"] {
@@ -82,7 +82,7 @@ pub fn std_crates(library: &Path, unwind: bool) -> Result<Vec<CrateRoot>, String
 /// (without `std`'s `backtrace` feature, its copy of `backtrace` then
 /// symbolizes nothing, rather than through crates it does not have).
 pub fn std_cfg() -> Vec<(&'static str, Option<&'static str>)> {
-    vec![("feature", Some("rustc-dep-of-std")), ("feature", Some("nightly")), ("feature", Some("rustc-internal-api")), ("feature", Some("backtrace")), ("feature", Some("backtrace-trace-only")), ("feature", Some("core")), ("feature", Some("alloc")), ("backtrace_in_libstd", None)]
+    vec![("feature", Some("rustc-dep-of-std")), ("feature", Some("nightly")), ("feature", Some("rustc-internal-api")), ("feature", Some("backtrace")), ("feature", Some("backtrace-trace-only")), ("feature", Some("core")), ("feature", Some("alloc")), ("feature", Some("read")), ("feature", Some("read-core")), ("feature", Some("read_core")), ("feature", Some("elf")), ("feature", Some("macho")), ("feature", Some("pe")), ("feature", Some("coff")), ("feature", Some("xcoff")), ("feature", Some("unaligned")), ("feature", Some("archive")), ("feature", Some("with-alloc")), ("backtrace_in_libstd", None)]
 }
 
 /// The environment `std`'s sources read with `env!`, for a target whose

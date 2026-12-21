@@ -24,7 +24,7 @@ use super::Adjust;
 use super::infer::VarKind;
 use crate::ast::{Kind, NodeId};
 use crate::hash::FastMap;
-use crate::resolve::{DefId, DefKind, Ns, Res};
+use crate::resolve::{DefId, DefKind, ModId, Ns, Res};
 use crate::ty::collect::subst;
 use crate::ty::{Mutbl, Pred, TraitRef, Ty, TyKind};
 
@@ -1358,6 +1358,32 @@ impl<'a, 's> FnCtxt<'a, 's> {
     }
 
     /// Impl `i`'s item `name` (in `ns`).
+    /// The impls of `tr` that could apply to `t`, by its head.
+    fn head_impls(&self, tr: DefId, t: Ty) -> Vec<usize> {
+        let Some(ti) = self.index.trait_impls.get(&tr) else { return Vec::new() };
+        match head(self.tcx, t) {
+            Some(h) => ti.by_head.get(&h).into_iter().flatten().chain(&ti.blanket).copied().collect(),
+            None => ti.blanket.clone(),
+        }
+    }
+
+    /// Whether impl `i` is in a crate that has specialization on.
+    fn impl_specializing(&self, i: usize) -> bool {
+        static CACHE: std::sync::OnceLock<std::sync::Mutex<FastMap<(usize, u32), bool>>> = std::sync::OnceLock::new();
+        let k = self.r.defs[self.tcx.impls[i].def.0 as usize].krate;
+        let key = (self.crates.as_ptr() as usize, k);
+        let cache = CACHE.get_or_init(Default::default);
+        if let Some(&b) = cache.lock().unwrap().get(&key) {
+            return b;
+        }
+        let b = self.crates[k as usize].files.first().is_some_and(|f| {
+            let a = &f.ast;
+            a.children(a.root).iter().any(|&c| a.kind(c) == Kind::InnerAttribute && a.text(c).contains("specialization"))
+        });
+        cache.lock().unwrap().insert(key, b);
+        b
+    }
+
     fn impl_item(&self, i: usize, name: &str, ns: Ns) -> Option<DefId> {
         let m = self.r.defs[self.tcx.impls[i].def.0 as usize].module?;
         match self.r.modules[m.0 as usize].names.get(&(name, ns)).map(|b| &b.res) {
@@ -1491,10 +1517,57 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 sel = by_impl;
             }
         }
+        // Impls of a specialising family that all apply, some of which
+        // leave the type out (`Zip`'s `ZipImpl::Item`, given by the
+        // general one): the one that gives it.
+        if matches!(sel, Select::Ambiguous) && !args.iter().any(|&x| tcx.has_infer(self.infer.resolve(x))) && self.head_impls(tr, t).iter().any(|&j| self.impl_specializing(j)) {
+            let name = self.r.defs[assoc.0 as usize].name;
+            let all = self.head_impls(tr, t);
+            let mut giving = None;
+            let mut leaving = false;
+            for j in all {
+                let s = self.probe();
+                let ok = self.impl_matches(j, t, &args[1..], depth);
+                self.rollback(s);
+                if ok.is_none() {
+                    continue;
+                }
+                if self.impl_item(j, name, Ns::Type).is_some() {
+                    giving.get_or_insert(j);
+                } else {
+                    leaving = true;
+                }
+            }
+            if leaving && let Some(j) = giving {
+                let s = self.probe();
+                match self.impl_matches(j, t, &args[1..], depth) {
+                    Some(a) => sel = Select::Yes(Source::Impl(j, a)),
+                    None => self.rollback(s),
+                }
+            }
+        }
         match sel {
             Select::Yes(Source::Impl(i, iargs)) => {
                 let name = self.r.defs[assoc.0 as usize].name;
-                let Some(item) = self.impl_item(i, name, Ns::Type) else {
+                let mut found = self.impl_item(i, name, Ns::Type).map(|it| (it, iargs.clone()));
+                if found.is_none() && self.impl_specializing(i) {
+                    // A specialising impl leaves out what the impl it
+                    // specialises gives (`Zip`'s `ZipImpl::Item`).
+                    let all = self.head_impls(tr, t);
+                    for j in all {
+                        if j == i {
+                            continue;
+                        }
+                        let Some(it) = self.impl_item(j, name, Ns::Type) else { continue };
+                        let s = self.probe();
+                        if let Some(a) = self.impl_matches(j, t, &args[1..], depth) {
+                            found = Some((it, a));
+                            break;
+                        }
+                        self.rollback(s);
+                    }
+                }
+                let Some((item, iargs)) = found else {
                     // The impl leaves it out: the trait's default (`type A = ();`).
                     let it = tcx.type_of(assoc).filter(|&t| !tcx.has_error(t) && !matches!(tcx.kind(t), TyKind::Projection(a, _) if a == assoc))?;
                     let params = tcx.all_params(assoc);
@@ -2052,8 +2125,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
                 cur = r.modules[p.0 as usize].parent;
             }
-            let _ = i;
-            inside && (m.anon_traits.contains(&tr) || m.names.get(&(name, Ns::Type)).is_some_and(|b| b.res == Res::Def(tr)) || m.names.values().any(|b| b.res == Res::Def(tr)))
+            // (A glob import, such as `use std::os::unix::prelude::*`, is
+            // found by looking the name up.)
+            inside && (r.lookup(ModId(i as u32), name, Ns::Type, ModId(i as u32)) == Some(Res::Def(tr)) || m.anon_traits.contains(&tr) || m.names.get(&(name, Ns::Type)).is_some_and(|b| b.res == Res::Def(tr)) || m.names.values().any(|b| b.res == Res::Def(tr)))
         })
     }
 

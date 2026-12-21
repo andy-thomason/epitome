@@ -815,7 +815,7 @@ pub fn inline_call_deferred(
         let nb = bmap[cb.index()].unwrap();
         let copy = &mut caller.insts[ni.index()];
         copy.op.for_each_value_mut(|v| match *v {
-            Value::Local(l) => *v = lmap[l.index()].expect("callee value with no definition"),
+            Value::Local(l) => *v = lmap[l.index()].unwrap_or_else(|| panic!("callee value with no definition: {callee_name}")),
             Value::Metadata(md) => *v = Value::Metadata(remap_md_locals(sh, md, &lmap)),
             Value::Const(_) => {}
         });

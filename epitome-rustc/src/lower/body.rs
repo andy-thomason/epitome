@@ -107,8 +107,8 @@ pub(crate) struct Fx<'c, 'a, 's, 'm> {
     /// Source comments: block, position in the block, text.
     notes: Vec<(BlockId, usize, String)>,
     /// The function's symbol, and how many string constants it has made.
-    fname: String,
-    strings: usize,
+    pub(super) fname: String,
+    pub(super) strings: usize,
     blocks: usize,
     /// What the function traps on where it is reached (see `trap_here`).
     pub traps: Vec<String>,
@@ -1006,6 +1006,19 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
         }
     }
 
+    /// What a pointer-like type that unsizes (`CoerceUnsized`) points at:
+    /// `pointee`, and the first argument of `Rc`, `Arc`, `NonNull`, `Weak`.
+    pub fn unsize_pointee(&self, t: Ty) -> Option<Ty> {
+        if let Some(p) = self.pointee(t) {
+            return Some(p);
+        }
+        let tcx = self.cx.tcx;
+        let TyKind::Adt(d, l) = tcx.kind(t) else { return None };
+        let tr = *tcx.lang.get("coerce_unsized")?;
+        let ti = self.cx.lcx.index.trait_impls.get(&tr)?;
+        ti.all.iter().any(|&i| matches!(tcx.kind(tcx.impls[i].self_ty), TyKind::Adt(e, _) if e == d)).then(|| tcx.tys(l).first().copied()).flatten()
+    }
+
     /// Whether a pointer to `t` carries metadata (a length or vtable).
     pub fn is_unsized(&self, t: Ty) -> R<bool> {
         let tcx = self.cx.tcx;
@@ -1070,7 +1083,7 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
 
     /// A fat pointer of type `pt` made from an address and metadata.
     pub fn fat(&mut self, pt: Ty, addr: Value, meta: Value) -> R<Operand> {
-        let target = self.pointee(pt).ok_or("not a pointer")?;
+        let target = self.unsize_pointee(pt).ok_or("not a pointer")?;
         self.addr_of(Place { addr, meta: Some(meta), ty: target }, pt)
     }
 
@@ -1246,7 +1259,7 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
     /// `o` (a pointer to a sized type) made a pointer to the unsized `to`.
     fn unsize(&mut self, o: Operand, to: Ty) -> R<Operand> {
         let tcx = self.cx.tcx;
-        let (Some(src), Some(dst)) = (self.pointee(o.ty), self.pointee(to)) else { return Err("unsizing of something not a pointer".into()) };
+        let (Some(src), Some(dst)) = (self.unsize_pointee(o.ty), self.unsize_pointee(to)) else { return Err("unsizing of something not a pointer".into()) };
         if let TyKind::Dyn(dd) = tcx.kind(dst) {
             let want = tcx.dyn_of(dd).traits.first().cloned();
             if let TyKind::Dyn(sd) = tcx.kind(src) {
@@ -2171,6 +2184,11 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
                         Ok(self.fat(t, addr, l)?)
                     }
                     TyKind::Array(..) => Ok(Operand { ty: t, v: Val::Imm(addr) }),
+                    // A byte string as a slice.
+                    TyKind::Slice(_) => {
+                        let l = self.usize_const(len);
+                        Ok(self.fat(t, addr, l)?)
+                    }
                     // `&CStr`: its bytes, with the NUL, as its slice.
                     TyKind::Adt(..) if tok.starts_with('c') => {
                         let l = self.usize_const(len);
@@ -2707,6 +2725,40 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
     /// `a op b` for a comparison, as an `i1`.
     pub fn compare(&mut self, op: &str, a: Operand, b: Operand) -> R<Value> {
         let tcx = self.cx.tcx;
+        // Fat pointers: the address, then the metadata.
+        if let TyKind::Ptr(_, pointee) | TyKind::Ref(_, pointee) = tcx.kind(a.ty)
+            && self.is_unsized(pointee)?
+        {
+            let ps = self.cx.lcx.target.ptr_size;
+            let ptr = self.ptr_t();
+            let isz = self.isize_t();
+            let pa = self.place_of(Pv::Val(a))?;
+            let pb = self.place_of(Pv::Val(b))?;
+            let (da, db) = (self.load_imm(ptr, pa.addr, ps), self.load_imm(ptr, pb.addr, ps));
+            let (ma_at, mb_at) = (self.offset(pa.addr, ps), self.offset(pb.addr, ps));
+            let (ma, mb) = (self.load_imm(isz, ma_at, ps), self.load_imm(isz, mb_at, ps));
+            return Ok(match op {
+                "==" => {
+                    let (d, m) = (self.b.icmp(ICmpPred::Eq, da, db), self.b.icmp(ICmpPred::Eq, ma, mb));
+                    self.b.and(d, m)
+                }
+                "!=" => {
+                    let (d, m) = (self.b.icmp(ICmpPred::Ne, da, db), self.b.icmp(ICmpPred::Ne, ma, mb));
+                    self.b.or(d, m)
+                }
+                _ => {
+                    let ai = self.b.cast(epitome_ir::module::CastOp::PtrToInt, da, isz);
+                    let bi = self.b.cast(epitome_ir::module::CastOp::PtrToInt, db, isz);
+                    let p = match op {
+                        "<" => ICmpPred::Ult,
+                        ">" => ICmpPred::Ugt,
+                        "<=" => ICmpPred::Ule,
+                        _ => ICmpPred::Uge,
+                    };
+                    self.b.icmp(p, ai, bi)
+                }
+            });
+        }
         let x = self.imm(a)?;
         let y = self.imm(b)?;
         if matches!(tcx.kind(a.ty), TyKind::Float(_)) {
@@ -2945,11 +2997,19 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
                         Some(&e) => self.operand(e)?,
                         None => {
                             // `S { a }`: the local `a`.
-                            let Some(Res::Local(lp)) = self.res(fk[0]) else { return Err("shorthand field without a local".into()) };
-                            let key = (self.body.k, self.body.f, *lp);
-                            let lp = self.local_place(key)?;
-                            self.move_local(key, lp.ty)?;
-                            self.load(lp)?
+                            match self.res(fk[0]) {
+                                Some(Res::Local(lp)) => {
+                                    let key = (self.body.k, self.body.f, *lp);
+                                    let lp = self.local_place(key)?;
+                                    self.move_local(key, lp.ty)?;
+                                    self.load(lp)?
+                                }
+                                // A function or constant by that name.
+                                _ => {
+                                    let pv = self.path_expr(fk[0], fk[0])?;
+                                    self.operand_of(pv)?
+                                }
+                            }
                         }
                     };
                     let fp = if union { Place { addr: p.addr, meta: None, ty: self.field_ty(t, 0, i)? } } else { self.field(p, v, i)? };
@@ -3665,6 +3725,24 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
         let tr = crate::mono::trait_of(self.cx.r, d);
         if targs.first().is_some_and(|&t| matches!(tcx.kind(t), TyKind::Dyn(_))) {
             return self.dyn_call(d, targs, args);
+        }
+        // `FnPtr::addr`: the pointer, as an address.
+        if name == "addr" && args.len() == 1 && matches!(tcx.kind(args[0].ty), TyKind::FnPtr(_)) {
+            let unit = tcx.mk(TyKind::Tuple(tcx.list(Vec::new())));
+            return Ok(Pv::Val(Operand { ty: tcx.mk(TyKind::Ptr(crate::ty::Mutbl::Not, unit)), v: args[0].v }));
+        }
+        // `Default` of a raw pointer: null.
+        if name == "default" && args.is_empty() && targs.first().is_some_and(|&t| matches!(tcx.kind(t), TyKind::Ptr(..))) {
+            let t = targs[0];
+            let ptr = self.ptr_t();
+            let z = self.b.module().const_zero(ptr);
+            return Ok(Pv::Val(Operand { ty: t, v: Val::Imm(z) }));
+        }
+        // `From<!> for T`: its argument cannot exist.
+        if name == "from" && args.len() == 1 && matches!(tcx.kind(args[0].ty), TyKind::Never) {
+            self.b.unreachable();
+            self.dead();
+            return Ok(Pv::Val(Operand { ty: tcx.mk(TyKind::Never), v: Val::Zst }));
         }
         if tr.is_some() && tr == tcx.lang.get("clone").copied() && name == "clone" {
             // `*self`, copied.

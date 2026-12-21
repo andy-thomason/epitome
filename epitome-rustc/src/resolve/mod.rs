@@ -499,12 +499,16 @@ impl<'s> Resolver<'s> {
                 .or_else(|| self.lookup(self.roots[krate as usize], name, Ns::Macro, m))?
         } else {
             let edition = self.path_edition(krate, root);
+            // (A path `$crate` became, in a macro of another crate: what
+            // that crate can name, `pub(crate)` macros too.)
+            let from_crate = root.is_some_and(crate::expand::is_synthetic);
             let by_path = |start: ModId, used: usize| {
                 if used >= segs.len() {
                     return None;
                 }
-                let target = self.follow(start, &segs[used..segs.len() - 1], m)?;
-                self.lookup(target, segs[segs.len() - 1], Ns::Macro, m)
+                let from = if from_crate { start } else { m };
+                let target = self.follow(start, &segs[used..segs.len() - 1], from)?;
+                self.lookup(target, segs[segs.len() - 1], Ns::Macro, if from_crate { target } else { m })
             };
             let (start, used) = self.path_start(segs, rooted, m, krate, edition)?;
             match by_path(start, used) {

@@ -24,6 +24,7 @@ From the "Not done" notes in `epitome-rustc/docs/design.md`, the todo files, and
    - One process, many threads for the UI suites: blocked by trait-impl leakage between tests and crash isolation.
    - `epitome_as_and_clang_agree` unverified.
    - E0614/E0615 results depend on the batch they run in.
+8. **128-bit (and larger) integers on x86** — not fully tested through lowering and codegen. Found so far (by the core tests, `epitome-rustc --test`): `u128::MAX` as a constant was evaluated as `i128::MAX` (fixed in the const evaluator); `carrying_mul`/`carrying_mul_add` are lowered by hand at 128 bits (`mul_add_128`) and need checking against known values, signed and unsigned, with every carry; 128-bit `/`, `%`, shifts, `count_ones`, `leading_zeros`, `from_str_radix`, float conversions and `i256`-style widening (`wide_mul`) are untested. To do: a differential test of every 128-bit operation, against rustc's results, at `-O0` and `-O2`, on random and edge-case values (0, 1, -1, MIN, MAX, powers of two, 2^64 +- 1), through lowering, the optimiser and x86 codegen.
 
 Next: the solver depth problem (drives many typeck entries).
 

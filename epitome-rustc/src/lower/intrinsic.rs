@@ -40,6 +40,10 @@ impl Fx<'_, '_, '_, '_> {
                     let v = self.load_imm(isz, at, ps);
                     return imm(v);
                 }
+                if let TyKind::Adt(..) = tcx.kind(t) {
+                    let (size, align) = self.unsized_size_align(t, meta)?;
+                    return imm(if name == "size_of_val" { size } else { align });
+                }
                 let elem = match tcx.kind(t) {
                     TyKind::Slice(e) => self.layout(e)?,
                     TyKind::Str => self.layout(tcx.mk(TyKind::Uint(crate::ty::UintTy::U8)))?,
@@ -548,6 +552,19 @@ impl Fx<'_, '_, '_, '_> {
                 self.b.call_indirect(fn_ty, callee, &[]);
                 Ok(Pv::Val(self.unit()))
             }
+            "type_name" => {
+                // The type written out, with the paths of its items.
+                let t = t0.ok_or("no type argument")?;
+                let text = self.type_name_of(t);
+                let init = self.b.module().const_bytes(text.as_bytes());
+                let name = format!("{}.type_name.{}", self.fname, self.strings);
+                self.strings += 1;
+                let g = epitome_ir::module::Global::builder(&name).init(init).constant().linkage(epitome_ir::module::Linkage::Private).align(1).build(self.b.module());
+                let addr = self.b.module().global_value(g);
+                let l = self.usize_const(text.len() as u64);
+                let o = self.fat(output, addr, l)?;
+                Ok(Pv::Val(o))
+            }
             "type_id" => {
                 // A 128-bit hash of the type: of its key, which names
                 // every item in it by path and place, so two types have
@@ -900,4 +917,83 @@ fn fnv128(bytes: &[u8]) -> u128 {
         h = h.wrapping_mul((1 << 88) + 0x13b);
     }
     h
+}
+
+impl Fx<'_, '_, '_, '_> {
+    /// The size and alignment of a value of the unsized type `t` (a struct
+    /// whose last field is unsized, or a slice, `str` or `dyn`) with
+    /// metadata `meta`.
+    pub(super) fn unsized_size_align(&mut self, t: Ty, meta: Value) -> R<(Value, Value)> {
+        let tcx = self.cx.tcx;
+        let isz = self.isize_t();
+        match tcx.kind(t) {
+            TyKind::Slice(e) => {
+                let el = self.layout(e)?;
+                let s = self.b.const_int(isz, el.size as i64);
+                let size = self.b.mul(meta, s);
+                Ok((size, self.b.const_int(isz, el.align as i64)))
+            }
+            TyKind::Str => Ok((meta, self.b.const_int(isz, 1))),
+            TyKind::Dyn(_) => {
+                let ps = self.cx.lcx.target.ptr_size;
+                let at = self.offset(meta, ps);
+                let size = self.load_imm(isz, at, ps);
+                let at = self.offset(meta, 2 * ps);
+                let align = self.load_imm(isz, at, ps);
+                Ok((size, align))
+            }
+            TyKind::Adt(..) => {
+                let l = self.layout(t)?;
+                let n = match &l.fields {
+                    crate::layout::Fields::Arbitrary { offsets, .. } => offsets.len(),
+                    _ => return Err("size of an unsized type that is not a struct".into()),
+                };
+                let last = n.checked_sub(1).ok_or("unsized type with no fields")?;
+                let ft = self.field_ty(t, 0, last)?;
+                let (ts, ta) = self.unsized_size_align(ft, meta)?;
+                let off = self.b.const_int(isz, l.offset(last) as i64);
+                let one = self.b.const_int(isz, 1);
+                let mask_of = |fx: &mut Self, a: Value| {
+                    let m = fx.b.sub(a, one);
+                    let ones = fx.b.const_int(isz, -1);
+                    (m, fx.b.xor(m, ones))
+                };
+                // The tail starts at its own alignment.
+                let (m, nm) = mask_of(self, ta);
+                let o = self.b.add(off, m);
+                let off = self.b.and(o, nm);
+                // The whole is as aligned as the greater of the two.
+                let sa = self.b.const_int(isz, l.align as i64);
+                let gt = self.b.icmp(epitome_ir::module::ICmpPred::Ugt, ta, sa);
+                let align = self.b.select(gt, ta, sa);
+                let end = self.b.add(off, ts);
+                let (m, nm) = mask_of(self, align);
+                let e = self.b.add(end, m);
+                let size = self.b.and(e, nm);
+                Ok((size, align))
+            }
+            _ => Err("size of an unsized type other than a slice".into()),
+        }
+    }
+
+    /// `type_name`: a type as `rustc` writes it, items by their paths.
+    pub(super) fn type_name_of(&self, t: Ty) -> String {
+        let tcx = self.cx.tcx;
+        let r = self.cx.r;
+        let list = |l: crate::ty::List| tcx.tys(l).into_iter().map(|x| self.type_name_of(x)).collect::<Vec<_>>();
+        match tcx.kind(t) {
+            TyKind::Adt(d, l) => {
+                let args = list(l);
+                if args.is_empty() { r.def_path(d) } else { format!("{}<{}>", r.def_path(d), args.join(", ")) }
+            }
+            TyKind::Ref(m, x) => format!("&{}{}", if m == crate::ty::Mutbl::Mut { "mut " } else { "" }, self.type_name_of(x)),
+            TyKind::Ptr(m, x) => format!("*{} {}", if m == crate::ty::Mutbl::Mut { "mut" } else { "const" }, self.type_name_of(x)),
+            TyKind::Slice(x) => format!("[{}]", self.type_name_of(x)),
+            TyKind::Tuple(l) => {
+                let a = list(l);
+                if a.len() == 1 { format!("({},)", a[0]) } else { format!("({})", a.join(", ")) }
+            }
+            _ => tcx.display(r, t),
+        }
+    }
 }

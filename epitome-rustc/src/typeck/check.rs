@@ -355,6 +355,7 @@ pub(super) struct FnCtxt<'a, 's> {
     pub(super) env: Env<'a, 's>,
     pub(super) infer: Infer<'a, 's>,
     pub(super) index: &'a Index<'s>,
+    pub(super) crates: &'a [ParsedCrate<'s>],
     pub(super) k: u32,
     pub(super) file: u32,
     pub(super) ast: &'a Ast<'s>,
@@ -483,6 +484,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             file,
             ast,
             owner,
+            crates,
             types: FastMap::default(),
             methods: Vec::new(),
             consts: Vec::new(),
@@ -1155,6 +1157,15 @@ impl<'a, 's> FnCtxt<'a, 's> {
         self.tcx.error()
     }
 
+    /// Whether the type `a` is one that unsizes by `CoerceUnsized` through
+    /// its first argument (`Rc`, `Arc`, `NonNull`, `Weak`).
+    fn coerce_unsized_adt(&self, a: DefId) -> bool {
+        let tcx = self.tcx;
+        let Some(&tr) = tcx.lang.get("coerce_unsized") else { return false };
+        let Some(ti) = self.index.trait_impls.get(&tr) else { return false };
+        ti.all.iter().any(|&i| matches!(tcx.kind(tcx.impls[i].self_ty), TyKind::Adt(d, _) if d == a))
+    }
+
     pub(super) fn mk(&self, k: TyKind) -> Ty {
         self.tcx.mk(k)
     }
@@ -1540,7 +1551,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
                 self.rollback(s);
             }
-            (TyKind::Adt(a, x), TyKind::Adt(b, y)) if a == b && Some(a) == self.lang("owned_box") => {
+            (TyKind::Adt(a, x), TyKind::Adt(b, y)) if a == b && (Some(a) == self.lang("owned_box") || self.coerce_unsized_adt(a)) => {
                 // The allocators are the same; the pointees the same, or
                 // the one unsizing to the other.
                 let (xs, ys) = (tcx.tys(x), tcx.tys(y));
@@ -3194,6 +3205,15 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         }
                         let then = self.branch_to_expected(kids[1], then, expect);
                         let et = self.branch_to_expected(e, et, expect);
+                        // `if c { &[] } else { a_slice }`: the array
+                        // reference first, made a slice.
+                        if let (TyKind::Ref(_, x), TyKind::Ref(_, y)) = (tcx.kind(self.infer.shallow(then)), tcx.kind(self.infer.shallow(et)))
+                            && matches!(tcx.kind(self.infer.shallow(x)), TyKind::Array(..))
+                            && matches!(tcx.kind(self.infer.shallow(y)), TyKind::Slice(_))
+                            && self.coerce(kids[1], then, et)
+                        {
+                            return et;
+                        }
                         // (A mismatch is the `else` branch's, where it is written; of one with no tail,
                         // `{ 6u32; }`, its last statement.)
                         let at = if ast.kind(e) == Kind::Block {
@@ -3668,6 +3688,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         self.pending_traits.push((sa, tr, tcx.list(vec![sb])));
                     }
                 }
+                // The right side not known yet, and more than one impl
+                // for it (`*v == s` with `s` a closure's parameter, later
+                // a `String`): settled when it is.
+                Some((tr, super::traits::Select::Ambiguous)) if self.infer.var_kind(sb) == Some(VarKind::General) && std::env::var_os("EPITOME_NO_DEFER_EQ").is_none() => {
+                    self.record_trait_method(n, tr, method, sa, &[sb]);
+                    self.compared.push((n, sa, tr, sb));
+                    self.pending_traits.push((sa, tr, tcx.list(vec![sb])));
+                }
                 _ => {
                     self.rollback(p);
                     let before = self.located.len();
@@ -3978,6 +4006,24 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         .filter(|&h| self.infer.var_kind(self.infer.shallow(h)) != Some(VarKind::General))
                         .unwrap_or(want);
                     let t = self.expr(a, Some(hint));
+                    // A reference parameter with a variable in it
+                    // (`replace(&mut self.borrow_mut(), t)`, `&mut ?U` where
+                    // the result says `?U` is `T`): the argument is coerced
+                    // to the reference the hint says, if it can be.
+                    if hint != want
+                        && matches!(self.tcx.kind(self.infer.shallow(want)), TyKind::Ref(..))
+                        && matches!(self.tcx.kind(self.infer.shallow(hint)), TyKind::Ref(..))
+                        && self.tcx.has_infer(self.infer.resolve(want))
+                        && !self.tcx.has_infer(self.infer.resolve(hint))
+                    {
+                        let p = self.probe();
+                        let before = self.located.len();
+                        if self.coerce(a, t, hint) && self.located.len() == before && self.infer.unify(want, hint) {
+                            continue;
+                        }
+                        self.located.truncate(before);
+                        self.rollback(p);
+                    }
                     // A parameter that is still a variable (`Some(run)`'s)
                     // takes the hint's type, coerced to (a function item
                     // made the pointer wanted), as rustc does.
@@ -4437,6 +4483,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                                 && let Res::Local(p) = res
                                 && let Some(&t) = self.types.get(p)
                             {
+                                self.coerce(fk[0], t, w);
+                            } else if !matches!(self.r.res_of(self.k as usize, self.file as usize, fk[0]), Some(Res::Local(_))) {
+                                // A function or constant by that name.
+                                let t = self.path_value(fk[0], fk[0]);
+                                self.types.insert(fk[0], t);
                                 self.coerce(fk[0], t, w);
                             }
                         }
@@ -4990,6 +5041,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     if !self.infer.unify(vt, t) && (unit || const_pat) && !tcx.has_error(vt) && !tcx.has_error(self.infer.resolve(t)) {
                         self.err(p, ErrorKind::MismatchedTypes);
                     }
+                    // A constant that is not a scalar is matched with
+                    // `PartialEq::eq` (as structural matching is).
+                    if const_pat && let Some(eq) = self.lang("eq") {
+                        self.implicit_call(p, eq, "eq", vec![t, t]);
+                    }
                     return;
                 }
                 let words: Vec<&str> =
@@ -5169,6 +5225,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let unit = matches!(self.res(kids[0]), Some(Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Variant));
                 if !self.infer.unify(vt, t) && (unit || const_pat) && !tcx.has_error(vt) && !tcx.has_error(self.infer.resolve(t)) {
                     self.err(p, ErrorKind::MismatchedTypes);
+                }
+                // A constant of a type that is not a scalar is matched
+                // with `PartialEq::eq` (as structural matching is).
+                if !unit
+                    && matches!(self.res(kids[0]), Some(&Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Const | DefKind::AssocConst))
+                    && let Some(eq) = self.lang("eq")
+                {
+                    self.implicit_call(p, eq, "eq", vec![t, t]);
                 }
             }
             Kind::LitPat | Kind::RangePat => {

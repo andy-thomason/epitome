@@ -344,7 +344,8 @@ impl Eval<'_, '_, '_> {
                 Some(Value::Int(match name {
                     "BITS" => bits as i128,
                     "MAX" if signed => (1i128 << (bits - 1)) - 1,
-                    "MAX" if bits == 128 => i128::MAX, // u128::MAX does not fit; rarely a length.
+                    // (`u128::MAX` does not fit: left to `core`'s own constant.)
+                    "MAX" if bits == 128 => return None,
                     "MAX" => (1i128 << bits) - 1,
                     "MIN" if signed => -(1i128 << (bits - 1)),
                     "MIN" => 0,

@@ -472,6 +472,25 @@ impl<'a, 's> Walk<'a, 's> {
                     let (m, t) = (*m, self.sub(*t, params, args));
                     self.call(m, vec![t]);
                 }
+                // `&x as &dyn Trait`: the vtable of `x`'s type.
+                Kind::Cast
+                    if let Some(&e) = ast.children(n).first()
+                        && let (Some(Some(from)), Some(Some(to))) = (types.get(e.0 as usize), types.get(n.0 as usize)) =>
+                {
+                    let (from, to) = (self.sub(*from, params, args), self.sub(*to, params, args));
+                    let pointee = |t: Ty| match tcx.kind(t) {
+                        TyKind::Ref(_, x) | TyKind::Ptr(_, x) => Some(x),
+                        TyKind::Adt(_, l) => tcx.tys(l).first().copied(),
+                        _ => None,
+                    };
+                    if let (Some(src), Some(dst)) = (pointee(from), pointee(to))
+                        && let TyKind::Dyn(dy) = tcx.kind(dst)
+                        && !matches!(tcx.kind(src), TyKind::Dyn(_))
+                        && let Some(tr) = tcx.dyn_of(dy).traits.first()
+                    {
+                        self.found.push(Item::VTable(src, tr.def, tr.args));
+                    }
+                }
                 Kind::Closure => {
                     if let Some(Some(t)) = types.get(n.0 as usize)
                         && let TyKind::Closure(c, _, _) = tcx.kind(*t)

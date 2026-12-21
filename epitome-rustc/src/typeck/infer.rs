@@ -319,6 +319,23 @@ impl<'t, 's> Infer<'t, 's> {
         xs.len() == ys.len() && xs.into_iter().zip(ys).all(|(a, b)| self.unify(a, b))
     }
 
+    /// The size of a primitive (or an array of one), where a layout is not
+    /// needed to know it.
+    fn simple_size(&self, t: Ty) -> Option<u128> {
+        use crate::ty::{FloatTy, IntTy, UintTy};
+        let t = self.shallow(t);
+        Some(match self.tcx.kind(t) {
+            TyKind::Bool => 1,
+            TyKind::Char => 4,
+            TyKind::Int(IntTy::I8) | TyKind::Uint(UintTy::U8) => 1,
+            TyKind::Int(IntTy::I16) | TyKind::Uint(UintTy::U16) | TyKind::Float(FloatTy::F16) => 2,
+            TyKind::Int(IntTy::I32) | TyKind::Uint(UintTy::U32) | TyKind::Float(FloatTy::F32) => 4,
+            TyKind::Int(IntTy::I64) | TyKind::Uint(UintTy::U64) | TyKind::Float(FloatTy::F64) | TyKind::Int(IntTy::Isize) | TyKind::Uint(UintTy::Usize) => 8,
+            TyKind::Int(IntTy::I128) | TyKind::Uint(UintTy::U128) | TyKind::Float(FloatTy::F128) => 16,
+            _ => return None,
+        })
+    }
+
     /// Two constants that are not known to differ (an expression not yet
     /// evaluated agrees with anything).
     fn consts_agree(&self, c: crate::ty::ConstId, d: crate::ty::ConstId) -> bool {
@@ -326,6 +343,8 @@ impl<'t, 's> Infer<'t, 's> {
         let value = |c| match self.tcx.const_of(c) {
             Const::Value(v) => Some(v),
             Const::Expr(k, f, n) => self.tcx.evaluated.lock().unwrap().get(&(k, f, n)).copied(),
+            // `size_of` of a type with a size known without a layout.
+            Const::SizeOf(t) => self.simple_size(t),
             _ => None,
         };
         // Two const parameters of the body (`N` and `M`) are not the same.

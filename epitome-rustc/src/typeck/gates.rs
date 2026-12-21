@@ -164,6 +164,20 @@ fn syntax(ast: &Ast, n: NodeId, parent: Kind, constant: bool, need: &mut Vec<&'s
                 _ => {}
             }
         }
+        Kind::MacroCall if matches!(ast.child(n, Kind::Path).map(|p| ast.text(p)).as_deref(), Some("asm" | "global_asm" | "naked_asm" | "std::arch::asm" | "core::arch::asm")) => {
+            let all: Vec<&str> = words(ast, n).collect();
+            if all.contains(&"may_unwind") {
+                want("asm_unwind");
+            }
+            // `label` with an output: `out(reg) x, label { .. }`.
+            if all.windows(2).any(|w| w[0] == "label" && w[1] == "{") && all.iter().any(|&w| matches!(w, "out" | "lateout" | "inout" | "inlateout")) {
+                want("asm_goto_with_outputs");
+            }
+            // `const &0`: a pointer.
+            if all.windows(2).any(|w| w[0] == "const" && w[1] == "&") {
+                want("asm_const_ptr");
+            }
+        }
         Kind::MacroCall => match ast.child(n, Kind::Path).map(|p| ast.text(p)).as_deref() {
             Some("format_args_nl") => want("format_args_nl"),
             Some("log_syntax") => want("log_syntax"),
@@ -196,7 +210,7 @@ fn syntax(ast: &Ast, n: NodeId, parent: Kind, constant: bool, need: &mut Vec<&'s
         Kind::AssocConstraint if kids.iter().any(|&c| ast.kind(c) == Kind::FnSugar && ast.children(c).iter().any(|&o| ast.kind(o) == Kind::Op && ast.text(o) == "..")) => {
                 want("return_type_notation")
             }
-        Kind::Path if matches!(parent, Kind::StructPat | Kind::TupleStructPat) && has(Kind::QSelf) => want("more_qualified_paths"),
+        Kind::Path if matches!(parent, Kind::StructPat | Kind::TupleStructPat | Kind::StructExpr) && has(Kind::QSelf) => want("more_qualified_paths"),
             // `[a @ 3.., ..]`
         Kind::RangePat
                 if matches!(parent, Kind::SlicePat | Kind::IdentPat)
@@ -565,6 +579,15 @@ impl Walk<'_, '_> {
         }
         if need.iter().any(|f| !self.enabled.contains(f.as_str()) && !self.local.contains(f)) {
             self.out.push(self.session.diagnostic_at(ast, n, self.k, ErrorKind::Unstable));
+        }
+        // `#[target_feature]` on a `#[naked]` function: said where it is.
+        if kind == Kind::Fn && !self.enabled.contains("naked_functions_target_feature") {
+            let attr = |name: &str| kids.iter().copied().find(|&c| ast.kind(c) == Kind::Attribute && ast.text(c).contains(name));
+            if attr("naked").is_some()
+                && let Some(t) = attr("target_feature")
+            {
+                self.out.push(self.session.diagnostic_at(ast, t, self.k, ErrorKind::Unstable));
+            }
         }
         let inherent = kind == Kind::Impl && ast.child(n, Kind::ImplTrait).is_none();
         for &c in kids {

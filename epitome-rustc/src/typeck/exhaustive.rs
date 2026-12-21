@@ -247,7 +247,7 @@ impl Reader<'_, '_> {
         match tcx.kind(t) {
             TyKind::Never => false,
             TyKind::Tuple(l) => tcx.tys(l).iter().all(|&e| self.inhabited(e, args, depth + 1)),
-            TyKind::Array(e, c) => matches!(tcx.const_of(c), Const::Value(0)) || self.inhabited(e, args, depth + 1),
+            TyKind::Array(e, c) => !matches!(tcx.const_of(c), Const::Value(1..)) || self.inhabited(e, args, depth + 1),
             TyKind::Param(p) => args.get(tcx.params[p.0 as usize].index as usize).is_none_or(|&a| self.inhabited(a, &[], depth + 1)),
             TyKind::Adt(d, l) => {
                 let Some(adt) = tcx.adts.get(&d) else { return true };

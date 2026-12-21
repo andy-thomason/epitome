@@ -33,5 +33,6 @@ pub mod session;
 pub mod source;
 pub mod unicode;
 pub mod sysroot;
+pub mod testmain;
 pub mod ty;
 pub mod typeck;

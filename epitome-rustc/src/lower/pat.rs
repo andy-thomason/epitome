@@ -7,7 +7,7 @@
 //! a decision tree that tests each column once is the plan.
 
 use super::Repr;
-use super::body::{Fx, Operand, Place, R, Val};
+use super::body::{Fx, Operand, Place, Pv, R, Val};
 use crate::ast::{Kind, NodeId};
 use crate::layout::{TagEncoding, Variants};
 use crate::resolve::{DefKind, Res};
@@ -379,7 +379,7 @@ impl Fx<'_, '_, '_, '_> {
             Kind::LitPat => {
                 // A string literal against a `&str`: the lengths, then the bytes.
                 // (The place is the `str` itself: matching looks through the `&`.)
-                if tcx.kind(p.ty) == TyKind::Str {
+                if matches!(tcx.kind(p.ty), TyKind::Str | TyKind::Slice(_)) {
                     let str_ref = tcx.mk(TyKind::Ref(crate::ty::Mutbl::Not, p.ty));
                     let want = self.literal_of(kids[0], str_ref)?;
                     let want = self.deref(want)?;
@@ -563,6 +563,25 @@ impl Fx<'_, '_, '_, '_> {
                 Ok(())
             }
             _ => {
+                // A constant that is not a scalar: `PartialEq::eq` of it
+                // and the value.
+                if !matches!(self.repr(p.ty)?, Repr::Imm(_))
+                    && let Some(&(eq, l)) = self.body.tables.implicit.get(&pat).and_then(|c| c.first())
+                {
+                    let l = self.sub_list(l);
+                    let want = self.lit_value(pat, p.ty)?;
+                    let want = self.place_of(Pv::Val(want))?;
+                    let rt = tcx.mk(TyKind::Ref(crate::ty::Mutbl::Not, p.ty));
+                    let a = self.addr_of(p, rt)?;
+                    let b = self.addr_of(want, rt)?;
+                    let r = self.call_def(eq, l, vec![a, b], None)?;
+                    let r = self.operand_of(r)?;
+                    let v = self.imm(r)?;
+                    let ty = self.b.type_of(v);
+                    let zero = self.b.const_int(ty, 0);
+                    let ok = self.b.icmp(ICmpPred::Ne, v, zero);
+                    return self.test(ok, fail);
+                }
                 // A constant: compared as a scalar.
                 let want = self.lit_value(pat, p.ty)?;
                 let got = self.load(p)?;

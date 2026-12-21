@@ -1407,7 +1407,12 @@ fn drive(want: Want) {
     let selected: Vec<Vec<(String, Selected)>> = {
         let next = AtomicUsize::new(0);
         let slots: Mutex<Vec<Option<Vec<(String, Selected)>>>> = Mutex::new((0..wanted.len()).map(|_| None).collect());
-        let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+        // (Each file with a proc-macro crate builds its host here, at most
+        // a gigabyte each: not a thread per core of a large machine.)
+        let threads = std::env::var("EPITOME_UI_SELECT_THREADS")
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()).min(12));
         std::thread::scope(|scope| {
             for _ in 0..threads {
                 scope.spawn(|| {

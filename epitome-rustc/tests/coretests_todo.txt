@@ -1,0 +1,121 @@
+# library/coretests (`epitome-rustc --std --test --edition 2024 -o ct library/coretests/tests/lib.rs`).
+# Status: it type checks, lowers (with the functions listed under causes below not lowered), but the
+# optimiser panics in the inliner ("callee value with no definition") on a few generated functions, so
+# no executable is produced yet. Autochop on the IR: `epitome-opt --verify --chop=10782:249` (a loop
+# left with `%x = add %x, 0` after add_add_const/add_zero); `--test` runs with the `implied` pass off
+# (EPITOME_OPT_NO_IMPLIED) and that is not enough. The optimiser takes ~8 of the ~9 minutes of the build.
+# The per-module results below are from the first run of a generator that built each module as a program.
+# library/coretests, per top-level module (tests/coretests.py): each module is built as its own program with a main that runs its #[test] fns.
+# Modules that pass in full are not listed. Format: module (tests): outcome
+any (8 tests): COMPILE: error: could not lower _Rcore.any.type_name.Velocity..241819e3fd1194d6: intrinsic `type_name` is not supported yet | error: could not lower _Rcore.any.type_name.dyn.Fn.i32.i32..Output..i32..ce970fb6d619960c: intrinsic `type_name` is not supported yet | error: could not lower _Rcore.any.type_name.dyn.Foo.Bar..i32..Send..Sync..486a1a1eede8edfa: intrinsic `type_name` is not su
+array (40 tests): COMPILE: error: could not lower _Rarray.array.array_try_from.d2b107da0a5ea596: built-in `core::cmp::PartialEq::eq` on &[i32; 0] | error: could not lower _Rarray.array.iterator_len.204e06da363b9507: type not concrete: `[]`: [{error}; 0] | error: could not lower _Rcore.any.type_name...52f8966e36d8ecde: intrinsic `type_name` is not supported yet | error: could not lower _Rcore.any.t
+ascii (24 tests): FAIL ascii::test_escape_ascii
+    RESULT 23 passed 1 failed
+atomic (42 tests): COMPILE: error: could not lower _Ratomic.main.1b6dc7c00d56d8b1: type not concrete: `crate::atomic::atomic_const_from`: {error}
+cell (39 tests): COMPILE: error: could not lower _R.RefCell.T..replace.i32..0548348fa766428f: a scalar was wanted, not RefMut<i32>
+char (33 tests): COMPILE: error: could not lower _Rcore.any.type_name.u16..2389256749b3b2ba: intrinsic `type_name` is not supported yet
+clone (8 tests): COMPILE: error: could not lower _Rcore.any.type_name.str..2de7d3f83e1ee64f: intrinsic `type_name` is not supported yet | error: could not lower _Rcore.mem.align_of_val.CStr..31c0cf8f9f7e6201: size of an unsized type other than a slice | error: could not lower _Rcore.mem.align_of_val_raw.CStr..3cf5085a4e6616ff: size of an unsized type other than a slice | error: could not lower _Rc
+fmt (68 tests): COMPILE: error: could not lower _R.F.as.core.fmt.Pointer..fmt.fn...f32..e8c5ecf51755fbdd: built-in `core::marker::FnPtr::addr` on fn() -> f32 | error: could not lower _R.F.as.core.fmt.Pointer..fmt.fn.Vec.i8.Global...f32..819a657a8ca762c1: built-in `core::marker::FnPtr::addr` on fn(&Vec<i8, Global>) -> f32 | error: could not lower _Rcore.any.type_name.MaybeUninit.u32..f531e0ec26a529
+future (3 tests): COMPILE: error: could not lower _R.Box.T.Global..new.async.block.....ee7a9a662c1e3dfd: no layout for {async block} -> (): NotConcrete("{async block} -> ()") | error: could not lower _R.Box.T.Global..pin.async.block.....e2bd5a252a571c3f: no layout for {async block} -> (): NotConcrete("{async block} -> ()") | error: could not lower _R.MaybeDone.F..take_output.String..edf32cd3bb4cd2
+hash (13 tests): COMPILE: error: could not lower _Rcore.mem.align_of_val_raw.RcInner.u8...e37861a5fdcd44a8: size of an unsized type other than a slice | error: could not lower _Rcore.mem.size_of_val_raw.RcInner.u8...44774edce1a05735: size of an unsized type other than a slice
+intrinsics (12 tests): COMPILE: error: could not lower _Rintrinsics.intrinsics.test_type_id_vtable.02065087f588755c: intrinsic `type_id_vtable` is not supported yet
+io (35 tests): COMPILE: error: could not lower _R.const.T.as.core.cmp.PartialEq..eq.MaybeUninit.i32...f91c4dca88faa189: a scalar was wanted, not *const [MaybeUninit<i32>] | error: could not lower _Rcore.ptr.eq.MaybeUninit.i32...54aa7dc3d633b9a8: a scalar was wanted, not *const [MaybeUninit<i32>]
+iter (287 tests): COMPILE: error: could not lower _R.ArrayChunks.I.N.as.core.iter.adapters.array_chunks.SpecFold..fold.Map.Range.i32..closure.i32...CountDrop..3.i32..closur.549fc4fd4d86c12b: `core::array::from_fn` was not decla | error: could not lower _R.ArrayChunks.I.N.as.core.iter.adapters.array_chunks.SpecFold..fold.Range.i32..3.i32..closure.i32..i32.3...i32..e248453cabed42ea: type not concret
+macros (10 tests): COMPILE: error: could not lower _Rmacros.macros.cfg_select_options.c9a4ebda0522cafd: macro `cfg_select!` is not supported
+manually_drop (2 tests): COMPILE: error: could not lower _R.Box.T.Global..new.ManuallyDrop.TypeWithDrop...709ac6dc79a26331: a local of unsized type ManuallyDrop<[TypeWithDrop]> | error: could not lower _Rcore.mem.align_of_val_raw.ManuallyDrop.TypeWithDrop...f33fd778a665d078: size of an unsized type other than a slice | error: could not lower _Rcore.mem.size_of_val_raw.ManuallyDrop.TypeWithDrop...b
+mem (77 tests): COMPILE: error: could not lower _R.FieldId..name.6dd8cd75ead1c0db: intrinsic `field_representing_type_name` is not supported yet | error: could not lower _R.FieldId..type_id.6dfac475eaee97f6: intrinsic `field_representing_type_actual_type_id` is not supported yet | error: could not lower _R.TypeId..field.f4ab8075a6356b99: intrinsic `type_id_field_representing_type` is not supported
+net (47 tests): COMPILE: error: could not lower _Rnet.net.ip_addr.structural_match.6762846ea6279707: a scalar was wanted, not Ipv4Addr
+nonzero (32 tests): FAIL nonzero::nonzero_trailing_zeros
+    FAIL nonzero::test_nonzero_isolate_highest_one
+    FAIL nonzero::test_nonzero_isolate_lowest_one
+    FAIL nonzero::test_nonzero_highest_one
+    FAIL nonzero::test_nonzero_lowest_one
+    RESULT 27 passed 5 failed
+num (147 tests): COMPILE: /tmp/claude-1000/-home-amy-andy-thomason-epitome/beb7a57e-e2b4-474b-9655-27a2a71fccd4/scratchpad/ct/num/num/i128.rs:1:1: error[E0080]: evaluation panicked
+ops (26 tests): COMPILE: error: could not lower _Rops.ops.range_structural_match.01ff5c87f5826b12: a scalar was wanted, not Range<usize>
+pin_macro (7 tests): COMPILE: error: could not lower _Rcore.pin.pin_new_unchecked_in_helper.async.block.....e3c158c3ed7ad7da: no layout for PinMacroHelper<{async block} -> ()>: NotConcrete("{async block} -> ()") | error: could not lower _Rpin_macro.pin_macro..block..foo.d29c85da0a4d1fa6: no layout for {async block} -> (): NotConcrete("{async block} -> ()") | error: could not lower _Rpin_macro.pin_
+ptr (35 tests): COMPILE: error: could not lower _R.F.as.core.cmp.PartialEq..eq.unsafe.extern.C.fn.const.i8.....i32..1d934fc7a869d638: built-in `core::marker::FnPtr::addr` on unsafe extern "C" fn(*const i8, ...) -> i32 | error: could not lower _R.F.as.core.cmp.PartialOrd..partial_cmp.unsafe.extern.C.fn.const.i8.....i32..6ae0dfb75cb572f4: built-in `core::marker::FnPtr::addr` on unsafe extern "C" fn(
+slice (156 tests): COMPILE: error: could not lower _R.T..select_nth_unstable_by.i32..closure..i32..i32...Ordering..0a17996b36e5fd99: no layout for {closure}(&i32, &i32) -> Ordering: NotConcrete("{error}") | error: could not lower _Rslice.main.be6854aebfae4f51: type not concrete: `crate::slice::test_binary_search_implementation_details`: {error} | error: could not lower _Rslice.slice.select_nth_uns
+unicode (16 tests): COMPILE: error: could not lower _Rcore.any.type_name.char..3b757b0aa1c0e26a: intrinsic `type_name` is not supported yet | error: could not lower _Rcore.any.type_name.u16..2389256749b3b2ba: intrinsic `type_name` is not supported yet | error: could not lower _Runicode.unicode.to_casefold.1b8bcd8803db5f5c.closure.1138: built-in `core::iter::traits::collect::IntoIterator::into_iter
+
+# Distinct causes (modules affected, cause):
+  6 intrinsic `type_name` is not supported yet  [any,array,char,clone,fmt,unicode]
+  4 size of an unsized type other than a slice  [clone,hash,manually_drop,mem]
+  2 no layout for {async block} -> (): NotConcrete("{async block} -> ()")  [future,pin_macro]
+  2 intrinsic `type_id_vtable` is not supported yet  [intrinsics,mem]
+  1 built-in `core::cmp::PartialEq::eq` on &[i32; 0]  [array]
+  1 type not concrete: `[]`: [{error}; 0]  [array]
+  1 type not concrete: `crate::atomic::atomic_const_from`: {error}  [atomic]
+  1 a scalar was wanted, not RefMut<i32>  [cell]
+  1 built-in `core::marker::FnPtr::addr` on fn() -> f32  [fmt]
+  1 built-in `core::marker::FnPtr::addr` on fn(&Vec<i8, Global>) -> f32  [fmt]
+  1 no layout for Option<<&String as Future>::Output>: NotConcrete("<&String as Future>::Output")  [future]
+  1 no layout for Option<<fn item future::future::poll_n as Future>::Output>: NotConcrete("<fn item future::future::poll_n as Future>::Output")  [future]
+  1 no layout for Option<<(i32, i32) as Future>::Output>: NotConcrete("<(i32, i32) as Future>::Output")  [future]
+  1 no layout for (MaybeDone<fn item future::future::poll_n>, MaybeDone<(i32, i32)>, MaybeDone<fn item future::future::poll_n>, MaybeDone<(i32, i32)>, May  [future]
+  1 no layout for MaybeDone<&String>: NotConcrete("<&String as Future>::Output")  [future]
+  1 no layout for MaybeDone<fn item future::future::poll_n>: NotConcrete("<fn item future::future::poll_n as Future>::Output")  [future]
+  1 no layout for MaybeDone<(i32, i32)>: NotConcrete("<(i32, i32) as Future>::Output")  [future]
+  1 `async` and `gen` blocks are not supported yet  [future]
+  1 no layout for Poll<(<fn item future::future::poll_n as Future>::Output, (DebugInfoOffset<usize>, DebugArangesOffset<usize>), <fn item future::future::  [future]
+  1 type not concrete: `match ( MaybeDone::Future( async_fn ), MaybeDone::Future( (&String::fr...`: {async block} -> ({error}, <&String as Future>::Output  [future]
+  1 type not concrete: `it`: &mut (MaybeDone<fn item future::future::test_join_function_like_value_arg_semantics::async_fn<{error}>>, MaybeDone<&String>)  [future]
+  1 no layout for Poll<(u16, <&String as Future>::Output)>: NotConcrete("<&String as Future>::Output")  [future]
+  1 no layout for Poll<(LittleEndian, <&String as Future>::Output)>: NotConcrete("<&String as Future>::Output")  [future]
+  1 no layout for Option<{async block} -> ()>: NotConcrete("{async block} -> ()")  [future]
+  1 a scalar was wanted, not *const [MaybeUninit<i32>]  [io]
+  1 `core::array::from_fn` was not declared at CountDrop, i32, {closure}(usize) -> CountDrop  [iter]
+  1 type not concrete: `crate::array::from_fn`: fn item core::array::from_fn<i32, {error}, {closure}(usize) -> i32>  [iter]
+  1 call of `core::iter::traits::double_ended::DoubleEndedIterator::next_chunk_back` with arguments not concrete: <Map<Range<i32>, {closure}(i32) -> Count  [iter]
+  1 call of `core::iter::traits::double_ended::DoubleEndedIterator::next_chunk_back` with arguments not concrete: <Range<i32>, {error}>  [iter]
+  1 no layout for FlatMap<Range<usize>, FlatMap<Range<usize>, Rev<Range<usize>>, fn item iter::iter::{block}::g>, {closure}(usize) -> FlatMap<Range<usize>  [iter]
+  1 `core::iter::adapters::flatten::{impl}::size_hint` was not declared at IntoIter<[(); {expr}], 1>, IntoIter<(), {expr}>  [iter]
+  1 `core::iter::adapters::flatten::{impl}::size_hint` was not declared at IntoIter<[(); {expr}], 2>, IntoIter<(), {expr}>  [iter]
+  1 no layout for FlattenCompat<Map<Range<usize>, {closure}(usize) -> FlatMap<Range<usize>, Rev<Range<usize>>, fn item iter::iter::{block}::g>>, <FlatMap<  [iter]
+  1 no layout for Result<[CountDrop; N], IntoIter<CountDrop, i32>>: BadConst  [iter]
+  1 no layout for [MaybeUninit<CountDrop>; N]: BadConst  [iter]
+  1 type not concrete: `ManuallyDrop::drop`: fn item core::mem::manually_drop::{impl}::drop<PolymorphicIter<[MaybeUninit<CountDrop>; N]>>  [iter]
+  1 no layout for [MaybeUninit<i32>; N]: BadConst  [iter]
+  1 no layout for IntoIter<CountDrop, i32>: BadConst  [iter]
+  1 no layout for [CountDrop; N]: BadConst  [iter]
+  1 no layout for [i32; N]: BadConst  [iter]
+  1 no layout for NeverShortCircuit<[CountDrop; N]>: BadConst  [iter]
+  1 no layout for NeverShortCircuit<[i32; N]>: BadConst  [iter]
+  1 type not concrete: `to`: &mut [MaybeUninit<CountDrop>; N]  [iter]
+  1 built-in `core::iter::traits::accum::Sum::sum` on i8  [iter]
+  1 a scalar was wanted, not (i32, i32)  [iter]
+  1 built-in `core::iter::traits::iterator::Iterator::flat_map` on FlatMap<Range<usize>, Range<usize>, fn item iter::iter::{block}::f>  [iter]
+  1 built-in `core::iter::traits::iterator::Iterator::sum` on FlatMap<Once<usize>, Map<Range<usize>, {closure}(usize) -> usize>, fn item iter::iter::{bloc  [iter]
+  1 a scalar was wanted, not Result<Option<&str>, ParseIntError>  [iter]
+  1 type not concrete: `crate::iter::adapters::zip::test_nested_zip_panic_safety`: {error}  [iter]
+  1 macro `cfg_select!` is not supported  [macros]
+  1 a local of unsized type ManuallyDrop<[TypeWithDrop]>  [manually_drop]
+  1 intrinsic `field_representing_type_name` is not supported yet  [mem]
+  1 intrinsic `field_representing_type_actual_type_id` is not supported yet  [mem]
+  1 intrinsic `type_id_field_representing_type` is not supported yet  [mem]
+  1 intrinsic `type_id_fields` is not supported yet  [mem]
+  1 intrinsic `type_id_generics` is not supported yet  [mem]
+  1 intrinsic `type_of` is not supported yet  [mem]
+  1 intrinsic `non_exhaustive` is not supported yet  [mem]
+  1 intrinsic `size_of_type_id` is not supported yet  [mem]
+  1 intrinsic `type_id_variants` is not supported yet  [mem]
+  1 type not concrete: `crate::mem::size_of_16`: {error}  [mem]
+  1 a scalar was wanted, not Ipv4Addr  [net]
+  1 evaluation panicked  [num]
+  1 a scalar was wanted, not Range<usize>  [ops]
+  1 no layout for PinMacroHelper<{async block} -> ()>: NotConcrete("{async block} -> ()")  [pin_macro]
+  1 `pin_macro::pin_macro::{block}::temporary` was not declared at   [pin_macro]
+  1 built-in `core::marker::FnPtr::addr` on unsafe extern "C" fn(*const i8, ...) -> i32  [ptr]
+  1 a scalar was wanted, not *mut dyn Display  [ptr]
+  1 a scalar was wanted, not *mut [u32]  [ptr]
+  1 built-in `core::default::Default::default` on *const u64  [ptr]
+  1 built-in `core::default::Default::default` on *mut u64  [ptr]
+  1 internal error: ret: a Int(64) from a function returning Ptr(0)  [ptr]
+  1 type not concrete: `<<T as Pointee>::Metadata as PartialEq>::eq`: fn item core::cmp::PartialEq::eq<DynMetadata<dyn Display>, {error}>  [ptr]
+  1 a scalar was wanted, not *const dyn Display  [ptr]
+  1 unsizing &Pair<bool, u32> to &Pair<bool, dyn Display>  [ptr]
+  1 no layout for {closure}(&i32, &i32) -> Ordering: NotConcrete("{error}")  [slice]
+  1 type not concrete: `crate::slice::test_binary_search_implementation_details`: {error}  [slice]
+  1 type not concrete: `crate::test_rng`: {error}  [slice]
+  1 type not concrete: `[Less, Equal, Greater].choose(&mut rng).unwrap()`: {error}  [slice]
+  1 built-in `core::iter::traits::collect::IntoIterator::into_iter` on Enumerate<Filter<Flatten<IntoIter<[char; 3], 3>>, {closure}(&char) -> bool>>  [unicode]

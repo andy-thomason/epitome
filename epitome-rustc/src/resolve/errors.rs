@@ -340,6 +340,14 @@ impl Session {
                         ErrorKind::UnresolvedPath if names == ["self"] && outer(ast, &parents, n, "self").is_some() => outer(ast, &parents, n, "self").unwrap(),
                         ErrorKind::UnresolvedPath if names == ["self"] => ErrorKind::SelfOutside,
                         ErrorKind::TypeAsValue | ErrorKind::UnresolvedPath if parent == Kind::TupleStructPat && r.lookup(module, names[names.len() - 1], Ns::Type, module).is_some() => ErrorKind::NotAPatternCtor,
+                        // `Enum::Missing { .. }`: no such variant.
+                        ErrorKind::UnresolvedPrefix | ErrorKind::UnresolvedPath
+                            if matches!(parent, Kind::StructExpr | Kind::StructPat)
+                                && names.len() == 2
+                                && matches!(r.lookup(module, names[0], Ns::Type, module), Some(Res::Def(d)) if r.defs[d.0 as usize].kind == DefKind::Enum) =>
+                        {
+                            ErrorKind::AssocItemNotFound
+                        }
                         ErrorKind::UnresolvedPath if matches!(parent, Kind::StructExpr | Kind::StructPat) => ErrorKind::NoSuchStruct,
                         ErrorKind::UnresolvedPath if parent == Kind::PathType && names.len() == 1 && r.lookup(module, names[0], Ns::Value, module).is_some() => ErrorKind::NotAType,
                         // A parameter of the function or closure around, or the name of a built-in attribute: no type.

@@ -447,7 +447,7 @@ pub(super) struct FnCtxt<'a, 's> {
     /// be judged: the left side, the operator's trait, the right side.
     compared: Vec<(NodeId, Ty, DefId, Ty)>,
     /// Numbers negated, which must not turn out unsigned.
-    negated: Vec<(NodeId, Ty)>,
+    negated: Vec<(NodeId, Ty, bool)>,
     /// Projections waiting for their types to be known: `<args>::assoc`
     /// is the variable.
     pub(super) pending: Vec<(DefId, crate::ty::List, Ty)>,
@@ -854,10 +854,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 self.require_item(n, d, &args);
             }
         }
-        for (n, t) in std::mem::take(&mut self.negated) {
+        for (n, t, open) in std::mem::take(&mut self.negated) {
             let t = self.infer.resolve(t);
             if matches!(self.tcx.kind(t), TyKind::Uint(_)) {
-                self.err(n, ErrorKind::UnaryOpNotImplemented);
+                self.err(n, if open { ErrorKind::TraitNotImplemented } else { ErrorKind::UnaryOpNotImplemented });
             }
         }
         // `Vec<A> == Vec<A>` needs `A: PartialEq`.
@@ -2921,6 +2921,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 if let TyKind::Int(_) | TyKind::Uint(_) = tcx.kind(self.infer.shallow(target)) {
                     let mut lit = op;
                     while ast.kind(lit) == Kind::Unary && ast.token(ast.children(lit)[0]).0 == "-" {
+                        // (Its type is the cast's, known when it is negated.)
+                        for e in self.negated.iter_mut().filter(|e| e.0 == lit) {
+                            e.2 = false;
+                        }
                         lit = *ast.children(lit).last().unwrap();
                         while ast.kind(lit) == Kind::Paren {
                             lit = *ast.children(lit).last().unwrap();
@@ -3552,7 +3556,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 },
             },
             "-" if self.infer.is_numeric(s) => {
-                self.negated.push((n, t));
+                // (Of a number whose type is not known yet, the bound fails; of one that is, the operator.)
+                let open = self.infer.var_kind(self.infer.shallow(t)).is_some();
+                self.negated.push((n, t, open));
                 t
             }
             "!" if self.infer.is_integral(s) || tcx.kind(s) == TyKind::Bool => t,
@@ -4418,7 +4424,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
         }
         if variant.is_none() {
-            return self.err(n, ErrorKind::StructLiteralOfNonStruct);
+            // `Enum::Missing { .. }`: no such variant.
+            let enum_path = matches!(self.res(kids[0]), Some(Res::Partial(base, 1)) if matches!(**base, Res::Def(d) if self.r.defs[d.0 as usize].kind == DefKind::Enum));
+            return self.err(n, if enum_path { ErrorKind::AssocItemNotFound } else { ErrorKind::StructLiteralOfNonStruct });
         }
         adt_ty
     }

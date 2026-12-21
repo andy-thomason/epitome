@@ -6,6 +6,10 @@
 //! them is added to the crate root, as if written there. Each runs under
 //! `catch_unwind`; a `#[should_panic]` one passes if it panics.
 //!
+//! `--test-filter=a|b` keeps only the tests with `a` or `b` in their path:
+//! the rest are not compiled (a few modules of a large crate take seconds,
+//! not minutes).
+//!
 //! The runner takes `--list`, `--exact`, `--ignored` and name filters
 //! (substrings of `a::b::test`) as libtest does. It writes `test NAME ... `
 //! and flushes before each test, and a signal that kills the process
@@ -163,7 +167,7 @@ fn main() {
 
 /// Adds the runner `main` to crate `krate`'s root file; the number of
 /// tests it runs. An error is the reason it could not.
-pub fn add_test_main<'s>(session: &'s Session, crates: &mut [ParsedCrate<'s>], krate: usize) -> Result<usize, String> {
+pub fn add_test_main<'s>(session: &'s Session, crates: &mut [ParsedCrate<'s>], krate: usize, filter: &[String]) -> Result<usize, String> {
     let mut tests = Vec::new();
     let c = &crates[krate];
     // The `mod`s and tests, made `pub` so that the runner (in the root)
@@ -186,6 +190,11 @@ pub fn add_test_main<'s>(session: &'s Session, crates: &mut [ParsedCrate<'s>], k
         }
     }
     let c = &crates[krate];
+    // Only the tests whose path has one of `filter`'s texts in it: the
+    // others are not compiled at all.
+    if !filter.is_empty() {
+        tests.retain(|t| filter.iter().any(|f| t.path.contains(f.as_str())));
+    }
     tests.sort_by(|a, b| a.path.cmp(&b.path));
     tests.dedup_by(|a, b| a.path == b.path);
     let edition = c.edition;

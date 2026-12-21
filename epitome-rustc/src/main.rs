@@ -136,6 +136,7 @@ fn main() -> ExitCode {
     let (mut dump_mono, mut mono_stats) = (false, false);
     let (mut dump_ir, mut lower_stats) = (false, false);
     let mut test_mode = false;
+    let mut test_filter: Vec<String> = Vec::new();
     let mut output: Option<PathBuf> = None;
     let mut fn_crates: Option<PathBuf> = None;
     let mut link = Link::default();
@@ -222,6 +223,10 @@ fn main() -> ExitCode {
             "-o" => output = value("-o").map(PathBuf::from),
             "--lower-stats" => lower_stats = true,
             "--test" => test_mode = true,
+            _ if arg.starts_with("--test-filter") => {
+                test_mode = true;
+                test_filter = value("--test-filter").map(|v| v.split('|').map(str::to_string).collect()).unwrap_or_default();
+            }
             _ if arg.starts_with("-C") => {
                 let v = if arg == "-C" { value("-C").unwrap_or_default() } else { arg[2..].to_string() };
                 match v.strip_prefix("panic=") {
@@ -528,7 +533,7 @@ fn main() -> ExitCode {
     // `--test`: the crate's `#[test]` functions run by a `main` added to it.
     if test_mode {
         let last = crates.len() - 1;
-        if let Err(e) = epitome_rustc::testmain::add_test_main(&session, &mut crates, last) {
+        if let Err(e) = epitome_rustc::testmain::add_test_main(&session, &mut crates, last, &test_filter) {
             eprintln!("error: {e}");
             return ExitCode::FAILURE;
         }

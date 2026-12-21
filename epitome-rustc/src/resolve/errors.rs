@@ -55,7 +55,17 @@ impl Session {
             }
             let root = r.roots[k as usize];
             if r.lookup(root, "main", Ns::Value, root).is_none() {
-                out.push(self.diagnostic_at(&file.ast, file.ast.root, k, ErrorKind::MainNotFound));
+                // (At the end of the crate.)
+                let ast = &file.ast;
+                let len = ast.tokens_of(ast.root).len();
+                let tok = len.checked_sub(1).map(|j| ast.token_origin(ast.node(ast.root).first as usize + j).0);
+                match tok.and_then(|t| self.sources.find(t).map(|s| s.locate(t))) {
+                    Some(at) => {
+                        let kind = ErrorKind::MainNotFound;
+                        out.push(Diagnostic { krate: k, file: at.name, line: at.line, col: at.col, code: kind.code().expect("a diagnostic has a code"), kind });
+                    }
+                    None => out.push(self.diagnostic_at(ast, ast.root, k, ErrorKind::MainNotFound)),
+                }
             }
         }
         out

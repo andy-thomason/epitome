@@ -1726,7 +1726,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let Some(e) = expect.map(|e| self.infer.resolve(e)) else { return t };
         let plain = !tcx.has_infer(e)
             && !tcx.has_error(e)
-            && matches!(tcx.kind(e), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char)
+            && (matches!(tcx.kind(e), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char) || matches!(tcx.kind(e), TyKind::Tuple(l) if tcx.tys(l).is_empty()))
             && matches!(tcx.kind(self.infer.shallow(t)), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char | TyKind::Tuple(_) | TyKind::Adt(..) | TyKind::Str | TyKind::Ref(..));
         if plain {
             let ok = self.coerce(n, t, e);
@@ -3108,7 +3108,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
                             // (A receiver that comes to a type not known is that, not a method that is not there.)
                             self.err(n, ErrorKind::TypeLeftUnknown)
                         } else {
-                            self.err(n, ErrorKind::MethodNotFound)
+                            // (At the name of the method.)
+                            let at = self.ast.children(n).iter().copied().find(|&c| self.ast.kind(c) == Kind::Segment).unwrap_or(n);
+                            self.err(at, ErrorKind::MethodNotFound)
                         }
                     }
                 }
@@ -3209,11 +3211,17 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     }
                     if let Some(&body) = ak.get(i) {
                         let t = self.expr(body, expect.or(result));
+                        // (Of an arm that is a block, what is wrong is its tail, or its last statement.)
+                        let site = if ast.kind(body) == Kind::Block {
+                            self.kids(body).iter().rev().copied().find(|&c| is_expr(ast.kind(c)) || ast.kind(c) == Kind::ExprStmt).unwrap_or(body)
+                        } else {
+                            body
+                        };
                         let t = self.branch_to_expected(body, t, expect);
-                        let t = self.arm_to_expected(body, t, expect);
+                        let t = self.arm_to_expected(site, t, expect);
                         result = Some(match result {
                             None => t,
-                            Some(r) => self.join(body, r, t),
+                            Some(r) => self.join(site, r, t),
                         });
                     }
                 }

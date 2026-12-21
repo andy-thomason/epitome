@@ -53,6 +53,7 @@ mod image;
 pub(crate) use image::Image;
 pub(crate) use body::parse_str;
 mod intrinsic;
+mod reflect;
 mod pat;
 pub(crate) use body::{parse_char, parse_int};
 pub(crate) use pat::{is_expr, is_pattern, is_type};
@@ -319,6 +320,12 @@ pub(crate) struct Cx<'a, 's> {
     /// A function item in a vtable of the `Fn` traits: a function taking
     /// the (empty) receiver first, which calls it.
     pub fnshim: FastMap<Ty, Decl>,
+    /// The types a program took a `TypeId` of, by the id (`reflect.rs`).
+    pub typeids: std::sync::Mutex<FastMap<u128, Ty>>,
+    /// Whether the program calls `type_of`.
+    pub reflect: std::sync::atomic::AtomicBool,
+    /// `Option<usize>`, as `size_of_type_id` returns it.
+    pub option_usize: std::sync::Mutex<Option<Ty>>,
     pub target: Target,
     /// Whether `core` and `std` are built with `panic = "immediate-abort"`,
     /// where each of their panic functions aborts before anything else.
@@ -672,7 +679,7 @@ impl<'a, 's> Cx<'a, 's> {
         let sub = |solver: &mut Solver, t: Ty| crate::mono::sub(self.tcx, &self.typeck.hidden, solver, t, &params, args);
         let inputs: Vec<Ty> = self.tcx.tys(sig.inputs).into_iter().map(|t| sub(solver, t)).collect();
         let output = sub(solver, sig.output);
-        Ok((inputs, output, matches!(sig.abi, crate::ty::Abi::C | crate::ty::Abi::CUnwind), sig.variadic))
+        Ok((inputs, output, matches!(sig.abi, crate::ty::Abi::C | crate::ty::Abi::CUnwind | crate::ty::Abi::System | crate::ty::Abi::SystemUnwind), sig.variadic))
     }
 
     /// The type of closure `c` in its owner `d` at `l`.
@@ -954,7 +961,7 @@ impl Session {
         };
         let drops = crate::drops::DropInfo::new(tcx);
         let mut cx =
-            Cx { tcx, r, crates, typeck, index, lcx, fns: FastMap::default(), statics: FastMap::default(), drops, owning: Default::default(), fnptr: FastMap::default(), once: FastMap::default(), fnshim: FastMap::default(), immediate_abort: false, unwinds: false, target, const_eval: !evals.is_empty(), checked: evals.iter().map(|e| e.k).collect() };
+            Cx { tcx, r, crates, typeck, index, lcx, fns: FastMap::default(), statics: FastMap::default(), drops, owning: Default::default(), fnptr: FastMap::default(), once: FastMap::default(), fnshim: FastMap::default(), typeids: Default::default(), reflect: Default::default(), option_usize: Default::default(), immediate_abort: false, unwinds: false, target, const_eval: !evals.is_empty(), checked: evals.iter().map(|e| e.k).collect() };
         cx.immediate_abort = self.cfg_of(0).is_some_and(|c| c.has_value("panic", "immediate-abort"));
         cx.unwinds = self.cfg_of(0).is_some_and(|c| c.has_value("panic", "unwind"))
             && tcx.lang.contains_key("eh_personality")
@@ -1229,6 +1236,10 @@ impl Session {
             functions += 1;
             titles.insert(decl.g, item_title(&cx, d, l));
             lower_item(&cx, &mut m, *it, &decl, name, false, &mut notes, &mut partial, &mut failures);
+        }
+        // `core::mem::type_info`: the `Type`s, if the program asks for one.
+        if let Err(e) = reflect::define(&cx, &mut m) {
+            failures.push(Failure { item: Item::Fn(crate::resolve::DefId(0), tcx.list(Vec::new())), name: "epitome.type_of".to_string(), why: e });
         }
         // Statics whose values the evaluator does not know: a function
         // each that computes the value, run here (`image.rs`) for the

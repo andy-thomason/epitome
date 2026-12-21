@@ -206,7 +206,7 @@ pub(crate) fn lower_fn(cx: &Cx, m: &mut Module, it: Item, decl: &Decl, owns_env:
     };
     let mut fx = Fx::new(cx, b, body, decl.abi.output, &decl.name);
     fx.nounwind = closure.is_none()
-        && tcx.fn_sig[owner.0 as usize].is_some_and(|s| tcx.sig_of(s).abi == crate::ty::Abi::C);
+        && tcx.fn_sig[owner.0 as usize].is_some_and(|s| matches!(tcx.sig_of(s).abi, crate::ty::Abi::C | crate::ty::Abi::System));
     if decl.abi.caller {
         let n = fx.b.function().params.len();
         fx.caller = Some(fx.b.param(n - 1));
@@ -3521,7 +3521,7 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
         let TyKind::FnPtr(s) = tcx.kind(callee.ty) else { return Err("not a function pointer".into()) };
         let sig = tcx.sig_of(s);
         let inputs: Vec<Ty> = tcx.tys(sig.inputs);
-        let abi = self.cx.abi(self.b.module(), inputs, sig.output, sig.variadic, matches!(sig.abi, crate::ty::Abi::C | crate::ty::Abi::CUnwind))?;
+        let abi = self.cx.abi(self.b.module(), inputs, sig.output, sig.variadic, matches!(sig.abi, crate::ty::Abi::C | crate::ty::Abi::CUnwind | crate::ty::Abi::System | crate::ty::Abi::SystemUnwind))?;
         let (ret, params) = Cx::ir_fn_type(self.b.module(), &abi);
         let fty = self.b.module().types.function(ret, &params, abi.variadic);
         let target = self.imm(callee)?;

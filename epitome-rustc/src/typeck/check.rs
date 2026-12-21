@@ -1752,8 +1752,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let Some(e) = expect.map(|e| self.infer.resolve(e)) else { return t };
         let plain = !tcx.has_infer(e)
             && !tcx.has_error(e)
-            && (matches!(tcx.kind(e), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char) || matches!(tcx.kind(e), TyKind::Tuple(l) if tcx.tys(l).is_empty()))
-            && matches!(tcx.kind(self.infer.shallow(t)), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char | TyKind::Tuple(_) | TyKind::Adt(..) | TyKind::Str | TyKind::Ref(..));
+            && (matches!(tcx.kind(e), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char | TyKind::Adt(..)) || matches!(tcx.kind(e), TyKind::Tuple(l) if tcx.tys(l).is_empty()))
+            && matches!(tcx.kind(self.infer.shallow(t)), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char | TyKind::Tuple(_) | TyKind::Adt(..) | TyKind::Str | TyKind::Ref(..))
+            && (!matches!(tcx.kind(e), TyKind::Adt(..)) || matches!(tcx.kind(self.infer.shallow(t)), TyKind::Adt(..)));
         if plain {
             let ok = self.coerce(n, t, e);
             let _ = ok;
@@ -3220,6 +3221,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             Kind::Match => {
                 let scrut = self.expr(kids[0], None);
                 let mut result: Option<Ty> = None;
+                let mut arm_failed = false;
                 // Every arm's pattern first, then guards and bodies, as
                 // rustc does: a later arm's `&S` says what the value is.
                 for &arm in &kids[1..] {
@@ -3252,7 +3254,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
                             body
                         };
                         let t = self.branch_to_expected(body, t, expect);
-                        let t = self.arm_to_expected(site, t, expect);
+                        // (After one arm is wrong, the others are not said to be: it is the first.)
+                        let before = self.located.len();
+                        let t = if arm_failed { result.unwrap_or(t) } else { self.arm_to_expected(site, t, expect) };
+                        if self.located.len() > before {
+                            arm_failed = true;
+                        }
                         result = Some(match result {
                             None => t,
                             Some(r) => self.join(site, r, t),
@@ -4169,7 +4176,29 @@ impl<'a, 's> FnCtxt<'a, 's> {
                             })
                 })
             });
-            if method {
+            // A method of a trait the type (or the trait object) has.
+            let via_trait = !method && {
+                let mut found = false;
+                for (tr, item) in self.trait_candidates(name) {
+                    if self.r.defs[item.0 as usize].kind != DefKind::AssocFn || !self.has_self(item) {
+                        continue;
+                    }
+                    let p = self.probe();
+                    let params = tcx.all_params(item);
+                    let mut args = self.infer.instantiate(&params);
+                    args[0] = t;
+                    let own = tcx.generics[item.0 as usize].own.len();
+                    let targs = args[1..params.len() - own].to_vec();
+                    let holds = self.select(t, tr, &targs, 0).holds();
+                    self.rollback(p);
+                    if holds && matches!(tcx.kind(t), TyKind::Dyn(_) | TyKind::Param(_)) {
+                        found = true;
+                        break;
+                    }
+                }
+                found
+            };
+            if method || via_trait {
                 return self.err(n, ErrorKind::MethodAsField);
             }
             if matches!(tcx.kind(t), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char) {

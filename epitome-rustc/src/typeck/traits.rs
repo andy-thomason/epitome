@@ -552,6 +552,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
             cx.rollback(s);
             ok
         };
+        // A `str` is a `[u8]` as far as an auto trait goes.
+        if tcx.kind(t) == TyKind::Str {
+            let bytes = crate::ty::lower::prim(tcx, "u8");
+            let slice = self.mk(TyKind::Slice(bytes));
+            if self.auto_fails(slice, tr, &mut seen.clone()) {
+                return true;
+            }
+        }
         let negative = self.index.negative_impls.get(&tr).cloned().unwrap_or_default();
         // (Only the impls of crates this one depends on.)
         if negative.into_iter().any(|i| self.can_use(tcx.impls[i].def) && matches(self, i)) {
@@ -2157,7 +2165,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// function or constant): its type.
     pub(super) fn trait_assoc_value(&mut self, n: crate::ast::NodeId, t: Ty, name: &str) -> Option<Ty> {
         let tcx = self.tcx;
+        // (Of a type that is no parameter, only the traits in scope are looked in.)
+        let by_scope = !matches!(tcx.kind(self.infer.shallow(t)), TyKind::Dyn(_) | TyKind::Param(_) | TyKind::Opaque(..) | TyKind::Projection(..) | TyKind::Infer(_) | TyKind::Error)
+            && self.ast.is_original(n);
         for (tr, item) in self.trait_candidates(name) {
+            if by_scope && !self.in_scope(tr) && !self.in_some_block(tr) {
+                continue;
+            }
             let s = self.probe();
             let params = tcx.all_params(item);
             let mut args = self.infer.instantiate(&params);

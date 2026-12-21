@@ -211,6 +211,21 @@ impl<'s> Walk<'_, 's> {
                             self.report(a, ErrorKind::ConstraintHere);
                         }
                         let trait_ = matches!(res, Some(&Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Trait | DefKind::TraitAlias));
+                        // `Tr<Assoc = T>` of a generic associated type: its own arguments are missing.
+                        if let Some(&Res::Def(td)) = res
+                            && self.r.defs[td.0 as usize].kind == DefKind::Trait
+                            && let Some(cname) = ast.child(a, Kind::Name).map(|x| ast.token(x).ident_name())
+                        {
+                            let (tast, titem) = self.def_ast(td);
+                            let wants = tast.children(titem).iter().any(|&m| {
+                                tast.kind(m) == Kind::TypeAlias
+                                    && tast.child(m, Kind::Name).is_some_and(|x| tast.token(x).ident_name() == cname)
+                                    && tast.child(m, Kind::Generics).is_some_and(|g| !tast.children(g).is_empty())
+                            });
+                            if wants && ast.child(a, Kind::GenericArgs).is_none() {
+                                self.report(a, ErrorKind::GenericCount);
+                            }
+                        }
                         // (Not on a type, a parameter, `Self`, an earlier segment, or the trait of `<T as Trait<..>>`.)
                         let typed = matches!(res, Some(Res::Def(_) | Res::PrimTy(_) | Res::Generic(_) | Res::SelfTy(..) | Res::Partial(..)));
                         if !bound && !trait_ && typed || self.parent(1) == Some(Kind::ImplTrait) || !last || self.parent(2) == Some(Kind::QSelf) && trait_ {

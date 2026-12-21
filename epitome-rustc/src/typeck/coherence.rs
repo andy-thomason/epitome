@@ -361,6 +361,25 @@ impl<'a, 's> Cx<'a, 's> {
         }
     }
 
+    /// How many traits that are not auto the trait alias `d` stands for (the aliases in it too).
+    fn plain_traits(&self, d: DefId, depth: u32) -> usize {
+        let (other, item) = self.ast(d);
+        let def = &self.r.defs[d.0 as usize];
+        let mut n = 0;
+        if depth > 8 {
+            return 0;
+        }
+        for &b in other.child(item, Kind::Bounds).map_or(&[][..], |bs| other.children(bs)) {
+            let Some(bp) = other.child(b, Kind::Path) else { continue };
+            match self.r.res_of(def.krate as usize, def.file as usize, bp) {
+                Some(&Res::Def(t)) if self.r.defs[t.0 as usize].kind == DefKind::Trait && !self.tcx.traits.get(&t).is_some_and(|x| x.is_auto) => n += 1,
+                Some(&Res::Def(t)) if self.r.defs[t.0 as usize].kind == DefKind::TraitAlias => n += self.plain_traits(t, depth + 1),
+                _ => {}
+            }
+        }
+        n
+    }
+
     /// Whether a bound of trait `d` gives `Self` as an argument, written
     /// or by default (`trait T: PartialEq`).
     fn self_argument(&self, d: DefId, bound: NodeId) -> bool {
@@ -748,17 +767,7 @@ impl<'a, 's> Cx<'a, 's> {
                 let Some(&Res::Def(d)) = self.r.res_of(k as usize, f as usize, p) else { continue };
                 // (A trait alias is the traits it names.)
                 if self.r.defs[d.0 as usize].kind == DefKind::TraitAlias {
-                    let (other, item) = self.ast(d);
-                    let def = &self.r.defs[d.0 as usize];
-                    let named = other.child(item, Kind::Bounds).map_or(0, |bs| {
-                        other
-                            .children(bs)
-                            .iter()
-                            .filter_map(|&b| other.child(b, Kind::Path))
-                            .filter(|&bp| matches!(self.r.res_of(def.krate as usize, def.file as usize, bp), Some(&Res::Def(t)) if self.r.defs[t.0 as usize].kind == DefKind::Trait && !self.tcx.traits.get(&t).is_some_and(|x| x.is_auto)))
-                            .count()
-                    });
-                    plain += named;
+                    plain += self.plain_traits(d, 0);
                     continue;
                 }
                 if self.r.defs[d.0 as usize].kind != DefKind::Trait || self.tcx.traits.get(&d).is_some_and(|t| t.is_auto) {

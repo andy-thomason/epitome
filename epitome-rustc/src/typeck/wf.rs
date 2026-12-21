@@ -491,11 +491,21 @@ fn clauses<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, out: &mut Vec<(u32, u32, Nod
         for sup in &tr.supertraits {
             let params = tcx.all_params(sup.def);
             let args = tcx.tys(sup.args);
-            if params.len() != args.len() + 1 {
+            if params.len() < args.len() + 1 {
                 continue;
             }
             // (Others are judged as the types they are.)
-            let bad = params[1..].iter().zip(&args).any(|(&p, &a)| a == me && bad_argument(tcx, env, d, p, a));
+            let mut bad = params[1..].iter().zip(&args).any(|(&p, &a)| a == me && bad_argument(tcx, env, d, p, a));
+            // A parameter left to its default, `Rhs = Self`.
+            let defaults = &tcx.generics[sup.def.0 as usize].defaults;
+            for i in args.len()..params.len() - 1 {
+                if let Some(Some(def)) = defaults.get(i + 1)
+                    && matches!(tcx.kind(*def), TyKind::Param(x) if x == params[0])
+                    && bad_argument(tcx, env, d, params[i + 1], me)
+                {
+                    bad = true;
+                }
+            }
             if bad && let Some(n) = ast.child(node, Kind::Bounds) {
                 out.push((k, f, n, ErrorKind::TraitNotImplemented));
             }

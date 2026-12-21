@@ -681,6 +681,21 @@ impl<'a, 's> FnCtxt<'a, 's> {
         if var == Some(VarKind::General) {
             return Select::Ambiguous;
         }
+        // A closure of this body is `Clone` and `Copy` when what it holds is.
+        if let TyKind::Closure(c, _, _) = tcx.kind(t)
+            && self.closures.contains(&c)
+            && ["clone", "copy"].iter().any(|n| tcx.lang.get(n) == Some(&tr))
+        {
+            let mut ambiguous = false;
+            for e in self.captured_types(c) {
+                match self.select(e, tr, &[], depth + 1) {
+                    Select::Yes(_) => {}
+                    Select::No => return Select::No,
+                    Select::Ambiguous => ambiguous = true,
+                }
+            }
+            return if ambiguous { Select::Ambiguous } else { Select::Yes(Source::Builtin(None)) };
+        }
         if self.is_builtin_marker(tr, t) {
             return Select::Yes(Source::Builtin(None));
         }

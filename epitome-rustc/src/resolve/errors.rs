@@ -133,7 +133,38 @@ impl Session {
                     ErrorKind::UnresolvedImport
                 };
                 let ast = &crates[k as usize].files[imp.file as usize].ast;
-                out.push(self.diagnostic_at(ast, imp.node, k, kind));
+                // (Where the path is, not the attributes before the `use`.)
+                let mut at = if ast.kind(imp.node) == Kind::Use { ast.child(imp.node, Kind::UseTree).unwrap_or(imp.node) } else { imp.node };
+                // A private module on the way, written before the `{`: said where that is.
+                if kind == ErrorKind::PrivateName && ast.kind(at) == Kind::UseTree {
+                    let own = ast.child(at, Kind::Path).map_or(0, |p| ast.children(p).iter().filter(|&&sg| ast.token(sg).0 != "self").count());
+                    let names: Vec<&str> = imp.path.clone();
+                    let first = (1..=names.len()).find(|&j| private(r, k, imp.module, imp.rooted, &names[..j], imp.edition));
+                    if let Some(j) = first
+                        && j + own <= names.len()
+                        && own < names.len()
+                    {
+                        // The tree of the group this one is in.
+                        let mut parent = None;
+                        for x in 0..ast.nodes.len() as u32 {
+                            if ast.children(NodeId(x)).contains(&at) {
+                                parent = Some(NodeId(x));
+                                break;
+                            }
+                        }
+                        if let Some(g) = parent
+                            && ast.kind(g) == Kind::UseGroup
+                        {
+                            for x in 0..ast.nodes.len() as u32 {
+                                if ast.children(NodeId(x)).contains(&g) {
+                                    at = NodeId(x);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                out.push(self.diagnostic_at(ast, at, k, kind));
             }
             for (f, file) in crates[k as usize].files.iter().enumerate() {
                 let ast = &file.ast;

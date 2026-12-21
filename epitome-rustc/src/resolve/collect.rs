@@ -615,7 +615,7 @@ impl<'c, 'r, 's> Collector<'c, 'r, 's> {
         }
         let (krate, file) = (self.krate, self.file);
         let import = |r: &mut Resolver<'s>, path: Vec<&'s str>, kind: ImportKind<'s>| {
-            r.imports.push(Import { module: m, krate, path, rooted, kind, vis, file, node: item, edition });
+            r.imports.push(Import { module: m, krate, path, rooted, kind, vis, file, node: tree, edition });
         };
         match tail.map(|t| (t, self.ast.kind(t))) {
             Some((_, Kind::UseGlob)) => import(self.r, path, ImportKind::Glob),

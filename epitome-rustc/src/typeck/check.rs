@@ -4150,7 +4150,18 @@ impl<'a, 's> FnCtxt<'a, 's> {
             let method = head(tcx, t).and_then(|h| self.index.inherent.get(&h)).into_iter().flatten().any(|&i| {
                 let def = &self.r.defs[tcx.impls[i].def.0 as usize];
                 let ast = &self.env.crates[def.krate as usize].files[def.file as usize].ast;
-                ast.children(def.node).iter().any(|&m| ast.kind(m) == Kind::Fn && ast.child(m, Kind::Name).is_some_and(|x| ast.token(x).ident_name() == name))
+                // (A method, not an associated function; and one that is seen here.)
+                let here = self.r.defs[self.owner.0 as usize].parent;
+                ast.children(def.node).iter().any(|&m| {
+                    ast.kind(m) == Kind::Fn
+                        && ast.child(m, Kind::Name).is_some_and(|x| ast.token(x).ident_name() == name)
+                        && ast.child(m, Kind::Params).is_some_and(|p| ast.child(p, Kind::SelfParam).is_some())
+                        && (ast.child(m, Kind::Visibility).is_some()
+                            || match (def.parent, here) {
+                                (Some(at), Some(from)) => self.r.visible(crate::resolve::Vis::Restricted(self.r.modules[at.0 as usize].normal), from),
+                                _ => true,
+                            })
+                })
             });
             if method {
                 return self.err(n, ErrorKind::MethodAsField);

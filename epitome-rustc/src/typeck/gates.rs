@@ -377,6 +377,14 @@ impl Walk<'_, '_> {
             }
         }
         if matches!(kind, Kind::MacroRules | Kind::TokenTree) {
+            // (The attributes of a macro are written where it is.)
+            if kind == Kind::MacroRules {
+                for &c in ast.children(n) {
+                    if ast.kind(c) == Kind::Attribute {
+                        self.walk_in(c, kind);
+                    }
+                }
+            }
             return;
         }
         let kids = ast.children(n);

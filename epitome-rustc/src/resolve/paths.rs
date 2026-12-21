@@ -102,12 +102,15 @@ impl<'w, 's> Walker<'w, 's> {
                 // a macro's body, then one written outside any macro (the
                 // locals at the macro's definition, approximately).
                 let ctx = self.r.ctx_of(name);
+                // (Those bound before the macro was written: a macro written
+                // after `let it`, in the same function, sees it.)
+                let body_start = if ctx != 0 && ctx < super::PROC_CTX { self.r.macro_bodies.get(ctx as usize - 1).map(|b| b.0) } else { None };
                 let find = |c: u32| {
                     self.ribs.iter().rev().find_map(|rib| {
                         rib.values
                             .iter()
                             .rev()
-                            .find(|(n, x, _)| *n == name && (*x == c || *x == ANY_CTX))
+                            .find(|(n, x, _)| *n == name && (*x == c || *x == ANY_CTX) && (c == ctx || body_start.is_none_or(|b| (n.as_ptr() as usize) < b)))
                             .map(|v| v.2.clone())
                     })
                 };

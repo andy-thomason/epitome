@@ -6,7 +6,7 @@ use crate::ast::{Kind, NodeId};
 use crate::borrowck::Diagnostic;
 use crate::error::ErrorKind;
 use crate::hash::FastSet;
-use crate::resolve::{DefId, DefKind, ModId, Resolver, Vis};
+use crate::resolve::{DefId, DefKind, ModId, Ns, Resolver, Vis};
 use crate::session::{ParsedCrate, Session};
 use crate::ty::{AdtKind, Ty, TyCtxt, TyKind};
 
@@ -58,7 +58,28 @@ impl Walk<'_, '_> {
                     Some(m) => Vis::Restricted(self.r.modules[m.0 as usize].normal),
                     None => Vis::Public,
                 },
-                Some(_) => Vis::Public,
+                // `pub(in path)`: the module the path names, if it does.
+                Some(p) => {
+                    let mut segs = p.split("::").map(str::trim).filter(|s| !s.is_empty() && *s != "in");
+                    let mut at = match segs.next() {
+                        Some("crate") => Some(self.r.roots[def.krate as usize]),
+                        Some("self") => Some(normal),
+                        Some("super") => self.r.modules[normal.0 as usize].parent.map(|m| self.r.modules[m.0 as usize].normal),
+                        Some(first) => self.r.lookup(self.r.roots[def.krate as usize], first, Ns::Type, normal).and_then(|x| self.r.module_of_res(&x)),
+                        None => None,
+                    };
+                    for s in segs {
+                        at = match (at, s) {
+                            (Some(m), "super") => self.r.modules[m.0 as usize].parent.map(|m| self.r.modules[m.0 as usize].normal),
+                            (Some(m), s) => self.r.lookup(m, s, Ns::Type, m).and_then(|x| self.r.module_of_res(&x)),
+                            (None, _) => None,
+                        };
+                    }
+                    match at {
+                        Some(m) => Vis::Restricted(m),
+                        None => Vis::Public,
+                    }
+                }
             },
         };
         !self.r.visible(vis, from)
@@ -137,6 +158,25 @@ impl Walk<'_, '_> {
             }
             Kind::StructExpr | Kind::StructPat => {
                 if let Some(d) = types[n.0 as usize].and_then(|t| self.adt(t)) {
+                    // (One error says every private field the expression names or takes.)
+                    let mut hidden: Vec<NodeId> = Vec::new();
+                    // `S { a, ..base }` takes the fields it leaves out from `base`.
+                    if ast.kind(n) == Kind::StructExpr
+                        && let Some(&base) = kids.iter().find(|&&c| ast.kind(c) == Kind::StructBase)
+                        && let Some(adt) = self.tcx.adts.get(&d)
+                        && adt.kind == AdtKind::Struct
+                        && let Some(v) = adt.variants.first()
+                    {
+                        let named: Vec<&str> = kids[1..]
+                            .iter()
+                            .filter(|&&c| ast.kind(c) == Kind::FieldInit)
+                            .filter_map(|&c| ast.children(c).iter().copied().find(|&x| ast.kind(x) == Kind::Name))
+                            .map(|x| ast.token(x).ident_name())
+                            .collect();
+                        if v.fields.iter().any(|x| !named.contains(&x.name) && self.hidden_field(d, x.name, module)) {
+                            hidden.push(base);
+                        }
+                    }
                     for &c in &kids[1..] {
                         let name = match ast.kind(c) {
                             Kind::FieldInit => ast.children(c).iter().copied().find(|&x| ast.kind(x) == Kind::Name),
@@ -149,8 +189,11 @@ impl Walk<'_, '_> {
                         if let Some(text) = text
                             && self.hidden_field(d, text, module)
                         {
-                            found.push((c, ErrorKind::PrivateFieldNamed));
+                            hidden.push(c);
                         }
+                    }
+                    if let Some(&first) = hidden.iter().min_by_key(|n| n.0) {
+                        found.push((first, ErrorKind::PrivateFieldNamed));
                     }
                 }
             }

@@ -281,6 +281,19 @@ impl<'s> Check<'_, 's> {
                 }
             }
         }
+        // `for<T> (): Sized`: a type bound where a parameter has the name.
+        if matches!(kind, Kind::WherePredicate | Kind::TraitBound)
+            && let Some(g) = ast.child(n, Kind::ForLifetimes)
+        {
+            let mut seen: FastSet<Name<'s>> = generics.iter().copied().collect();
+            for &p in ast.children(g) {
+                if matches!(ast.kind(p), Kind::TypeParam | Kind::ConstParam)
+                    && let Some((at, name)) = self.name(p)
+                {
+                    self.once(&mut seen, name, at, ErrorKind::ParameterTwice);
+                }
+            }
+        }
         if kind == Kind::UnsafeBinderType {
             lifetimes.extend(ast.children(n).iter().filter(|&&c| ast.kind(c) == Kind::Lifetime).map(|&c| ast.token(c).0));
         }

@@ -622,7 +622,7 @@ impl<'c, 'r, 's> Collector<'c, 'r, 's> {
             Some((g, Kind::UseGroup)) => {
                 // `use foo::{};` binds nothing, but `foo` must exist.
                 if self.ast.children(g).is_empty() && !path.is_empty() {
-                    import(self.r, path.clone(), ImportKind::Single("_"));
+                    import(self.r, path.clone(), ImportKind::Single("{}"));
                 }
                 for sub in self.ast.children(g).to_vec() {
                     self.use_tree(sub, path.clone(), rooted, edition, m, vis, item);

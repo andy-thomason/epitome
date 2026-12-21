@@ -239,12 +239,24 @@ impl<'a, 's> Cx<'a, 's> {
             }
         }
         // A lifetime the header does not name, that an associated type does.
-        let header: Vec<&str> = ast
-            .children(item)
-            .iter()
-            .filter(|&&c| crate::lower::is_type(ast.kind(c)) || ast.kind(c) == Kind::ImplTrait)
-            .flat_map(|&c| ast.tokens_of(c).iter().map(|t| t.0))
-            .collect();
+        // (Not what a projection, `<T as Tr<'a>>::A`, names: it constrains none.)
+        fn written<'a>(ast: &crate::ast::Ast<'a>, n: NodeId, out: &mut Vec<&'a str>) {
+            if ast.kind(n) == Kind::Path && ast.child(n, Kind::QSelf).is_some() {
+                return;
+            }
+            if ast.children(n).is_empty() {
+                out.push(ast.token(n).0);
+            }
+            for &c in ast.children(n) {
+                written(ast, c, out);
+            }
+        }
+        let mut header: Vec<&str> = Vec::new();
+        for &c in ast.children(item) {
+            if crate::lower::is_type(ast.kind(c)) || ast.kind(c) == Kind::ImplTrait {
+                written(ast, c, &mut header);
+            }
+        }
         let in_assoc: Vec<&str> = ast
             .children(item)
             .iter()
@@ -295,7 +307,11 @@ impl<'a, 's> Cx<'a, 's> {
                 _ => {}
             }
         }
-        if tcx.lang.get("drop") == Some(&tr.def) && !imp.negative && !tcx.has_error(imp.self_ty) && !matches!(tcx.kind(imp.self_ty), TyKind::Adt(..)) {
+        let foreign = match tcx.kind(imp.self_ty) {
+            TyKind::Adt(d, _) => self.r.defs[d.0 as usize].krate != self.r.defs[imp.def.0 as usize].krate,
+            _ => true,
+        };
+        if (tcx.lang.get("drop") == Some(&tr.def) || tcx.lang.get("async_drop") == Some(&tr.def)) && !imp.negative && !tcx.has_error(imp.self_ty) && foreign {
             let at = ast.child(item, Kind::ImplTrait);
             self.report(imp.def, at, ErrorKind::DropOnNonAdt);
         }
@@ -317,7 +333,7 @@ impl<'a, 's> Cx<'a, 's> {
         }
         let params = tcx.all_params(d);
         let args = tcx.tys(l);
-        if params.len() != args.len() || adt.kind == AdtKind::Union {
+        if params.len() != args.len() {
             return;
         }
         let mut solver = Solver::for_owner(tcx, self.r, self.crates, self.index, imp.def);

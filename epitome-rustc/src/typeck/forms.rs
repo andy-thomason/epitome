@@ -202,11 +202,23 @@ impl<'s> Walk<'_, 's> {
                     Kind::Lifetime if other && counted => self.report(a, ErrorKind::ArgumentOrder),
                     Kind::Lifetime => {}
                     Kind::AssocConstraint => {
+                        // `C<X = u32> = ()`: the constraint's own arguments take none (said twice).
+                        if let Some(inner) = ast.child(a, Kind::GenericArgs)
+                            && let Some(&c) = ast.children(inner).iter().find(|&&c| ast.kind(c) == Kind::AssocConstraint)
+                        {
+                            self.report(c, ErrorKind::ConstraintHere);
+                            self.report(a, ErrorKind::ConstraintHere);
+                        }
                         let trait_ = matches!(res, Some(&Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Trait | DefKind::TraitAlias));
                         // (Not on a type, a parameter, `Self`, an earlier segment, or the trait of `<T as Trait<..>>`.)
-                        let typed = matches!(res, Some(Res::Def(_) | Res::PrimTy(_) | Res::Generic(_) | Res::SelfTy(..)));
+                        let typed = matches!(res, Some(Res::Def(_) | Res::PrimTy(_) | Res::Generic(_) | Res::SelfTy(..) | Res::Partial(..)));
                         if !bound && !trait_ && typed || self.parent(1) == Some(Kind::ImplTrait) || !last || self.parent(2) == Some(Kind::QSelf) && trait_ {
                             self.report(a, ErrorKind::ConstraintHere);
+                            // (`<T as Trait<A = X>>::A` is said three times.)
+                            if self.parent(2) == Some(Kind::QSelf) && trait_ && last {
+                                self.report(path, ErrorKind::ConstraintHere);
+                                self.report(g, ErrorKind::ConstraintHere);
+                            }
                         }
                     }
                     _ => other = true,
@@ -221,6 +233,7 @@ impl<'s> Walk<'_, 's> {
         {
             let (other, item) = self.def_ast(d);
             let params: Vec<Kind> = other.child(item, Kind::Generics).map(|g| other.children(g).iter().map(|&p| other.kind(p)).filter(|&k| k != Kind::LifetimeParam).collect()).unwrap_or_default();
+            let written = ast.children(g).iter().filter(|&&a| !matches!(ast.kind(a), Kind::Lifetime | Kind::AssocConstraint)).count();
             let wrong: Vec<NodeId> = ast
                 .children(g)
                 .iter()
@@ -228,7 +241,9 @@ impl<'s> Walk<'_, 's> {
                 .filter(|&a| !matches!(ast.kind(a), Kind::Lifetime | Kind::AssocConstraint))
                 .zip(&params)
                 .filter(|&(a, &p)| {
-                    p == Kind::TypeParam
+                    // A type where a constant parameter is: `f::<[u8; 3]>()`.
+                    p == Kind::ConstParam && params.len() == written && matches!(ast.kind(a), Kind::ArrayType | Kind::TupleType | Kind::RefType | Kind::SliceType | Kind::PtrType | Kind::FnPtrType | Kind::NeverType)
+                        || p == Kind::TypeParam
                         && (matches!(ast.kind(a), Kind::Literal | Kind::Block | Kind::Unary)
                             // A constant parameter, or a function, named as a type.
                             || ast.kind(a) == Kind::PathType
@@ -240,7 +255,8 @@ impl<'s> Walk<'_, 's> {
                 })
                 .map(|x| x.0)
                 .collect();
-            for a in wrong {
+            // (The first is said; the rest follow from it.)
+            for a in wrong.into_iter().take(1) {
                 self.report(a, ErrorKind::ArgumentOrder);
             }
         }
@@ -273,6 +289,20 @@ impl<'s> Walk<'_, 's> {
                     && ast.children(path).len() == 2
                     && ast.children(path).first().is_some_and(|&seg| ast.token(seg).0 != "Self")
                     && self.r.defs[d.0 as usize].parent.is_some_and(|p| self.r.modules[p.0 as usize].def.is_some_and(|t| self.r.defs[t.0 as usize].kind == DefKind::Trait)) =>
+            {
+                self.report(n, ErrorKind::AmbiguousAssoc);
+            }
+            // `<dyn Trait>::Assoc`, `<<T as Tr>::A>::B`: no trait is said.
+            _ if !self.features.contains("inherent_associated_types")
+                && ast.child(path, Kind::QSelf).is_some_and(|q| {
+                    ast.children(q).len() == 1
+                        && ast.children(path).len() == 2
+                        && match ast.kind(ast.children(q)[0]) {
+                            Kind::DynTraitType => true,
+                            Kind::PathType => ast.child(ast.children(q)[0], Kind::Path).is_some_and(|inner| ast.child(inner, Kind::QSelf).is_some_and(|iq| ast.children(iq).len() == 2)),
+                            _ => false,
+                        }
+                }) =>
             {
                 self.report(n, ErrorKind::AmbiguousAssoc);
             }
@@ -309,9 +339,16 @@ impl<'s> Walk<'_, 's> {
         }
         use TyKind::*;
         let plain = |t: TyKind| matches!(t, Int(_) | Uint(_) | Float(_) | Bool | Char);
+        // (A variant with no fields but a discriminant of its own, `V() = 1`, is no unit.)
+        let explicit = |v: &crate::ty::VariantDef| {
+            v.def.is_some_and(|vd| {
+                let (a, node) = self.def_ast(vd);
+                a.children(node).iter().any(|&c| crate::lower::is_expr(a.kind(c)))
+            })
+        };
         // Whether `t` is a struct, or an enum with data.
         let compound = |t: TyKind| match t {
-            Adt(d, _) => tcx.adts.get(&d).is_some_and(|a| a.kind != AdtKind::Enum || a.variants.iter().any(|v| !v.fields.is_empty())),
+            Adt(d, _) => tcx.adts.get(&d).is_some_and(|a| a.kind != AdtKind::Enum || a.variants.iter().any(|v| !v.fields.is_empty() || v.kind != crate::ty::CtorKind::Unit && explicit(v))),
             Tuple(_) | Array(..) | Str | Slice(_) => true,
             _ => false,
         };
@@ -698,7 +735,7 @@ impl<'s> Walk<'_, 's> {
         }
         for imp in mine {
             let ImportKind::Single(name) = imp.kind else { continue };
-            if name == "_" || !ast.is_original(imp.node) {
+            if name == "_" || name == "{}" || !ast.is_original(imp.node) {
                 continue;
             }
             let Some((mut at, used)) = r.path_start(&imp.path, imp.rooted, imp.module, k, imp.edition) else { continue };
@@ -843,6 +880,7 @@ impl<'s> Walk<'_, 's> {
         }
         match kind {
             Kind::RefType if in_generics && !kids.iter().any(|&c| ast.kind(c) == Kind::Lifetime) => self.report(n, ErrorKind::AnonymousHere),
+            Kind::Lifetime if self.parent(1) == Some(Kind::LifetimeParam) && self.parent(2) == Some(Kind::ForLifetimes) && ast.token(n).0 == "'_" && ast.children(self.above[self.above.len() - 1]).first() == Some(&n) => self.report(n, ErrorKind::AnonymousHere),
             Kind::Lifetime if in_generics && ast.token(n).0 == "'_" => self.report(n, ErrorKind::AnonymousHere),
             Kind::ImplTraitType => self.impl_trait(n),
             Kind::Path => {
@@ -863,7 +901,8 @@ impl<'s> Walk<'_, 's> {
             }
             Kind::MethodCall => {
                 // (`x.m::<T = u8>()`: a method takes no associated item constraints.)
-                if let Some(g) = ast.child(n, Kind::GenericArgs) {
+                let g = ast.child(n, Kind::GenericArgs).or_else(|| ast.child(n, Kind::Segment).and_then(|s| ast.child(s, Kind::GenericArgs)));
+                if let Some(g) = g {
                     for &a in ast.children(g) {
                         if ast.kind(a) == Kind::AssocConstraint {
                             self.report(a, ErrorKind::ConstraintHere);
@@ -872,6 +911,8 @@ impl<'s> Walk<'_, 's> {
                 }
             }
             Kind::PathType => self.path_type(n),
+            // `Foo + Send`: a trait object with no `dyn`.
+            Kind::DynTraitType if self.edition >= Edition::E2021 && !ast.children(n).iter().any(|&c| ast.kind(c) == Kind::Keyword) => self.report(n, ErrorKind::TraitAsType),
             // `[u8; _]` in a signature, a constant, a field or a closure's parameter.
             Kind::Underscore if self.parent(1) == Some(Kind::ArrayType) => {
                 let named = self.above.iter().rev().find_map(|&a| match self.ast.kind(a) {
@@ -914,6 +955,15 @@ impl<'s> Walk<'_, 's> {
                         });
                         owner.is_some_and(|o| self.shadowed.insert(o))
                     }) =>
+            {
+                self.report(n, ErrorKind::BindingShadows);
+            }
+            // `None @ _`: the prelude's unit variant.
+            Kind::IdentPat
+                if ast.child(n, Kind::Name).is_some_and(|nm| ast.token(nm).ident_name() == "None")
+                    && kids.iter().any(|&c| !matches!(ast.kind(c), Kind::Name | Kind::Keyword))
+                    && self.r.res_of(self.k as usize, self.f as usize, n).is_none()
+                    && self.r.file_modules[self.k as usize].get(self.f as usize).is_some_and(|&m| self.r.lookup(m, "None", Ns::Value, m).is_none()) =>
             {
                 self.report(n, ErrorKind::BindingShadows);
             }
@@ -972,7 +1022,7 @@ impl<'s> Walk<'_, 's> {
                 }
             }
             Kind::Struct | Kind::Enum | Kind::Union => self.unused_parameters(n),
-            Kind::Fn if keyword(ast, n, "const") && matches!(self.parent(1), Some(Kind::Trait | Kind::Impl)) && !self.features.contains("const_trait_impl") => {
+            Kind::Fn if keyword(ast, n, "const") && matches!(self.parent(1), Some(Kind::Trait | Kind::Impl)) => {
                 let of_trait = self.above.last().is_some_and(|&a| ast.kind(a) == Kind::Trait || ast.child(a, Kind::ImplTrait).is_some());
                 if of_trait {
                     self.report(n, ErrorKind::ConstInTrait);
@@ -982,7 +1032,7 @@ impl<'s> Walk<'_, 's> {
                 let of = self.parent(2);
                 let at = self.above.len().checked_sub(2).map(|i| self.above[i]);
                 let trait_member = of == Some(Kind::Trait) || of == Some(Kind::Impl) && at.is_some_and(|a| ast.child(a, Kind::ImplTrait).is_some());
-                if matches!(self.parent(1), Some(Kind::Impl | Kind::ExternBlock | Kind::Variant)) || trait_member && matches!(self.parent(1), Some(Kind::Fn | Kind::Const | Kind::TypeAlias)) {
+                if matches!(self.parent(1), Some(Kind::Impl | Kind::ExternBlock | Kind::Variant)) || matches!(self.parent(1), Some(Kind::FieldDef | Kind::TupleField)) && self.parent(3) == Some(Kind::Variant) || trait_member && matches!(self.parent(1), Some(Kind::Fn | Kind::Const | Kind::TypeAlias)) {
                     self.report(n, ErrorKind::VisibilityHere);
                 }
             }
@@ -1028,6 +1078,10 @@ fn plain(tcx: &TyCtxt, t: Ty, depth: u32) -> bool {
             TyKind::Tuple(l) | TyKind::Adt(_, l) => all(l),
             TyKind::Ref(_, x) | TyKind::Ptr(_, x) | TyKind::Slice(x) => plain(tcx, x, depth + 1),
             TyKind::Dyn(d) => tcx.dyn_of(d).traits.iter().all(|t| all(t.args) && t.bindings.iter().all(|b| plain(tcx, b.1, depth + 1))),
+            TyKind::FnPtr(s) => {
+                let sig = tcx.sig_of(s);
+                all(sig.inputs) && plain(tcx, sig.output, depth + 1)
+            }
             // (An array whose length is a number: any other is an
             // expression two signatures may write differently.)
             TyKind::Array(x, c) => matches!(tcx.const_of(c), crate::ty::Const::Value(_)) && plain(tcx, x, depth + 1),
@@ -1143,7 +1197,7 @@ impl Session {
                 };
                 let written: Vec<NodeId> = ast.child(m, Kind::Params).map(|p| ast.children(p).iter().copied().filter(|&c| matches!(ast.kind(c), Kind::Param | Kind::SelfParam)).collect()).unwrap_or_default();
                 let at = ia.iter().zip(&ib).position(|(&x, &y)| differs(x, y)).and_then(|n| written.get(n).copied()).or_else(|| differs(a.output, b.output).then(|| ast.child(m, Kind::RetType).unwrap_or(m)));
-                let at = at.or_else(|| (a.unsafety && !b.unsafety || a.abi != b.abi).then_some(m));
+                let at = at.or_else(|| (a.unsafety != b.unsafety || a.abi != b.abi).then_some(m));
                 if let Some(at) = at {
                     out.push(self.diagnostic_at(ast, at, def.krate, ErrorKind::MethodTypeDiffers));
                 }

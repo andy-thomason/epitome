@@ -156,6 +156,10 @@ pub enum Abi {
     /// `"C-unwind"` (and `"system-unwind"`): C's convention, and a panic may
     /// unwind through it, which `C` does not allow.
     CUnwind,
+    /// `"system"`: C's on these targets, but its own type.
+    System,
+    /// `"system-unwind"`.
+    SystemUnwind,
     Other,
 }
 
@@ -164,8 +168,11 @@ impl Abi {
     /// supported (`"system"` is `"C"` but on 32-bit Windows).
     pub fn named(s: &str) -> Abi {
         match s {
-            "C" | "system" => Abi::C,
-            "C-unwind" | "system-unwind" => Abi::CUnwind,
+            "Rust" => Abi::Rust,
+            "C" => Abi::C,
+            "system" => Abi::System,
+            "C-unwind" => Abi::CUnwind,
+            "system-unwind" => Abi::SystemUnwind,
             _ => Abi::Other,
         }
     }

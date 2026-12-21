@@ -598,11 +598,48 @@ impl Fx<'_, '_, '_, '_> {
                 let mut key = String::new();
                 self.cx.type_key(t, &mut key);
                 let h = fnv128(key.as_bytes());
+                super::reflect::note(self.cx, t, h);
                 let i128t = self.b.module().types.int(128);
                 let v = self.int_const(i128t, h);
                 let p = self.temp(output)?;
                 self.store_imm(v, p.addr, 8);
                 Ok(Pv::Place(p))
+            }
+            // What `TypeId` says of its type (`reflect.rs`): the answer is
+            // a constant, made for each type the program names.
+            "type_of" | "size_of_type_id" | "type_id_variants" | "type_id_fields" | "type_id_is_signed" | "non_exhaustive"
+            | "type_id_generics" | "type_id_field_representing_type" | "field_representing_type_actual_type_id"
+            | "field_representing_type_name" | "field_representing_type_offset" => {
+                self.cx.reflect.store(true, std::sync::atomic::Ordering::Relaxed);
+                let q = match name {
+                    "type_of" => "type_of",
+                    "size_of_type_id" => {
+                        *self.cx.option_usize.lock().unwrap() = Some(output);
+                        "size"
+                    }
+                    "type_id_variants" => "variants",
+                    "type_id_fields" => "fields",
+                    "type_id_is_signed" => "signed",
+                    "non_exhaustive" => "non_exhaustive",
+                    "type_id_generics" => "generics",
+                    "type_id_field_representing_type" => "frt",
+                    "field_representing_type_actual_type_id" => "frt_type",
+                    "field_representing_type_name" => "frt_name",
+                    _ => "frt_offset",
+                };
+                let id = self.mem(args[0])?;
+                let i64t = self.b.module().types.int(64);
+                let lo = self.load_imm(i64t, id, 8);
+                let hi_at = self.offset(id, 8);
+                let hi = self.load_imm(i64t, hi_at, 8);
+                let zero = self.b.const_int(i64t, 0);
+                let a = if args.len() > 1 { self.imm(args[1])? } else { zero };
+                let b = if args.len() > 2 { self.imm(args[2])? } else { zero };
+                let out = self.temp(output)?;
+                let (void, ptr) = (self.b.module().types.void(), self.ptr_t());
+                let g = self.b.module().declare(&format!("epitome.q.{q}"), void, &[ptr, i64t, i64t, i64t, i64t], false);
+                self.b.call(g, &[out.addr, lo, hi, a, b]);
+                Ok(Pv::Place(out))
             }
             "type_id_eq" => {
                 let i128t = self.b.module().types.int(128);
@@ -936,7 +973,7 @@ fn float_math(name: &str) -> Option<(&'static str, Option<u32>)> {
 }
 
 /// The 128-bit FNV-1a hash of `bytes`.
-fn fnv128(bytes: &[u8]) -> u128 {
+pub(super) fn fnv128(bytes: &[u8]) -> u128 {
     let mut h: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
     for &b in bytes {
         h ^= b as u128;
@@ -976,7 +1013,24 @@ impl Fx<'_, '_, '_, '_> {
                 };
                 let last = n.checked_sub(1).ok_or("unsized type with no fields")?;
                 let ft = self.field_ty(t, 0, last)?;
-                let (ts, ta) = self.unsized_size_align(ft, meta)?;
+                let (ts, mut ta) = self.unsized_size_align(ft, meta)?;
+                // `repr(packed(n))`: no field is more aligned than that.
+                if let TyKind::Adt(d, _) = tcx.kind(t) {
+                    let def = &self.cx.r.defs[d.0 as usize];
+                    let ast = &self.cx.crates[def.krate as usize].files[def.file as usize].ast;
+                    let packed = ast.children(def.node).iter().filter(|&&c| ast.kind(c) == crate::ast::Kind::Attribute).find_map(|&c| {
+                        let text = ast.text(c);
+                        let i = text.find("packed")?;
+                        let rest = &text[i + 6..];
+                        let n = rest.strip_prefix('(').and_then(|r| r.split(')').next()).and_then(|n| n.trim().parse::<u64>().ok());
+                        Some(n.unwrap_or(1))
+                    });
+                    if let Some(p) = packed {
+                        let pc = self.b.const_int(isz, p as i64);
+                        let gt = self.b.icmp(epitome_ir::module::ICmpPred::Ugt, ta, pc);
+                        ta = self.b.select(gt, pc, ta);
+                    }
+                }
                 let off = self.b.const_int(isz, l.offset(last) as i64);
                 let one = self.b.const_int(isz, 1);
                 let mask_of = |fx: &mut Self, a: Value| {

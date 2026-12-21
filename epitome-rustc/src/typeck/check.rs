@@ -1726,7 +1726,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let Some(e) = expect.map(|e| self.infer.resolve(e)) else { return t };
         let plain = !tcx.has_infer(e)
             && !tcx.has_error(e)
-            && matches!(tcx.kind(e), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char)
+            && (matches!(tcx.kind(e), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char) || matches!(tcx.kind(e), TyKind::Tuple(l) if tcx.tys(l).is_empty()))
             && matches!(tcx.kind(self.infer.shallow(t)), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char | TyKind::Tuple(_) | TyKind::Adt(..) | TyKind::Str | TyKind::Ref(..));
         if plain {
             let ok = self.coerce(n, t, e);
@@ -2175,7 +2175,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                             None => self.err(n, ErrorKind::ConstWithoutType),
                         }
                     }
-                    _ => self.err(n, ErrorKind::PathNotValue),
+                    _ => self.err(n, ErrorKind::TypeAsValue),
                 }
             }
             Res::Generic(p) => {
@@ -2475,7 +2475,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// `Type::name` as a value: an associated function or constant of an
     /// inherent impl of the type.
     fn assoc_value(&mut self, n: NodeId, path: NodeId, base: &Res, name: &str) -> Ty {
-        let Some(bt) = self.base_ty(path, base) else { return self.err(n, ErrorKind::AssocItemOfNonType) };
+        let Some(bt) = self.base_ty(path, base) else {
+            // A path through a variant, a function or a constant: no module.
+            let not_module = matches!(base, Res::Def(d) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Variant | DefKind::Fn | DefKind::Const | DefKind::Static));
+            return self.err(n, if not_module { ErrorKind::UnresolvedPrefix } else { ErrorKind::AssocItemOfNonType });
+        };
         let bt = self.norm(bt);
         let tcx = self.tcx;
         // `Self::Variant` and `Alias::Variant`.
@@ -3108,7 +3112,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
                             // (A receiver that comes to a type not known is that, not a method that is not there.)
                             self.err(n, ErrorKind::TypeLeftUnknown)
                         } else {
-                            self.err(n, ErrorKind::MethodNotFound)
+                            // (At the name of the method.)
+                            let at = self.ast.children(n).iter().copied().find(|&c| self.ast.kind(c) == Kind::Segment).unwrap_or(n);
+                            self.err(at, ErrorKind::MethodNotFound)
                         }
                     }
                 }
@@ -3209,11 +3215,17 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     }
                     if let Some(&body) = ak.get(i) {
                         let t = self.expr(body, expect.or(result));
+                        // (Of an arm that is a block, what is wrong is its tail, or its last statement.)
+                        let site = if ast.kind(body) == Kind::Block {
+                            self.kids(body).iter().rev().copied().find(|&c| is_expr(ast.kind(c)) || ast.kind(c) == Kind::ExprStmt).unwrap_or(body)
+                        } else {
+                            body
+                        };
                         let t = self.branch_to_expected(body, t, expect);
-                        let t = self.arm_to_expected(body, t, expect);
+                        let t = self.arm_to_expected(site, t, expect);
                         result = Some(match result {
                             None => t,
-                            Some(r) => self.join(body, r, t),
+                            Some(r) => self.join(site, r, t),
                         });
                     }
                 }
@@ -5025,6 +5037,15 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 {
                     self.err(p, ErrorKind::AssocItemNotFound);
                 }
+                // `Enum { x }`, `T { x }` with `T` a parameter: no struct.
+                let non_struct = match self.res(kids[0]) {
+                    Some(Res::Def(d)) => matches!(self.r.defs[d.0 as usize].kind, DefKind::Enum | DefKind::Trait | DefKind::Mod),
+                    Some(Res::Generic(_) | Res::PrimTy(_)) => true,
+                    _ => false,
+                };
+                if non_struct {
+                    self.err(p, ErrorKind::StructLiteralOfNonStruct);
+                }
                 let (adt, fields) = self.named_fields(kids[0], t);
                 // A pattern of one struct against a value of another.
                 if !tcx.has_error(adt) && !tcx.has_error(self.infer.resolve(t)) {
@@ -5046,7 +5067,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         let sub = fk[0];
                         (ast.child(sub, Kind::Name).map_or("", |n| ast.token(n).ident_name()), sub)
                     };
-                    let ft = fields.iter().find(|x| x.0 == name).map(|x| x.1).unwrap_or_else(|| self.err(f, ErrorKind::NoSuchPatternField));
+                    let ft = fields.iter().find(|x| x.0 == name).map(|x| x.1).unwrap_or_else(|| if non_struct { tcx.error() } else { self.err(f, ErrorKind::NoSuchPatternField) });
                     self.pat(sub, ft, bm, by_ref);
                 }
             }
@@ -5055,6 +5076,16 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 // A static is no constant to match against.
                 if matches!(self.res(kids[0]), Some(Res::Def(d)) if self.r.defs[d.0 as usize].kind == DefKind::Static) {
                     self.err(p, ErrorKind::NotAPatternCtor);
+                }
+                // A tuple struct or variant named without its fields is a function.
+                let tuple_ctor = matches!(self.res(kids[0]), Some(&Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Variant) && {
+                    let def = &self.r.defs[d.0 as usize];
+                    let dast = &self.env.crates[def.krate as usize].files[def.file as usize].ast;
+                    dast.child(def.node, Kind::TupleFields).is_some()
+                });
+                if tuple_ctor {
+                    self.err(p, ErrorKind::NotAPatternCtor);
+                    return;
                 }
                 // (A unit struct's, its arguments written or not.)
                 let unit = matches!(self.res(kids[0]), Some(Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Variant));

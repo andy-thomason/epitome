@@ -55,7 +55,17 @@ impl Session {
             }
             let root = r.roots[k as usize];
             if r.lookup(root, "main", Ns::Value, root).is_none() {
-                out.push(self.diagnostic_at(&file.ast, file.ast.root, k, ErrorKind::MainNotFound));
+                // (At the end of the crate.)
+                let ast = &file.ast;
+                let len = ast.tokens_of(ast.root).len();
+                let tok = len.checked_sub(1).map(|j| ast.token_origin(ast.node(ast.root).first as usize + j).0);
+                match tok.and_then(|t| self.sources.find(t).map(|s| s.locate(t))) {
+                    Some(at) => {
+                        let kind = ErrorKind::MainNotFound;
+                        out.push(Diagnostic { krate: k, file: at.name, line: at.line, col: at.col, code: kind.code().expect("a diagnostic has a code"), kind });
+                    }
+                    None => out.push(self.diagnostic_at(ast, ast.root, k, ErrorKind::MainNotFound)),
+                }
             }
         }
         out
@@ -184,7 +194,9 @@ impl Session {
                             && ast.kind(name) == Kind::Name
                             && r.res_of(k as usize, f, name).is_none()
                         {
-                            out.push(self.diagnostic_at(ast, name, k, ErrorKind::UnresolvedPath));
+                            // (A built-in attribute's name is a name, though no value.)
+                            let attribute = matches!(ast.token(name).ident_name(), "path" | "derive" | "inline" | "test" | "cfg" | "allow" | "deny" | "warn" | "forbid" | "doc" | "repr" | "must_use" | "no_mangle" | "cold" | "macro_use");
+                            out.push(self.diagnostic_at(ast, name, k, if attribute { ErrorKind::TypeAsValue } else { ErrorKind::UnresolvedPath }));
                         }
                     }
                     stack.extend_from_slice(ast.children(n));
@@ -319,6 +331,8 @@ impl Session {
                     let parent = ast.kind(parents[&n]);
                     let kind = match kind {
                         ErrorKind::UnresolvedPath if names.len() == 1 && outer(ast, &parents, n, names[0]).is_some() => outer(ast, &parents, n, names[0]).unwrap(),
+                        // `T::C` where `T` is a parameter of an item around, not this one.
+                        ErrorKind::UnresolvedPrefix if names.len() > 1 && outer(ast, &parents, n, names[0]) == Some(ErrorKind::OuterGeneric) => ErrorKind::OuterGeneric,
                         ErrorKind::UnresolvedPath if names == ["self"] => ErrorKind::SelfOutside,
                         ErrorKind::TypeAsValue | ErrorKind::UnresolvedPath if parent == Kind::TupleStructPat && r.lookup(module, names[names.len() - 1], Ns::Type, module).is_some() => ErrorKind::NotAPatternCtor,
                         ErrorKind::UnresolvedPath if matches!(parent, Kind::StructExpr | Kind::StructPat) => ErrorKind::NoSuchStruct,
@@ -465,7 +479,8 @@ fn classify(r: &Resolver, k: u32, module: ModId, rooted: bool, names: &[&str], v
         // (A primitive type, a macro or a built-in attribute is no value either.)
         const PRIMS: &[&str] = &["i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize", "f16", "f32", "f64", "f128", "bool", "char", "str"];
         const ATTRS: &[&str] = &["path", "derive", "inline", "test", "cfg", "allow", "deny", "warn", "forbid", "doc", "repr", "must_use", "no_mangle", "cold", "macro_use", "global_allocator", "file", "line", "column", "assert_eq", "assert_ne", "assert", "println", "print", "eprintln", "format", "vec", "panic", "write", "writeln", "env", "concat", "stringify", "include", "matches", "todo", "unimplemented", "unreachable"];
-        let named = around(names[0], Ns::Type).is_some() || PRIMS.contains(&names[0]) || ATTRS.contains(&names[0]) || around(names[0], Ns::Macro).is_some();
+        let in_prelude = super::imports::prelude_module(r, k as usize).is_some_and(|p| r.lookup(p, names[0], Ns::Type, module).is_some());
+        let named = in_prelude || around(names[0], Ns::Type).is_some() || PRIMS.contains(&names[0]) || ATTRS.contains(&names[0]) || around(names[0], Ns::Macro).is_some();
         return if value && named { ErrorKind::TypeAsValue } else { ErrorKind::UnresolvedPath };
     }
     // `super`s and `crate` where they cannot be.

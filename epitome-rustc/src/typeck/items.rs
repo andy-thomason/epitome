@@ -446,7 +446,9 @@ impl<'s> Check<'_, 's> {
                 let types = |a: &Ast, n: NodeId| a.child(n, Kind::Generics).map_or(0, |g| a.children(g).iter().filter(|&&c| a.kind(c) != Kind::LifetimeParam).count());
                 let receiver = |a: &Ast, n: NodeId| a.child(n, Kind::Params).is_some_and(|p| a.child(p, Kind::SelfParam).is_some());
                 if kind == Kind::Fn && receiver(ast, m) == receiver(other, t) && parameters(ast, m) != parameters(other, t) {
-                    self.report(m, ErrorKind::ParamCountDiffers);
+                    // (At the parameters, the first of them.)
+                    let at = ast.child(m, Kind::Params).and_then(|p| ast.children(p).iter().copied().find(|&c| matches!(ast.kind(c), Kind::Param | Kind::SelfParam))).unwrap_or(m);
+                    self.report(at, ErrorKind::ParamCountDiffers);
                 } else if kind != Kind::Fn && types(ast, m) != types(other, t) {
                     self.report(m, ErrorKind::AssocGenericsDiffer);
                 } else if kind == Kind::TypeAlias && {

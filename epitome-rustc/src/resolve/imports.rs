@@ -271,7 +271,7 @@ fn find_preludes(r: &mut Resolver) {
 
 /// Crate `k`'s prelude module: its `#[prelude_import]`'s, or
 /// `std::prelude::rust_20xx` (`core`'s with `no_std`).
-fn prelude_module(r: &Resolver, k: usize) -> Option<ModId> {
+pub(super) fn prelude_module(r: &Resolver, k: usize) -> Option<ModId> {
     if let Some(i) = r.prelude_imports[k] {
         let imp = &r.imports[i];
         let (start, used) = r.path_start(&imp.path, imp.rooted, imp.module, imp.krate, imp.edition)?;

@@ -67,7 +67,9 @@ impl<'s> Walk<'_, 's> {
             Kind::QSelf => Some(false),
             Kind::LetStmt | Kind::Static | Kind::Cast => Some(self.features.contains("impl_trait_in_bindings")),
             Kind::NamedFields | Kind::TupleFields | Kind::FnPtrType | Kind::WhereClause | Kind::ClosureParams | Kind::PathExpr => Some(false),
-            Kind::TypeAlias | Kind::Const => Some(true),
+            Kind::TypeAlias => Some(true),
+            // (`const C: impl Trait`: no.)
+            Kind::Const => Some(false),
             _ => None,
         });
         if allowed == Some(false) {
@@ -296,6 +298,10 @@ impl<'s> Walk<'_, 's> {
             // `x: Foo::Bar`, of a variant: a variant is no type. Nor is a module, a constant, a function.
             // (As an argument, `foo::<main>`, it is the arguments' to say.)
             Some(&Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Variant | DefKind::Mod | DefKind::Const | DefKind::Static | DefKind::Fn) && (self.parent(1) != Some(Kind::GenericArgs) || self.r.defs[d.0 as usize].kind == DefKind::Variant) => {
+                self.report(n, ErrorKind::NotAType);
+            }
+            // `x: C` of a constant parameter `C`.
+            Some(&Res::Generic(g)) if ast.kind(g) == Kind::ConstParam && !self.above.iter().any(|&a| matches!(ast.kind(a), Kind::Generics | Kind::GenericArgs)) => {
                 self.report(n, ErrorKind::NotAType);
             }
             // `Trait::Assoc`: which type it is of is not said.
@@ -996,6 +1002,23 @@ impl<'s> Walk<'_, 's> {
             Kind::MethodCall => {
                 // (`x.m::<T = u8>()`: a method takes no associated item constraints.)
                 let g = ast.child(n, Kind::GenericArgs).or_else(|| ast.child(n, Kind::Segment).and_then(|s| ast.child(s, Kind::GenericArgs)));
+                // `x.f::<10>()` where `f` takes a type: a constant where a type is wanted.
+                if let Some(g) = g
+                    && let Some(&(d, _)) = self.res.tables[self.k as usize][self.f as usize].methods.get(&n)
+                {
+                    let (other, item) = self.def_ast(d);
+                    let params: Vec<Kind> = other.child(item, Kind::Generics).map(|g| other.children(g).iter().map(|&p| other.kind(p)).filter(|&k| k != Kind::LifetimeParam).collect()).unwrap_or_default();
+                    let wrong = ast
+                        .children(g)
+                        .iter()
+                        .copied()
+                        .filter(|&a| !matches!(ast.kind(a), Kind::Lifetime | Kind::AssocConstraint))
+                        .zip(&params)
+                        .find(|&(a, &p)| p == Kind::TypeParam && matches!(ast.kind(a), Kind::Literal | Kind::Block | Kind::Unary));
+                    if let Some((a, _)) = wrong {
+                        self.report(a, ErrorKind::ArgumentOrder);
+                    }
+                }
                 if let Some(g) = g {
                     for &a in ast.children(g) {
                         if ast.kind(a) == Kind::AssocConstraint {

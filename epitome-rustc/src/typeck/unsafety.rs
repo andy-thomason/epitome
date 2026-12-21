@@ -15,6 +15,23 @@ fn keyword(ast: &Ast, n: NodeId, word: &str) -> bool {
     ast.children(n).iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == word)
 }
 
+/// The features `#[target_feature(enable = "a,b")]` on `item` turn on.
+fn target_features(ast: &Ast, item: NodeId) -> Vec<String> {
+    let mut out = Vec::new();
+    for (name, a) in attributes(ast, item) {
+        if name != "target_feature" {
+            continue;
+        }
+        let words: Vec<&str> = ast.tokens_of(a).iter().map(|t| t.0).collect();
+        if let Some(i) = words.iter().position(|&w| w == "enable") {
+            for w in words[i..].iter().filter(|w| w.starts_with('"')) {
+                out.extend(w.trim_matches('"').split(',').map(|f| f.trim().trim_start_matches('+').to_string()));
+            }
+        }
+    }
+    out
+}
+
 /// Whether `item` has `#[deny(unsafe_op_in_unsafe_fn)]` (or `forbid`).
 fn strict(ast: &Ast, item: NodeId) -> bool {
     let inner = ast.children(item).iter().copied().filter(|&a| ast.kind(a) == Kind::InnerAttribute);
@@ -50,6 +67,8 @@ struct Walk<'a, 's> {
     f: u32,
     /// The nodes with type errors: a function with one is not judged.
     wrong: FastSet<NodeId>,
+    /// The target features the function around enables.
+    features: Vec<String>,
     out: Vec<Diagnostic>,
 }
 
@@ -86,6 +105,41 @@ impl Walk<'_, '_> {
         }
     }
 
+    /// Whether calling `d` needs a feature the function around has not.
+    fn needs_features(&self, d: DefId) -> bool {
+        let def = &self.r.defs[d.0 as usize];
+        if !matches!(def.kind, DefKind::Fn | DefKind::AssocFn) {
+            return false;
+        }
+        let ast = &self.crates[def.krate as usize].files[def.file as usize].ast;
+        let wanted = target_features(ast, def.node);
+        // (The features a feature brings: `avx` has `sse2`.)
+        let mut have: Vec<&str> = self.features.iter().map(String::as_str).collect();
+        let mut i = 0;
+        while i < have.len() {
+            let more: &[&str] = match have[i] {
+                "sse2" => &["sse"],
+                "sse3" => &["sse2"],
+                "ssse3" => &["sse3"],
+                "sse4.1" => &["ssse3"],
+                "sse4.2" => &["sse4.1"],
+                "avx" => &["sse4.2", "xsave"],
+                "avx2" => &["avx"],
+                "fma" => &["avx"],
+                "f16c" => &["avx"],
+                "avx512f" => &["avx2", "fma", "f16c"],
+                _ => &[],
+            };
+            for m in more {
+                if !have.contains(m) {
+                    have.push(m);
+                }
+            }
+            i += 1;
+        }
+        wanted.iter().any(|f| !have.contains(&f.as_str()))
+    }
+
     fn report(&mut self, n: NodeId, at: At) {
         if !at.allowed {
             self.out.push(self.session.diagnostic_at(self.ast, n, self.k, ErrorKind::NeedsUnsafe));
@@ -112,6 +166,12 @@ impl Walk<'_, '_> {
             Kind::Fn => {
                 let strict = at.strict || strict(ast, n);
                 inner = At { allowed: keyword(ast, n, "unsafe") && !strict, strict, ..read };
+                let saved = std::mem::replace(&mut self.features, target_features(ast, n));
+                for &c in kids {
+                    self.walk(c, inner);
+                }
+                self.features = saved;
+                return;
             }
             Kind::Const | Kind::Static => inner = At { allowed: false, ..read },
             Kind::Block if keyword(ast, n, "unsafe") => inner.allowed = true,
@@ -122,7 +182,7 @@ impl Walk<'_, '_> {
                         t = to;
                     }
                     let unsafe_ = match self.tcx.kind(t) {
-                        TyKind::FnDef(d, _) => self.unsafe_fn(d),
+                        TyKind::FnDef(d, _) => self.unsafe_fn(d) || self.needs_features(d),
                         TyKind::FnPtr(s) => self.tcx.sig_of(s).unsafety,
                         _ => false,
                     };
@@ -137,7 +197,7 @@ impl Walk<'_, '_> {
             }
             Kind::MethodCall => {
                 if let Some(&(d, _)) = self.res.tables[self.k as usize][self.f as usize].methods.get(&n)
-                    && self.unsafe_fn(d)
+                    && (self.unsafe_fn(d) || self.needs_features(d))
                 {
                     self.report(n, at);
                 }
@@ -206,7 +266,7 @@ impl Session {
         for &k in only {
             let denied = crates[k as usize].files.first().is_some_and(|f| strict(&f.ast, f.ast.root));
             for (f, file) in crates[k as usize].files.iter().enumerate() {
-                let mut w = Walk { session: self, tcx, r, crates, res, ast: &file.ast, k, f: f as u32, wrong: wrong.get(&(k, f as u32)).cloned().unwrap_or_default(), out: Vec::new() };
+                let mut w = Walk { session: self, tcx, r, crates, res, ast: &file.ast, k, f: f as u32, wrong: wrong.get(&(k, f as u32)).cloned().unwrap_or_default(), features: Vec::new(), out: Vec::new() };
                 w.walk(file.ast.root, At { allowed: false, strict: denied, unread: false, address: false });
                 out.append(&mut w.out);
             }

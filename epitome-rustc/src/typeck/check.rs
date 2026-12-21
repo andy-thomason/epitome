@@ -1128,6 +1128,16 @@ impl<'a, 's> FnCtxt<'a, 's> {
 
     /// Counts why a type is an error (once per node), and gives `Error`.
     pub(super) fn err(&mut self, n: NodeId, why: ErrorKind) -> Ty {
+        // `a\n == b` that cannot be done is said at the operator.
+        let (n, why) = if why == ErrorKind::BinaryOpNotImplemented && self.ast.kind(n) == Kind::Binary && self.ast.children(n).len() == 3 {
+            let op = self.ast.children(n)[1];
+            let text = self.ast.text(op);
+            // (`a += b` of types with no such operator is another error.)
+            let assigning = text.ends_with('=') && !matches!(text.as_str(), "==" | "!=" | "<=" | ">=");
+            (op, if assigning { ErrorKind::AssignOpNotImplemented } else { why })
+        } else {
+            (n, why)
+        };
         if self.reported.insert(n) {
             let text = why.to_string();
             self.located.push((n, why.clone()));
@@ -3572,6 +3582,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let a = self.expr(kids[0], None);
                 if !self.assignable(kids[0]) {
                     self.expr(kids[2], None);
+                    // (What is wrong in the left side is said, not also that.)
+                    if tcx.has_error(self.infer.resolve(a)) {
+                        return tcx.error();
+                    }
                     self.err(kids[1], ErrorKind::NotAssignable);
                     return self.unit();
                 }
@@ -3888,7 +3902,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     while self.ast.kind(c) == Kind::Paren {
                         c = *self.ast.children(c).last().unwrap();
                     }
-                    self.types.get(&c).is_some_and(|&t| matches!(self.tcx.kind(self.infer.shallow(t)), TyKind::Closure(..)))
+                    self.types.get(&c).is_some_and(|&t| matches!(self.tcx.kind(self.infer.shallow(t)), TyKind::Closure(..) | TyKind::Param(_) | TyKind::Opaque(..) | TyKind::Dyn(_)))
                 });
             self.err(n, if local { ErrorKind::ClosureArgCount } else { ErrorKind::WrongArgCount });
         }

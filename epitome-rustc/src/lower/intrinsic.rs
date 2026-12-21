@@ -58,6 +58,16 @@ impl Fx<'_, '_, '_, '_> {
                     imm(c)
                 }
             }
+            // How many variants an enum has (0 for what is not one).
+            "variant_count" => {
+                let t = t0.ok_or("no type argument")?;
+                let n = match tcx.kind(t) {
+                    TyKind::Adt(d, _) if tcx.adts.get(&d).is_some_and(|a| a.kind == crate::ty::AdtKind::Enum) => tcx.adts[&d].variants.len(),
+                    _ => 0,
+                };
+                let c = self.b.const_int(isz, n as i64);
+                imm(c)
+            }
             "vtable_size" | "vtable_align" => {
                 // A vtable's second and third words.
                 let vt = self.imm(args[0])?;
@@ -431,10 +441,12 @@ impl Fx<'_, '_, '_, '_> {
                 let meta = self.imm(args[1])?;
                 Ok(Pv::Val(self.fat(output, addr, meta)?))
             }
-            "copy_nonoverlapping" | "copy" | "write_bytes" => {
+            "copy_nonoverlapping" | "copy" | "write_bytes" | "volatile_copy_nonoverlapping_memory" | "volatile_copy_memory" | "volatile_set_memory" => {
                 let t = t0.ok_or("no type argument")?;
                 let size = self.layout(t)?.size;
-                let (dst, src_or_val) = if name == "write_bytes" { (args[0], args[1]) } else { (args[1], args[0]) };
+                // (`copy`'s are `(src, dst, n)`, the volatile ones' `(dst, src, n)`.)
+                let (dst, src_or_val) = if name == "write_bytes" || name.starts_with("volatile_") { (args[0], args[1]) } else { (args[1], args[0]) };
+                let volatile = name.starts_with("volatile_");
                 let d = self.imm(dst)?;
                 let s = self.imm(src_or_val)?;
                 let n = self.imm(args[2])?;
@@ -443,10 +455,10 @@ impl Fx<'_, '_, '_, '_> {
                 let ptr = self.ptr_t();
                 let i1 = self.b.module().types.int(1);
                 let void = self.b.module().types.void();
-                let no = self.b.const_int(i1, 0);
+                let no = self.b.const_int(i1, volatile as i64);
                 let (f, second) = match name {
-                    "copy_nonoverlapping" => ("llvm.memcpy.p0.p0.i64", ptr),
-                    "copy" => ("llvm.memmove.p0.p0.i64", ptr),
+                    "copy_nonoverlapping" | "volatile_copy_nonoverlapping_memory" => ("llvm.memcpy.p0.p0.i64", ptr),
+                    "copy" | "volatile_copy_memory" => ("llvm.memmove.p0.p0.i64", ptr),
                     _ => ("llvm.memset.p0.i64", self.i8t()),
                 };
                 let g = self.b.module().declare(f, void, &[ptr, second, isz, i1], false);
@@ -460,7 +472,7 @@ impl Fx<'_, '_, '_, '_> {
                 self.store(o, t)?;
                 Ok(Pv::Place(t))
             }
-            "write_via_move" | "volatile_store" | "unaligned_volatile_store" => {
+            "write_via_move" | "volatile_store" | "unaligned_volatile_store" | "nontemporal_store" => {
                 let p = self.deref(args[0])?;
                 self.store(Operand { ty: p.ty, v: args[1].v }, p)?;
                 Ok(Pv::Val(self.unit()))
@@ -631,7 +643,8 @@ impl Fx<'_, '_, '_, '_> {
             }
             // Algebraic: free to reassociate, which the plain operation
             // does not need to.
-            "fadd_algebraic" | "fsub_algebraic" | "fmul_algebraic" | "fdiv_algebraic" | "frem_algebraic" => {
+            // (And the fast ones, which also assume no NaN or infinity.)
+            "fadd_algebraic" | "fsub_algebraic" | "fmul_algebraic" | "fdiv_algebraic" | "frem_algebraic" | "fadd_fast" | "fsub_fast" | "fmul_fast" | "fdiv_fast" | "frem_fast" => {
                 let x = self.imm(args[0])?;
                 let y = self.imm(args[1])?;
                 let op = match &name[..4] {

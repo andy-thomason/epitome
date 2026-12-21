@@ -183,6 +183,16 @@ pub(super) fn check_body<'s>(
                         }
                         i += 1;
                     }
+                    // `mut args: ...`: a `VaList`.
+                    Kind::Variadic => {
+                        if let Some(&pat) = ast.children(p).first()
+                            && let Some(d) = cx.lang("va_list")
+                        {
+                            let t = cx.mk(TyKind::Adt(d, tcx.list(Vec::new())));
+                            cx.param_pats.insert(pat);
+                            cx.pat(pat, t, Mutbl::Not, false);
+                        }
+                    }
                     _ => {}
                 }
             }

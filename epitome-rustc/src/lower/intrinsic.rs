@@ -58,6 +58,19 @@ impl Fx<'_, '_, '_, '_> {
                     imm(c)
                 }
             }
+            // The next variable argument of a C variadic function.
+            "va_arg" => {
+                let t = t0.ok_or("no type argument")?;
+                let list = self.imm(args[0])?;
+                let Repr::Imm(it) = self.repr(t)? else { return Err("`va_arg` of a type that is not a scalar".into()) };
+                let triple = self.cx.target.triple;
+                let v = if triple.starts_with("x86_64") && !triple.contains("windows") && !triple.contains("uefi") {
+                    self.va_arg_sysv(list, it, matches!(tcx.kind(t), TyKind::Float(_)))
+                } else {
+                    self.b.va_arg(list, it)
+                };
+                imm(v)
+            }
             // How many variants an enum has (0 for what is not one).
             "variant_count" => {
                 let t = t0.ok_or("no type argument")?;
@@ -987,6 +1000,44 @@ impl Fx<'_, '_, '_, '_> {
             }
             _ => Err("size of an unsized type other than a slice".into()),
         }
+    }
+
+    /// System V x86-64's `va_arg` of a scalar `it` (a float if `float`): from
+    /// the register save area while `gp_offset` (`fp_offset`) is within it,
+    /// else from the overflow area. The `va_list` is `{ gp_offset: u32,
+    /// fp_offset: u32, overflow_arg_area: ptr, reg_save_area: ptr }`.
+    pub(super) fn va_arg_sysv(&mut self, ap: Value, it: epitome_ir::types::TypeId, float: bool) -> Value {
+        let i32t = self.b.module().types.int(32);
+        let isz = self.isize_t();
+        let ptr = self.ptr_t();
+        let i8t = self.i8t();
+        let off_at = if float { self.offset(ap, 4) } else { ap };
+        let off = self.load_imm(i32t, off_at, 4);
+        let limit = self.b.const_int(i32t, if float { 160 } else { 40 });
+        let in_regs = self.b.icmp(epitome_ir::module::ICmpPred::Ule, off, limit);
+        let reg = self.new_block("va.reg");
+        let stack = self.new_block("va.stack");
+        let done = self.new_block("va.done");
+        self.b.cond_br(in_regs, reg, stack);
+        self.b.at(reg);
+        let area_at = self.offset(ap, 16);
+        let area = self.load_imm(ptr, area_at, 8);
+        let offz = self.b.zext(off, isz);
+        let from_regs = self.b.gep(i8t, area, &[offz]);
+        let step = self.b.const_int(i32t, if float { 16 } else { 8 });
+        let next = self.b.add(off, step);
+        self.store_imm(next, off_at, 4);
+        self.b.br(done);
+        self.b.at(stack);
+        let ov_at = self.offset(ap, 8);
+        let ov = self.load_imm(ptr, ov_at, 8);
+        let eight = self.b.const_int(isz, 8);
+        let ov_next = self.b.gep(i8t, ov, &[eight]);
+        self.store_imm(ov_next, ov_at, 8);
+        self.b.br(done);
+        self.b.at(done);
+        let addr = self.b.phi(ptr, &[(from_regs, reg), (ov, stack)]);
+        self.load_imm(it, addr, 8)
     }
 
     /// `type_name`: a type as `rustc` writes it, items by their paths.

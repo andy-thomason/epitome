@@ -154,6 +154,49 @@ impl FnCtxt<'_, '_> {
             let t = cx.infer.resolve(t);
             (!cx.tcx.has_infer(t) && !cx.tcx.has_error(t) && (auto || cx.is_judged(t))).then_some(t)
         };
+        // A trait of this crate that no type of the head of `t` has an impl of, nor does a parameter: no
+        // matter what is inside (`&_: Ref` of an impl for `&mut [_]`).
+        {
+            let rt = self.infer.resolve(t);
+            let tcx = self.tcx;
+            if tcx.has_infer(rt)
+                && !tcx.has_error(rt)
+                && self.located.is_empty()
+                && !auto
+                && self.r.defs[tr.0 as usize].krate == self.k
+                && self.r.defs[tr.0 as usize].kind == DefKind::Trait
+                && let Some(h) = (match tcx.kind(rt) {
+                    TyKind::Ref(m, _) => Some((2u8, m as u32)),
+                    TyKind::Tuple(l) => Some((1, tcx.tys(l).len() as u32)),
+                    TyKind::Adt(d, _) => Some((0, d.0)),
+                    TyKind::Slice(_) => Some((4, 0)),
+                    TyKind::Array(..) => Some((5, 0)),
+                    _ => None,
+                })
+            {
+                let head = |x: Ty| -> Option<(u8, u32)> {
+                    Some(match tcx.kind(x) {
+                        TyKind::Ref(m, _) => (2, m as u32),
+                        TyKind::Tuple(l) => (1, tcx.tys(l).len() as u32),
+                        TyKind::Adt(d, _) => (0, d.0),
+                        TyKind::Slice(_) => (4, 0),
+                        TyKind::Array(..) => (5, 0),
+                        TyKind::Ptr(..) => (3, 0),
+                        TyKind::Str => (6, 0),
+                        TyKind::Bool => (7, 0),
+                        TyKind::Char => (8, 0),
+                        TyKind::Int(_) => (9, 0),
+                        TyKind::Uint(_) => (10, 0),
+                        TyKind::Float(_) => (11, 0),
+                        _ => return None,
+                    })
+                };
+                let blanket_or_same = tcx.impls.iter().any(|i| i.trait_ref.as_ref().is_some_and(|x| x.def == tr) && !i.negative && head(i.self_ty).is_none_or(|x| x == h));
+                if !blanket_or_same && !self.assumed(rt, tr, args) {
+                    return Some((rt, args.to_vec()));
+                }
+            }
+        }
         let t = settled(self, t)?;
         // `T: PartialEq` is `T: PartialEq<T>`; a trait missing arguments
         // has them filled in here, and is judged only if they are known.

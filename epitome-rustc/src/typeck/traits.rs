@@ -414,7 +414,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
 
     /// Whether `t: tr<targs>` is something the body may assume (or an
     /// obligation on `t`), unifying `targs` with it if so.
-    fn assumed(&mut self, t: Ty, tr: DefId, targs: &[Ty]) -> bool {
+    pub(super) fn assumed(&mut self, t: Ty, tr: DefId, targs: &[Ty]) -> bool {
         self.assumed_with(t, tr, targs, None)
     }
 

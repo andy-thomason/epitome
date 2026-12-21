@@ -481,6 +481,17 @@ impl Walk<'_, '_> {
                     want("unboxed_closures");
                 }
             }
+            // `extern crate test;`: a crate of the compiler's.
+            Kind::ExternCrate => {
+                if let Some(x) = ast.child(n, Kind::Name) {
+                    let c = ast.token(x).ident_name();
+                    if c == "test" {
+                        want("test");
+                    } else if c.starts_with("rustc_") || c == "cfg_if" {
+                        want("rustc_private");
+                    }
+                }
+            }
             Kind::Path if matches!(self.r.res_of(k, f, n), None | Some(Res::PrimTy(_))) => match ast.text(n).as_str() {
                 "f16" => want("f16"),
                 "f128" => want("f128"),
@@ -522,6 +533,34 @@ impl Walk<'_, '_> {
                 && let Some(feature) = self.waits(d)
             {
                 need.push(feature);
+            }
+            // `Vec<u8, A>`: an argument for a parameter the library marks `#[unstable]`.
+            if kind == Kind::Path
+                && let Some(d) = used
+                && self.r.defs[d.0 as usize].krate != self.k
+                && matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::TypeAlias | DefKind::Trait)
+            {
+                let rest = match self.r.res_of(k, f, n) {
+                    Some(Res::Partial(_, m)) => *m as usize,
+                    _ => 0,
+                };
+                let segments: Vec<NodeId> = ast.children(n).iter().copied().filter(|&c| ast.kind(c) == Kind::Segment).collect();
+                if let Some(&seg) = segments.len().checked_sub(rest + 1).and_then(|i| segments.get(i))
+                    && let Some(g) = ast.child(seg, Kind::GenericArgs)
+                {
+                    let def = &self.r.defs[d.0 as usize];
+                    let dast = &self.crates[def.krate as usize].files[def.file as usize].ast;
+                    let params: Vec<NodeId> = dast.child(def.node, Kind::Generics).map(|g| dast.children(g).iter().copied().filter(|&p| dast.kind(p) != Kind::LifetimeParam).collect()).unwrap_or_default();
+                    let written = ast.children(g).iter().filter(|&&a| !matches!(ast.kind(a), Kind::Lifetime | Kind::AssocConstraint));
+                    for (a, &p) in written.zip(&params) {
+                        if let Some(feature) = own_unstable(dast, p)
+                            && !self.enabled.contains(feature.as_str())
+                            && !self.local.contains(&feature)
+                        {
+                            self.out.push(self.session.diagnostic_at(ast, *a, self.k, ErrorKind::Unstable));
+                        }
+                    }
+                }
             }
         }
         if need.iter().any(|f| !self.enabled.contains(f.as_str()) && !self.local.contains(f)) {

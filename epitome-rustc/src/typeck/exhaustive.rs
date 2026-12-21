@@ -454,6 +454,26 @@ impl Reader<'_, '_> {
                     let (v, f) = self.variant(t, e, *ast.children(e).first()?)?;
                     return if f.is_empty() { self.ctor(t, v, Vec::new()) } else { None };
                 }
+                // `Opcode(1)`, `Some(North)`.
+                Kind::Call => {
+                    let callee = *ast.children(e).first()?;
+                    let (v, names) = self.variant(t, callee, *ast.children(callee).first()?)?;
+                    let given = ast.child(e, Kind::Args).map(|a| ast.children(a))?;
+                    if given.len() != names.len() {
+                        return None;
+                    }
+                    let TyKind::Adt(_, l) = self.tcx.kind(t) else { return None };
+                    let (params, targs) = (self.tcx.all_params(d), self.tcx.tys(l));
+                    if params.len() != targs.len() {
+                        return None;
+                    }
+                    let fields: Vec<Pat> = given
+                        .iter()
+                        .zip(&adt.variants.get(v as usize)?.fields)
+                        .map(|(&c, f)| self.value_pat(c, crate::ty::collect::subst(self.tcx, f.ty, &params, &targs), depth + 1))
+                        .collect::<Option<_>>()?;
+                    return self.ctor(t, v, fields);
+                }
                 Kind::StructExpr if adt.kind == AdtKind::Struct => {
                     let mut fields = Vec::new();
                     for def in &adt.variants.first()?.fields {

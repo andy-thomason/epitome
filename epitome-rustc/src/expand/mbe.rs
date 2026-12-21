@@ -524,7 +524,28 @@ impl<'s, 't, 'a> MatchState<'s, 't, 'a> {
                 } else if is_close(t.0) {
                     None
                 } else {
-                    Some((i + 1, None))
+                    // `+=`, `<<`, `=>`: one token tree, though lexed as
+                    // single characters that touch.
+                    const COMPOUND: [&str; 24] = [
+                        "<<=", ">>=", "...", "..=", "&&", "||", "<<", ">>", "+=", "-=", "*=", "/=", "%=", "^=", "&=", "|=", "==", "!=", "<=", ">=", "->", "=>", "::", "..",
+                    ];
+                    let mut best = 1;
+                    let mut text = t.0.to_string();
+                    let mut prev = t;
+                    if t.0.len() == 1 && "+-*/%^&|=!<>:.".contains(t.0) {
+                        for k in 1..3 {
+                            let Some(n) = self.input.get(i + k).copied().filter(|_| i + k < end) else { break };
+                            if !(prev.touches(n) && n.0.len() == 1 && "+-*/%^&|=!<>:.".contains(n.0)) {
+                                break;
+                            }
+                            text.push_str(n.0);
+                            if COMPOUND.contains(&text.as_str()) {
+                                best = k + 1;
+                            }
+                            prev = n;
+                        }
+                    }
+                    Some((i + best, None))
                 }
             }
             Frag::Parsed(kind) => {
@@ -644,6 +665,39 @@ pub(crate) fn is_operand(k: Kind) -> bool {
     )
 }
 
+/// Whether the tokens so far end inside the arguments of a macro call
+/// (`name!(` … or `name![`, `name!{`, not yet closed).
+fn in_macro_args(out: &[Token<'_>]) -> bool {
+    let mut depth = 0usize;
+    for (n, t) in out.iter().rev().enumerate().take(600) {
+        if is_close(t.0) {
+            depth += 1;
+        } else if is_open(t.0) {
+            if depth > 0 {
+                depth -= 1;
+                continue;
+            }
+            // An open delimiter the tokens are inside: of a macro call?
+            let i = out.len() - 1 - n;
+            if i < 2 {
+                continue;
+            }
+            let name = out[i - 2].0;
+            if out[i - 1].0 == "!"
+                && name.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_')
+                // (Not the built-ins that take literals or tokens as they are.)
+                && !matches!(
+                    name,
+                    "concat" | "stringify" | "env" | "option_env" | "include" | "include_str" | "include_bytes" | "cfg" | "cfg_select" | "compile_error" | "line" | "column" | "file" | "module_path" | "asm" | "global_asm" | "naked_asm" | "concat_idents" | "concat_bytes" | "matches" | "vec"
+                )
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn transcribe<'a>(
     t: &[T<'a>],
     b: &Bindings<'a>,
@@ -658,7 +712,11 @@ fn transcribe<'a>(
             T::Var(name, dollar) => match lookup(b, name, idx) {
                 Some(Binding::Leaf(s, e, frag, kind)) => {
                     let wrap = *frag == Frag::Parsed(FragKind::Expr) || *frag == Frag::Parsed(FragKind::Expr2021);
-                    let wrap = wrap && kind.is_some_and(|k| !is_operand(k));
+                    // An operand of more than one token (`f(1)`, `x?`) is one
+                    // token tree in rustc, which a `$t:tt` of the macro it is
+                    // passed to takes whole: grouped, where it is an argument of
+                    // a macro call (`inner!($e rest)`).
+                    let wrap = wrap && (kind.is_some_and(|k| !is_operand(k)) || (*e - *s > 1 && in_macro_args(out)));
                     if wrap {
                         out.push(cx.parens.0);
                     }

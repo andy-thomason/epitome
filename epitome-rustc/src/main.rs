@@ -382,7 +382,8 @@ fn main() -> ExitCode {
     }
     // The standard library's crates (from rust-src) are built as rustc's
     // prebuilt `std` is: without `debug_assertions`.
-    let is_library = |p: &Path| p.to_string_lossy().contains("/lib/rustlib/src/rust/library/");
+    // (Not what is given on the command line, though it is in `library/`: the core tests.)
+    let is_library = |p: &Path| p.to_string_lossy().contains("/lib/rustlib/src/rust/library/") && !files.iter().any(|f| f.as_path() == p);
     let library_cfg = (!no_cfg).then(|| {
         let mut c = cfg.clone();
         c.unset("debug_assertions");

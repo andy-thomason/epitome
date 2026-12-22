@@ -476,6 +476,20 @@ impl<T> RawTable<T> {
 
     // --- group operations, one generic body each, dispatched on `kind` ----
 
+    /// Does one group of `G` cover every bucket? Only worth testing for a
+    /// 64-wide group (tables up to 64 buckets); for narrower groups the extra
+    /// branch costs the large tables more than it saves the tiny ones. Also
+    /// true for an unallocated table, when tested.
+    #[inline(always)]
+    fn is_one_group<G: Group>(&self) -> bool {
+        let one = G::WIDTH >= 64 && self.mask < G::WIDTH;
+        if one {
+            // Keep the big-table path the straight-line one.
+            std::hint::cold_path();
+        }
+        one
+    }
+
     /// The group at `pos` (`pos <= mask`).
     #[inline(always)]
     fn group<G: Group>(&self, pos: usize) -> G {
@@ -492,6 +506,22 @@ impl<T> RawTable<T> {
     #[inline(always)]
     fn find_impl<G: Group, F: FnMut(&T) -> bool>(&self, hash: u64, mut eq: F) -> *mut T {
         let tag = Self::tag(hash);
+        if self.is_one_group::<G>() {
+            // The whole table is one group, so no start offset and no probe
+            // sequence: test every control byte at once. Lanes past the end
+            // repeat the table (the padding), hence `& mask`.
+            let mut m = unsafe { G::load(self.ctrl.as_ptr()) }.match_byte(tag);
+            while m != 0 {
+                let tz = m.trailing_zeros();
+                let b = self.bucket((tz >> G::SHIFT) as usize & self.mask);
+                if eq(unsafe { &*b }) {
+                    return b;
+                }
+                std::hint::cold_path();
+                m &= !(1u64 << tz);
+            }
+            return ptr::null_mut();
+        }
         let mut pos = self.probe_start(hash);
         let mut stride = 0;
         loop {
@@ -519,6 +549,11 @@ impl<T> RawTable<T> {
 
     #[inline(always)]
     fn insert_slot_impl<G: Group>(&self, hash: u64) -> usize {
+        if self.is_one_group::<G>() {
+            let m = unsafe { G::load(self.ctrl.as_ptr()) }.match_empty_or_deleted();
+            debug_assert!(m != 0);
+            return (m.trailing_zeros() >> G::SHIFT) as usize & self.mask;
+        }
         let mut pos = self.probe_start(hash);
         let mut stride = 0;
         loop {
@@ -537,6 +572,10 @@ impl<T> RawTable<T> {
     /// a lookup that went past this slot must keep going.
     #[inline(always)]
     fn erase_byte_impl<G: Group>(&self, index: usize) -> u8 {
+        if self.is_one_group::<G>() {
+            // Every lookup sees the whole table, so a tombstone is never needed.
+            return EMPTY;
+        }
         let before = index.wrapping_sub(G::WIDTH) & self.mask;
         let (eb, ea) = (self.group::<G>(before).match_empty(), self.group::<G>(index).match_empty());
         // Non-EMPTY bytes just before `index` and from `index` on. A mask

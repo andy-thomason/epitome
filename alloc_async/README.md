@@ -99,6 +99,10 @@ and stored in it, so a lookup never tests the CPU:
 | `Sse2` | 16 tags per step | every x86_64 CPU (no detection, no call boundary) |
 | `Swar` | 8 tags per step in one `u64`, with no SIMD | other architectures |
 
+With AVX512, a table of up to 64 buckets is one group: a lookup tests every control
+byte at once, with no start offset and no probe loop, and an erase never needs a
+tombstone.
+
 `GroupKind::detect()` picks the best one, and `AHashMap::group_kind()` says which a
 map uses. Build with `RUSTFLAGS="-C target-feature=+avx512bw"` (or
 `target-cpu=native`) and the AVX512 probe is inlined with no run-time dispatch; in a

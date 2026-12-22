@@ -609,6 +609,14 @@ impl<'a, 's> Cx<'a, 's> {
                 let tys = self.lcx.upvar_tys(c, l).ok_or("closure captures not known")?;
                 tys.get(i).copied().ok_or_else(|| "no such capture".into())
             }
+            TyKind::AsyncBlock(c, _, l) => {
+                let (upvars, _) = self.lcx.async_parts(c, l).ok_or("async captures not known")?;
+                Ok(match i {
+                    0 => tcx.mk(TyKind::Uint(crate::ty::UintTy::U32)),
+                    1 => tcx.mk(TyKind::Ptr(crate::ty::Mutbl::Mut, tcx.mk(TyKind::Uint(crate::ty::UintTy::U8)))),
+                    _ => tcx.mk(TyKind::Tuple(tcx.list(upvars))),
+                })
+            }
             _ => Err(format!("field of {}", tcx.display(self.r, t))),
         }
     }
@@ -691,9 +699,49 @@ impl<'a, 's> Cx<'a, 's> {
         Ok(crate::mono::sub(self.tcx, &self.typeck.hidden, solver, t, &self.tcx.all_params(d), &self.tcx.tys(l)))
     }
 
+    /// Whether closure `c` is an `async` block or function (its body is the
+    /// `poll` of a future), not a closure.
+    pub fn is_async_closure(&self, c: crate::ty::ClosureId) -> bool {
+        let (k, f, n) = self.tcx.closure_at(c);
+        self.crates[k as usize].files[f as usize].ast.kind(n) != crate::ast::Kind::Closure
+    }
+
+    /// The function an `async` body is written in (an `async fn` is its own).
+    pub fn async_owner(&self, c: crate::ty::ClosureId) -> Option<DefId> {
+        self.typeck.closure_owners.get(&c).copied().or_else(|| self.tcx.def_at.get(&self.tcx.closure_at(c)).copied())
+    }
+
+    /// The future of `async` body `c`, in its function at `l`.
+    pub fn async_ty(&self, solver: &mut Solver, c: crate::ty::ClosureId, d: DefId, l: List) -> Result<Ty, String> {
+        let (k, f, node) = self.tcx.closure_at(c);
+        if self.crates[k as usize].files[f as usize].ast.kind(node) == crate::ast::Kind::Fn {
+            let sig = self.tcx.fn_sig[d.0 as usize].map(|s| self.tcx.sig_of(s)).ok_or("async fn without a signature")?;
+            return Ok(crate::mono::sub(self.tcx, &self.typeck.hidden, solver, sig.output, &self.tcx.all_params(d), &self.tcx.tys(l)));
+        }
+        self.closure_ty(solver, c, d, l)
+    }
+
+    /// An `async` body's `poll`: `fn(&mut Future, &mut Context) -> Poll<Output>`.
+    fn async_abi(&self, solver: &mut Solver, m: &mut Module, c: crate::ty::ClosureId, d: DefId, l: List) -> Result<FnAbi, String> {
+        let tcx = self.tcx;
+        let t = self.async_ty(solver, c, d, l)?;
+        let TyKind::AsyncBlock(_, out, _) = tcx.kind(t) else { return Err("async body of no future type".into()) };
+        let ctx = *tcx.lang.get("Context").ok_or("no `Context`")?;
+        let poll = *tcx.lang.get("Poll").ok_or("no `Poll`")?;
+        let inputs = vec![
+            tcx.mk(TyKind::Ref(crate::ty::Mutbl::Mut, t)),
+            tcx.mk(TyKind::Ref(crate::ty::Mutbl::Mut, tcx.mk(TyKind::Adt(ctx, tcx.list(Vec::new()))))),
+        ];
+        let output = tcx.mk(TyKind::Adt(poll, tcx.list(vec![out])));
+        self.abi(m, inputs, output, false, false)
+    }
+
     /// A closure's function takes a pointer to the closure (its captures)
     /// first, then its parameters.
     pub fn closure_abi(&self, solver: &mut Solver, m: &mut Module, c: crate::ty::ClosureId, d: DefId, l: List) -> Result<FnAbi, String> {
+        if self.is_async_closure(c) {
+            return self.async_abi(solver, m, c, d, l);
+        }
         let t = self.closure_ty(solver, c, d, l)?;
         let TyKind::Closure(_, s, _) = self.tcx.kind(t) else { return Err("closure of no closure type".into()) };
         let sig = self.tcx.sig_of(s);
@@ -723,6 +771,11 @@ impl<'a, 's> Cx<'a, 's> {
             TyKind::Closure(c, _, l) => {
                 let (k, f, n) = tcx.closure_at(c);
                 out.push_str(&format!("closure@{k}:{f}:{}", n.0));
+                list(self, l, out);
+            }
+            TyKind::AsyncBlock(c, _, l) => {
+                let (k, f, n) = tcx.closure_at(c);
+                out.push_str(&format!("async@{k}:{f}:{}", n.0));
                 list(self, l, out);
             }
             TyKind::Tuple(l) => {

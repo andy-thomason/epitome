@@ -88,6 +88,29 @@ struct Breakable<'s> {
     depth: usize,
 }
 
+/// An `async` body being lowered as the `poll` function of its future: the
+/// future's frame, which holds everything that must live across a
+/// suspension (its stack slots too), and where each `.await` resumes.
+pub(crate) struct AsyncFrame {
+    /// The frame (a pointer to the future), and the `&mut Context`.
+    pub frame: Value,
+    pub cx: Value,
+    /// Where the state is in the frame.
+    pub state_off: u64,
+    /// The block where the locals' address (`lp`, held in the frame) is
+    /// loaded and each slot's address made; it ends in the dispatch.
+    pub enter: BlockId,
+    pub lp: Value,
+    /// How many bytes of locals the body has made slots for.
+    pub cursor: u64,
+    /// For each `.await`: the state that resumes at it, and its block.
+    pub awaits: Vec<(i64, BlockId)>,
+    /// The `async` block (or function body) being lowered: not itself a new future.
+    pub root: NodeId,
+    /// Its own future (what a recursive call makes: held in a stack slot for a moment, not across a suspension).
+    pub own: crate::ty::ClosureId,
+}
+
 pub(crate) struct Fx<'c, 'a, 's, 'm> {
     pub cx: &'c Cx<'a, 's>,
     pub b: FunctionBuilder<'m>,
@@ -158,6 +181,8 @@ pub(crate) struct Fx<'c, 'a, 's, 'm> {
     /// Whether the function has a call that unwinds to a handler of its own
     /// (so it needs its personality routine).
     pub has_handler: bool,
+    /// In the `poll` of an `async` body.
+    pub asy: Option<AsyncFrame>,
 }
 
 /// Source comments for `--dump-ir`: block, position in the block, text.
@@ -178,6 +203,12 @@ pub(crate) fn lower_fn(cx: &Cx, m: &mut Module, it: Item, decl: &Decl, owns_env:
         Item::Closure(c, d, l) => (d, l, Some(c)),
         _ => return Err("not a function".into()),
     };
+    // An `async` block or function's body is the `poll` of its future.
+    if let Some(c) = closure
+        && cx.is_async_closure(c)
+    {
+        return lower_async(cx, m, it, decl);
+    }
     let (k, f, ast, node) = match closure {
         Some(c) => {
             let (k, f, n) = tcx.closure_at(c);
@@ -263,12 +294,18 @@ pub(crate) fn lower_fn(cx: &Cx, m: &mut Module, it: Item, decl: &Decl, owns_env:
             fx.env_root = Some(fx.owned(env, 0)?);
         }
     }
+    // An `async fn` only makes its future, which holds the parameters.
+    let asyncfn = closure.is_none()
+        && ast.kind(node) == Kind::Fn
+        && matches!(tcx.kind(decl.abi.output), TyKind::AsyncBlock(c, _, _) if tcx.closure_at(c).2 == node);
+    let mut param_slots: Vec<Place> = Vec::new();
     for (i, &p) in pnodes.iter().enumerate() {
         let t = decl.abi.inputs[i + skip];
         let slot = fx.temp(t)?;
+        param_slots.push(slot);
         // Each parameter is owned by the function, and dropped after its
         // body's locals.
-        let root = if fx.needs_drop(t) { Some(fx.owned(slot, 0)?) } else { None };
+        let root = if !asyncfn && fx.needs_drop(t) { Some(fx.owned(slot, 0)?) } else { None };
         match (&decl.abi.pass[i + skip], decl.abi.args[i + skip]) {
             // The C convention's pieces: stored, side by side, and copied
             // from there.
@@ -299,6 +336,9 @@ pub(crate) fn lower_fn(cx: &Cx, m: &mut Module, it: Item, decl: &Decl, owns_env:
             }
             (_, Repr::Zst) => {}
         }
+        if asyncfn {
+            continue;
+        }
         match ast.kind(p) {
             Kind::SelfParam => {
                 fx.locals.insert((k, f, p), slot);
@@ -321,6 +361,31 @@ pub(crate) fn lower_fn(cx: &Cx, m: &mut Module, it: Item, decl: &Decl, owns_env:
                 fx.commit_bindings(0)?;
             }
         }
+    }
+    if asyncfn {
+        // The future: not started, holding the parameters.
+        let t = decl.abi.output;
+        let fut = fx.temp(t)?;
+        let i32t = fx.b.module().types.int(32);
+        let zero = fx.int_const(i32t, 0);
+        let st = fx.field(fut, 0, 0)?;
+        fx.store_imm(zero, st.addr, 4);
+        let lp = fx.field(fut, 0, 1)?;
+        let ptr = fx.ptr_t();
+        let null = fx.b.module().const_zero(ptr);
+        fx.store_imm(null, lp.addr, 8);
+        let ups = fx.field(fut, 0, 2)?;
+        for (i, slot) in param_slots.iter().enumerate() {
+            let fp = fx.field(ups, 0, i)?;
+            let o = fx.load(*slot)?;
+            fx.store(Operand { ty: fp.ty, v: o.v }, fp)?;
+        }
+        let o = fx.load(fut)?;
+        fx.ret_value(Pv::Val(o))?;
+        let notes = std::mem::take(&mut fx.notes);
+        let traps = std::mem::take(&mut fx.traps);
+        fx.finish(first)?;
+        return Ok((notes, traps, false, false));
     }
     // `mut args: ...`: a `VaList`, started with `va_start`.
     if closure.is_none()
@@ -351,6 +416,149 @@ pub(crate) fn lower_fn(cx: &Cx, m: &mut Module, it: Item, decl: &Decl, owns_env:
     let (moved, unknown) = (fx.moved_capture, fx.unknown_closure);
     // Every block needs a terminator: those left open are unreachable.
     fx.finish(first)?;
+    Ok((notes, traps, moved, unknown))
+}
+
+/// Lowers the body of an `async` block or `async fn` (closure `c`) as the
+/// `poll` of its future: `fn(&mut Future, &mut Context) -> Poll<Output>`.
+/// The future's frame holds its state (0 not started, 1 finished, 2
+/// running, 3 and up waiting at an `.await`), what it captured, and its
+/// stack slots; `poll` begins by jumping to where the state says.
+fn lower_async(cx: &Cx, m: &mut Module, it: Item, decl: &Decl) -> R<Lowered> {
+    let tcx = cx.tcx;
+    let Item::Closure(c, owner, l) = it else { return Err("not an async body".into()) };
+    let (k, f, n) = tcx.closure_at(c);
+    let ast = &cx.crates[k as usize].files[f as usize].ast;
+    let is_fn = ast.kind(n) == Kind::Fn;
+    let body_node = if is_fn { ast.child(n, Kind::Block).ok_or("no body")? } else { n };
+    let mut spec = Cx::fn_spec(m, &decl.name, &decl.abi);
+    let linkage = m.global(decl.g).props.linkage;
+    if linkage != Linkage::External {
+        spec = spec.linkage(linkage);
+    }
+    let b = spec.begin(m);
+    let body = Body {
+        k,
+        f,
+        ast,
+        types: &cx.typeck.types[k as usize][f as usize],
+        tables: &cx.typeck.tables[k as usize][f as usize],
+        params: tcx.all_params(owner),
+        args: tcx.tys(l),
+    };
+    let mut fx = Fx::new(cx, b, body, decl.abi.output, &decl.name);
+    let dispatch = fx.b.current_block().expect("the body block");
+    let mut ir_param = 0;
+    fx.ret = match (&decl.abi.pass_ret, decl.abi.ret) {
+        (Pass::Direct(pieces), _) => Ret::Pieces(pieces.clone()),
+        (Pass::Indirect { byval, .. }, _) => {
+            ir_param = 1;
+            Ret::Sret(fx.b.param(0), *byval)
+        }
+        (_, Repr::Mem) => {
+            ir_param = 1;
+            Ret::Sret(fx.b.param(0), false)
+        }
+        (_, Repr::Imm(_)) => Ret::Imm,
+        (_, Repr::Zst) => Ret::Void,
+    };
+    let frame = fx.b.param(ir_param);
+    let cxp = fx.b.param(ir_param + 1);
+    let fty = fx.pointee(decl.abi.inputs[0]).ok_or("poll without its future")?;
+    let fl = fx.layout(fty)?;
+    let (state_off, lp_off, ups_off) = (fl.offset(0), fl.offset(1), fl.offset(2));
+    let i32t = fx.b.module().types.int(32);
+    // The dispatch: a first poll makes the room for the slots, then
+    // everything enters through `enter`, which finds it and jumps to where
+    // the state says.
+    let init = fx.new_block("async.init");
+    let enter = fx.new_block("async.enter");
+    let start = fx.new_block("async.start");
+    let at = fx.offset(frame, state_off);
+    let st = fx.load_imm(i32t, at, 4);
+    let zero = fx.b.const_int(i32t, 0);
+    let fresh = fx.b.icmp(ICmpPred::Eq, st, zero);
+    let ptr = fx.ptr_t();
+    let lp_at = fx.offset(frame, lp_off);
+    fx.b.cond_br(fresh, init, enter);
+    fx.b.at(enter);
+    let lp = fx.load_imm(ptr, lp_at, 8);
+    let running = fx.b.const_int(i32t, 2);
+    fx.store_imm(running, at, 4);
+    fx.asy = Some(AsyncFrame { frame, cx: cxp, state_off, enter, lp, cursor: 0, awaits: Vec::new(), root: body_node, own: c });
+    let ups_ty = fx.field_ty(fty, 0, 2)?;
+    let ups_addr = fx.offset(frame, ups_off);
+    let ups = Place { addr: ups_addr, meta: None, ty: ups_ty };
+    fx.b.at(start);
+    if is_fn {
+        // The parameters are the future's, bound as a function binds them.
+        let pnode = ast.child(n, Kind::Params).ok_or("no parameters")?;
+        let pnodes: Vec<NodeId> = ast.children(pnode).iter().copied().filter(|&c| matches!(ast.kind(c), Kind::SelfParam | Kind::Param)).collect();
+        for (i, &p) in pnodes.iter().enumerate() {
+            let slot = fx.field(ups, 0, i)?;
+            let root = if fx.needs_drop(slot.ty) { Some(fx.owned(slot, 0)?) } else { None };
+            match ast.kind(p) {
+                Kind::SelfParam => {
+                    fx.locals.insert((k, f, p), slot);
+                    if let Some(r) = root {
+                        fx.drops.locals.insert((k, f, p), r);
+                    }
+                }
+                _ => {
+                    let pat = ast.children(p).iter().copied().find(|&c| super::pat::is_pattern(ast.kind(c))).ok_or("parameter without a pattern")?;
+                    fx.drops.pat_path = root.map(|r| super::drop::MovePath { root: r, path: Vec::new() });
+                    fx.bind_irrefutable(pat, slot)?;
+                    fx.drops.pat_path = None;
+                    if let Some(r) = root
+                        && fx.locals.get(&(k, f, pat)).is_some_and(|s| s.addr == slot.addr)
+                    {
+                        fx.drops.locals.insert((k, f, pat), r);
+                        fx.drops.pending.clear();
+                    }
+                    fx.commit_bindings(0)?;
+                }
+            }
+        }
+    } else {
+        // A block: what it captured, owned by its body.
+        fx.env = Some(ups);
+        for (i, cap) in cx.typeck.captures.get(&c).into_iter().flatten().enumerate() {
+            fx.upvars.insert((k, f, cap.local), (i, cap.by_value));
+        }
+        if fx.needs_drop(ups_ty) {
+            fx.env_root = Some(fx.owned(ups, 0)?);
+        }
+    }
+    let v = fx.expr(body_node)?;
+    if let Pv::Place(p) = v {
+        fx.move_out(body_node, p)?;
+    }
+    fx.ret_value(v)?;
+    // The room for the slots (as many bytes as the body made), zeroed,
+    // made by the first poll; and the dispatch.
+    let (cursor, awaits) = {
+        let a = fx.asy.as_ref().unwrap();
+        (a.cursor, a.awaits.clone())
+    };
+    fx.b.at(init);
+    let i64t = fx.b.module().types.int(64);
+    let one = fx.b.const_int(i64t, 1);
+    let size = fx.b.const_int(i64t, cursor.max(1) as i64);
+    let calloc = fx.b.module().declare("calloc", ptr, &[i64t, i64t], false);
+    let room = fx.b.call(calloc, &[one, size]).ok_or("calloc has no value")?;
+    fx.store_imm(room, lp_at, 8);
+    fx.b.br(enter);
+    let bad = fx.new_block("async.bad");
+    fx.b.at(enter);
+    let mut cases = vec![(0i64, start)];
+    cases.extend(awaits);
+    fx.b.switch(st, bad, &cases);
+    fx.b.at(bad);
+    fx.trap();
+    let notes = std::mem::take(&mut fx.notes);
+    let traps = std::mem::take(&mut fx.traps);
+    let (moved, unknown) = (fx.moved_capture, fx.unknown_closure);
+    fx.finish_async(dispatch)?;
     Ok((notes, traps, moved, unknown))
 }
 
@@ -567,6 +775,7 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             in_term: false,
             catch_pad: None,
             has_handler: false,
+            asy: None,
         };
         fx.entry = fx.b.block("start");
         let first = fx.b.new_block("body");
@@ -610,6 +819,128 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
         self.b.at(entry);
         self.b.br(first);
         self.b.finish()?;
+        Ok(())
+    }
+
+    /// As `finish`, for an `async` body: after what is left open is closed,
+    /// the values that the way back in (to where an `.await` resumes) lets
+    /// control skip the definition of are kept in the frame.
+    pub fn finish_async(mut self, first: BlockId) -> R<()> {
+        self.finish_cleanups()?;
+        self.close_open_blocks();
+        let entry = self.entry;
+        self.b.at(entry);
+        self.b.br(first);
+        self.demote_live_values()?;
+        self.b.finish()?;
+        Ok(())
+    }
+
+    /// Resuming at an `.await` enters the body in the middle, so a value
+    /// defined before it does not dominate its uses after it. Each such
+    /// value is stored in a slot of the frame where it is defined and
+    /// loaded where it is used.
+    fn demote_live_values(&mut self) -> R<()> {
+        use epitome_ir::module::{InstId, LocalDef, LocalId};
+        use std::collections::BTreeMap;
+        // (a use: the instruction, and for a phi the block the value comes from)
+        let mut bad: BTreeMap<u32, Vec<(InstId, Option<BlockId>)>> = BTreeMap::new();
+        {
+            let f = self.b.function();
+            let dom = epitome_opt::cfg::DomTree::new(f);
+            let at = f.inst_blocks();
+            let check = |x: LocalId, user_block: BlockId| -> bool {
+                let LocalDef::Inst(d) = f.locals[x.index()].def else { return false };
+                let Some(Some(db)) = at.get(d.index()).copied() else { return false };
+                db != user_block && !dom.dominates(db, user_block)
+            };
+            for &b in &f.layout {
+                if !dom.is_reachable(b) {
+                    continue;
+                }
+                for &u in &f.blocks[b.index()].insts {
+                    match &f.insts[u.index()].op {
+                        Op::Phi { incoming, .. } => {
+                            for (v, p) in incoming {
+                                if let Value::Local(x) = v
+                                    && check(*x, *p)
+                                {
+                                    bad.entry(x.0).or_default().push((u, Some(*p)));
+                                }
+                            }
+                        }
+                        op => op.for_each_value(|v| {
+                            if let Value::Local(x) = v
+                                && check(*x, b)
+                            {
+                                bad.entry(x.0).or_default().push((u, None));
+                            }
+                        }),
+                    }
+                }
+            }
+        }
+        if bad.is_empty() {
+            return Ok(());
+        }
+        // A slot for each, made in the entry block (before its branch).
+        let enter = self.asy.as_ref().ok_or("not an async body")?.enter;
+        let entry_branch = self.b.function_mut().blocks[enter.index()].insts.pop().ok_or("enter without a dispatch")?;
+        let mut slots: Vec<(LocalId, Value, TypeId)> = Vec::new();
+        for &x in bad.keys() {
+            let x = LocalId(x);
+            let ty = self.b.function().locals[x.index()].ty;
+            let size = match self.b.module().types.get(ty) {
+                epitome_ir::types::Type::Int(bits) => (*bits as u64).div_ceil(8).max(1),
+                epitome_ir::types::Type::Ptr(_) | epitome_ir::types::Type::Double => 8,
+                epitome_ir::types::Type::Float => 4,
+                epitome_ir::types::Type::Half => 2,
+                other => return Err(format!("a value of type {other:?} lives across an `.await`")),
+            };
+            let addr = self.frame_slot(size, size.next_power_of_two().min(16))?;
+            slots.push((x, addr, ty));
+        }
+        self.b.function_mut().blocks[enter.index()].insts.push(entry_branch);
+        let f = self.b.function_mut();
+        for (x, slot, ty) in slots {
+            let LocalDef::Inst(d) = f.locals[x.index()].def else { continue };
+            let blocks = f.inst_blocks();
+            let Some(Some(db)) = blocks.get(d.index()).copied() else { continue };
+            // After its definition (after the phis, for one).
+            let store = f.add_inst(Op::Store { volatile: false, atomic: None, value: Value::Local(x), ptr: slot, align: None }, None);
+            let list = &f.blocks[db.index()].insts;
+            let mut at = list.iter().position(|&i| i == d).unwrap() + 1;
+            if f.insts[d.index()].op.is_phi() {
+                at = list.iter().position(|&i| !f.insts[i.index()].op.is_phi()).unwrap_or(list.len());
+            }
+            f.blocks[db.index()].insts.insert(at, store);
+            for &(u, phi_from) in &bad[&x.0] {
+                let load = f.add_inst(Op::Load { volatile: false, atomic: None, ptr: slot, align: None }, Some((None, ty)));
+                let nv = f.result(load);
+                let (blk, before) = match phi_from {
+                    // (A phi's value is wanted at the end of the block it comes from.)
+                    Some(p) => (p, f.terminator(p)),
+                    None => (blocks[u.index()].unwrap(), Some(u)),
+                };
+                let list = &mut f.blocks[blk.index()].insts;
+                let at = before.and_then(|b| list.iter().position(|&i| i == b)).unwrap_or(list.len());
+                list.insert(at, load);
+                match (&mut f.insts[u.index()].op, phi_from) {
+                    (Op::Phi { incoming, .. }, Some(p)) => {
+                        for (v, from) in incoming.iter_mut() {
+                            if *from == p && *v == Value::Local(x) {
+                                *v = nv;
+                            }
+                        }
+                    }
+                    (op, _) => op.for_each_value_mut(|v| {
+                        if *v == Value::Local(x) {
+                            *v = nv;
+                        }
+                    }),
+                }
+            }
+        }
         Ok(())
     }
 
@@ -745,6 +1076,11 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
         }
         let here = self.b.current_block();
         let i8t = self.i8t();
+        // In an `async` body: a slot of the frame, which lasts while it waits.
+        if self.asy.as_ref().is_some_and(|a| !matches!(self.cx.tcx.kind(t), TyKind::AsyncBlock(c2, _, _) if c2 == a.own)) {
+            let addr = self.frame_slot(l.size.max(1), l.align.max(1))?;
+            return Ok(Place { addr, meta: None, ty: t });
+        }
         let arr = self.b.module().types.array(l.size.max(1), i8t);
         self.b.at(self.entry);
         let ptr = self.ptr_t();
@@ -756,6 +1092,28 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             self.b.at(h);
         }
         Ok(Place { addr, meta: None, ty: t })
+    }
+
+    /// `size` bytes of the frame of the `async` body being lowered, aligned
+    /// to `align`: its address, made in the entry block.
+    pub fn frame_slot(&mut self, size: u64, align: u64) -> R<Value> {
+        let here = self.b.current_block();
+        let i8t = self.i8t();
+        let Some(a) = &mut self.asy else { return Err("a frame slot outside an `async` body".into()) };
+        if align > 16 {
+            return Err("an `async` body with a value aligned to more than 16".into());
+        }
+        let off = a.cursor.div_ceil(align) * align;
+        a.cursor = off + size;
+        let (lp, enter) = (a.lp, a.enter);
+        self.b.at(enter);
+        let i64t = self.b.module().types.int(64);
+        let k = self.b.const_int(i64t, off as i64);
+        let addr = self.b.gep(i8t, lp, &[k]);
+        if let Some(h) = here {
+            self.b.at(h);
+        }
+        Ok(addr)
     }
 
     /// `addr + off` bytes.
@@ -1147,6 +1505,14 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
                 let tys = self.cx.lcx.upvar_tys(c, l).ok_or("closure captures not known")?;
                 tys.get(i).copied().ok_or_else(|| "no such capture".into())
             }
+            TyKind::AsyncBlock(c, _, l) => {
+                let (upvars, _) = self.cx.lcx.async_parts(c, l).ok_or("async captures not known")?;
+                Ok(match i {
+                    0 => tcx.mk(TyKind::Uint(crate::ty::UintTy::U32)),
+                    1 => tcx.mk(TyKind::Ptr(crate::ty::Mutbl::Mut, tcx.mk(TyKind::Uint(crate::ty::UintTy::U8)))),
+                    _ => tcx.mk(TyKind::Tuple(tcx.list(upvars))),
+                })
+            }
             _ => Err(format!("field of {}", tcx.display(self.cx.r, t))),
         }
     }
@@ -1318,6 +1684,15 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
     /// `o` (a pointer to a sized type) made a pointer to the unsized `to`.
     fn unsize(&mut self, o: Operand, to: Ty) -> R<Operand> {
         let tcx = self.cx.tcx;
+        // `Pin<P>` to `Pin<Q>`: its pointer unsized.
+        if let (TyKind::Adt(a, la), TyKind::Adt(b, lb)) = (tcx.kind(o.ty), tcx.kind(to))
+            && a == b
+            && tcx.lang.get("pin") == Some(&a)
+        {
+            let inner = Operand { ty: tcx.tys(la)[0], v: o.v };
+            let r = self.unsize(inner, tcx.tys(lb)[0])?;
+            return Ok(Operand { ty: to, v: r.v });
+        }
         // A struct of more than the pointer (`RefMut<[T; 3]>` to `RefMut<[T]>`): field by field, the one that holds the pointer unsized.
         if let (TyKind::Adt(d, _), TyKind::Adt(e, _)) = (tcx.kind(o.ty), tcx.kind(to))
             && d == e
@@ -1398,6 +1773,8 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
                         let once = (cx.r.defs[method.0 as usize].name == "call_once").then(|| it.and_then(|i| cx.once.get(&i))).flatten();
                         once.or_else(|| it.and_then(|i| cx.fns.get(&i))).map(|d| d.g)
                     }
+                    // An `async` body's `poll`.
+                    TyKind::AsyncBlock(c, _, l) => cx.async_owner(c).and_then(|o| cx.fns.get(&Item::Closure(c, o, l))).map(|d| d.g),
                     // A function item's: its shim.
                     TyKind::FnDef(..) => cx.fnshim.get(&t).map(|d| d.g),
                     _ => None,
@@ -1447,7 +1824,13 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             .iter()
             .position(|&m| m == d)
             .ok_or_else(|| format!("`{}` is not in the vtable of `dyn {}`", r.def_path(d), r.def_path(principal)))?;
-        let recv = *args.first().ok_or("a `dyn` method without a receiver")?;
+        let mut recv = *args.first().ok_or("a `dyn` method without a receiver")?;
+        // `self: Pin<&mut Self>`: the pointer it wraps.
+        if let TyKind::Adt(pin, pl) = tcx.kind(recv.ty)
+            && tcx.lang.get("pin") == Some(&pin)
+        {
+            recv = Operand { ty: tcx.tys(pl)[0], v: recv.v };
+        }
         if !matches!(tcx.kind(recv.ty), TyKind::Ref(..) | TyKind::Ptr(..)) {
             return Err(format!("a `dyn` method whose receiver is {}", tcx.display(r, recv.ty)));
         }
@@ -1819,6 +2202,7 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
                 }
             }
             Kind::Closure => self.closure_expr(n),
+            Kind::Await => self.await_expr(n),
             Kind::Builtin => match ast.token(kids[0]).0 {
                 "offset_of" => {
                     // The offsets of the fields along the path, added.
@@ -1858,10 +2242,46 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
         if self.terminated() {
             return Ok(());
         }
-        let o = self.operand_of(v)?;
+        let mut o = self.operand_of(v)?;
+        // An `async` body returns `Poll::Ready(value)` and is finished.
+        if self.asy.is_some() {
+            self.set_state(1);
+            o = self.poll_value(Some(o))?;
+        }
+        self.ret_operand(o, true)
+    }
+
+    /// The state of the future being polled (`async` bodies).
+    pub fn set_state(&mut self, state: i64) {
+        let Some(a) = &self.asy else { return };
+        let (frame, off) = (a.frame, a.state_off);
+        let i32t = self.b.module().types.int(32);
+        let v = self.b.const_int(i32t, state);
+        let at = self.offset(frame, off);
+        self.store_imm(v, at, 4);
+    }
+
+    /// `Poll::Ready(o)`, or `Poll::Pending` without one, as the result of `poll`.
+    pub fn poll_value(&mut self, ready: Option<Operand>) -> R<Operand> {
+        let t = self.ret_ty;
+        let p = self.temp(t)?;
+        let v = self.lang_variant(t, if ready.is_some() { "Ready" } else { "Pending" })?;
+        if let Some(o) = ready {
+            let f = self.field(p, v, 0)?;
+            self.store(Operand { ty: f.ty, v: o.v }, f)?;
+        }
+        self.set_variant(p, v)?;
+        let r = self.load(p)?;
+        Ok(Operand { ty: t, v: r.v })
+    }
+
+    /// Returns `o`, dropping what the function owns first if `drops`.
+    fn ret_operand(&mut self, o: Operand, drops: bool) -> R<()> {
         match self.ret.clone() {
             Ret::Void => {
-                self.drop_scopes_to(0)?;
+                if drops {
+                    self.drop_scopes_to(0)?;
+                }
                 if !self.terminated() {
                     self.b.ret_void();
                 }
@@ -1872,7 +2292,9 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
                     self.b.unreachable();
                 } else {
                     let v = self.imm(o)?;
+                    if drops {
                     self.drop_scopes_to(0)?;
+                }
                     if !self.terminated() {
                         self.b.ret(v);
                     }
@@ -1881,7 +2303,9 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             Ret::Sret(p, give) => {
                 let rt = self.ret_ty;
                 self.store(Operand { ty: rt, v: o.v }, Place { addr: p, meta: None, ty: rt })?;
-                self.drop_scopes_to(0)?;
+                if drops {
+                    self.drop_scopes_to(0)?;
+                }
                 if !self.terminated() {
                     if give { self.b.ret(p) } else { self.b.ret_void() }
                 }
@@ -1896,7 +2320,9 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
                 let rt = self.ret_ty;
                 let buf = self.pieces_slot(rt, &pieces)?;
                 self.store(o, Place { addr: buf, meta: None, ty: rt })?;
-                self.drop_scopes_to(0)?;
+                if drops {
+                    self.drop_scopes_to(0)?;
+                }
                 if !self.terminated() {
                     let v = self.load_pieces(buf, &pieces);
                     self.b.ret(v);
@@ -2003,8 +2429,11 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
     fn block(&mut self, n: NodeId) -> R<Pv> {
         let ast = self.body.ast;
         let kids = self.kids(n);
-        if kids.iter().any(|&c| ast.kind(c) == Kind::Keyword && matches!(ast.token(c).0, "async" | "gen")) {
-            return Err("`async` and `gen` blocks are not supported yet".into());
+        if kids.iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == "gen") {
+            return Err("`gen` blocks are not supported yet".into());
+        }
+        if kids.iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == "async") && !self.asy.as_ref().is_some_and(|a| a.root == n) {
+            return self.async_block_expr(n);
         }
         if kids.iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == "try") {
             return self.try_block(n, &kids);
@@ -2401,6 +2830,85 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
         }
         let o = self.load(fp)?;
         self.deref(o)
+    }
+
+    /// An `async` block's value: a future that has not started, holding what it captures.
+    fn async_block_expr(&mut self, n: NodeId) -> R<Pv> {
+        let tcx = self.cx.tcx;
+        let t = self.ty(n)?;
+        let TyKind::AsyncBlock(c, _, _) = tcx.kind(t) else { return Err("`async` block of no future type".into()) };
+        let caps = self.cx.typeck.captures.get(&c).cloned().unwrap_or_default();
+        let p = self.temp(t)?;
+        let state = self.field(p, 0, 0)?;
+        let i32t = self.b.module().types.int(32);
+        let zero = self.int_const(i32t, 0);
+        self.store_imm(zero, state.addr, 4);
+        let lp = self.field(p, 0, 1)?;
+        let ptr = self.ptr_t();
+        let null = self.b.module().const_zero(ptr);
+        self.store_imm(null, lp.addr, 8);
+        let ups = self.field(p, 0, 2)?;
+        for (i, cap) in caps.iter().enumerate() {
+            let key = (self.body.k, self.body.f, cap.local);
+            let src = self.local_place(key)?;
+            let fp = self.field(ups, 0, i)?;
+            let o = if cap.by_value {
+                self.move_local(key, src.ty)?;
+                self.load(src)?
+            } else {
+                self.addr_of(src, fp.ty)?
+            };
+            self.store(Operand { ty: fp.ty, v: o.v }, fp)?;
+        }
+        Ok(Pv::Val(Operand { ty: t, v: self.load(p)?.v }))
+    }
+
+    /// `e.await` in an `async` body: the future is kept in a slot of the
+    /// frame and polled until it is ready; if it is not, the body returns
+    /// `Pending`, to be polled again from here.
+    fn await_expr(&mut self, n: NodeId) -> R<Pv> {
+        let tcx = self.cx.tcx;
+        if self.asy.is_none() {
+            return Err("`.await` outside an `async` body".into());
+        }
+        let kids = self.kids(n);
+        let calls = self.body.tables.implicit.get(&n).cloned().ok_or("`.await` without its `poll`")?;
+        let (poll, l) = *calls.first().ok_or("`.await` without its `poll`")?;
+        let l = self.sub_list(l);
+        let fut = self.expr(kids[0])?;
+        let fut = self.operand_of(fut)?;
+        let slot = self.temp(fut.ty)?;
+        self.store(fut, slot)?;
+        let (cxp, state) = {
+            let a = self.asy.as_ref().unwrap();
+            (a.cx, 3 + a.awaits.len() as i64)
+        };
+        let head = self.new_block("await.poll");
+        self.goto(head);
+        self.b.at(head);
+        self.asy.as_mut().unwrap().awaits.push((state, head));
+        let rm = tcx.mk(TyKind::Ref(Mutbl::Mut, fut.ty));
+        let pin = Operand { ty: tcx.pin(rm), v: Val::Imm(slot.addr) };
+        let ctx = *tcx.lang.get("Context").ok_or("no `Context`")?;
+        let ctx_ref = tcx.mk(TyKind::Ref(Mutbl::Mut, tcx.mk(TyKind::Adt(ctx, tcx.list(Vec::new())))));
+        let cxo = Operand { ty: ctx_ref, v: Val::Imm(cxp) };
+        let r = self.call_def(poll, l, vec![pin, cxo], None)?;
+        let rp = self.place_of(r)?;
+        let ready = self.lang_variant(rp.ty, "Ready")?;
+        let is_ready = self.test_variant(rp, ready)?;
+        let done = self.new_block("await.ready");
+        let wait = self.new_block("await.pending");
+        self.b.cond_br(is_ready, done, wait);
+        self.b.at(wait);
+        self.set_state(state);
+        let pending = self.poll_value(None)?;
+        self.ret_operand(pending, false)?;
+        self.b.at(done);
+        let vp = self.field(rp, ready, 0)?;
+        let v = self.load(vp)?;
+        // The future is finished: dropped now.
+        self.drop_place(slot)?;
+        Ok(Pv::Val(v))
     }
 
     /// A closure's value: its captures.
@@ -3855,6 +4363,18 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             let tmp = self.temp(o.ty)?;
             self.store(o, tmp)?;
             return Ok(Pv::Val(self.load(tmp)?));
+        }
+        // `Future::poll` of an `async` body: its function.
+        if name == "poll"
+            && args.len() == 2
+            && let Some(&t0) = targs.first()
+            && let TyKind::AsyncBlock(c, _, l) = tcx.kind(t0)
+        {
+            let owner = self.cx.async_owner(c).ok_or("async body without an owner")?;
+            let decl = self.cx.fns.get(&Item::Closure(c, owner, l)).cloned().ok_or("async body was not declared")?;
+            let recv = Operand { ty: tcx.mk(TyKind::Ref(Mutbl::Mut, t0)), v: args[0].v };
+            let g = decl.g;
+            return self.emit_call(&decl.abi, |b, a| b.call(g, a), vec![recv, args[1]]);
         }
         if matches!(name, "call" | "call_mut" | "call_once") && args.len() == 2 {
             // The arguments come as a tuple.

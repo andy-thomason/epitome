@@ -83,6 +83,8 @@ pub fn parts(tcx: &TyCtxt, typeck: &TypeckResults, solver: &mut Solver, t: Ty) -
         }
         TyKind::Adt(d, l) => adt_fields(tcx, typeck, solver, d, l).into_iter().flatten().collect(),
         TyKind::Closure(c, _, l) => upvar_tys(tcx, typeck, solver, c, l).unwrap_or_default(),
+        // An `async` body not yet started holds what it captured (a function's parameters).
+        TyKind::AsyncBlock(c, _, l) => async_upvar_tys(tcx, typeck, solver, c, l).unwrap_or_default(),
         _ => Vec::new(),
     }
 }
@@ -96,6 +98,20 @@ pub fn adt_fields(tcx: &TyCtxt, typeck: &TypeckResults, solver: &mut Solver, d: 
         .iter()
         .map(|v| v.fields.iter().map(|f| crate::mono::sub(tcx, &typeck.hidden, solver, f.ty, &params, &args)).collect())
         .collect()
+}
+
+/// The types an `async` body `c` holds before it starts: what a block
+/// captures, an `async fn`'s parameters.
+pub fn async_upvar_tys(tcx: &TyCtxt, typeck: &TypeckResults, solver: &mut Solver, c: ClosureId, l: List) -> Option<Vec<Ty>> {
+    if typeck.captures.contains_key(&c) {
+        return upvar_tys(tcx, typeck, solver, c, l);
+    }
+    let at = tcx.closure_at(c);
+    let d = *tcx.def_at.get(&at)?;
+    let sig = tcx.sig_of(tcx.fn_sig.get(d.0 as usize).copied().flatten()?);
+    let params = tcx.all_params(d);
+    let args = tcx.tys(l);
+    Some(tcx.tys(sig.inputs).into_iter().map(|t| crate::mono::sub(tcx, &typeck.hidden, solver, t, &params, &args)).collect())
 }
 
 /// The types of what closure `c` (with its owner's arguments `l`)

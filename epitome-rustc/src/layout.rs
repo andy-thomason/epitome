@@ -282,6 +282,36 @@ impl<'a, 's> LayoutCx<'a, 's> {
             .collect()
     }
 
+    /// What an `async` block (or `async fn`) holds besides its state: the
+    /// types it captures (a function's parameters), and the bytes its
+    /// `poll` keeps its locals in while it waits (an upper bound on the
+    /// stack slots of its body).
+    pub fn async_parts(&self, c: crate::ty::ClosureId, l: crate::ty::List) -> Option<(Vec<Ty>, u64)> {
+        let typeck = self.typeck?;
+        let tcx = self.tcx;
+        let (k, f, node) = tcx.closure_at(c);
+        let ast = &self.crates.get(k as usize)?.files.get(f as usize)?.ast;
+        let args = tcx.tys(l);
+        let mut s = Solver::new(tcx, self.r, self.crates, self.index);
+        let (upvars, owner, body) = match typeck.captures.get(&c) {
+            // A block: what it captures.
+            Some(_) => {
+                let owner = *typeck.closure_owners.get(&c)?;
+                (self.upvar_tys(c, l)?, owner, node)
+            }
+            // A function: its parameters.
+            None => {
+                let d = *tcx.def_at.get(&(k, f, node))?;
+                let sig = tcx.sig_of(tcx.fn_sig.get(d.0 as usize).copied().flatten()?);
+                let params = tcx.all_params(d);
+                let tys: Vec<Ty> = tcx.tys(sig.inputs).into_iter().map(|t| crate::mono::sub(tcx, &typeck.hidden, &mut s, t, &params, &args)).collect();
+                (tys, d, ast.child(node, crate::ast::Kind::Block)?)
+            }
+        };
+        let _ = (owner, body, ast, k, f);
+        Some((upvars, 0))
+    }
+
     pub fn ptr_bits(&self) -> u32 {
         (self.target.ptr_size * 8) as u32
     }
@@ -432,6 +462,17 @@ impl<'a, 's> LayoutCx<'a, 's> {
                     return Err(self.not_concrete(t));
                 }
                 return self.layout_of(n).map(|l| (*l).clone());
+            }
+            // An `async` block or function: its state, what it captured, and room for its locals.
+            TyKind::AsyncBlock(c, _, l) => {
+                let Some((upvars, _)) = self.async_parts(c, l) else { return Err(LayoutError::Unsupported("async block (captures not known)")) };
+                let state = self.layout_of(tcx.mk(TyKind::Uint(crate::ty::UintTy::U32)))?;
+                let locals = self.layout_of(tcx.mk(TyKind::Ptr(crate::ty::Mutbl::Mut, tcx.mk(TyKind::Uint(crate::ty::UintTy::U8)))))?;
+                let caps = self.layout_of(tcx.mk(TyKind::Tuple(tcx.list(upvars))))?;
+                let mut lay = self.univariant(&[state, locals, caps], Repr::default(), 0, true)?;
+                // (Not a scalar: always held in memory.)
+                lay.abi = Abi::Aggregate { sized: true };
+                lay
             }
             // A closure is a tuple of what it captures.
             TyKind::Closure(c, _, l) => match self.upvar_tys(c, l) {

@@ -2639,6 +2639,21 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// Whether `t` (a reference's or `Box`'s target) can be coerced to
     /// `want` by unsizing: to a `dyn` it implements, or from an array to a
     /// slice.
+    /// Whether pointer type `x` unsizes to `y` (`Box<T>` to `Box<dyn Tr>`,
+    /// `&[T; 3]` to `&[T]`): what a `Pin` wraps.
+    pub(super) fn pointer_unsizes(&mut self, x: Ty, y: Ty) -> bool {
+        let tcx = self.tcx;
+        let (x, y) = (self.infer.shallow(x), self.infer.shallow(y));
+        match (tcx.kind(x), tcx.kind(y)) {
+            (TyKind::Ref(m, a), TyKind::Ref(n, b)) | (TyKind::Ptr(m, a), TyKind::Ptr(n, b)) if m == n || m == crate::ty::Mutbl::Mut => self.unsizes_to(a, b),
+            (TyKind::Adt(d, l), TyKind::Adt(e, k)) if d == e && (Some(d) == self.lang("owned_box") || self.coerce_unsized_adt(d)) => {
+                let (xs, ys) = (tcx.tys(l), tcx.tys(k));
+                xs[1..].iter().zip(&ys[1..]).all(|(&a, &b)| self.infer.unify(a, b)) && self.unsizes_to(xs[0], ys[0])
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn unsizes_to(&mut self, t: Ty, want: Ty) -> bool {
         let tcx = self.tcx;
         let (t, w) = (self.infer.shallow(t), self.infer.shallow(want));

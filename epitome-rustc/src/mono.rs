@@ -438,6 +438,13 @@ impl<'a, 's> Walk<'a, 's> {
         let args = tcx.tys(args);
         let mut nodes = Vec::new();
         crate::typeck::collect_nodes(ast, def.node, &mut nodes);
+        // An `async fn`: its future's `poll` is its body.
+        if let Some(s) = tcx.fn_sig.get(d.0 as usize).copied().flatten()
+            && let TyKind::AsyncBlock(c, _, _) = tcx.kind(tcx.sig_of(s).output)
+            && tcx.closure_at(c).2 == def.node
+        {
+            self.found.push(Item::Closure(c, d, tcx.list(args.to_vec())));
+        }
         self.nodes(k, f, nodes, Some(d), &params, &args);
     }
 
@@ -493,6 +500,17 @@ impl<'a, 's> Walk<'a, 's> {
                         && let Some(tr) = tcx.dyn_of(dy).traits.first()
                     {
                         self.found.push(Item::VTable(src, tr.def, tr.args));
+                    }
+                }
+                // An `async` block: the `poll` of its future.
+                Kind::Block
+                    if let Some(Some(t)) = types.get(n.0 as usize)
+                        && let TyKind::AsyncBlock(c, _, _) = tcx.kind(*t)
+                        && tcx.closure_at(c).2 == n =>
+                {
+                    let l = tcx.list(args.to_vec());
+                    if let Some(d) = owner.or_else(|| self.typeck.closure_owners.get(&c).copied()) {
+                        self.found.push(Item::Closure(c, d, l));
                     }
                 }
                 Kind::Closure => {
@@ -635,7 +653,7 @@ impl<'a, 's> Walk<'a, 's> {
         };
         match tcx.kind(inner) {
             TyKind::FnDef(f, fargs) => self.call(f, tcx.tys(fargs)),
-            TyKind::Closure(..) | TyKind::FnPtr(_) | TyKind::Dyn(_) => {}
+            TyKind::Closure(..) | TyKind::AsyncBlock(..) | TyKind::FnPtr(_) | TyKind::Dyn(_) => {}
             _ => {
                 let name = self.r.def_path(d);
                 self.miss(format!("no impl for {name} on {}", tcx.display(self.r, self_ty)));

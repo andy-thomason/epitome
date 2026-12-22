@@ -1172,7 +1172,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
 
     /// Whether the type `a` is one that unsizes by `CoerceUnsized` through
     /// its first argument (`Rc`, `Arc`, `NonNull`, `Weak`).
-    fn coerce_unsized_adt(&self, a: DefId) -> bool {
+    pub(super) fn coerce_unsized_adt(&self, a: DefId) -> bool {
         let tcx = self.tcx;
         let Some(&tr) = tcx.lang.get("coerce_unsized") else { return false };
         let Some(ti) = self.index.trait_impls.get(&tr) else { return false };
@@ -1578,7 +1578,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         return true;
                     }
                     self.rollback(q);
-                    if self.unsizes_to(x, y) {
+                    // `Pin<Box<T>>` as `Pin<Box<dyn Tr>>`: the pointer it wraps unsizes.
+                    let ok = if Some(a) == self.lang("pin") { self.pointer_unsizes(x, y) } else { self.unsizes_to(x, y) };
+                    if ok {
                         self.adjust(n, vec![Adjust::Unsize], w);
                         return true;
                     }
@@ -3442,7 +3444,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let t = self.expr(kids[0], None);
                 let s = self.norm(t);
                 match self.await_output(s) {
-                    Some(o) => o,
+                    Some(o) => {
+                        // (Polled by the state machine: `Future::poll` of the awaited type.)
+                        if let Some(tr) = self.lang("future_trait") {
+                            self.implicit_call(n, tr, "poll", vec![s]);
+                        }
+                        o
+                    }
                     None => self.err(n, ErrorKind::AwaitNotFuture),
                 }
             }
@@ -4914,6 +4922,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 self.err(at, ErrorKind::MismatchedTypes);
             }
             let id = tcx.closure_id((self.k, self.file, n));
+            // (What it uses of the enclosing body is captured, as a closure's.)
+            self.closures.push(id);
             return self.mk(TyKind::AsyncBlock(id, out, tcx.identity_args(self.owner)));
         }
         // `gen` blocks (and `async gen`): an iterator of their own, of

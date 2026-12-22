@@ -12,6 +12,9 @@ impl Meter {
     pub fn new(budget: &'static Budget) -> Self {
         Meter { budget, charged: 0 }
     }
+    pub fn charged(&self) -> usize {
+        self.charged
+    }
     pub fn budget(&self) -> &'static Budget {
         &self.budget
     }

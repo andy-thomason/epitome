@@ -14,9 +14,11 @@
 //! estimated fixed cost per entry instead.
 
 mod btree;
+mod btreeset;
 mod budget;
 mod deque;
 mod hash;
+mod hashset;
 mod meter;
 mod string;
 mod sysmem;
@@ -24,8 +26,26 @@ mod vec;
 
 pub use budget::{Acquire, Budget, OverBudget, global};
 pub use btree::{ABTreeMap, ENTRY_OVERHEAD};
+pub use btreeset::ABTreeSet;
+pub mod btree_map {
+    //! Types named in the signatures of [`ABTreeMap`](crate::ABTreeMap).
+    pub use crate::btree::{Entry, IntoIter, OccupiedEntry, VacantEntry};
+}
+pub mod btree_set {
+    //! Types named in the signatures of [`ABTreeSet`](crate::ABTreeSet).
+    pub use crate::btreeset::IntoIter;
+}
 pub use deque::AVecDeque;
-pub use hash::{AHashMap, FxHasher};
+pub use hash::{AHashMap, FxBuildHasher, FxHasher};
+pub use hashset::AHashSet;
+pub mod hash_set {
+    //! Types named in the signatures of [`AHashSet`](crate::AHashSet).
+    pub use crate::hashset::{Drain, IntoIter, Iter};
+}
+pub mod hash_map {
+    //! Types named in the signatures of [`AHashMap`](crate::AHashMap).
+    pub use crate::hash::{Drain, Entry, IntoIter, Iter, IterMut, Keys, OccupiedEntry, VacantEntry, Values, ValuesMut};
+}
 pub use string::AString;
 pub use sysmem::physical_memory;
 pub use vec::AVec;

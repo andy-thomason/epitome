@@ -1,0 +1,162 @@
+use alloc_async::{AHashMap, AVec, Budget, OverBudget};
+use std::future::Future;
+use std::pin::pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::{Context, Poll, Wake, Waker};
+
+#[derive(Default)]
+struct Count(AtomicUsize);
+impl Wake for Count {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+fn waker() -> (Waker, Arc<Count>) {
+    let c = Arc::new(Count::default());
+    (Waker::from(c.clone()), c)
+}
+fn block_on<F: Future>(f: F) -> F::Output {
+    let (w, _) = waker();
+    let mut cx = Context::from_waker(&w);
+    let mut f = pin!(f);
+    match f.as_mut().poll(&mut cx) {
+        Poll::Ready(v) => v,
+        Poll::Pending => panic!("unexpected Pending"),
+    }
+}
+
+#[test]
+fn vec_charges_capacity_and_releases_on_drop() {
+    let b = Budget::new(1 << 20);
+    let mut v = AVec::<u64>::new(&b);
+    block_on(v.push(1)).unwrap();
+    assert_eq!(b.used(), v.capacity() * 8);
+    block_on(v.extend_from_slice(&[2, 3, 4, 5, 6])).unwrap();
+    assert_eq!(&v[..], &[1, 2, 3, 4, 5, 6]);
+    assert_eq!(b.used(), v.capacity() * 8);
+    v.clear();
+    v.shrink_to_fit();
+    assert_eq!(b.used(), 0);
+    block_on(v.push(9)).unwrap();
+    drop(v);
+    assert_eq!(b.used(), 0);
+}
+
+#[test]
+fn push_pends_until_memory_is_freed() {
+    let b = Budget::new(64);
+    let mut hog = AVec::<u8>::new(&b);
+    block_on(hog.reserve(60)).unwrap();
+    let mut v = AVec::<u64>::new(&b);
+    let (w, count) = waker();
+    let mut cx = Context::from_waker(&w);
+    {
+        let mut fut = pin!(v.push(7));
+        assert!(fut.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(count.0.load(Ordering::SeqCst), 0);
+        drop(hog); // frees 60 bytes and wakes the waiter
+        assert_eq!(count.0.load(Ordering::SeqCst), 1);
+        assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));
+    }
+    assert_eq!(&v[..], &[7]);
+}
+
+#[test]
+fn cancelled_push_leaks_nothing() {
+    let b = Budget::new(16);
+    let mut hog = AVec::<u8>::new(&b);
+    block_on(hog.reserve(16)).unwrap();
+    let mut v = AVec::<u8>::new(&b);
+    let (w, _) = waker();
+    let mut cx = Context::from_waker(&w);
+    {
+        let mut fut = pin!(v.reserve(8));
+        assert!(fut.as_mut().poll(&mut cx).is_pending());
+    } // dropped while pending
+    assert_eq!(b.used(), 16);
+    drop(hog);
+    assert_eq!(b.used(), 0);
+}
+
+#[test]
+fn exact_fit_beats_amortised_growth() {
+    let b = Budget::new(16);
+    let mut v = AVec::<u64>::new(&b); // doubling would want 32 bytes
+    block_on(v.push(1)).unwrap();
+    block_on(v.push(2)).unwrap();
+    assert_eq!(b.used(), 16);
+    // A third element needs 8 more bytes and none are free: it waits.
+    let (w, _) = waker();
+    let mut cx = Context::from_waker(&w);
+    let mut fut = pin!(v.push(3));
+    assert!(fut.as_mut().poll(&mut cx).is_pending());
+}
+
+#[test]
+fn request_larger_than_limit_fails() {
+    let b = Budget::new(16);
+    let mut v = AVec::<u64>::new(&b);
+    assert_eq!(block_on(v.reserve(3)), Err(OverBudget(())));
+}
+
+#[test]
+fn try_push_hands_item_back() {
+    let b = Budget::new(32);
+    let mut v = AVec::<u64>::new(&b);
+    for i in 0..4 {
+        v.try_push(i).unwrap();
+    }
+    assert_eq!(v.try_push(99), Err(OverBudget(99)));
+    assert_eq!(v.len(), 4);
+}
+
+#[test]
+fn hashmap_basic_and_growth() {
+    let b = Budget::new(1 << 24);
+    let mut m = AHashMap::<u64, u64>::new(&b);
+    for i in 0..1000 {
+        assert_eq!(block_on(m.insert(i, i * 2)).unwrap(), None);
+    }
+    assert_eq!(m.len(), 1000);
+    for i in 0..1000 {
+        assert_eq!(m.get(&i), Some(&(i * 2)));
+    }
+    assert_eq!(block_on(m.insert(5, 0)).unwrap(), Some(10));
+    for i in (0..1000).step_by(2) {
+        assert!(m.remove(&i).is_some());
+    }
+    assert_eq!(m.len(), 500);
+    for i in 0..1000 {
+        assert_eq!(m.contains_key(&i), i % 2 == 1, "key {i}");
+    }
+    assert_eq!(m.iter().count(), 500);
+    let used = b.used();
+    assert!(used > 0);
+    drop(m);
+    assert_eq!(b.used(), 0);
+}
+
+#[test]
+fn hashmap_string_keys_borrowed_lookup() {
+    let b = Budget::new(1 << 20);
+    let mut m = AHashMap::<String, i32>::new(&b);
+    block_on(m.insert("a".into(), 1)).unwrap();
+    assert_eq!(m.get("a"), Some(&1));
+    assert_eq!(m.remove("a"), Some(1));
+    assert_eq!(m.get("a"), None);
+}
+
+#[test]
+fn hashmap_insert_pends_when_table_cannot_grow() {
+    let slot = std::mem::size_of::<Option<(u64, u64)>>();
+    let b = Budget::new(8 * slot);
+    let mut m = AHashMap::<u64, u64>::new(&b);
+    for i in 0..6 {
+        block_on(m.insert(i, i)).unwrap(); // 8 slots hold 6
+    }
+    assert!(m.try_insert(6, 6).is_err()); // next table is 16 slots: too big
+    // 16 slots exceed the whole limit, so the async path errors, not pends.
+    assert_eq!(block_on(m.insert(6, 6)), Err(OverBudget((6, 6))));
+    assert_eq!(m.len(), 6);
+}

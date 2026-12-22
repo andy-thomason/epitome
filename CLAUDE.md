@@ -27,3 +27,10 @@ Rust Compiler Error Index), `rustc --explain`, and the behaviour of
 `rustc` run and compared against. From a rust-lang/rust checkout, only
 `tests/ui` (the UI tests and their expected output) and `library/` (the
 standard library, which Epitome compiles as rust-src) are used.
+
+## Linting and formatting
+
+Do not run `clippy` or `rustfmt` (`cargo clippy`, `cargo fmt`), and do not
+reformat code or fix lints as part of a change. They are not installed for
+the pinned toolchain and are not wanted here; keep diffs to the change
+itself.

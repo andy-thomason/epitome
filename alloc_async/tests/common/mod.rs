@@ -101,3 +101,27 @@ pub fn yield_now() -> impl Future<Output = ()> {
     }
     Yield(false)
 }
+
+/// A thread-parking `block_on` for real multi-threaded tests. It trusts the
+/// waker completely (no timeout), so a lost wake-up shows up as a hang.
+pub fn park_on<F: Future>(f: F) -> F::Output {
+    struct Unparker(std::thread::Thread, AtomicBool);
+    impl Wake for Unparker {
+        fn wake(self: Arc<Self>) {
+            self.1.store(true, Ordering::SeqCst);
+            self.0.unpark();
+        }
+    }
+    let p = Arc::new(Unparker(std::thread::current(), AtomicBool::new(false)));
+    let w = Waker::from(p.clone());
+    let mut cx = Context::from_waker(&w);
+    let mut f = std::pin::pin!(f);
+    loop {
+        if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+            return v;
+        }
+        while !p.1.swap(false, Ordering::SeqCst) {
+            std::thread::park();
+        }
+    }
+}

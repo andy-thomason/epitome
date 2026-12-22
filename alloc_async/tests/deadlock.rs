@@ -88,17 +88,36 @@ fn control_waiter_resumes_when_holder_finishes() {
     assert_eq!(sim.run(), 0);
 }
 
-/// Growing a hash table charges old and new together while it rehashes, so a
-/// table can deadlock *itself* even though its final size would fit.
+/// Rehashing holds the old and new tables together. If the whole new table
+/// cannot be charged on top of the old, only the growth is charged, so a table
+/// whose final size fits no longer deadlocks against itself.
 #[test]
-fn hashmap_rehash_self_deadlock() {
+fn hashmap_rehash_does_not_self_deadlock() {
     let slot = std::mem::size_of::<Option<(u64, u64)>>();
     let b = budget(16 * slot); // room for the 16-slot table alone
     let mut sim = Sim::new();
     sim.spawn(async move {
         let mut m = AHashMap::<u64, u64>::new_in(b);
         for i in 0..7 {
-            m.insert(i, i).await.unwrap(); // 7th insert: 8 slots held + 16 wanted
+            m.insert(i, i).await.unwrap(); // 7th insert grows 8 -> 16 slots
+        }
+        assert_eq!(b.used(), 16 * slot);
+    });
+    assert_eq!(sim.run(), 0);
+    assert_eq!(b.used(), 0);
+}
+
+/// When the table's final size really does not fit, it still waits (for the
+/// growth), because another task may free memory.
+#[test]
+fn hashmap_growth_that_cannot_fit_still_waits() {
+    let slot = std::mem::size_of::<Option<(u64, u64)>>();
+    let b = budget(12 * slot);
+    let mut sim = Sim::new();
+    sim.spawn(async move {
+        let mut m = AHashMap::<u64, u64>::new_in(b);
+        for i in 0..7 {
+            m.insert(i, i).await.unwrap(); // needs 16 slots; only 12 exist
         }
     });
     assert_eq!(sim.run(), 1);

@@ -46,7 +46,18 @@ pub struct Budget {
     used: AtomicUsize,
     limit: AtomicUsize,
     next_id: AtomicUsize,
-    waiters: Mutex<Vec<(usize, Waker)>>,
+    waiters: Mutex<Vec<Waiter>>,
+}
+
+/// A suspended `acquire`. Entries stay until the future completes or is
+/// dropped, oldest first, so a watchdog can see who is stuck.
+struct Waiter {
+    id: usize,
+    n: usize,
+    waker: Waker,
+    /// Set by `break_deadlock`: the next poll takes the bytes regardless of
+    /// the limit.
+    granted: bool,
 }
 
 impl Budget {
@@ -136,10 +147,46 @@ impl Budget {
     }
 
     fn wake_all(&self) {
-        let wakers: Vec<Waker> = self.waiters.lock().unwrap().drain(..).map(|(_, w)| w).collect();
+        let wakers: Vec<Waker> = self.waiters.lock().unwrap().iter().map(|w| w.waker.clone()).collect();
         for w in wakers {
             w.wake();
         }
+    }
+
+    /// Number of `acquire` calls suspended and not yet granted an overdraft.
+    pub fn waiting(&self) -> usize {
+        self.waiters.lock().unwrap().iter().filter(|w| !w.granted).count()
+    }
+
+    /// Total bytes those waiters are asking for.
+    pub fn waiting_bytes(&self) -> usize {
+        self.waiters.lock().unwrap().iter().filter(|w| !w.granted).fold(0, |a, w| a.saturating_add(w.n))
+    }
+
+    /// How far `used` is above the limit, after overdrafts or a lowered limit.
+    pub fn overdrawn(&self) -> usize {
+        self.used().saturating_sub(self.limit())
+    }
+
+    /// Break a deadlock: let the *oldest* waiter take its bytes even though
+    /// they exceed the limit, and wake it. Returns the bytes it will take
+    /// (the overdraft), or `None` if nobody is waiting.
+    ///
+    /// Call it from a watchdog or an executor's idle hook when every task is
+    /// suspended (`waiting()` equals the number of tasks and `used()` has
+    /// stopped changing). The overdraft is temporary: while `used` is above
+    /// the limit no new request succeeds, so the budget drains back as
+    /// memory is released. One waiter is freed per call; call again if the
+    /// system is still stuck.
+    pub fn break_deadlock(&self) -> Option<usize> {
+        let (n, waker) = {
+            let mut w = self.waiters.lock().unwrap();
+            let x = w.iter_mut().find(|x| !x.granted)?;
+            x.granted = true;
+            (x.n, x.waker.clone())
+        };
+        waker.wake();
+        Some(n)
     }
 }
 
@@ -153,7 +200,23 @@ pub struct Acquire<'a> {
 impl Acquire<'_> {
     fn unregister(&mut self) {
         if let Some(id) = self.id.take() {
-            self.budget.waiters.lock().unwrap().retain(|(i, _)| *i != id);
+            self.budget.waiters.lock().unwrap().retain(|w| w.id != id);
+        }
+    }
+
+    /// If `break_deadlock` granted this waiter, take its bytes over the limit.
+    fn take_grant(&mut self) -> bool {
+        let Some(id) = self.id else { return false };
+        let mut w = self.budget.waiters.lock().unwrap();
+        match w.iter().position(|x| x.id == id && x.granted) {
+            Some(i) => {
+                w.remove(i);
+                drop(w);
+                self.id = None;
+                self.budget.force_acquire(self.n);
+                true
+            }
+            None => false,
         }
     }
 }
@@ -167,18 +230,27 @@ impl Future for Acquire<'_> {
             this.unregister();
             return Poll::Ready(Err(OverBudget(())));
         }
+        if this.take_grant() {
+            return Poll::Ready(Ok(()));
+        }
         if this.budget.try_acquire(this.n).is_ok() {
             this.unregister();
             return Poll::Ready(Ok(()));
         }
         {
-            let id = *this
-                .id
-                .get_or_insert_with(|| this.budget.next_id.fetch_add(1, Ordering::Relaxed));
+            let id = *this.id.get_or_insert_with(|| this.budget.next_id.fetch_add(1, Ordering::Relaxed));
             let mut w = this.budget.waiters.lock().unwrap();
-            match w.iter_mut().find(|(i, _)| *i == id) {
-                Some(slot) => slot.1 = cx.waker().clone(),
-                None => w.push((id, cx.waker().clone())),
+            match w.iter_mut().find(|x| x.id == id) {
+                Some(x) if x.granted => {
+                    // Granted between the check above and now.
+                    w.retain(|x| x.id != id);
+                    drop(w);
+                    this.id = None;
+                    this.budget.force_acquire(this.n);
+                    return Poll::Ready(Ok(()));
+                }
+                Some(x) => x.waker = cx.waker().clone(),
+                None => w.push(Waiter { id, n: this.n, waker: cx.waker().clone(), granted: false }),
             }
         }
         // A release may have landed between the failed attempt and the

@@ -175,7 +175,10 @@ impl<K: Hash + Eq, V> AHashMap<K, V> {
     }
 
     /// Swap in a table of `new_len` slots whose memory is already acquired.
-    fn rebuild(&mut self, new_len: usize) {
+    /// `full` is true if the whole new table was charged on top of the old
+    /// one (so the old charge must now be released), false if only the
+    /// difference was.
+    fn rebuild(&mut self, new_len: usize, full: bool) {
         let mut fresh = Vec::with_capacity(new_len);
         fresh.resize_with(new_len, || None);
         let old = std::mem::replace(&mut self.slots, fresh);
@@ -186,18 +189,37 @@ impl<K: Hash + Eq, V> AHashMap<K, V> {
         }
         // The old table is freed by now.
         let new_charged = new_len * size_of::<Option<(K, V)>>();
-        self.budget.release(std::mem::replace(&mut self.charged, new_charged));
+        let old_charged = std::mem::replace(&mut self.charged, new_charged);
+        if full {
+            self.budget.release(old_charged);
+        }
     }
 
     fn next_len(&self) -> usize {
         (self.slots.len() * 2).max(MIN_SLOTS)
     }
 
+    /// Bytes to charge for a table of `new_len` slots, and the cheaper
+    /// "net" charge (just the growth) to fall back on.
+    fn rehash_cost(&self, new_len: usize) -> (usize, usize) {
+        let full = new_len * size_of::<Option<(K, V)>>();
+        (full, full - self.charged)
+    }
+
+    /// Rehashing holds the old and new tables at once, so the accurate charge
+    /// is the whole new table on top of the old. If that does not fit, charge
+    /// only the growth and wait for that: the final size is what the caller
+    /// asked for, and insisting on the transient peak could make a table
+    /// deadlock against itself. The peak is then under-counted by the old
+    /// table's size for the duration of the rehash.
     async fn grow(&mut self) -> Result<(), OverBudget> {
         let new_len = self.next_len();
-        // Old and new tables coexist while rehashing, so both are charged.
-        self.budget.acquire(new_len * size_of::<Option<(K, V)>>()).await?;
-        self.rebuild(new_len);
+        let (full, net) = self.rehash_cost(new_len);
+        let whole = self.budget.try_acquire(full).is_ok();
+        if !whole {
+            self.budget.acquire(net).await?;
+        }
+        self.rebuild(new_len, whole);
         Ok(())
     }
 
@@ -224,10 +246,12 @@ impl<K: Hash + Eq, V> AHashMap<K, V> {
         }
         if self.needs_grow() {
             let new_len = self.next_len();
-            if self.budget.try_acquire(new_len * size_of::<Option<(K, V)>>()).is_err() {
+            let (full, net) = self.rehash_cost(new_len);
+            let whole = self.budget.try_acquire(full).is_ok();
+            if !whole && self.budget.try_acquire(net).is_err() {
                 return Err(OverBudget((k, v)));
             }
-            self.rebuild(new_len);
+            self.rebuild(new_len, whole);
         }
         self.place(k, v);
         Ok(None)

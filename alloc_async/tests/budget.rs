@@ -159,10 +159,18 @@ fn hashmap_insert_pends_when_table_cannot_grow() {
     for i in 0..6 {
         block_on(m.insert(i, i)).unwrap(); // 8 slots hold 6
     }
-    assert!(m.try_insert(6, 6).is_err()); // next table is 16 slots: too big
-    // 16 slots exceed the whole limit, so the async path errors, not pends.
-    assert_eq!(block_on(m.insert(6, 6)), Err(OverBudget((6, 6))));
+    assert!(m.try_insert(6, 6).is_err()); // growing needs 8 more slots; none free
+    let (w, _) = waker();
+    let mut cx = Context::from_waker(&w);
+    {
+        let mut fut = pin!(m.insert(6, 6));
+        assert!(fut.as_mut().poll(&mut cx).is_pending());
+    }
     assert_eq!(m.len(), 6);
+    // A table larger than the whole budget is refused outright, not awaited.
+    let tiny = budget(4 * slot);
+    let mut m2 = AHashMap::<u64, u64>::new_in(tiny);
+    assert_eq!(block_on(m2.insert(1, 1)), Err(OverBudget((1, 1))));
 }
 
 #[test]

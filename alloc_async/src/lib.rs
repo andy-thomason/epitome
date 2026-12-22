@@ -20,7 +20,6 @@ mod deque;
 mod hash;
 mod hashset;
 mod meter;
-mod raw;
 mod string;
 mod sysmem;
 mod vec;
@@ -38,7 +37,6 @@ pub mod btree_set {
 }
 pub use deque::AVecDeque;
 pub use hash::{AHashMap, FxBuildHasher, FxHasher};
-pub use raw::GroupKind;
 pub use hashset::AHashSet;
 pub mod hash_set {
     //! Types named in the signatures of [`AHashSet`](crate::AHashSet).

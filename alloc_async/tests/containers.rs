@@ -242,9 +242,12 @@ fn string_model() {
 
 // --- AHashMap --------------------------------------------------------------
 
-/// Bytes of a table of `n` buckets: the buckets, a control byte each, and 64 repeated control bytes (16 from 512 buckets up).
+/// Bytes of a table of `n` buckets: the buckets (padded to the group
+/// alignment), a control byte each, and one trailing control group.
 fn table_bytes<K, V>(n: usize) -> usize {
-    n * size_of::<(K, V)>() + n + if n < 512 { 64 } else { 16 }
+    let group = if cfg!(target_arch = "x86_64") { 16 } else { 8 };
+    let align = align_of::<(K, V)>().max(group);
+    (n * size_of::<(K, V)>()).next_multiple_of(align) + n + group
 }
 
 fn check_map_charge<K, V, S>(m: &AHashMap<K, V, S>, used: usize) {

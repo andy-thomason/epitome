@@ -83,34 +83,20 @@ Every growing method has a `try_*` form that never suspends (`try_insert`,
 secured, so it is never called for an insert that fails. `Clone` is not
 implemented (it allocates); use `try_clone()` or `clone_async().await`.
 
-`AHashMap` is a control-byte table (one tag byte per bucket, 7/8 load) with a
-multiply-and-rotate Fx hash and no `RandomState`. It is fast but not resistant to
-collision attacks: use it for trusted keys. The hash's low bits pick the bucket and
-its top seven bits are the tag, so a custom hasher needs well-mixed bits at both ends
-(`FxHasher::finish` rotates the multiply's good high bits down for this).
+`AHashMap` wraps `std`'s `HashMap`, which is `hashbrown` (a control-byte table at 7/8
+load, probed a SIMD group at a time), with an Fx hash and no `RandomState`. It is fast
+but not resistant to collision attacks: use it for trusted keys. The hash's low bits
+pick the bucket and its top seven bits are the tag, so a custom hasher needs
+well-mixed bits at both ends (`FxHasher::finish` rotates the multiply's good high
+bits down for this).
 
-A lookup compares a whole group of tag bytes at once and reads a key only when its
-tag matches. The probe implementation is chosen once, when the table is created,
-and stored in it, so a lookup never tests the CPU:
-
-| `GroupKind` | Probe | Needs |
-|---|---|---|
-| `Avx512` | 64 tags per step; each compare lands in a mask register (`__mmask64`) | AVX512BW, detected at run time |
-| `Sse2` | 16 tags per step | every x86_64 CPU (no detection, no call boundary) |
-| `Swar` | 8 tags per step in one `u64`, with no SIMD | other architectures |
-
-With AVX512, a table of up to 64 buckets is one group: a lookup tests every control
-byte at once, with no start offset and no probe loop, and an erase never needs a
-tombstone.
-
-`GroupKind::detect()` picks the best one, and `AHashMap::group_kind()` says which a
-map uses. Build with `RUSTFLAGS="-C target-feature=+avx512bw"` (or
-`target-cpu=native`) and the AVX512 probe is inlined with no run-time dispatch; in a
-default build a single AVX512 lookup is a call into a `target_feature` function (plus
-`vzeroupper`), which the compiler cannot inline. `get_each(keys, f)` does many lookups
-inside one such call, so that cost is paid once per batch. Memory is
-`buckets * size_of::<(K, V)>() + buckets` bytes, plus 64 more for tables under 512
-buckets and 16 more above that (`table_bytes_for`), and the budget is charged exactly that.
+`std` does not report how many buckets it holds or what it allocated, so the budget
+is charged an estimate rebuilt from the map's capacity: the buckets (padded to the
+control bytes' alignment), one control byte per bucket and one trailing group of 16
+(8 off x86_64). `AHashMap::table_bytes_for(buckets)` gives it, and
+`tests/table_size.rs` checks it against the sizes the allocator is really asked for.
+The growth is charged *before* `std` allocates, which is why `entry` does not use
+`std`'s entry (that allocates while it is being made).
 
 ## What happens when you exceed the budget
 
@@ -265,12 +251,13 @@ requests harder.
 ## Limits
 
 - Wake-up is wake-all, with no fairness.
-- Not `no_std`: the waiter list uses `std::sync::Mutex`.
-- `AHashMap` tables under 512 buckets hold 64 extra control bytes (so a small map costs
-  about 100 bytes more than its buckets); larger tables have none, and a probe that runs
-  off the end is assembled from partial loads (masked on AVX512).
-- If a key's `Hash` impl panics while the table is rehashing, the map stays
-  memory-safe but loses the entries that had not yet moved.
+- Not `no_std`: the waiter list uses `std::sync::Mutex`, and `AHashMap` is `std`'s
+  `HashMap` (a `no_std` map would need the `hashbrown` crate).
+- `AHashMap`'s byte count is an estimate of `std`'s allocation (see above), exact for
+  today's `std` on x86_64 and possibly a few bytes off where hashbrown's group is 8 wide.
+  A `std` that changed its table layout would need the estimate updated.
+- `entry` looks the key up again when it needs the slot (two lookups), because `std`'s
+  own entry allocates before the budget has been asked.
 - No `get_disjoint_mut`, no `HashMap::raw_entry`-style APIs.
 - `ABTreeMap` accounting is an estimate; the others are exact (hash tables
   under-count by the old table's size while rehashing if the full peak does not fit).
@@ -280,38 +267,32 @@ requests harder.
 
 `cargo run --release -p alloc_async --example bench_hashmap` compares `AHashMap`
 with `std`'s `HashMap`, once with its default SipHash and once with our Fx hash
-(to separate the hash from the table), and runs `AHashMap` with both probes. The
-budget is unlimited, so nothing waits: this is overhead only. Best-of-N, ns per
-element, on an AMD Ryzen 9 9955HX (Zen 5) that was shared with other jobs, so
-treat differences under about 20% as noise.
+(to separate the hash from the table). `AHashMap` *is* `std`'s table, so the
+`A/try` column against `std/Fx` is the cost of the budget accounting and nothing
+else. The budget is unlimited, so nothing waits. Best-of-N, ns per element, on an
+AMD Ryzen 9 9955HX (Zen 5) shared with other jobs, so treat differences under about
+20% as noise.
 
-| u64 random keys, N = 1M | std SipHash | std Fx | `AHashMap` AVX512 | `AHashMap` SSE2 |
-|---|---:|---:|---:|---:|
-| insert (grow) | 41 | 22 | 33 | 27 |
-| lookup hit | 50 | 14 | 20 | 16 |
-| lookup miss | 11 | 3.0 | 8.8 | 3.5 |
-| remove all | 51 | 24 | 36 | 29 |
+| u64 random keys, N = 1M | std SipHash | std Fx | `AHashMap` `try_insert` |
+|---|---:|---:|---:|
+| insert (grow) | 38 | 22 | 25 |
+| insert (reserved) | 26 | 14 | 18 |
+| lookup hit | 52 | 15 | 15 |
+| lookup miss | 11 | 3.3 | 3.1 |
+| remove all | 48 | 26 | 23 |
 
-The honest summary:
-
-- Against the default `HashMap`, `AHashMap` looks integer keys up about 2.5-3x faster
-  and inserts and removes 1.2 to 1.8x faster. On `String` keys it is 0.7 to 0.9x:
-  hashing and comparing the key dominates.
-- Against `std` using the *same* Fx hash (that is `hashbrown`), SSE2 is within
-  0.8 to 0.9x on u64 lookups, inserts and removes at 1M keys, and about even on
-  100k removes. In a tight single-lookup loop (1M random hits, one pinned core) it is
-  7.4 ns against 6.6 ns for `std`+Fx. Hit-path instructions per lookup are now equal:
-  33 for each. The remaining gap is not in the instruction count, and I have not
-  found it. AVX512 inlined (`+avx512bw`) is about the same.
-- The 64-byte AVX512 probe does not beat the 16-byte SSE2 one: each lookup is two
-  cache misses, and the wider compare saves nothing while it waits. It also pays for
-  dispatch: a call, `vzeroupper` and saved registers around every single lookup
-  (50 against 33 instructions). Use `get_each` for batches (29 instructions, 7.3 ns),
-  or build with `-C target-feature=+avx512bw`.
-- A lookup loop's layout in the caller changed AVX512 timings threefold during this
-  work, so treat single numbers with care.
-- The budget accounting costs one atomic add per table growth, which does not show
-  up in the numbers. `insert` polled as a future is within a few ns of `try_insert`.
+- Lookups, misses, removes and iteration are at parity with `std`+Fx (0.95 to 1.1x).
+- Inserts cost 10 to 25% more than `std`+Fx: each insert asks whether the table is
+  full, and growth is charged first. Growth itself is one atomic add per table
+  rebuild. `insert` polled as a future is within a few ns of `try_insert`.
+- Against the default `HashMap` (SipHash) `AHashMap` is about 3.5x faster on integer
+  lookups and 1.5 to 2x on inserts and removes. On `String` keys, where hashing and
+  comparing the key dominate, it is within 5% of `std`+Fx.
+- An earlier version of this crate had its own control-byte table with an AVX512BW
+  probe (mask registers), an SSE2 probe and a SWAR fallback. It matched `std`+Fx on
+  instruction count after tuning but stayed 10 to 25% slower, and the AVX512 probe
+  only paid for itself when lookups were batched or the build enabled the feature.
+  Wrapping `std` is simpler and faster.
 
 ## Tests
 
@@ -321,10 +302,10 @@ cargo test -p alloc_async
 
 `tests/deadlock.rs` forces deadlocks with a deterministic scheduler and prints how
 often they occur. `tests/breaker.rs` covers `break_deadlock`, including real
-threads with a watchdog. `tests/groups.rs` runs the hash table under every probe
-this CPU supports against `std`'s `HashMap`, with colliding and constant hashers,
-tables smaller than one group, tombstone churn, leaked `drain`, partial `into_iter`
-and a hasher that panics mid-rehash. The group operations are also checked against a
-scalar reference in unit tests. The suite passes under AddressSanitizer on nightly
+threads with a watchdog. `tests/hashmap_model.rs` runs the map against `std`'s `HashMap` with colliding and
+constant hashers, tombstone churn, leaked `drain`, partial `into_iter` and a hasher
+that panics mid-rehash, checking the budget charge and every element's drop count.
+`tests/table_size.rs` compares the charge with what the allocator is asked for, for
+several element sizes and alignments. The suite passes under AddressSanitizer on nightly
 (`RUSTFLAGS=-Zsanitizer=address cargo +nightly test --target x86_64-unknown-linux-gnu`;
 the test helper's deliberately leaked budgets show up as leak reports).

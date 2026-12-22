@@ -1,12 +1,12 @@
-//! The control-byte table under every probe implementation this CPU can run
-//! (AVX512BW mask-register groups and the SSE2 fallback), against std's
-//! `HashMap` as a model, with hashers built to make probing as hard as possible.
+//! The metered `HashMap` wrapper against std's `HashMap` as a model, with
+//! hashers built to make probing as hard as possible, checking the budget
+//! charge and drop counts throughout.
 
 mod common;
-use alloc_async::{AHashMap, GroupKind};
+use alloc_async::AHashMap;
 use common::{Rng, block_on, budget};
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
@@ -81,7 +81,7 @@ fn check<S: BuildHasher>(m: &AHashMap<u32, Tracked, S>, model: &HashMap<u32, u32
     assert_eq!(m.len(), model.len());
     assert_eq!(live.get() as usize, model.len(), "every element is alive exactly once");
     assert!(m.capacity() >= m.len());
-    assert!(m.buckets() == 0 || m.buckets().is_power_of_two());
+    assert!(m.buckets() == 0 || m.buckets().is_power_of_two(), "buckets {} capacity {} len {}", m.buckets(), m.capacity(), m.len());
     assert_eq!(used, if m.buckets() == 0 { 0 } else { bytes::<u32, Tracked>(m.buckets()) });
     for (k, v) in model {
         assert_eq!(m.get(k).map(|t| t.0), Some(*v), "key {k} lost");
@@ -92,12 +92,12 @@ fn check<S: BuildHasher>(m: &AHashMap<u32, Tracked, S>, model: &HashMap<u32, u32
     assert_eq!(&seen, model, "iteration visits every entry once");
 }
 
-fn churn<S: BuildHasher + Clone>(kind: GroupKind, hasher: S, key_space: usize, steps: u32, seeds: u64) {
+fn churn<S: BuildHasher + Clone>(hasher: S, key_space: usize, steps: u32, seeds: u64) {
     for seed in 1..=seeds {
         let b = budget(1 << 26);
         let live = Rc::new(Cell::new(0));
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-        let mut m = AHashMap::<u32, Tracked, S>::with_hasher_in_with_group(b, hasher.clone(), kind);
+        let mut m = AHashMap::<u32, Tracked, S>::with_hasher_in(b, hasher.clone());
         let mut model: HashMap<u32, u32> = HashMap::new();
         for step in 0..steps {
             let k = rng.below(key_space) as u32;
@@ -140,32 +140,32 @@ fn churn<S: BuildHasher + Clone>(kind: GroupKind, hasher: S, key_space: usize, s
 }
 
 #[test]
-fn every_kind_matches_the_model_with_a_good_hash() {
-    for kind in GroupKind::supported() {
+fn matches_the_model_with_a_good_hash() {
+    {
         for space in [3, 7, 30, 200, 3000] {
-            churn(kind, alloc_async::FxBuildHasher::default(), space, 600, 12);
+            churn(alloc_async::FxBuildHasher::default(), space, 600, 12);
         }
     }
 }
 
 #[test]
-fn every_kind_survives_colliding_hashes() {
-    for kind in GroupKind::supported() {
+fn survives_colliding_hashes() {
+    {
         // 1, 2 or 4 distinct hashes for the whole key space: every probe
         // sequence is shared, tags collide, runs are long.
         for mask in [0u64, 1, 3] {
             for space in [5, 40, 150] {
-                churn(kind, Masked(mask), space, 500, 6);
+                churn(Masked(mask), space, 500, 6);
             }
         }
     }
 }
 
 #[test]
-fn every_kind_survives_extreme_constant_hashes() {
-    for kind in GroupKind::supported() {
+fn survives_extreme_constant_hashes() {
+    {
         for h in [0u64, u64::MAX, 1 << 63, 0x7f << 57, 0x80 << 56] {
-            churn(kind, Constant(h), 60, 400, 4);
+            churn(Constant(h), 60, 400, 4);
         }
     }
 }
@@ -173,12 +173,12 @@ fn every_kind_survives_extreme_constant_hashes() {
 /// Sizes straddling every group width: the smallest tables are shorter than
 /// one group, so the periodic control bytes are what make probing correct.
 #[test]
-fn every_kind_fills_to_capacity_at_every_size() {
-    for kind in GroupKind::supported() {
+fn fills_to_capacity_at_every_size() {
+    {
         for n in 0..300u32 {
             let b = budget(1 << 24);
             let live = Rc::new(Cell::new(0));
-            let mut m = AHashMap::<u32, Tracked>::new_in_with_group(b, kind);
+            let mut m = AHashMap::<u32, Tracked>::new_in(b);
             let mut model = HashMap::new();
             for k in 0..n {
                 block_on(m.insert(k * 7, Tracked::new(k, &live))).unwrap();
@@ -201,10 +201,10 @@ fn every_kind_fills_to_capacity_at_every_size() {
 
 /// Removing and reinserting forever must not exhaust the table with tombstones.
 #[test]
-fn every_kind_reuses_tombstones() {
-    for kind in GroupKind::supported() {
+fn reuses_tombstones() {
+    {
         let b = budget(1 << 20);
-        let mut m = AHashMap::<u32, u32>::new_in_with_group(b, kind);
+        let mut m = AHashMap::<u32, u32>::new_in(b);
         for k in 0..10 {
             block_on(m.insert(k, k)).unwrap();
         }
@@ -223,11 +223,11 @@ fn every_kind_reuses_tombstones() {
 }
 
 #[test]
-fn every_kind_drain_clone_and_into_iter() {
-    for kind in GroupKind::supported() {
+fn drain_clone_and_into_iter() {
+    {
         let b = budget(1 << 24);
         let live = Rc::new(Cell::new(0));
-        let mut m = AHashMap::<u32, Tracked>::new_in_with_group(b, kind);
+        let mut m = AHashMap::<u32, Tracked>::new_in(b);
         for k in 0..500 {
             block_on(m.insert(k, Tracked::new(k * 2, &live))).unwrap();
         }
@@ -307,13 +307,13 @@ impl Hasher for BombHasher {
 }
 
 #[test]
-fn every_kind_is_memory_safe_when_the_hasher_panics() {
-    for kind in GroupKind::supported() {
+fn is_memory_safe_when_the_hasher_panics() {
+    {
         for fuse in 1..140i64 {
             let b = budget(1 << 24);
             let live = Rc::new(Cell::new(0));
             let counter = Rc::new(Cell::new(i64::MAX));
-            let mut m = AHashMap::<u32, Tracked, Bomb>::with_hasher_in_with_group(b, Bomb(counter.clone()), kind);
+            let mut m = AHashMap::<u32, Tracked, Bomb>::with_hasher_in(b, Bomb(counter.clone()));
             counter.set(fuse);
             let r = catch_unwind(AssertUnwindSafe(|| {
                 for k in 0..100u32 {
@@ -337,52 +337,3 @@ fn every_kind_is_memory_safe_when_the_hasher_panics() {
     }
 }
 
-/// Both implementations store the same map, so they must give the same answers.
-#[test]
-fn kinds_agree_with_each_other() {
-    let kinds = GroupKind::supported();
-    let b = budget(1 << 26);
-    let mut maps: Vec<_> = kinds.iter().map(|&k| AHashMap::<u64, u64>::new_in_with_group(b, k)).collect();
-    let mut rng = Rng(0xfeed_beef);
-    for _ in 0..50_000 {
-        let k = rng.next() % 4000;
-        let op = rng.below(4);
-        let results: Vec<_> = maps
-            .iter_mut()
-            .map(|m| match op {
-                0 | 1 => block_on(m.insert(k, k * 3)).unwrap(),
-                2 => m.remove(&k),
-                _ => m.get(&k).copied(),
-            })
-            .collect();
-        assert!(results.windows(2).all(|w| w[0] == w[1]), "op {op} key {k}: {results:?}");
-    }
-    let sets: Vec<HashSet<(u64, u64)>> = maps.iter().map(|m| m.iter().map(|(a, b)| (*a, *b)).collect()).collect();
-    assert!(sets.windows(2).all(|w| w[0] == w[1]));
-    println!("kinds under test: {kinds:?}");
-}
-
-/// `get_each` answers exactly what `get` answers, in order, for hits, misses
-/// and tombstoned keys, on tables small and large (wrapping loads included).
-#[test]
-fn get_each_matches_get_for_every_kind() {
-    for kind in GroupKind::supported() {
-        for &(n, space) in &[(0usize, 10u64), (3, 20), (60, 100), (700, 2000), (5000, 20000)] {
-            let b = budget(usize::MAX);
-            let mut m = AHashMap::<u64, u64>::new_in_with_group(b, kind);
-            let mut rng = Rng((n as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-            for _ in 0..n {
-                let k = rng.next() % space;
-                block_on(m.insert(k, k * 3 + 1)).unwrap();
-            }
-            for _ in 0..n / 3 {
-                m.remove(&(rng.next() % space));
-            }
-            let keys: Vec<u64> = (0..space + 5).collect();
-            let mut got = Vec::new();
-            m.get_each(keys.iter(), |k, v| got.push((*k, v.copied())));
-            let want: Vec<_> = keys.iter().map(|k| (*k, m.get(k).copied())).collect();
-            assert_eq!(got, want, "{kind:?} n {n}");
-        }
-    }
-}

@@ -69,12 +69,15 @@ impl<T, S> AHashSet<T, S> {
     pub fn clear(&mut self) {
         self.map.clear()
     }
+    pub fn drain(&mut self) -> Drain<'_, T> {
+        Drain(self.map.drain())
+    }
+}
+
+impl<T: Hash + Eq, S: BuildHasher> AHashSet<T, S> {
     /// Drop all elements and return the table's memory to the budget.
     pub fn clear_and_shrink(&mut self) {
         self.map.clear_and_shrink()
-    }
-    pub fn drain(&mut self) -> Drain<'_, T> {
-        Drain(self.map.drain())
     }
 }
 

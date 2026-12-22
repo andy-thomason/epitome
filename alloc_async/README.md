@@ -89,19 +89,23 @@ collision attacks: use it for trusted keys. The hasher's top bits pick the bucke
 and the tag, so a custom hasher needs well-mixed high bits.
 
 A lookup compares a whole group of tag bytes at once and reads a key only when its
-tag matches. Two probe implementations, chosen per table when it is created:
+tag matches. The probe implementation is chosen once, when the table is created,
+and stored in it, so a lookup never tests the CPU:
 
 | `GroupKind` | Probe | Needs |
 |---|---|---|
 | `Avx512` | 64 tags per step; each compare lands in a mask register (`__mmask64`) | AVX512BW, detected at run time |
-| `Swar` | 8 tags per step in one `u64`, with no SIMD | any CPU |
+| `Sse2` | 16 tags per step | every x86_64 CPU (no detection, no call boundary) |
+| `Swar` | 8 tags per step in one `u64`, with no SIMD | other architectures |
 
 `GroupKind::detect()` picks the best one, and `AHashMap::group_kind()` says which a
 map uses. Build with `RUSTFLAGS="-C target-feature=+avx512bw"` (or
 `target-cpu=native`) and the AVX512 probe is inlined with no run-time dispatch; in a
-default build the dispatch costs a call per operation (see Performance). Memory is
-`buckets * size_of::<(K, V)>() + buckets + 64` bytes (`table_bytes_for`), and the
-budget is charged exactly that.
+default build a single AVX512 lookup is a call into a `target_feature` function (plus
+`vzeroupper`), which the compiler cannot inline. `get_each(keys, f)` does many lookups
+inside one such call, so that cost is paid once per batch. Memory is
+`buckets * size_of::<(K, V)>() + buckets` bytes, plus 64 more for tables under 512
+buckets (`table_bytes_for`), and the budget is charged exactly that.
 
 ## What happens when you exceed the budget
 
@@ -276,31 +280,31 @@ budget is unlimited, so nothing waits: this is overhead only. Best-of-N, ns per
 element, on an AMD Ryzen 9 9955HX (Zen 5) that was shared with other jobs, so
 treat differences under about 20% as noise.
 
-| u64 random keys, N = 1M | std SipHash | std Fx | `AHashMap` AVX512 | `AHashMap` SWAR |
+| u64 random keys, N = 1M | std SipHash | std Fx | `AHashMap` AVX512 | `AHashMap` SSE2 |
 |---|---:|---:|---:|---:|
-| insert (grow) | 38 | 22 | 30 | 26 |
-| lookup hit | 53 | 14 | 24 | 33 |
-| lookup miss | 11 | 3.2 | 7.6 | 5.6 |
-| remove all | 47 | 24 | 33 | 48 |
+| insert (grow) | 39 | 22 | 34 | 27 |
+| lookup hit | 51 | 14 | 26 | 23 |
+| lookup miss | 11 | 3.0 | 10 | 4.5 |
+| remove all | 48 | 23 | 36 | 30 |
 
 The honest summary:
 
-- Against the default `HashMap`, `AHashMap` with AVX512 looks integer keys up
-  1.5 to 2.7x faster, inserts 1.3 to 1.5x faster and removes about 1.4 to 2x faster.
-  On `String` keys it is 0.6 to 0.95x: hashing and comparing the key dominates.
-- Against `std` using the *same* Fx hash it is **slower**, at 0.4 to 0.8x for
-  lookups and inserts (removes are 1.1 to 1.3x faster on mid-size tables). The
-  hash is not the difference. The table is the same design as `hashbrown`'s, but
-  `AHashMap` runs more instructions per lookup (`perf stat` showed about 40% more
-  in total on a lookup-heavy run, before the SWAR probe was trimmed). I believe that
-  matters most at 1M keys, where each lookup waits on two cache misses and the CPU
-  can keep fewer lookups in flight; I did not prove it.
-- AVX512 is not a clear win over SWAR. It is faster for hits, removes and
-  iteration, and SWAR is faster for misses at 1M keys (5.6 against 7.6 ns), where
-  a 64-byte probe is extra work at low load. At 100k keys AVX512 wins misses too.
-- Run-time dispatch costs a call per operation. In a point-lookup microbenchmark
-  (1M random hits, one core) the AVX512 probe took 17 ns dispatched, 12.5 ns
-  inlined with `-C target-feature=+avx512bw`, and `std`+Fx took 9.5 ns.
+- Against the default `HashMap`, `AHashMap` looks integer keys up about 2x faster and
+  inserts and removes 1.1 to 1.5x faster. On `String` keys it is 0.7 to 0.97x:
+  hashing and comparing the key dominates.
+- Against `std` using the *same* Fx hash (that is `hashbrown`) it is slower in this
+  harness: 0.5 to 0.8x on lookups and inserts at 1M keys. A separate point-lookup
+  microbenchmark (1M random hits in a tight loop, one pinned core) puts it much
+  closer: 6.9 ns for `std`+Fx, 7.6 ns for SSE2, 7.9 ns for AVX512 inlined. I have not
+  reconciled the two; a lookup loop's layout in the caller changed AVX512 timings
+  threefold during this work, so treat single numbers with care.
+- Instructions per lookup (`perf stat`, 1M random hits): `std`+Fx 34, SSE2 39,
+  AVX512 dispatched 53, AVX512 inlined 35, AVX512 through `get_each` 34. The 64-byte
+  probe does not beat the 16-byte one here: each lookup is two cache misses, and
+  the wider compare saves nothing while it waits.
+- AVX512 pays for its dispatch: a call, `vzeroupper` and saved registers around every
+  single lookup (53 against 35 instructions). Use `get_each` for batches, or build
+  with `-C target-feature=+avx512bw`.
 - The budget accounting costs one atomic add per table growth, which does not show
   up in the numbers. `insert` polled as a future is within a few ns of `try_insert`.
 

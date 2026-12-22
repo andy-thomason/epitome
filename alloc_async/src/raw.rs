@@ -5,10 +5,13 @@
 //! seven bits of the hash). A lookup compares a whole *group* of control bytes
 //! against the tag at once, and only touches the keys of the slots that match.
 //!
-//! Two group implementations, chosen per table when it is created:
+//! Group implementations, chosen once per table when it is created and
+//! stored in the table (no CPU test on a lookup):
 //! * `Avx512`: 64 bytes at a time, results held in mask registers
 //!   (`__mmask64`), AVX512BW, found at run time;
-//! * `Swar`: 8 bytes at a time in an ordinary `u64`, on any hardware.
+//! * `Sse2`: 16 bytes at a time; SSE2 is part of x86_64, so it needs no test
+//!   and no call across a `target_feature` boundary;
+//! * `Swar`: 8 bytes at a time in a `u64`, for other architectures.
 //!
 //! A group at position `p` holds control bytes `p, p+1, ...` wrapping round
 //! the table (the control array is periodic with period `buckets`). Tables
@@ -45,6 +48,9 @@ pub enum GroupKind {
     /// 64 control bytes per probe with AVX512BW mask registers.
     #[cfg(target_arch = "x86_64")]
     Avx512,
+    /// 16 control bytes per probe with SSE2 (every x86_64 CPU).
+    #[cfg(target_arch = "x86_64")]
+    Sse2,
     /// 8 control bytes per probe, SIMD-within-a-register on a `u64`.
     Swar,
 }
@@ -56,16 +62,24 @@ impl GroupKind {
         if std::arch::is_x86_feature_detected!("avx512bw") {
             return GroupKind::Avx512;
         }
+        #[cfg(target_arch = "x86_64")]
+        return GroupKind::Sse2;
+        #[allow(unreachable_code)]
         GroupKind::Swar
     }
 
     /// Every implementation this machine can run.
     pub fn supported() -> Vec<GroupKind> {
-        let mut v = vec![GroupKind::Swar];
+        let mut v = vec![];
         #[cfg(target_arch = "x86_64")]
-        if std::arch::is_x86_feature_detected!("avx512bw") {
-            v.insert(0, GroupKind::Avx512);
+        {
+            if std::arch::is_x86_feature_detected!("avx512bw") {
+                v.push(GroupKind::Avx512);
+            }
+            v.push(GroupKind::Sse2);
         }
+        #[cfg(not(target_arch = "x86_64"))]
+        v.push(GroupKind::Swar);
         v
     }
 
@@ -74,6 +88,8 @@ impl GroupKind {
         match self {
             #[cfg(target_arch = "x86_64")]
             GroupKind::Avx512 => 64,
+            #[cfg(target_arch = "x86_64")]
+            GroupKind::Sse2 => 16,
             GroupKind::Swar => 8,
         }
     }
@@ -84,6 +100,8 @@ impl GroupKind {
         match self {
             #[cfg(target_arch = "x86_64")]
             GroupKind::Avx512 => 0,
+            #[cfg(target_arch = "x86_64")]
+            GroupKind::Sse2 => 0,
             GroupKind::Swar => 3,
         }
     }
@@ -94,6 +112,10 @@ impl GroupKind {
             #[cfg(target_arch = "x86_64")]
             GroupKind::Avx512 => {
                 if n >= 64 { u64::MAX } else { (1u64 << n) - 1 }
+            }
+            #[cfg(target_arch = "x86_64")]
+            GroupKind::Sse2 => {
+                if n >= 16 { 0xffff } else { (1u64 << n) - 1 }
             }
             GroupKind::Swar => {
                 if n >= 8 { MSB } else { MSB & ((1u64 << (8 * n)) - 1) }
@@ -230,6 +252,56 @@ mod avx512 {
 }
 #[cfg(target_arch = "x86_64")]
 use avx512::Avx512;
+
+#[cfg(target_arch = "x86_64")]
+mod sse2 {
+    use super::Group;
+    use std::arch::x86_64::*;
+
+    /// 16 control bytes in an xmm register, results as 16-bit masks.
+    #[derive(Clone, Copy)]
+    pub(crate) struct Sse2(__m128i);
+
+    // SSE2 is always present on x86_64, so these are plain calls that inline.
+    impl Group for Sse2 {
+        const WIDTH: usize = 16;
+        const SHIFT: u32 = 0;
+        #[inline(always)]
+        unsafe fn load(p: *const u8) -> Self {
+            Sse2(unsafe { _mm_loadu_si128(p.cast()) })
+        }
+        #[inline(always)]
+        unsafe fn load_wrapped(ctrl: *const u8, pos: usize, n: usize) -> Self {
+            let avail = n - pos; // 1..=15
+            // Last 16 bytes then first 16, read from the point that puts the
+            // wrapped bytes in order.
+            let mut buf = [0u8; 32];
+            unsafe {
+                std::ptr::copy_nonoverlapping(ctrl.add(n - 16), buf.as_mut_ptr(), 16);
+                std::ptr::copy_nonoverlapping(ctrl, buf.as_mut_ptr().add(16), 16);
+                Sse2(_mm_loadu_si128(buf.as_ptr().add(16 - avail).cast()))
+            }
+        }
+        #[inline(always)]
+        fn match_byte(self, b: u8) -> u64 {
+            unsafe { _mm_movemask_epi8(_mm_cmpeq_epi8(self.0, _mm_set1_epi8(b as i8))) as u32 as u64 }
+        }
+        #[inline(always)]
+        fn match_empty(self) -> u64 {
+            unsafe { _mm_movemask_epi8(_mm_cmpeq_epi8(self.0, _mm_set1_epi8(-1))) as u32 as u64 }
+        }
+        #[inline(always)]
+        fn match_empty_or_deleted(self) -> u64 {
+            unsafe { _mm_movemask_epi8(self.0) as u32 as u64 }
+        }
+        #[inline(always)]
+        fn match_full(self, valid: u64) -> u64 {
+            unsafe { !(_mm_movemask_epi8(self.0) as u32 as u64) & valid }
+        }
+    }
+}
+#[cfg(target_arch = "x86_64")]
+use sse2::Sse2;
 
 // --- the table -------------------------------------------------------------
 
@@ -502,6 +574,8 @@ impl<T> RawTable<T> {
             GroupKind::Avx512 => self.find_impl::<Avx512, F>(hash, eq),
             #[cfg(all(target_arch = "x86_64", not(target_feature = "avx512bw")))]
             GroupKind::Avx512 => unsafe { self.find_avx512(hash, eq) },
+            #[cfg(target_arch = "x86_64")]
+            GroupKind::Sse2 => self.find_impl::<Sse2, F>(hash, eq),
             GroupKind::Swar => self.find_impl::<Swar, F>(hash, eq),
         }
     }
@@ -513,6 +587,8 @@ impl<T> RawTable<T> {
             GroupKind::Avx512 => self.insert_slot_impl::<Avx512>(hash),
             #[cfg(all(target_arch = "x86_64", not(target_feature = "avx512bw")))]
             GroupKind::Avx512 => unsafe { self.insert_slot_avx512(hash) },
+            #[cfg(target_arch = "x86_64")]
+            GroupKind::Sse2 => self.insert_slot_impl::<Sse2>(hash),
             GroupKind::Swar => self.insert_slot_impl::<Swar>(hash),
         }
     }
@@ -524,7 +600,61 @@ impl<T> RawTable<T> {
             GroupKind::Avx512 => self.erase_byte_impl::<Avx512>(index),
             #[cfg(all(target_arch = "x86_64", not(target_feature = "avx512bw")))]
             GroupKind::Avx512 => unsafe { self.erase_byte_avx512(index) },
+            #[cfg(target_arch = "x86_64")]
+            GroupKind::Sse2 => self.erase_byte_impl::<Sse2>(index),
             GroupKind::Swar => self.erase_byte_impl::<Swar>(index),
+        }
+    }
+
+    // --- batches: many lookups inside one `target_feature` region --------------
+
+    #[inline(always)]
+    fn find_batch_impl<G, I, H, E, O>(&self, items: I, mut hash: H, mut eq: E, mut out: O)
+    where
+        G: Group,
+        I: Iterator,
+        H: FnMut(&I::Item) -> u64,
+        E: FnMut(&I::Item, &T) -> bool,
+        O: FnMut(I::Item, *mut T),
+    {
+        for item in items {
+            let h = hash(&item);
+            let b = self.find_impl::<G, _>(h, |t| eq(&item, t));
+            out(item, b);
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx512bw")]
+    fn find_batch_avx512<I, H, E, O>(&self, items: I, hash: H, eq: E, out: O)
+    where
+        I: Iterator,
+        H: FnMut(&I::Item) -> u64,
+        E: FnMut(&I::Item, &T) -> bool,
+        O: FnMut(I::Item, *mut T),
+    {
+        self.find_batch_impl::<Avx512, _, _, _, _>(items, hash, eq, out)
+    }
+
+    /// Look up every item: `out(item, bucket)` gets the bucket whose element
+    /// satisfies `eq` among those hashing to `hash(&item)`, or null. The
+    /// table is dispatched once for the whole batch, so a wide-SIMD probe
+    /// pays its call and `vzeroupper` once, not per lookup.
+    pub fn find_batch<I, H, E, O>(&self, items: I, hash: H, eq: E, out: O)
+    where
+        I: Iterator,
+        H: FnMut(&I::Item) -> u64,
+        E: FnMut(&I::Item, &T) -> bool,
+        O: FnMut(I::Item, *mut T),
+    {
+        match self.kind {
+            #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
+            GroupKind::Avx512 => self.find_batch_impl::<Avx512, _, _, _, _>(items, hash, eq, out),
+            #[cfg(all(target_arch = "x86_64", not(target_feature = "avx512bw")))]
+            GroupKind::Avx512 => unsafe { self.find_batch_avx512(items, hash, eq, out) },
+            #[cfg(target_arch = "x86_64")]
+            GroupKind::Sse2 => self.find_batch_impl::<Sse2, _, _, _, _>(items, hash, eq, out),
+            GroupKind::Swar => self.find_batch_impl::<Swar, _, _, _, _>(items, hash, eq, out),
         }
     }
 
@@ -680,6 +810,8 @@ fn full_mask(kind: GroupKind, ctrl: *const u8, valid: u64) -> u64 {
     match kind {
         #[cfg(target_arch = "x86_64")]
         GroupKind::Avx512 => unsafe { avx512(ctrl, valid) },
+        #[cfg(target_arch = "x86_64")]
+        GroupKind::Sse2 => unsafe { Sse2::load(ctrl) }.match_full(valid),
         GroupKind::Swar => unsafe { Swar::load(ctrl) }.match_full(valid),
     }
 }
@@ -822,6 +954,18 @@ mod tests {
     #[test]
     fn swar_group_matches_the_scalar_reference() {
         check::<Swar>(&mut 0x1234_5678_9abc_def1, |n| GroupKind::Swar.valid_lanes(n));
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn sse2_group_matches_the_scalar_reference() {
+        check::<Sse2>(&mut 0x0bad_cafe_f00d_1234, |n| GroupKind::Sse2.valid_lanes(n));
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn sse2_wrapped_load_rotates() {
+        check_wrapped::<Sse2>(&mut 0x3141_5926_5358_9793);
     }
 
     #[cfg(target_arch = "x86_64")]

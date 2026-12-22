@@ -1,5 +1,5 @@
 //! The control-byte table under every probe implementation this CPU can run
-//! (AVX512BW mask-register groups and the SWAR fallback), against std's
+//! (AVX512BW mask-register groups and the SSE2 fallback), against std's
 //! `HashMap` as a model, with hashers built to make probing as hard as possible.
 
 mod common;
@@ -360,4 +360,29 @@ fn kinds_agree_with_each_other() {
     let sets: Vec<HashSet<(u64, u64)>> = maps.iter().map(|m| m.iter().map(|(a, b)| (*a, *b)).collect()).collect();
     assert!(sets.windows(2).all(|w| w[0] == w[1]));
     println!("kinds under test: {kinds:?}");
+}
+
+/// `get_each` answers exactly what `get` answers, in order, for hits, misses
+/// and tombstoned keys, on tables small and large (wrapping loads included).
+#[test]
+fn get_each_matches_get_for_every_kind() {
+    for kind in GroupKind::supported() {
+        for &(n, space) in &[(0usize, 10u64), (3, 20), (60, 100), (700, 2000), (5000, 20000)] {
+            let b = budget(usize::MAX);
+            let mut m = AHashMap::<u64, u64>::new_in_with_group(b, kind);
+            let mut rng = Rng((n as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+            for _ in 0..n {
+                let k = rng.next() % space;
+                block_on(m.insert(k, k * 3 + 1)).unwrap();
+            }
+            for _ in 0..n / 3 {
+                m.remove(&(rng.next() % space));
+            }
+            let keys: Vec<u64> = (0..space + 5).collect();
+            let mut got = Vec::new();
+            m.get_each(keys.iter(), |k, v| got.push((*k, v.copied())));
+            let want: Vec<_> = keys.iter().map(|k| (*k, m.get(k).copied())).collect();
+            assert_eq!(got, want, "{kind:?} n {n}");
+        }
+    }
 }

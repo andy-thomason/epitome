@@ -5,7 +5,7 @@
 //!   std/SipHash  std::collections::HashMap with its default RandomState
 //!   std/Fx       std HashMap with our Fx hasher (isolates the hash from the table)
 //!   A/avx512     AHashMap probing 64 control bytes at a time (AVX512BW, mask registers)
-//!   A/swar       AHashMap probing 8 control bytes at a time in a u64 (any CPU)
+//!   A/sse2       AHashMap probing 8 control bytes at a time in a u64 (any CPU)
 //!   A/async      AHashMap::insert polled directly (what an executor would do), best probe for this CPU
 //! The budget is unlimited, so nothing waits: this measures overhead only.
 
@@ -32,7 +32,7 @@ trait Bench<K> {
 struct StdSip<K>(HashMap<K, u64>);
 struct StdFx<K>(HashMap<K, u64, FxBuildHasher>);
 struct AAvx<K>(AHashMap<K, u64>);
-struct ASwar<K>(AHashMap<K, u64>);
+struct ASse2<K>(AHashMap<K, u64>);
 struct AAsync<K>(AHashMap<K, u64>);
 
 macro_rules! std_impl {
@@ -91,7 +91,7 @@ macro_rules! a_impl {
 a_impl!(AAvx, "A/avx512", GroupKind::detect(), |m, k, v| {
     m.try_insert(k, v).ok().unwrap();
 });
-a_impl!(ASwar, "A/swar", GroupKind::Swar, |m, k, v| {
+a_impl!(ASse2, "A/sse2", GroupKind::Sse2, |m, k, v| {
     m.try_insert(k, v).ok().unwrap();
 });
 a_impl!(AAsync, "A/async", GroupKind::detect(), |m, k, v| {
@@ -179,11 +179,11 @@ fn compare<K: Clone + Hash + Eq>(label: &str, keys: Vec<K>, miss: Vec<K>, reps: 
         run::<K, StdSip<K>>(&keys, &miss, &order, reps),
         run::<K, StdFx<K>>(&keys, &miss, &order, reps),
         run::<K, AAvx<K>>(&keys, &miss, &order, reps),
-        run::<K, ASwar<K>>(&keys, &miss, &order, reps),
+        run::<K, ASse2<K>>(&keys, &miss, &order, reps),
         run::<K, AAsync<K>>(&keys, &miss, &order, reps),
     ];
     println!("\n### {label}, N = {n}   (ns per element, best of {reps})");
-    println!("| phase | std/SipHash | std/Fx | A/avx512 | A/swar | A/async | avx512 vs SipHash | avx512 vs std/Fx | swar vs std/Fx |");
+    println!("| phase | std/SipHash | std/Fx | A/avx512 | A/sse2 | A/async | avx512 vs SipHash | avx512 vs std/Fx | sse2 vs std/Fx |");
     println!("|---|---:|---:|---:|---:|---:|---:|---:|---:|");
     for (p, name) in PHASES.iter().enumerate() {
         println!(
@@ -203,8 +203,8 @@ fn compare<K: Clone + Hash + Eq>(label: &str, keys: Vec<K>, miss: Vec<K>, reps: 
 fn main() {
     let kind = GroupKind::detect();
     println!("this CPU runs: {:?}; \"A/avx512\" below uses {kind:?}", GroupKind::supported());
-    if kind == GroupKind::Swar {
-        println!("(no AVX512BW here: the A/avx512 column is the SWAR probe too)");
+    if kind == GroupKind::Sse2 {
+        println!("(no AVX512BW here: the A/avx512 column is the SSE2 probe too)");
     }
     println!("(speedup > 1.00x means AHashMap is faster)");
     for &n in &[1_000usize, 100_000, 1_000_000] {

@@ -275,6 +275,23 @@ impl<K: Hash + Eq, V, S: BuildHasher> AHashMap<K, V, S> {
     {
         unsafe { self.find_ptr(k).as_ref().map(|e| &e.1) }
     }
+    /// Look up every key and call `f(key, value)` for each, in order. All the
+    /// lookups run inside one call into the probe code, which is cheaper than
+    /// calling `get` in a loop when the probe uses wide SIMD (AVX512).
+    pub fn get_each<'k, Q, I, F>(&self, keys: I, mut f: F)
+    where
+        K: Borrow<Q>,
+        Q: Hash + Eq + ?Sized + 'k,
+        I: IntoIterator<Item = &'k Q>,
+        F: FnMut(&'k Q, Option<&V>),
+    {
+        self.table.find_batch(
+            keys.into_iter(),
+            |k| self.hasher.hash_one(*k),
+            |k, e| e.0.borrow() == *k,
+            |k, p| f(k, unsafe { p.as_ref().map(|e| &e.1) }),
+        )
+    }
     pub fn get_key_value<Q>(&self, k: &Q) -> Option<(&K, &V)>
     where
         K: Borrow<Q>,

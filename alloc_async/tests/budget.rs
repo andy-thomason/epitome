@@ -160,3 +160,95 @@ fn hashmap_insert_pends_when_table_cannot_grow() {
     assert_eq!(block_on(m.insert(6, 6)), Err(OverBudget((6, 6))));
     assert_eq!(m.len(), 6);
 }
+
+#[test]
+fn deque_both_ends_and_release() {
+    let b = Budget::new(1 << 20);
+    let mut d = alloc_async::AVecDeque::<u32>::new(&b);
+    block_on(d.push_back(2)).unwrap();
+    block_on(d.push_front(1)).unwrap();
+    block_on(d.extend([3, 4, 5, 6])).unwrap();
+    assert_eq!(d.iter().copied().collect::<Vec<_>>(), [1, 2, 3, 4, 5, 6]);
+    assert_eq!(b.used(), d.capacity() * 4);
+    assert_eq!(d.pop_front(), Some(1));
+    d.clear();
+    d.shrink_to_fit();
+    assert_eq!(b.used(), 0);
+    block_on(d.push_back(1)).unwrap();
+    drop(d);
+    assert_eq!(b.used(), 0);
+}
+
+#[test]
+fn deque_try_push_and_pending() {
+    let b = Budget::new(16);
+    let mut d = alloc_async::AVecDeque::<u32>::new(&b);
+    for i in 0..4 {
+        d.try_push_back(i).unwrap();
+    }
+    assert_eq!(d.try_push_front(9), Err(OverBudget(9)));
+    let (w, _) = waker();
+    let mut cx = Context::from_waker(&w);
+    let mut fut = pin!(d.push_back(9));
+    assert!(fut.as_mut().poll(&mut cx).is_pending());
+}
+
+#[test]
+fn string_push_and_budget() {
+    let b = Budget::new(1 << 10);
+    let mut s = alloc_async::AString::new(&b);
+    block_on(s.push_str("héllo")).unwrap();
+    block_on(s.push('!')).unwrap();
+    assert_eq!(&*s, "héllo!");
+    assert_eq!(s.len(), 7);
+    assert_eq!(b.used(), s.capacity());
+    assert!(s.try_push_str(&"x".repeat(2000)).is_err());
+    assert_eq!(block_on(s.push_str(&"x".repeat(2000))), Err(OverBudget(())));
+    assert_eq!(s.pop(), Some('!'));
+    drop(s);
+    assert_eq!(b.used(), 0);
+}
+
+#[test]
+fn btree_ordered_and_balanced() {
+    let cost = alloc_async::ABTreeMap::<u32, u32>::entry_cost();
+    let b = Budget::new(cost * 100);
+    let mut t = alloc_async::ABTreeMap::<u32, u32>::new(&b);
+    for i in (0..50).rev() {
+        assert_eq!(block_on(t.insert(i, i * 10)).unwrap(), None);
+    }
+    assert_eq!(b.used(), cost * 50);
+    assert_eq!(block_on(t.insert(7, 0)).unwrap(), Some(70)); // replace: free
+    assert_eq!(b.used(), cost * 50);
+    assert_eq!(t.first_key_value(), Some((&0, &0)));
+    assert_eq!(t.range(10..13).map(|(k, _)| *k).collect::<Vec<_>>(), [10, 11, 12]);
+    assert_eq!(t.remove(&3), Some(30));
+    assert_eq!(t.pop_first(), Some((0, 0)));
+    assert_eq!(b.used(), cost * 48);
+    t.clear();
+    assert_eq!(b.used(), 0);
+    block_on(t.insert(1, 1)).unwrap();
+    drop(t);
+    assert_eq!(b.used(), 0);
+}
+
+#[test]
+fn btree_insert_pends_then_proceeds() {
+    let cost = alloc_async::ABTreeMap::<u32, u32>::entry_cost();
+    let b = Budget::new(cost * 2);
+    let mut other = alloc_async::ABTreeMap::<u32, u32>::new(&b);
+    other.try_insert(1, 1).unwrap();
+    other.try_insert(2, 2).unwrap();
+    let mut t = alloc_async::ABTreeMap::<u32, u32>::new(&b);
+    assert_eq!(t.try_insert(3, 3), Err(OverBudget((3, 3))));
+    let (w, count) = waker();
+    let mut cx = Context::from_waker(&w);
+    {
+        let mut fut = pin!(t.insert(3, 3));
+        assert!(fut.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(other.pop_first(), Some((1, 1))); // frees an entry's cost
+        assert_eq!(count.0.load(Ordering::SeqCst), 1);
+        assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Ready(Ok(None))));
+    }
+    assert_eq!(t.len(), 1);
+}

@@ -1,18 +1,19 @@
 use crate::budget::{Budget, OverBudget};
+use crate::meter::Meter;
 use std::mem::size_of;
 use std::ops::{Deref, DerefMut};
+
+const FLOOR: usize = 4;
 
 /// A `Vec` whose capacity is charged to a [`Budget`].
 pub struct AVec<T> {
     v: Vec<T>,
-    budget: Budget,
-    /// Bytes charged: always `v.capacity() * size_of::<T>()` between calls.
-    charged: usize,
+    meter: Meter, // last: drops after `v`
 }
 
 impl<T> AVec<T> {
     pub fn new(budget: &Budget) -> Self {
-        AVec { v: Vec::new(), budget: budget.clone(), charged: 0 }
+        AVec { v: Vec::new(), meter: Meter::new(budget) }
     }
 
     pub async fn with_capacity(budget: &Budget, cap: usize) -> Result<Self, OverBudget> {
@@ -22,54 +23,23 @@ impl<T> AVec<T> {
     }
 
     pub fn budget(&self) -> &Budget {
-        &self.budget
+        self.meter.budget()
     }
     pub fn capacity(&self) -> usize {
         self.v.capacity()
     }
 
-    /// Bring the charge in line with the capacity the allocator really gave.
-    fn settle(&mut self) {
-        let actual = self.v.capacity().saturating_mul(size_of::<T>());
-        if actual > self.charged {
-            self.budget.force_acquire(actual - self.charged);
-        } else {
-            self.budget.release(self.charged - actual);
-        }
-        self.charged = actual;
-    }
-
-    fn target_cap(&self, min_cap: usize) -> usize {
-        min_cap.max(self.v.capacity().saturating_mul(2)).max(4)
-    }
-
-    fn bytes_for(&self, new_cap: usize) -> usize {
-        (new_cap - self.v.capacity()).saturating_mul(size_of::<T>())
-    }
-
-    /// Allocate to `new_cap` after its extra bytes were acquired.
-    fn commit(&mut self, new_cap: usize, acquired: usize) {
-        self.charged += acquired;
+    fn commit(&mut self, new_cap: usize) {
         self.v.reserve_exact(new_cap - self.v.len());
-        self.settle();
+        self.meter.settle(self.v.capacity().saturating_mul(size_of::<T>()));
     }
 
-    /// Make room for `min_cap` elements in total. Takes the amortised
-    /// (doubled) size if it fits right now, else just what is needed.
     async fn grow_to(&mut self, min_cap: usize) -> Result<(), OverBudget> {
         if min_cap <= self.v.capacity() {
             return Ok(());
         }
-        let want = self.target_cap(min_cap);
-        let want_bytes = self.bytes_for(want);
-        if self.budget.try_acquire(want_bytes).is_ok() {
-            self.commit(want, want_bytes);
-            return Ok(());
-        }
-        let need_bytes = self.bytes_for(min_cap);
-        self.budget.acquire(need_bytes).await?;
-        // No await from here on, so a cancelled call never leaks a charge.
-        self.commit(min_cap, need_bytes);
+        let cap = self.meter.grow(self.v.capacity(), min_cap, size_of::<T>(), FLOOR).await?;
+        self.commit(cap);
         Ok(())
     }
 
@@ -79,9 +49,8 @@ impl<T> AVec<T> {
         if need <= self.v.capacity() {
             return Ok(());
         }
-        let bytes = self.bytes_for(need);
-        self.budget.acquire(bytes).await?;
-        self.commit(need, bytes);
+        self.meter.grow_exact(self.v.capacity(), need, size_of::<T>()).await?;
+        self.commit(need);
         Ok(())
     }
 
@@ -96,16 +65,10 @@ impl<T> AVec<T> {
     /// Never suspends: hands the item back if growth does not fit right now.
     pub fn try_push(&mut self, item: T) -> Result<(), OverBudget<T>> {
         if self.v.len() == self.v.capacity() {
-            let min = self.v.len() + 1;
-            let want = self.target_cap(min);
-            let (cap, bytes) = if self.budget.try_acquire(self.bytes_for(want)).is_ok() {
-                (want, self.bytes_for(want))
-            } else if self.budget.try_acquire(self.bytes_for(min)).is_ok() {
-                (min, self.bytes_for(min))
-            } else {
-                return Err(OverBudget(item));
-            };
-            self.commit(cap, bytes);
+            match self.meter.try_grow(self.v.capacity(), self.v.len() + 1, size_of::<T>(), FLOOR) {
+                Ok(cap) => self.commit(cap),
+                Err(_) => return Err(OverBudget(item)),
+            }
         }
         self.v.push(item);
         Ok(())
@@ -138,8 +101,8 @@ impl<T> AVec<T> {
         Ok(())
     }
 
-    /// Pushes items one at a time; on failure the rest of the iterator is
-    /// left unconsumed beyond the item that did not fit.
+    /// Pushes items one at a time; on failure the item that did not fit is
+    /// handed back and the rest of the iterator is left unconsumed.
     pub async fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) -> Result<(), OverBudget<T>> {
         for item in iter {
             self.push(item).await?;
@@ -167,7 +130,7 @@ impl<T> AVec<T> {
     /// Give unused capacity back to the budget (waking waiters).
     pub fn shrink_to_fit(&mut self) {
         self.v.shrink_to_fit();
-        self.settle();
+        self.meter.settle(self.v.capacity().saturating_mul(size_of::<T>()));
     }
     pub fn as_slice(&self) -> &[T] {
         &self.v
@@ -183,13 +146,5 @@ impl<T> Deref for AVec<T> {
 impl<T> DerefMut for AVec<T> {
     fn deref_mut(&mut self) -> &mut [T] {
         &mut self.v
-    }
-}
-
-impl<T> Drop for AVec<T> {
-    fn drop(&mut self) {
-        // Free the memory first, then tell the budget.
-        self.v = Vec::new();
-        self.budget.release(std::mem::take(&mut self.charged));
     }
 }

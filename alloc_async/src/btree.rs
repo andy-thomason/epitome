@@ -24,7 +24,13 @@ impl<K, V> ABTreeMap<K, V> {
         size_of::<K>() + size_of::<V>() + ENTRY_OVERHEAD
     }
 
-    pub fn new(budget: &'static Budget) -> Self {
+    /// Charge the process-wide budget (see [`crate::global`]).
+    pub fn new() -> Self {
+        Self::new_in(crate::global())
+    }
+
+    /// Charge a specific budget.
+    pub fn new_in(budget: &'static Budget) -> Self {
         ABTreeMap { m: BTreeMap::new(), meter: Meter::new(budget) }
     }
     pub fn len(&self) -> usize {

@@ -76,7 +76,13 @@ pub struct AHashMap<K, V> {
 }
 
 impl<K, V> AHashMap<K, V> {
-    pub fn new(budget: &'static Budget) -> Self {
+    /// Charge the process-wide budget (see [`crate::global`]).
+    pub fn new() -> Self {
+        Self::new_in(crate::global())
+    }
+
+    /// Charge a specific budget.
+    pub fn new_in(budget: &'static Budget) -> Self {
         AHashMap { slots: Vec::new(), len: 0, shift: 64, budget, charged: 0 }
     }
     pub fn len(&self) -> usize {

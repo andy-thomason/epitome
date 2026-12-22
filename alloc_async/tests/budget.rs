@@ -33,7 +33,7 @@ fn block_on<F: Future>(f: F) -> F::Output {
 #[test]
 fn vec_charges_capacity_and_releases_on_drop() {
     let b = budget(1 << 20);
-    let mut v = AVec::<u64>::new(b);
+    let mut v = AVec::<u64>::new_in(b);
     block_on(v.push(1)).unwrap();
     assert_eq!(b.used(), v.capacity() * 8);
     block_on(v.extend_from_slice(&[2, 3, 4, 5, 6])).unwrap();
@@ -50,9 +50,9 @@ fn vec_charges_capacity_and_releases_on_drop() {
 #[test]
 fn push_pends_until_memory_is_freed() {
     let b = budget(64);
-    let mut hog = AVec::<u8>::new(b);
+    let mut hog = AVec::<u8>::new_in(b);
     block_on(hog.reserve(60)).unwrap();
-    let mut v = AVec::<u64>::new(b);
+    let mut v = AVec::<u64>::new_in(b);
     let (w, count) = waker();
     let mut cx = Context::from_waker(&w);
     {
@@ -69,9 +69,9 @@ fn push_pends_until_memory_is_freed() {
 #[test]
 fn cancelled_push_leaks_nothing() {
     let b = budget(16);
-    let mut hog = AVec::<u8>::new(b);
+    let mut hog = AVec::<u8>::new_in(b);
     block_on(hog.reserve(16)).unwrap();
-    let mut v = AVec::<u8>::new(b);
+    let mut v = AVec::<u8>::new_in(b);
     let (w, _) = waker();
     let mut cx = Context::from_waker(&w);
     {
@@ -86,7 +86,7 @@ fn cancelled_push_leaks_nothing() {
 #[test]
 fn exact_fit_beats_amortised_growth() {
     let b = budget(16);
-    let mut v = AVec::<u64>::new(b); // doubling would want 32 bytes
+    let mut v = AVec::<u64>::new_in(b); // doubling would want 32 bytes
     block_on(v.push(1)).unwrap();
     block_on(v.push(2)).unwrap();
     assert_eq!(b.used(), 16);
@@ -100,14 +100,14 @@ fn exact_fit_beats_amortised_growth() {
 #[test]
 fn request_larger_than_limit_fails() {
     let b = budget(16);
-    let mut v = AVec::<u64>::new(b);
+    let mut v = AVec::<u64>::new_in(b);
     assert_eq!(block_on(v.reserve(3)), Err(OverBudget(())));
 }
 
 #[test]
 fn try_push_hands_item_back() {
     let b = budget(32);
-    let mut v = AVec::<u64>::new(b);
+    let mut v = AVec::<u64>::new_in(b);
     for i in 0..4 {
         v.try_push(i).unwrap();
     }
@@ -118,7 +118,7 @@ fn try_push_hands_item_back() {
 #[test]
 fn hashmap_basic_and_growth() {
     let b = budget(1 << 24);
-    let mut m = AHashMap::<u64, u64>::new(b);
+    let mut m = AHashMap::<u64, u64>::new_in(b);
     for i in 0..1000 {
         assert_eq!(block_on(m.insert(i, i * 2)).unwrap(), None);
     }
@@ -144,7 +144,7 @@ fn hashmap_basic_and_growth() {
 #[test]
 fn hashmap_string_keys_borrowed_lookup() {
     let b = budget(1 << 20);
-    let mut m = AHashMap::<String, i32>::new(b);
+    let mut m = AHashMap::<String, i32>::new_in(b);
     block_on(m.insert("a".into(), 1)).unwrap();
     assert_eq!(m.get("a"), Some(&1));
     assert_eq!(m.remove("a"), Some(1));
@@ -155,7 +155,7 @@ fn hashmap_string_keys_borrowed_lookup() {
 fn hashmap_insert_pends_when_table_cannot_grow() {
     let slot = std::mem::size_of::<Option<(u64, u64)>>();
     let b = budget(8 * slot);
-    let mut m = AHashMap::<u64, u64>::new(b);
+    let mut m = AHashMap::<u64, u64>::new_in(b);
     for i in 0..6 {
         block_on(m.insert(i, i)).unwrap(); // 8 slots hold 6
     }
@@ -168,7 +168,7 @@ fn hashmap_insert_pends_when_table_cannot_grow() {
 #[test]
 fn deque_both_ends_and_release() {
     let b = budget(1 << 20);
-    let mut d = alloc_async::AVecDeque::<u32>::new(b);
+    let mut d = alloc_async::AVecDeque::<u32>::new_in(b);
     block_on(d.push_back(2)).unwrap();
     block_on(d.push_front(1)).unwrap();
     block_on(d.extend([3, 4, 5, 6])).unwrap();
@@ -186,7 +186,7 @@ fn deque_both_ends_and_release() {
 #[test]
 fn deque_try_push_and_pending() {
     let b = budget(16);
-    let mut d = alloc_async::AVecDeque::<u32>::new(b);
+    let mut d = alloc_async::AVecDeque::<u32>::new_in(b);
     for i in 0..4 {
         d.try_push_back(i).unwrap();
     }
@@ -200,7 +200,7 @@ fn deque_try_push_and_pending() {
 #[test]
 fn string_push_and_budget() {
     let b = budget(1 << 10);
-    let mut s = alloc_async::AString::new(b);
+    let mut s = alloc_async::AString::new_in(b);
     block_on(s.push_str("héllo")).unwrap();
     block_on(s.push('!')).unwrap();
     assert_eq!(&*s, "héllo!");
@@ -217,7 +217,7 @@ fn string_push_and_budget() {
 fn btree_ordered_and_balanced() {
     let cost = alloc_async::ABTreeMap::<u32, u32>::entry_cost();
     let b = budget(cost * 100);
-    let mut t = alloc_async::ABTreeMap::<u32, u32>::new(b);
+    let mut t = alloc_async::ABTreeMap::<u32, u32>::new_in(b);
     for i in (0..50).rev() {
         assert_eq!(block_on(t.insert(i, i * 10)).unwrap(), None);
     }
@@ -240,10 +240,10 @@ fn btree_ordered_and_balanced() {
 fn btree_insert_pends_then_proceeds() {
     let cost = alloc_async::ABTreeMap::<u32, u32>::entry_cost();
     let b = budget(cost * 2);
-    let mut other = alloc_async::ABTreeMap::<u32, u32>::new(b);
+    let mut other = alloc_async::ABTreeMap::<u32, u32>::new_in(b);
     other.try_insert(1, 1).unwrap();
     other.try_insert(2, 2).unwrap();
-    let mut t = alloc_async::ABTreeMap::<u32, u32>::new(b);
+    let mut t = alloc_async::ABTreeMap::<u32, u32>::new_in(b);
     assert_eq!(t.try_insert(3, 3), Err(OverBudget((3, 3))));
     let (w, count) = waker();
     let mut cx = Context::from_waker(&w);
@@ -261,7 +261,7 @@ static GLOBAL: Budget = Budget::new(1 << 16);
 
 #[test]
 fn works_as_a_static() {
-    let mut v = AVec::<u64>::new(&GLOBAL);
+    let mut v = AVec::<u64>::new_in(&GLOBAL);
     block_on(v.push(1)).unwrap();
     assert_eq!(GLOBAL.used(), v.capacity() * 8);
     drop(v);
@@ -271,7 +271,7 @@ fn works_as_a_static() {
 #[test]
 fn raising_the_limit_wakes_waiters() {
     let b = budget(8);
-    let mut v = AVec::<u64>::new(b);
+    let mut v = AVec::<u64>::new_in(b);
     block_on(v.push(1)).unwrap();
     let (w, count) = waker();
     let mut cx = Context::from_waker(&w);
@@ -280,4 +280,18 @@ fn raising_the_limit_wakes_waiters() {
     b.set_limit(64);
     assert_eq!(count.0.load(Ordering::SeqCst), 1);
     assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));
+}
+
+#[test]
+fn new_uses_the_global_budget() {
+    // The only test touching the global budget, so its counts are ours alone.
+    let g = alloc_async::global();
+    assert_eq!(g.used(), 0);
+    let mut v = AVec::<u64>::new();
+    block_on(v.push(1)).unwrap();
+    let mut m = AHashMap::<u8, u8>::new();
+    block_on(m.insert(1, 1)).unwrap();
+    assert!(g.used() >= v.capacity() * 8);
+    drop((v, m));
+    assert_eq!(g.used(), 0);
 }

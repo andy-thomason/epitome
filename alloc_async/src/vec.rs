@@ -12,12 +12,22 @@ pub struct AVec<T> {
 }
 
 impl<T> AVec<T> {
-    pub fn new(budget: &'static Budget) -> Self {
+    /// Charge the process-wide budget (see [`crate::global`]).
+    pub fn new() -> Self {
+        Self::new_in(crate::global())
+    }
+
+    /// Charge a specific budget.
+    pub fn new_in(budget: &'static Budget) -> Self {
         AVec { v: Vec::new(), meter: Meter::new(budget) }
     }
 
-    pub async fn with_capacity(budget: &'static Budget, cap: usize) -> Result<Self, OverBudget> {
-        let mut a = Self::new(budget);
+    pub async fn with_capacity(cap: usize) -> Result<Self, OverBudget> {
+        Self::with_capacity_in(crate::global(), cap).await
+    }
+
+    pub async fn with_capacity_in(budget: &'static Budget, cap: usize) -> Result<Self, OverBudget> {
+        let mut a = Self::new_in(budget);
         a.reserve(cap).await?;
         Ok(a)
     }

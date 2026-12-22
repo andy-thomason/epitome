@@ -25,12 +25,22 @@ impl<T> fmt::Display for OverBudget<T> {
 }
 impl<T> std::error::Error for OverBudget<T> {}
 
-/// A shared byte budget, meant to live in a `static`:
+/// The process-wide budget used by `new()`. Unlimited until you call
+/// [`Budget::set_limit`] on it, e.g. `alloc_async::global().set_limit(1 << 30)`.
+static GLOBAL: Budget = Budget::new(usize::MAX);
+
+pub fn global() -> &'static Budget {
+    &GLOBAL
+}
+
+/// A shared byte budget. The global one is built in; make others as statics
+/// and pass them to the `new_in` constructors:
 ///
 /// ```
 /// use alloc_async::{AVec, Budget};
-/// static BUDGET: Budget = Budget::new(1 << 20);
-/// let v = AVec::<u8>::new(&BUDGET);
+/// static CACHE: Budget = Budget::new(1 << 20);
+/// let v = AVec::<u8>::new_in(&CACHE);
+/// let w = AVec::<u8>::new(); // global budget
 /// ```
 pub struct Budget {
     used: AtomicUsize,

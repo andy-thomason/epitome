@@ -12,7 +12,13 @@ pub struct AVecDeque<T> {
 }
 
 impl<T> AVecDeque<T> {
-    pub fn new(budget: &'static Budget) -> Self {
+    /// Charge the process-wide budget (see [`crate::global`]).
+    pub fn new() -> Self {
+        Self::new_in(crate::global())
+    }
+
+    /// Charge a specific budget.
+    pub fn new_in(budget: &'static Budget) -> Self {
         AVecDeque { d: VecDeque::new(), meter: Meter::new(budget) }
     }
 

@@ -1,5 +1,8 @@
 //! Containers whose growth is protected by a shared memory budget.
 //!
+//! `Type::new()` charges the process-wide [`global`] budget (unlimited until
+//! you set a limit); `Type::new_in(&BUDGET)` charges a budget of your own.
+//!
 //! A [`Budget`] holds an atomic count of bytes in use and a limit. Every
 //! container method that can extend memory is `async`: it reserves the bytes
 //! first and, if the budget is full, returns `Poll::Pending` until another
@@ -18,7 +21,7 @@ mod meter;
 mod string;
 mod vec;
 
-pub use budget::{Acquire, Budget, OverBudget};
+pub use budget::{Acquire, Budget, OverBudget, global};
 pub use btree::{ABTreeMap, ENTRY_OVERHEAD};
 pub use deque::AVecDeque;
 pub use hash::{AHashMap, FxHasher};

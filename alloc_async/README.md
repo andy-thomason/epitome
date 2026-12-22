@@ -72,8 +72,16 @@ Dropping a container gives all its bytes back.
 | `AVec<T>` | `Vec` | `push`, `insert`, `reserve`, `extend_from_slice`, `resize`, `extend` | `pop`, `remove`, `truncate`, `clear`, `shrink_to_fit`, slice access |
 | `AVecDeque<T>` | `VecDeque` | `push_back`, `push_front`, `reserve`, `extend` | `pop_*`, `front`, `back`, `get`, `iter`, `clear`, `shrink_to_fit` |
 | `AString` | `String` | `push_str`, `push`, `reserve` | `pop`, `truncate`, `clear`, `shrink_to_fit`, `as_str` |
-| `AHashMap<K, V>` | our own table | `insert` | `get`, `get_mut`, `remove`, `iter`, `clear`, `clear_and_shrink` |
-| `ABTreeMap<K, V>` | `BTreeMap` | `insert`, `extend` | `get`, `range`, `remove`, `pop_first`, `pop_last`, `clear` |
+| `AHashMap<K, V, S>` | our own table | `insert`, `entry(..).or_insert*`, `reserve`, `extend`, `from_iter`, `with_capacity`, `clone_async` | `get*`, `remove*`, `retain`, `drain`, `iter*`, `keys`, `values*`, `shrink_to_fit`, `clear*`, `try_clone` |
+| `AHashSet<T, S>` | `AHashMap<T, ()>` | `insert`, `replace`, `reserve`, `extend`, `from_iter` | `contains`, `remove`, `take`, `retain`, `drain`, `union`/`intersection`/`difference`/`symmetric_difference`, `is_subset`/`is_superset`/`is_disjoint` |
+| `ABTreeMap<K, V>` | `BTreeMap` | `insert`, `entry(..).or_insert*`, `extend`, `append`, `from_iter`, `clone_async` | `get*`, `range*`, `remove*`, `pop_*`, `first/last_entry`, `retain`, `split_off`, `iter*`, `try_clone` |
+| `ABTreeSet<T>` | `BTreeSet` | `insert`, `replace`, `extend`, `append`, `from_iter` | `contains`, `remove`, `take`, `pop_*`, `range`, `retain`, `split_off`, set algebra |
+
+Every growing method has a `try_*` form that never suspends (`try_insert`,
+`try_reserve`, `try_clone`, `Entry::try_or_insert`, ...). The entry API's
+`or_insert_with` and `or_default` only run your closure *after* the memory is
+secured, so it is never called for an insert that fails. `Clone` is not
+implemented (it allocates); use `try_clone()` or `clone_async().await`.
 
 `AHashMap` is an open-addressing table with a multiply-and-rotate Fx hash and no
 `RandomState`. It is fast but not resistant to collision attacks: use it for
@@ -232,10 +240,35 @@ requests harder.
 ## Limits
 
 - Wake-up is wake-all, with no fairness.
-- No entry API and no sets yet. Not `no_std`: the waiter list uses `std::sync::Mutex`.
+- Not `no_std`: the waiter list uses `std::sync::Mutex`.
+- No `get_disjoint_mut`, no `HashMap::raw_entry`-style APIs.
 - `ABTreeMap` accounting is an estimate; the others are exact (hash tables
   under-count by the old table's size while rehashing if the full peak does not fit).
 - `set_from_rss` reads `/proc` and cgroup files, so it works on Linux only.
+
+## Performance
+
+`cargo run --release -p alloc_async --example bench_hashmap` compares `AHashMap`
+with `std`'s `HashMap`, once with its default SipHash and once with our Fx hash
+(to separate the hash from the table). The budget is unlimited, so nothing waits:
+this is overhead only. Best-of-N, one machine, ns per element (`A/try` is
+`try_insert`; `A/async` polls `insert` directly and is within a few ns of it).
+
+| u64 random keys, N = 1M | std SipHash | std Fx | `AHashMap` |
+|---|---:|---:|---:|
+| insert (grow) | 39 | 22 | 39 |
+| lookup hit | 55 | 16 | 17 |
+| lookup miss | 12 | 3 | 17 |
+| remove all | 54 | 25 | 38 |
+
+Against the default `HashMap`: about 3x faster to look up integer keys, 1.0 to 1.6x
+faster to insert and remove, but 0.6 to 1.0x on `String` keys and about 4x slower to
+iterate randomly placed keys. Against `std` using the same Fx hash, `AHashMap` is
+usually slower (0.5 to 1.3x): the hash is not the difference, the table is. Linear
+probing at a 3/4 load factor probes many slots on a miss, and each slot is a plain
+`Option<(K, V)>` (24 bytes for a `u64` pair, against 16 plus a control byte in
+`hashbrown`), where `std` filters with SIMD tag bytes. The budget accounting costs
+one atomic add per table growth, which does not show up in the numbers.
 
 ## Tests
 

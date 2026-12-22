@@ -251,6 +251,8 @@ pub(crate) struct RawTable<T> {
     /// of `EMPTY_GROUP` when unallocated). A group that would run past this
     /// is loaded with `load_wrapped`.
     ctrl_len: usize,
+    /// Last position whose group can be loaded in place (`ctrl_len - width`).
+    plain_max: usize,
     kind: GroupKind,
     _marker: PhantomData<T>,
 }
@@ -287,6 +289,7 @@ impl<T> RawTable<T> {
             growth_left: 0,
             items: 0,
             ctrl_len: 2 * TAIL,
+            plain_max: 2 * TAIL - kind.width(),
             kind,
             _marker: PhantomData,
         }
@@ -323,6 +326,7 @@ impl<T> RawTable<T> {
                 growth_left: capacity_of(buckets),
                 items: 0,
                 ctrl_len: buckets + tail_of(buckets),
+                plain_max: buckets + tail_of(buckets) - kind.width(),
                 kind,
                 _marker: PhantomData,
             }
@@ -404,7 +408,7 @@ impl<T> RawTable<T> {
     #[inline(always)]
     fn group<G: Group>(&self, pos: usize) -> G {
         unsafe {
-            if pos + G::WIDTH <= self.ctrl_len {
+            if pos <= self.plain_max {
                 G::load(self.ctrl.as_ptr().add(pos))
             } else {
                 G::load_wrapped(self.ctrl.as_ptr(), pos, self.mask + 1)
@@ -413,7 +417,7 @@ impl<T> RawTable<T> {
     }
 
     #[inline(always)]
-    fn find_impl<G: Group, F: FnMut(&T) -> bool>(&self, hash: u64, mut eq: F) -> Option<usize> {
+    fn find_impl<G: Group, F: FnMut(&T) -> bool>(&self, hash: u64, mut eq: F) -> *mut T {
         let tag = Self::tag(hash);
         let mut pos = self.probe_start(hash);
         let mut stride = 0;
@@ -423,12 +427,13 @@ impl<T> RawTable<T> {
             while m != 0 {
                 let idx = (pos + (m.trailing_zeros() >> G::SHIFT) as usize) & self.mask;
                 m &= m - 1;
-                if eq(unsafe { &*self.bucket(idx) }) {
-                    return Some(idx);
+                let b = self.bucket(idx);
+                if eq(unsafe { &*b }) {
+                    return b;
                 }
             }
             if g.match_empty() != 0 {
-                return None;
+                return ptr::null_mut();
             }
             stride += G::WIDTH;
             pos = (pos + stride) & self.mask;
@@ -466,7 +471,7 @@ impl<T> RawTable<T> {
 
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx512bw")]
-    fn find_avx512<F: FnMut(&T) -> bool>(&self, hash: u64, eq: F) -> Option<usize> {
+    fn find_avx512<F: FnMut(&T) -> bool>(&self, hash: u64, eq: F) -> *mut T {
         self.find_impl::<Avx512, F>(hash, eq)
     }
     #[cfg(target_arch = "x86_64")]
@@ -483,6 +488,14 @@ impl<T> RawTable<T> {
     /// hash is `hash`.
     #[inline]
     pub fn find<F: FnMut(&T) -> bool>(&self, hash: u64, eq: F) -> Option<usize> {
+        let b = self.find_bucket(hash, eq);
+        if b.is_null() { None } else { Some(unsafe { (self.ctrl.as_ptr() as *mut T).offset_from(b) } as usize - 1) }
+    }
+
+    /// The bucket whose element satisfies `eq` among those hashing to `hash`,
+    /// or null. Cheaper than `find` when the index is not needed.
+    #[inline]
+    pub fn find_bucket<F: FnMut(&T) -> bool>(&self, hash: u64, eq: F) -> *mut T {
         match self.kind {
             // Safety: `Avx512` tables are only made when the CPU has AVX512BW.
             #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]

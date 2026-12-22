@@ -248,6 +248,17 @@ impl<K: Hash + Eq, V, S: BuildHasher> AHashMap<K, V, S> {
         self.find_hashed(self.hasher.hash_one(k), k)
     }
 
+    /// The entry for `k`, if present.
+    #[inline]
+    fn find_ptr<Q>(&self, k: &Q) -> *mut (K, V)
+    where
+        K: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        let hash = self.hasher.hash_one(k);
+        self.table.find_bucket(hash, |b| b.0.borrow() == k)
+    }
+
     #[inline]
     fn entry_at(&self, i: usize) -> &(K, V) {
         unsafe { &*self.table.bucket(i) }
@@ -262,31 +273,28 @@ impl<K: Hash + Eq, V, S: BuildHasher> AHashMap<K, V, S> {
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
-        self.find(k).map(|i| &self.entry_at(i).1)
+        unsafe { self.find_ptr(k).as_ref().map(|e| &e.1) }
     }
     pub fn get_key_value<Q>(&self, k: &Q) -> Option<(&K, &V)>
     where
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
-        self.find(k).map(|i| {
-            let (k, v) = self.entry_at(i);
-            (k, v)
-        })
+        unsafe { self.find_ptr(k).as_ref().map(|e| (&e.0, &e.1)) }
     }
     pub fn get_mut<Q>(&mut self, k: &Q) -> Option<&mut V>
     where
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
-        self.find(k).map(|i| &mut self.entry_at_mut(i).1)
+        unsafe { self.find_ptr(k).as_mut().map(|e| &mut e.1) }
     }
     pub fn contains_key<Q>(&self, k: &Q) -> bool
     where
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
-        self.find(k).is_some()
+        !self.find_ptr(k).is_null()
     }
 
     /// Buckets for the next insert when the table is out of room: grow when

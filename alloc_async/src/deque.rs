@@ -12,7 +12,7 @@ pub struct AVecDeque<T> {
 }
 
 impl<T> AVecDeque<T> {
-    pub fn new(budget: &Budget) -> Self {
+    pub fn new(budget: &'static Budget) -> Self {
         AVecDeque { d: VecDeque::new(), meter: Meter::new(budget) }
     }
 

@@ -24,7 +24,7 @@ impl<K, V> ABTreeMap<K, V> {
         size_of::<K>() + size_of::<V>() + ENTRY_OVERHEAD
     }
 
-    pub fn new(budget: &Budget) -> Self {
+    pub fn new(budget: &'static Budget) -> Self {
         ABTreeMap { m: BTreeMap::new(), meter: Meter::new(budget) }
     }
     pub fn len(&self) -> usize {

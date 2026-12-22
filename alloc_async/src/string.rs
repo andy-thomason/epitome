@@ -12,7 +12,7 @@ pub struct AString {
 }
 
 impl AString {
-    pub fn new(budget: &Budget) -> Self {
+    pub fn new(budget: &'static Budget) -> Self {
         AString { s: String::new(), meter: Meter::new(budget) }
     }
 

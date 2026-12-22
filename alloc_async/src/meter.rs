@@ -4,15 +4,15 @@ use crate::budget::{Budget, OverBudget};
 /// releases them when dropped. Declare it as the *last* field of a container
 /// so the memory is freed before the budget hears about it.
 pub(crate) struct Meter {
-    budget: Budget,
+    budget: &'static Budget,
     charged: usize,
 }
 
 impl Meter {
-    pub fn new(budget: &Budget) -> Self {
-        Meter { budget: budget.clone(), charged: 0 }
+    pub fn new(budget: &'static Budget) -> Self {
+        Meter { budget, charged: 0 }
     }
-    pub fn budget(&self) -> &Budget {
+    pub fn budget(&self) -> &'static Budget {
         &self.budget
     }
 

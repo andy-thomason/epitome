@@ -71,13 +71,13 @@ pub struct AHashMap<K, V> {
     len: usize,
     /// `64 - log2(slots.len())`; unused while the table is empty.
     shift: u32,
-    budget: Budget,
+    budget: &'static Budget,
     charged: usize,
 }
 
 impl<K, V> AHashMap<K, V> {
-    pub fn new(budget: &Budget) -> Self {
-        AHashMap { slots: Vec::new(), len: 0, shift: 64, budget: budget.clone(), charged: 0 }
+    pub fn new(budget: &'static Budget) -> Self {
+        AHashMap { slots: Vec::new(), len: 0, shift: 64, budget, charged: 0 }
     }
     pub fn len(&self) -> usize {
         self.len

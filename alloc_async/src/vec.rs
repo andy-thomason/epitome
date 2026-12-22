@@ -12,17 +12,17 @@ pub struct AVec<T> {
 }
 
 impl<T> AVec<T> {
-    pub fn new(budget: &Budget) -> Self {
+    pub fn new(budget: &'static Budget) -> Self {
         AVec { v: Vec::new(), meter: Meter::new(budget) }
     }
 
-    pub async fn with_capacity(budget: &Budget, cap: usize) -> Result<Self, OverBudget> {
+    pub async fn with_capacity(budget: &'static Budget, cap: usize) -> Result<Self, OverBudget> {
         let mut a = Self::new(budget);
         a.reserve(cap).await?;
         Ok(a)
     }
 
-    pub fn budget(&self) -> &Budget {
+    pub fn budget(&self) -> &'static Budget {
         self.meter.budget()
     }
     pub fn capacity(&self) -> usize {

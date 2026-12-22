@@ -2,7 +2,7 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
 /// The request cannot be satisfied. Carries back whatever the caller handed
@@ -25,32 +25,41 @@ impl<T> fmt::Display for OverBudget<T> {
 }
 impl<T> std::error::Error for OverBudget<T> {}
 
-struct Inner {
+/// A shared byte budget, meant to live in a `static`:
+///
+/// ```
+/// use alloc_async::{AVec, Budget};
+/// static BUDGET: Budget = Budget::new(1 << 20);
+/// let v = AVec::<u8>::new(&BUDGET);
+/// ```
+pub struct Budget {
     used: AtomicUsize,
-    limit: usize,
+    limit: AtomicUsize,
     next_id: AtomicUsize,
     waiters: Mutex<Vec<(usize, Waker)>>,
 }
 
-/// A shared byte budget. Cloning shares the same counter.
-#[derive(Clone)]
-pub struct Budget(Arc<Inner>);
-
 impl Budget {
-    pub fn new(limit: usize) -> Self {
-        Budget(Arc::new(Inner {
+    pub const fn new(limit: usize) -> Self {
+        Budget {
             used: AtomicUsize::new(0),
-            limit,
+            limit: AtomicUsize::new(limit),
             next_id: AtomicUsize::new(0),
             waiters: Mutex::new(Vec::new()),
-        }))
+        }
     }
 
     pub fn used(&self) -> usize {
-        self.0.used.load(Ordering::Acquire)
+        self.used.load(Ordering::Acquire)
     }
     pub fn limit(&self) -> usize {
-        self.0.limit
+        self.limit.load(Ordering::Acquire)
+    }
+    /// Change the limit. Raising it wakes waiters; lowering it never takes
+    /// back memory already held, it only makes new requests harder.
+    pub fn set_limit(&self, limit: usize) {
+        self.limit.store(limit, Ordering::Release);
+        self.wake_all();
     }
     pub fn available(&self) -> usize {
         self.limit().saturating_sub(self.used())
@@ -58,11 +67,11 @@ impl Budget {
 
     /// Reserve `n` bytes if they fit now.
     pub fn try_acquire(&self, n: usize) -> Result<(), OverBudget> {
-        let mut cur = self.0.used.load(Ordering::Relaxed);
+        let mut cur = self.used.load(Ordering::Relaxed);
         loop {
             match cur.checked_add(n) {
-                Some(new) if new <= self.0.limit => {
-                    match self.0.used.compare_exchange_weak(
+                Some(new) if new <= self.limit() => {
+                    match self.used.compare_exchange_weak(
                         cur,
                         new,
                         Ordering::AcqRel,
@@ -86,7 +95,7 @@ impl Budget {
     /// Count bytes the allocator gave us beyond what was asked for, even if
     /// that overshoots the limit (the memory is already there).
     pub(crate) fn force_acquire(&self, n: usize) {
-        self.0.used.fetch_add(n, Ordering::AcqRel);
+        self.used.fetch_add(n, Ordering::AcqRel);
     }
 
     /// Return `n` bytes and wake every waiter to retry.
@@ -94,10 +103,13 @@ impl Budget {
         if n == 0 {
             return;
         }
-        let prev = self.0.used.fetch_sub(n, Ordering::AcqRel);
+        let prev = self.used.fetch_sub(n, Ordering::AcqRel);
         debug_assert!(prev >= n, "released more than was acquired");
-        let wakers: Vec<Waker> =
-            self.0.waiters.lock().unwrap().drain(..).map(|(_, w)| w).collect();
+        self.wake_all();
+    }
+
+    fn wake_all(&self) {
+        let wakers: Vec<Waker> = self.waiters.lock().unwrap().drain(..).map(|(_, w)| w).collect();
         for w in wakers {
             w.wake();
         }
@@ -114,7 +126,7 @@ pub struct Acquire<'a> {
 impl Acquire<'_> {
     fn unregister(&mut self) {
         if let Some(id) = self.id.take() {
-            self.budget.0.waiters.lock().unwrap().retain(|(i, _)| *i != id);
+            self.budget.waiters.lock().unwrap().retain(|(i, _)| *i != id);
         }
     }
 }
@@ -124,7 +136,7 @@ impl Future for Acquire<'_> {
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = &mut *self;
-        if this.n > this.budget.0.limit {
+        if this.n > this.budget.limit() {
             this.unregister();
             return Poll::Ready(Err(OverBudget(())));
         }
@@ -135,8 +147,8 @@ impl Future for Acquire<'_> {
         {
             let id = *this
                 .id
-                .get_or_insert_with(|| this.budget.0.next_id.fetch_add(1, Ordering::Relaxed));
-            let mut w = this.budget.0.waiters.lock().unwrap();
+                .get_or_insert_with(|| this.budget.next_id.fetch_add(1, Ordering::Relaxed));
+            let mut w = this.budget.waiters.lock().unwrap();
             match w.iter_mut().find(|(i, _)| *i == id) {
                 Some(slot) => slot.1 = cx.waker().clone(),
                 None => w.push((id, cx.waker().clone())),

@@ -1,0 +1,7 @@
+[package]
+name = "alloc_async"
+version = "0.1.0"
+edition = "2024"
+description = "Containers whose growth is metered by a shared atomic byte budget and suspends (Poll::Pending) when the budget is full"
+
+[dependencies]

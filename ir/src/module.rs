@@ -102,38 +102,66 @@ impl Module {
 // ---------------------------------------------------------------------------
 // Constants
 
+/// The constants a table holds when it is `freeze`n: shared, not copied, by
+/// its clones.
+#[derive(Clone, Debug, Default)]
+struct ConstBase {
+    list: Vec<Constant>,
+    map: HashMap<Constant, ConstId>,
+}
+
+/// The constants of a module, each once. A clone of a module (one for each
+/// thread of the code generator) shares what was in the table when it was
+/// last `freeze`n, and adds its own constants after those, in a tail it
+/// owns; ids from different clones' tails are then different constants.
 #[derive(Clone, Debug, Default)]
 pub struct Constants {
+    base: std::sync::Arc<ConstBase>,
     list: Vec<Constant>,
     map: HashMap<Constant, ConstId>,
 }
 
 impl Constants {
     pub fn intern(&mut self, c: Constant) -> ConstId {
+        if let Some(&id) = self.base.map.get(&c) {
+            return id;
+        }
         if let Some(&id) = self.map.get(&c) {
             return id;
         }
-        let id = ConstId(self.list.len() as u32);
+        let id = ConstId((self.base.list.len() + self.list.len()) as u32);
         self.list.push(c.clone());
         self.map.insert(c, id);
         id
     }
 
     pub fn get(&self, id: ConstId) -> &Constant {
-        &self.list[id.index()]
+        let (i, n) = (id.index(), self.base.list.len());
+        if i < n { &self.base.list[i] } else { &self.list[i - n] }
     }
 
     /// The id of an already interned constant.
     pub fn lookup(&self, c: &Constant) -> Option<ConstId> {
-        self.map.get(c).copied()
+        self.base.map.get(c).or_else(|| self.map.get(c)).copied()
     }
 
     pub fn len(&self) -> usize {
-        self.list.len()
+        self.base.list.len() + self.list.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.list.is_empty()
+        self.len() == 0
+    }
+
+    /// Moves the constants made since the last `freeze` into the shared
+    /// base, so that cloning the table copies none of them.
+    pub fn freeze(&mut self) {
+        if self.list.is_empty() {
+            return;
+        }
+        let base = std::sync::Arc::make_mut(&mut self.base);
+        base.list.append(&mut self.list);
+        base.map.extend(self.map.drain());
     }
 }
 

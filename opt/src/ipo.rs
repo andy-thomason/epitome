@@ -732,6 +732,10 @@ fn clean_up(sh: &Shared, cx: &Context, f: &mut Function, block_addresses: bool) 
         crate::mem2reg::run(sh, f);
     }
     crate::combine::run_with(sh, f, cx.matcher, None, cx.memory);
+    // A loop that counted a bound now known, and did nothing, is gone.
+    if crate::loopdel::run(sh, f).deleted > 0 {
+        crate::combine::run_with(sh, f, cx.matcher, None, cx.memory);
+    }
     if !cx.simplifycfg {
         return;
     }

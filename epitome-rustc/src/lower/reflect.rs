@@ -494,7 +494,7 @@ fn query_fn(m: &mut Module, name: &str, entries: &[Entry]) -> Result<(), String>
     for e in entries {
         by_lo.entry(e.lo).or_default().push(e);
     }
-    let lo_blocks: Vec<(u64, epitome_ir::module::BlockId)> = by_lo.keys().map(|&k| (k, b.new_block("lo"))).collect();
+    let lo_blocks: Vec<(u64, epitome_ir::module::BlockId)> = by_lo.keys().map(|&k| (k, b.new_block(&format!("by.lo.{k:x}")))).collect();
     let cases: Vec<(i64, epitome_ir::module::BlockId)> = lo_blocks.iter().map(|&(k, blk)| (k as i64, blk)).collect();
     b.switch(lo, none, &cases);
     let copy = |b: &mut epitome_ir::build::FunctionBuilder, e: &Entry| {
@@ -509,6 +509,7 @@ fn query_fn(m: &mut Module, name: &str, entries: &[Entry]) -> Result<(), String>
         b.ret_void();
     };
     for (k, blk) in lo_blocks {
+        let lo_k = k;
         b.at(blk);
         let es = &by_lo[&k];
         if es.len() == 1 && es[0].a.is_none() {
@@ -520,7 +521,7 @@ fn query_fn(m: &mut Module, name: &str, entries: &[Entry]) -> Result<(), String>
         for e in es {
             by_a.entry(e.a.unwrap_or(0)).or_default().push(e);
         }
-        let a_blocks: Vec<(u64, epitome_ir::module::BlockId)> = by_a.keys().map(|&k| (k, b.new_block("a"))).collect();
+        let a_blocks: Vec<(u64, epitome_ir::module::BlockId)> = by_a.keys().map(|&k| (k, b.new_block(&format!("by.a.{lo_k:x}.{k:x}")))).collect();
         let cases: Vec<(i64, epitome_ir::module::BlockId)> = a_blocks.iter().map(|&(k, blk)| (k as i64, blk)).collect();
         b.switch(a, none, &cases);
         for (ak, ablk) in a_blocks {
@@ -530,7 +531,7 @@ fn query_fn(m: &mut Module, name: &str, entries: &[Entry]) -> Result<(), String>
                 copy(&mut b, es[0]);
                 continue;
             }
-            let b_blocks: Vec<(u64, epitome_ir::module::BlockId)> = es.iter().map(|e| (e.b.unwrap_or(0), b.new_block("b"))).collect();
+            let b_blocks: Vec<(u64, epitome_ir::module::BlockId)> = es.iter().map(|e| (e.b.unwrap_or(0), b.new_block(&format!("by.b.{lo_k:x}.{ak:x}.{:x}", e.b.unwrap_or(0))))).collect();
             let cases: Vec<(i64, epitome_ir::module::BlockId)> = b_blocks.iter().map(|&(k, blk)| (k as i64, blk)).collect();
             b.switch(bb, none, &cases);
             for ((_, bblk), e) in b_blocks.into_iter().zip(es.iter()) {

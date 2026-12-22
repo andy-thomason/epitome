@@ -814,8 +814,25 @@ pub fn inline_call_deferred(
     for (cb, ni) in copies {
         let nb = bmap[cb.index()].unwrap();
         let copy = &mut caller.insts[ni.index()];
+        let op_text = format!("{:?}", copy.op);
         copy.op.for_each_value_mut(|v| match *v {
-            Value::Local(l) => *v = lmap[l.index()].unwrap_or_else(|| panic!("callee value with no definition: {callee_name}")),
+            Value::Local(l) => {
+                *v = lmap[l.index()].unwrap_or_else(|| {
+                    // What defines it, and where it is used (for finding the pass at fault).
+                    let def = match callee.locals[l.index()].def {
+                        LocalDef::Inst(d) => format!("instruction {}", epitome_ir::printer::inst_name(callee, d)),
+                        LocalDef::Param(k) => format!("parameter {k}"),
+                        other => format!("{other:?}"),
+                    };
+                    panic!(
+                        "callee value with no definition: {callee_name}: local {} ({def}), used by {}: {op_text}; in block {:?} of the callee's layout: {}",
+                        epitome_ir::printer::local_name(callee, l),
+                        format!("{ni:?}"),
+                        cb,
+                        callee.layout.contains(&cb)
+                    )
+                })
+            }
             Value::Metadata(md) => *v = Value::Metadata(remap_md_locals(sh, md, &lmap)),
             Value::Const(_) => {}
         });

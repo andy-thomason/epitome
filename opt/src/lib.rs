@@ -47,6 +47,7 @@ pub mod ctx;
 pub mod fx;
 pub mod implied;
 pub mod indvars;
+pub mod loopdel;
 pub mod inline;
 pub mod ipo;
 pub mod licm;

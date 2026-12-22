@@ -189,6 +189,9 @@ struct Combiner<'s, 'm, 'f> {
     stats: Stats,
     /// For the memory rules and steps, when asked for.
     mem: Option<Memory<'s, 'm>>,
+    /// Which blocks the entry reaches, worked out when asked and again
+    /// after a terminator loses an edge.
+    reach: Option<Vec<bool>>,
 }
 
 fn inst_has_result(f: &Function, i: InstId) -> bool {
@@ -293,6 +296,7 @@ impl<'s, 'm, 'f> Combiner<'s, 'm, 'f> {
             f,
             matcher,
             mem: None,
+            reach: None,
         };
         let order: Vec<InstId> = c.f.insts_in_order().collect();
         for &i in &order {
@@ -339,6 +343,27 @@ impl<'s, 'm, 'f> Combiner<'s, 'm, 'f> {
         {
             self.push(d);
         }
+    }
+
+    /// Whether block `b` can be reached from the entry. What is not (a loop
+    /// that lost its way in, when a branch on a constant is folded) is left
+    /// to `simplifycfg`: its values need not dominate their uses, so a phi
+    /// there must not be folded away (its one entry may be defined after it).
+    fn block_reachable(&mut self, b: BlockId) -> bool {
+        if self.reach.is_none() {
+            let mut seen = vec![false; self.f.blocks.len()];
+            let mut stack = vec![self.f.entry()];
+            while let Some(x) = stack.pop() {
+                if std::mem::replace(&mut seen[x.index()], true) {
+                    continue;
+                }
+                if let Some(&t) = self.f.blocks[x.index()].insts.last() {
+                    stack.extend(self.f.insts[t.index()].op.successors());
+                }
+            }
+            self.reach = Some(seen);
+        }
+        self.reach.as_ref().unwrap()[b.index()]
     }
 
     fn value_type(&self, v: Value) -> Option<TypeId> {
@@ -1340,6 +1365,9 @@ impl<'s, 'm, 'f> Combiner<'s, 'm, 'f> {
                 removed.remove(k);
             }
         }
+        if !removed.is_empty() {
+            self.reach = None;
+        }
         // Operand uses: the old ones go, the new ones come.
         let mut old_ops = Vec::new();
         self.f.insts[i.index()].op.for_each_value(|v| old_ops.push(*v));
@@ -1433,6 +1461,12 @@ impl<'s, 'm, 'f> Combiner<'s, 'm, 'f> {
             // A load from a constant global reads its initialiser.
             Op::Load { volatile: false, atomic: None, ptr, .. } => constload::load_constant(sh, self.f, ptr, ty),
             Op::Phi { incoming, .. } => {
+                // (Not in a block the entry cannot reach.)
+                if let Some(b) = self.block_of[i.index()]
+                    && !self.block_reachable(b)
+                {
+                    return None;
+                }
                 let me = Value::Local(r);
                 let mut same = None;
                 for (v, _) in incoming {

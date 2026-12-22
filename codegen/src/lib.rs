@@ -450,6 +450,21 @@ pub fn compile(t: &Target, m: &mut Module, opts: &Options) -> Result<Compiled, S
     // Largest first, so that a big function does not start last.
     let mut by_size: Vec<usize> = (0..jobs.len()).collect();
     by_size.sort_by_key(|&k| std::cmp::Reverse(jobs[k].1.body.insts.len()));
+    // What a function without a body (a declaration, or one the optimiser
+    // deleted) still holds is not wanted, and every thread copies the module.
+    for gl in &mut m.globals {
+        if let GlobalKind::Function(f) = &mut gl.kind
+            && !f.has_body
+        {
+            f.locals.truncate(f.params.len());
+            f.locals.shrink_to_fit();
+            f.insts = Vec::new();
+            f.blocks = Vec::new();
+            f.layout = Vec::new();
+        }
+    }
+    // Each thread's copy of the module shares its constants (see `Constants`).
+    m.consts.freeze();
     let skeleton: &Module = m;
     // Autochop: function `j` (in module order) counts its own choices.
     let chop = epitome_ir::chop::Session::new(jobs.len(), opts.chop);

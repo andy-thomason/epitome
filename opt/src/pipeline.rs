@@ -600,6 +600,15 @@ fn optimise(m: &mut Module, opts: &Options) -> Report {
                             combine(g, f, None);
                         }
                     }
+                    // A loop that does nothing and ends, gone.
+                    let d = crate::loopdel::run(sh, f);
+                    if d.deleted > 0 {
+                        sh.remark(g, format!("loopdel: {} loops that do nothing deleted", d.deleted));
+                        if opts.combine {
+                            combine(g, f, None);
+                        }
+                        simplify_cfg(g, f);
+                    }
                     // Loops that only set memory to a byte, as memsets; then
                     // the loop around them, once what is left of the inner one
                     // is folded away.
@@ -628,6 +637,17 @@ fn optimise(m: &mut Module, opts: &Options) -> Report {
                         if opts.combine {
                             combine(g, f, None);
                         }
+                    }
+                    // (Strength reduction makes a counter that counts down to
+                    // zero of many loops: one that does nothing now ends in a way
+                    // that can be seen.)
+                    let d = crate::loopdel::run(sh, f);
+                    if d.deleted > 0 {
+                        sh.remark(g, format!("loopdel: {} loops that do nothing deleted", d.deleted));
+                        if opts.combine {
+                            combine(g, f, None);
+                        }
+                        simplify_cfg(g, f);
                     }
                     let mut all = iv_stats.lock().unwrap();
                     all.trip_counts.extend(s.trip_counts);
@@ -804,6 +824,29 @@ fn optimise(m: &mut Module, opts: &Options) -> Report {
     let mut finish = vec![0u64; nanos.len()];
     for s in 0..nanos.len() {
         finish[s] = nanos[s] + deps[s].iter().map(|&d| finish[d]).max().unwrap_or(0);
+    }
+    // `EPITOME_OPT_SLOW`: the slowest tasks, and the chain that decides the time.
+    if std::env::var_os("EPITOME_OPT_SLOW").is_some() {
+        let name = |s: usize| {
+            let g = cg.nodes[cg.sccs[s][0]];
+            m.global(g).name.clone().unwrap_or_else(|| g.0.to_string())
+        };
+        let mut order: Vec<usize> = (0..nanos.len()).collect();
+        order.sort_by_key(|&s| std::cmp::Reverse(nanos[s]));
+        eprintln!("; slowest tasks (SCCs of the call graph):");
+        for &s in order.iter().take(12) {
+            let insts: usize = cg.sccs[s].iter().map(|&v| match &m.global(cg.nodes[v]).kind { epitome_ir::module::GlobalKind::Function(f) => f.insts.len(), _ => 0 }).sum();
+            eprintln!(";   {:9.0} ms  {:4} functions  {:8} instructions  @{}", nanos[s] as f64 / 1e6, cg.sccs[s].len(), insts, name(s));
+        }
+        let mut at = (0..nanos.len()).max_by_key(|&s| finish[s]).unwrap_or(0);
+        eprintln!("; the longest chain, last first:");
+        for _ in 0..12 {
+            eprintln!(";   finishes at {:9.0} ms, takes {:9.0} ms  @{}", finish[at] as f64 / 1e6, nanos[at] as f64 / 1e6, name(at));
+            match deps[at].iter().copied().max_by_key(|&d| finish[d]) {
+                Some(d) => at = d,
+                None => break,
+            }
+        }
     }
     report.task_time = std::time::Duration::from_nanos(nanos.iter().sum());
     report.task_critical_path = std::time::Duration::from_nanos(finish.iter().copied().max().unwrap_or(0));
@@ -1064,6 +1107,20 @@ fn delete_dead_functions(
             if !name.starts_with("llvm.") {
                 deleted.push(name);
             }
+        }
+    }
+    // A deleted function is out of the module's order, but its slot in
+    // `globals` keeps what it was: the body is freed (the code generator
+    // copies the module for each thread, and the dead ones were most of it).
+    for &g in &m.global_order {
+        if !live[g.index()]
+            && let GlobalKind::Function(f) = &mut m.globals[g.index()].kind
+        {
+            f.has_body = false;
+            f.locals = Vec::new();
+            f.insts = Vec::new();
+            f.blocks = Vec::new();
+            f.layout = Vec::new();
         }
     }
     m.global_order.retain(|g| live[g.index()]);

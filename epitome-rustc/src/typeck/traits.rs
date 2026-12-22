@@ -2774,6 +2774,16 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     None => false,
                 }
             }
+            // `V: Unsize<T>` that the body assumes: `&v` is a `&T`.
+            _ if matches!(tcx.kind(w), TyKind::Param(_))
+                && tcx.lang.get("unsize").is_some_and(|u| {
+                    self.env_preds.iter().any(|p| {
+                        matches!(p, Pred::Trait(pt, tr) if tr.def == *u && self.infer.shallow(*pt) == t && tcx.tys(tr.args).first().is_some_and(|&a| self.infer.shallow(a) == w))
+                    })
+                }) =>
+            {
+                true
+            }
             (_, TyKind::Dyn(_)) if super::wf::is_unsized(tcx, &self.env, self.owner, t, 0) => false,
             (_, TyKind::Dyn(d)) => match tcx.dyn_of(d).traits.first() {
                 Some(tr) => {

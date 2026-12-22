@@ -2024,9 +2024,18 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             Kind::Tuple | Kind::Array => {
                 let t = self.ty(n)?;
                 let p = self.slot(dest, t)?;
+                // Elements made so far are dropped if a later one panics.
+                let mut guards = Vec::new();
                 for (i, &e) in kids.iter().enumerate() {
                     let fp = self.field(p, 0, i)?;
                     self.operand_into(e, fp, dest.is_some())?;
+                    if kids.len() > 1 && i + 1 < kids.len() && self.needs_drop(fp.ty) && self.cx.unwinds {
+                        let scope = self.drops.scopes.len() - 1;
+                        guards.push(self.owned(fp, scope)?);
+                    }
+                }
+                for r in guards {
+                    self.moved(&crate::lower::drop::MovePath { root: r, path: Vec::new() })?;
                 }
                 Ok(Pv::Val(Operand { ty: t, v: self.load(p)?.v }))
             }
@@ -3681,7 +3690,14 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
                                     let key = (self.body.k, self.body.f, *lp);
                                     let lp = self.local_place(key)?;
                                     self.move_local(key, lp.ty)?;
-                                    self.load(lp)?
+                                    // (Coerced to the field's type: `&[T; 3]` to `&[T]`.)
+                                    match self.body.tables.adjustments.get(&fk[0]).cloned() {
+                                        Some(adj) if !adj.is_empty() => {
+                                            let pv = self.adjust(fk[0], Pv::Place(lp), &adj)?;
+                                            self.operand_of(pv)?
+                                        }
+                                        _ => self.load(lp)?,
+                                    }
                                 }
                                 // A function or constant by that name.
                                 _ => {
@@ -4424,6 +4440,32 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             return Ok(Pv::Val(Operand { ty: tcx.mk(TyKind::Never), v: Val::Zst }));
         }
         if tr.is_some() && tr == tcx.lang.get("clone").copied() && name == "clone" {
+            // A tuple or array that is not `Copy`: each element cloned.
+            if let Some(&t) = targs.first()
+                && matches!(tcx.kind(t), TyKind::Tuple(_) | TyKind::Array(..))
+                && !self.solver.implements_lang(t, "copy")
+            {
+                let (n, elems): (usize, Vec<Ty>) = match tcx.kind(t) {
+                    TyKind::Tuple(l) => (tcx.tys(l).len(), tcx.tys(l)),
+                    TyKind::Array(e, c) => {
+                        let n = self.cx.lcx.eval_const(c, &Default::default()).ok_or("array length not known")? as usize;
+                        (n, vec![e; n])
+                    }
+                    _ => unreachable!(),
+                };
+                let src = self.deref(args[0])?;
+                let dst = self.temp(t)?;
+                for i in 0..n {
+                    let sf = self.field(src, 0, i)?;
+                    let df = self.field(dst, 0, i)?;
+                    let rt = tcx.mk(TyKind::Ref(Mutbl::Not, elems[i]));
+                    let r = self.addr_of(sf, rt)?;
+                    let c = self.call_def(d, vec![elems[i]], vec![r], None)?;
+                    let c = self.operand_of(c)?;
+                    self.store(c, df)?;
+                }
+                return Ok(Pv::Val(self.load(dst)?));
+            }
             // `*self`, copied.
             let p = self.deref(args[0])?;
             let o = self.load(p)?;

@@ -238,8 +238,22 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                 if t.contains('.') {
                     return None;
                 }
-                let digits: String = t.chars().take_while(|c| c.is_ascii_digit() || *c == '_').filter(|&c| c != '_').collect();
-                digits.parse().ok()
+                let digits: String = t.chars().take_while(|c| c.is_ascii_hexdigit() || *c == '_' || *c == 'x' || *c == 'o' || *c == 'b').filter(|&c| c != '_').collect();
+                // (A suffix like `usize` is no part of the number: `b` and `e` of
+                // hex digits are, so each radix reads its own.)
+                if let Some(h) = digits.strip_prefix("0x") {
+                    let h: String = h.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+                    u128::from_str_radix(&h, 16).ok()
+                } else if let Some(o) = t.strip_prefix("0o") {
+                    let o: String = o.chars().take_while(|c| c.is_digit(8) || *c == '_').filter(|&c| c != '_').collect();
+                    u128::from_str_radix(&o, 8).ok()
+                } else if let Some(b) = t.strip_prefix("0b") {
+                    let b: String = b.chars().take_while(|c| *c == '0' || *c == '1' || *c == '_').filter(|&c| c != '_').collect();
+                    u128::from_str_radix(&b, 2).ok()
+                } else {
+                    let d: String = t.chars().take_while(|c| c.is_ascii_digit() || *c == '_').filter(|&c| c != '_').collect();
+                    d.parse().ok()
+                }
             }
             Kind::Paren | Kind::Block if kids.len() == 1 => self.fold(kids[0]),
             // `usize::MAX`, `u8::MAX`: the largest of an unsigned type (and the

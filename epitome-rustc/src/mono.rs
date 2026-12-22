@@ -67,6 +67,9 @@ pub struct MonoItems {
     pub uses: usize,
     /// What could not be resolved, with counts, most common first.
     pub unresolved: Vec<(String, usize)>,
+    /// The vtables `type_id_vtable` may hand out: each type a `TypeId` is
+    /// taken of that implements a trait one is taken of as `dyn Trait`.
+    pub type_id_vtables: Vec<Item>,
 }
 
 impl Session {
@@ -83,6 +86,13 @@ impl Session {
     ) -> MonoItems {
         let mut c = Collect::new(tcx, &roots);
         c.round(self, crates, r, tcx, index, typeck, roots, false);
+        loop {
+            let more = c.type_id_vtable_items(r, tcx, crates, index, typeck);
+            if more.is_empty() {
+                break;
+            }
+            c.round(self, crates, r, tcx, index, typeck, more, false);
+        }
         c.finish()
     }
 
@@ -109,7 +119,13 @@ impl Session {
             if needs.is_empty() {
                 // Nothing more to check: what still waits is walked as it is.
                 c.round(self, crates, r, tcx, index, typeck, waiting, false);
-                break;
+                // (The vtables `type_id_vtable` may give, and what they need.)
+                let more = c.type_id_vtable_items(r, tcx, crates, index, typeck);
+                if more.is_empty() {
+                    break;
+                }
+                pending = more;
+                continue;
             }
             self.typeck_owners(crates, r, tcx, index, &needs, typeck);
             pending = waiting;
@@ -124,11 +140,12 @@ struct Collect {
     unresolved: FastMap<String, usize>,
     uses: usize,
     drops: crate::drops::DropInfo,
+    type_id_vtables: Vec<Item>,
 }
 
 impl Collect {
     fn new(tcx: &TyCtxt, roots: &[Item]) -> Collect {
-        Collect { seen: roots.iter().copied().collect(), unresolved: FastMap::default(), uses: 0, drops: crate::drops::DropInfo::new(tcx) }
+        Collect { seen: roots.iter().copied().collect(), unresolved: FastMap::default(), uses: 0, drops: crate::drops::DropInfo::new(tcx), type_id_vtables: Vec::new() }
     }
 
     /// Walks `items` and everything they lead to. With `lazy`, an item
@@ -197,12 +214,67 @@ impl Collect {
         (items, needs)
     }
 
+
+    /// If `type_id_vtable` is used: the vtables for each pair of a type a
+    /// `TypeId` is taken of and a `dyn Trait` one is taken of (those not
+    /// found before).
+    fn type_id_vtable_items<'s>(&mut self, r: &Resolver<'s>, tcx: &TyCtxt<'s>, crates: &[ParsedCrate<'s>], index: &Index<'s>, typeck: &TypeckResults) -> Vec<Item> {
+        let name = |d: DefId| r.defs[d.0 as usize].name;
+        let mut used = false;
+        let mut tys: Vec<Ty> = Vec::new();
+        for it in &self.seen {
+            let Item::Intrinsic(f, l) = it else { continue };
+            match name(*f) {
+                "type_id_vtable" => used = true,
+                "type_id" => {
+                    if let Some(&t) = tcx.tys(*l).first()
+                        && !has_param_or_infer(tcx, t)
+                    {
+                        tys.push(t);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !used {
+            return Vec::new();
+        }
+        tys.sort();
+        tys.dedup();
+        let mut solver = Solver::new(tcx, r, crates, index);
+        solver.set_hidden(&typeck.hidden);
+        let mut out = Vec::new();
+        for &d in &tys {
+            let TyKind::Dyn(dd) = tcx.kind(d) else { continue };
+            let Some(tr) = tcx.dyn_of(dd).traits.first().cloned() else { continue };
+            for &t in &tys {
+                if matches!(tcx.kind(t), TyKind::Dyn(_) | TyKind::Slice(_) | TyKind::Str) {
+                    continue;
+                }
+                let item = Item::VTable(t, tr.def, tr.args);
+                if self.type_id_vtables.contains(&item) {
+                    continue;
+                }
+                if solver.select(t, tr.def, &tcx.tys(tr.args)).is_some() {
+                    self.type_id_vtables.push(item);
+                    if !self.seen.contains(&item) {
+                        self.seen.insert(item);
+                        out.push(item);
+                    }
+                }
+            }
+        }
+        out
+    }
+
     fn finish(self) -> MonoItems {
         let mut items: Vec<Item> = self.seen.into_iter().collect();
         items.sort();
         let mut unresolved: Vec<(String, usize)> = self.unresolved.into_iter().collect();
         unresolved.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-        MonoItems { items, uses: self.uses, unresolved }
+        let mut type_id_vtables = self.type_id_vtables;
+        type_id_vtables.sort();
+        MonoItems { items, uses: self.uses, unresolved, type_id_vtables }
     }
 }
 
@@ -729,6 +801,12 @@ impl<'a, 's> Walk<'a, 's> {
         for (method, args) in entries {
             self.call(method, args);
         }
+        // The vtables a `dyn` of it can be upcast to.
+        let hidden = &self.typeck.hidden;
+        for (d, a) in vtable_supers(self.tcx, hidden, &mut self.solver, t, tr, &self.tcx.tys(args)) {
+            let l = self.tcx.list(a);
+            self.found.push(Item::VTable(t, d, l));
+        }
         // A function item as `dyn Fn…`: the function it names.
         if let TyKind::FnDef(d, l) = self.tcx.kind(t) {
             self.call(d, self.tcx.tys(l));
@@ -795,7 +873,25 @@ pub(crate) fn vtable_entries(
     tr: DefId,
     args: &[Ty],
 ) -> Vec<(DefId, Vec<Ty>)> {
-    // Each trait's arguments, `Self` first.
+    let at = vtable_trait_args(tcx, hidden, solver, t, tr, args);
+    vtable_methods(r, tcx, tr)
+        .into_iter()
+        .filter_map(|m| {
+            let a = at.get(&trait_of(r, m)?)?.clone();
+            Some((m, a))
+        })
+        .collect()
+}
+
+/// Each trait of a vtable of `tr` for `t`, with its arguments (`Self` first).
+fn vtable_trait_args(
+    tcx: &TyCtxt,
+    hidden: &FastMap<crate::ty::OpaqueId, Ty>,
+    solver: &mut Solver,
+    t: Ty,
+    tr: DefId,
+    args: &[Ty],
+) -> FastMap<DefId, Vec<Ty>> {
     let mut at: FastMap<DefId, Vec<Ty>> = FastMap::default();
     let mut first = vec![t];
     first.extend_from_slice(args);
@@ -813,13 +909,33 @@ pub(crate) fn vtable_entries(
             at.insert(s.def, sa);
         }
     }
-    vtable_methods(r, tcx, tr)
+    at
+}
+
+/// The supertraits `dyn tr` can be upcast to, in the order a vtable of `tr`
+/// ends with pointers to their vtables (for `t`), with their arguments
+/// after `Self`. (Not `Sized`, which is no trait object.)
+pub(crate) fn vtable_supers(
+    tcx: &TyCtxt,
+    hidden: &FastMap<crate::ty::OpaqueId, Ty>,
+    solver: &mut Solver,
+    t: Ty,
+    tr: DefId,
+    args: &[Ty],
+) -> Vec<(DefId, Vec<Ty>)> {
+    let at = vtable_trait_args(tcx, hidden, solver, t, tr, args);
+    vtable_traits(tcx, tr)
         .into_iter()
-        .filter_map(|m| {
-            let a = at.get(&trait_of(r, m)?)?.clone();
-            Some((m, a))
-        })
+        .skip(1)
+        .filter(|d| tcx.lang.get("sized") != Some(d))
+        .filter_map(|d| at.get(&d).map(|a| (d, a[1..].to_vec())))
         .collect()
+}
+
+/// How many methods a vtable of `tr` has, the supers' pointers' index
+/// of `target` among `tr`'s supertraits, if it is one.
+pub(crate) fn super_index(tcx: &TyCtxt, tr: DefId, target: DefId) -> Option<usize> {
+    vtable_traits(tcx, tr).into_iter().skip(1).filter(|d| tcx.lang.get("sized") != Some(d)).position(|d| d == target)
 }
 
 /// `t` at an instance: `args` put for `params`, `impl Trait` revealed,

@@ -326,6 +326,10 @@ pub(crate) struct Cx<'a, 's> {
     pub reflect: std::sync::atomic::AtomicBool,
     /// `Option<usize>`, as `size_of_type_id` returns it.
     pub option_usize: std::sync::Mutex<Option<Ty>>,
+    /// The vtables `type_id_vtable` may hand out (`mono.rs`), and the names
+    /// of those made, by type and trait.
+    pub type_id_vtables: Vec<Item>,
+    pub vtable_names: std::sync::Mutex<FastMap<(Ty, DefId), String>>,
     pub target: Target,
     /// Whether `core` and `std` are built with `panic = "immediate-abort"`,
     /// where each of their panic functions aborts before anything else.
@@ -1016,7 +1020,7 @@ impl Session {
         };
         let drops = crate::drops::DropInfo::new(tcx);
         let mut cx =
-            Cx { tcx, r, crates, typeck, index, lcx, fns: FastMap::default(), statics: FastMap::default(), drops, owning: Default::default(), fnptr: FastMap::default(), once: FastMap::default(), fnshim: FastMap::default(), typeids: Default::default(), reflect: Default::default(), option_usize: Default::default(), immediate_abort: false, unwinds: false, target, const_eval: !evals.is_empty(), checked: evals.iter().map(|e| e.k).collect() };
+            Cx { tcx, r, crates, typeck, index, lcx, fns: FastMap::default(), statics: FastMap::default(), drops, owning: Default::default(), fnptr: FastMap::default(), once: FastMap::default(), fnshim: FastMap::default(), typeids: Default::default(), reflect: Default::default(), option_usize: Default::default(), type_id_vtables: mono.type_id_vtables.clone(), vtable_names: Default::default(), immediate_abort: false, unwinds: false, target, const_eval: !evals.is_empty(), checked: evals.iter().map(|e| e.k).collect() };
         cx.immediate_abort = self.cfg_of(0).is_some_and(|c| c.has_value("panic", "immediate-abort"));
         cx.unwinds = self.cfg_of(0).is_some_and(|c| c.has_value("panic", "unwind"))
             && tcx.lang.contains_key("eh_personality")

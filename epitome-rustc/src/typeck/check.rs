@@ -411,6 +411,8 @@ pub(super) struct FnCtxt<'a, 's> {
     /// Closures coerced to function pointers, with where.
     pub(super) fn_ptr_closures: Vec<(NodeId, crate::ty::ClosureId)>,
     cast_closures: Vec<(NodeId, crate::ty::ClosureId)>,
+    /// Casts to a type not known when they were written (`&[] as _`): met again at the end.
+    late_casts: Vec<(Ty, Ty)>,
     pub(super) ret: Ty,
     /// In a coroutine: its resume and yield types, for `yield`.
     coroutine: Option<(Ty, Ty)>,
@@ -514,6 +516,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             closures: Vec::new(),
             fn_ptr_closures: Vec::new(),
             cast_closures: Vec::new(),
+            late_casts: Vec::new(),
             where_depth: 2,
             revealed: None,
             select_nesting: 0,
@@ -925,6 +928,16 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// impl of the trait and no blanket impl could: it is that type.
     fn settle_numbers(&mut self) {
         let tcx = self.tcx;
+        // `{integer}: PartialEq<u8>` (from `&[0; 0] == &[0u8; 0]`): the one
+        // integer type that has such an impl.
+        for (t, tr, l) in self.pending_traits.clone() {
+            let t = self.infer.shallow(t);
+            let args: Vec<Ty> = tcx.tys(l).into_iter().map(|a| self.infer.resolve(a)).collect();
+            if args.iter().any(|&a| tcx.has_infer(a)) {
+                continue;
+            }
+            self.settle_int(t, tr, &args);
+        }
         for (_, d, args) in self.wanted.clone() {
             let params = tcx.all_params(d);
             if params.len() != args.len() {
@@ -950,6 +963,21 @@ impl<'a, 's> FnCtxt<'a, 's> {
 
     fn finish(mut self) -> BodyResult {
         self.process_pending();
+        // `&[T; N] as _` that the context made `&[U]`: `T` is `U`.
+        for (src, target) in std::mem::take(&mut self.late_casts) {
+            let tcx = self.tcx;
+            let (s, t) = (self.infer.shallow(src), self.infer.shallow(target));
+            let pointee = |k: TyKind| match k {
+                TyKind::Ref(_, x) | TyKind::Ptr(_, x) => Some(x),
+                TyKind::Adt(_, l) => tcx.tys(l).first().copied(),
+                _ => None,
+            };
+            if let (Some(x), Some(y)) = (pointee(tcx.kind(s)), pointee(tcx.kind(t)))
+                && let (TyKind::Array(e, _), TyKind::Slice(f)) = (tcx.kind(self.infer.shallow(x)), tcx.kind(self.infer.shallow(y)))
+            {
+                self.infer.unify(e, f);
+            }
+        }
         // An opaque type this body could define but did not settle: a use
         // of it, not a definition.
         let defined: Vec<(Ty, Ty)> = self.defined.values().copied().collect();
@@ -2407,10 +2435,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
         };
         let params = tcx.all_params(item);
         let mut args = vec![self_ty];
-        for t in tcx.tys(trait_ref.args) {
-            let t = self.fill_holes(t);
-            args.push(t);
-        }
+        let targs: Vec<Ty> = tcx.tys(trait_ref.args).into_iter().map(|t| self.fill_holes(t)).collect();
+        // (`<T as PartialEq>::eq`: `Rhs` is `T`.)
+        args.extend(self.full_trait_args(trait_ref.def, self_ty, targs));
         while args.len() < params.len() {
             args.push(self.infer.fresh());
         }
@@ -2989,6 +3016,16 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
                 // `&[T; N] as &[U]`, `Box<[T; N]> as Box<[U]>`: `T` is `U`.
                 let s = self.norm(src);
+                if tcx.has_infer(self.infer.resolve(target)) {
+                    self.late_casts.push((s, target));
+                }
+                // `[] as [String; 0]`: an array cast to an array is that type.
+                if let (TyKind::Array(..), TyKind::Array(..)) = (tcx.kind(s), tcx.kind(self.infer.shallow(target))) {
+                    let p = self.probe();
+                    if !self.infer.unify(s, target) {
+                        self.rollback(p);
+                    }
+                }
                 if let (TyKind::Closure(cid, ..), TyKind::FnPtr(_)) = (tcx.kind(s), tcx.kind(self.infer.shallow(target))) {
                     self.cast_closures.push((n, cid));
                 }
@@ -3691,6 +3728,21 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     };
                 }
                 self.coerce(kids[2], b, a);
+                // A left side not known yet (`*left` of a macro's `match`) may
+                // turn out to be no number: the trait's method is called then.
+                if self.infer.var_kind(sa) == Some(VarKind::General)
+                    && let Some(tr) = self.lang(if matches!(op.as_str(), "==" | "!=") { "eq" } else { "partial_ord" })
+                {
+                    let method = match op.as_str() {
+                        "==" => "eq",
+                        "!=" => "ne",
+                        "<" => "lt",
+                        ">" => "gt",
+                        "<=" => "le",
+                        _ => "ge",
+                    };
+                    self.record_trait_method(n, tr, method, sa, &[b]);
+                }
                 return bool_;
             }
             // Types waiting on projections (a `for` pattern's items) may be known by now.
@@ -3699,6 +3751,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 (self.infer.resolve(sa), self.infer.resolve(sb))
             } else {
                 (sa, sb)
+            };
+            // (Projections inside them worked out: `Result<_, <usize as
+            // FromStr>::Err>`.)
+            let (sa, sb) = {
+                let (ra, rb) = (self.infer.resolve(sa), self.infer.resolve(sb));
+                (if super::traits::has_projection(tcx, ra) { self.normalize(ra, 0) } else { sa }, if super::traits::has_projection(tcx, rb) { self.normalize(rb, 0) } else { sb })
             };
             // `PartialEq<B> for A` or `PartialOrd<B> for A`; failing
             // that, the same type.
@@ -3720,7 +3778,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     self.compared.push((n, sa, tr, sb));
                     // Unknowns on the right (`v == []`): the impl's
                     // `where` clauses may settle them.
-                    if tcx.has_infer(self.infer.resolve(sb)) {
+                    // (Or on the left: `&[0; 0] == &[0u8; 0]`.)
+                    if tcx.has_infer(self.infer.resolve(sb)) || tcx.has_infer(self.infer.resolve(sa)) {
                         self.pending_traits.push((sa, tr, tcx.list(vec![sb])));
                     }
                 }

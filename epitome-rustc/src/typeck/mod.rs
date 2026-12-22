@@ -232,7 +232,7 @@ impl<'a, 's> Solver<'a, 's> {
         let root = r.defs.iter().position(|d| d.parent.is_none()).map_or(DefId(0), |i| DefId(i as u32));
         let def = &r.defs[root.0 as usize];
         let mut cx = check::FnCtxt::new(tcx, r, crates, index, root, def.krate, def.file);
-        cx.where_depth = 4;
+        cx.where_depth = 8;
         Solver { cx }
     }
 
@@ -246,7 +246,7 @@ impl<'a, 's> Solver<'a, 's> {
     pub fn for_owner(tcx: &'a TyCtxt<'s>, r: &'a Resolver<'s>, crates: &'a [ParsedCrate<'s>], index: &'a Index<'s>, owner: DefId) -> Self {
         let def = &r.defs[owner.0 as usize];
         let mut cx = check::FnCtxt::new(tcx, r, crates, index, owner, def.krate, def.file);
-        cx.where_depth = 4;
+        cx.where_depth = 8;
         cx.env_predicates();
         Solver { cx }
     }

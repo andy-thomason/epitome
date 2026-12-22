@@ -63,7 +63,7 @@ impl Select {
 }
 
 /// How deep impls' `where` clauses are checked, and projections followed.
-const MAX_DEPTH: u32 = 4;
+const MAX_DEPTH: u32 = 7;
 /// How deep an associated type that is another projection is followed.
 const MAX_PROJ_NEST: u32 = 64;
 
@@ -273,7 +273,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
         {
             let args = self.tcx.tys(*l);
             let v = self.project_or_var(*a, &args);
-            self.infer.unify(v, *t);
+            if !self.infer.unify(v, *t) && has_projection(self.tcx, self.infer.resolve(*t)) {
+                let n = self.normalize(*t, 1);
+                self.infer.unify(v, n);
+            }
             return;
         }
         if !self.tcx.has_infer(self.infer.resolve(self_ty)) || self.obligations.len() > 4096 {
@@ -764,6 +767,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let tuple = self.mk(TyKind::Tuple(tcx.list(inputs)));
                 return match targs.first() {
                     Some(&a) if self.infer.unify(a, tuple) => Select::Yes(Source::Builtin(Some(output))),
+                    // (The wanted arguments may hold a projection, `<I as
+                    // Iterator>::Item`, that is known only once normalised.)
+                    Some(&a) if has_projection(tcx, a) => {
+                        let a = self.normalize(a, depth + 1);
+                        if self.infer.unify(a, tuple) { Select::Yes(Source::Builtin(Some(output))) } else { Select::No }
+                    }
                     _ => Select::No,
                 };
             }
@@ -1860,7 +1869,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
             // Its type not known yet (not even what type it is): later.
             // One known at the top with unknowns inside (`C<?N>: Foo<3>`)
             // is tried: the impl that fits may settle them.
-            if self.infer.var_kind(self.infer.shallow(t)).is_some() {
+            // (A number's, `{integer}: PartialEq<u8>`, is tried: the one impl
+            // there is settles it.)
+            if self.infer.var_kind(self.infer.shallow(t)).is_some_and(|k| k == VarKind::General) {
                 i += 1;
                 continue;
             }
@@ -1870,6 +1881,15 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 && !matches!(tcx.kind(rt), TyKind::Opaque(..) | TyKind::Dyn(_))
             {
                 i += 1;
+                continue;
+            }
+            // `{integer}: SampleBorrow<usize>`: the one integer type with such an impl.
+            if self.infer.var_kind(self.infer.shallow(t)) == Some(VarKind::Int) && !args.iter().any(|&a| tcx.has_infer(a)) {
+                if self.settle_int(t, tr, &args) {
+                    self.pending_traits.swap_remove(i);
+                } else {
+                    i += 1;
+                }
                 continue;
             }
             match self.select(t, tr, &args, 1) {
@@ -1897,7 +1917,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         // is queued as well: once the rest settles `?U`
                         // it settles the others, as in a cycle. (Not a
                         // bare variable, which says nothing yet.)
-                        let partly = tcx.has_infer(rpt) && self.infer.var_kind(self.infer.shallow(pt)).is_none();
+                        let partly = tcx.has_infer(rpt) && self.infer.var_kind(self.infer.shallow(pt)).is_none_or(|k| k != VarKind::General);
                         if (!tcx.has_infer(rpt) && unknown_args) || partly {
                             let pa = self.full_trait_args(ptr.def, pt, pa);
                             let key = (rpt, ptr.def, pa.iter().map(|&a| self.infer.resolve(a)).collect::<Vec<_>>());
@@ -1926,7 +1946,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
             let infer = &self.infer;
             let others: Vec<Pred> = saved
                 .iter()
-                .filter(|p| !matches!(p, Pred::Projection(.., t) if infer.shallow(*t) == v))
+                .filter(|p| match p {
+                    Pred::Projection(.., t) if infer.shallow(*t) == v => false,
+                    // (Nor itself, whose output is a type with the variable in it.)
+                    Pred::Projection(_, a2, l2, t2) => !(*a2 == a && tcx.tys(*l2).len() == args.len() && tcx.tys(*l2).iter().zip(&args).all(|(&x, &y)| infer.resolve(x) == infer.resolve(y)) && infer.resolve(*t2) == infer.resolve(v)),
+                    _ => true,
+                })
                 .cloned()
                 .collect();
             self.obligations = others;
@@ -1934,7 +1959,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
             self.obligations = saved;
             match got {
                 Some(t) => {
-                    self.infer.unify(t, v);
+                    if !self.infer.unify(t, v) && has_projection(tcx, self.infer.resolve(v)) {
+                        // (`Result<R, <I as Iterator>::Item>`: its projection
+                        // is worked out first.)
+                        let n = self.normalize(v, 1);
+                        self.infer.unify(t, n);
+                    }
                     self.pending.swap_remove(i);
                 }
                 None => {
@@ -1952,6 +1982,35 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
             }
         }
+    }
+
+
+    /// An integer variable `t` that `t: tr<args>` holds of for just one integer
+    /// type, made that type. Whether it is now known.
+    pub(super) fn settle_int(&mut self, t: Ty, tr: DefId, args: &[Ty]) -> bool {
+        use crate::ty::{IntTy, UintTy};
+        let tcx = self.tcx;
+        let ints: Vec<Ty> = [IntTy::I8, IntTy::I16, IntTy::I32, IntTy::I64, IntTy::I128, IntTy::Isize]
+            .into_iter()
+            .map(|k| self.mk(TyKind::Int(k)))
+            .chain([UintTy::U8, UintTy::U16, UintTy::U32, UintTy::U64, UintTy::U128, UintTy::Usize].into_iter().map(|k| self.mk(TyKind::Uint(k))))
+            .collect();
+        let mut fits = Vec::new();
+        for c in ints {
+            let p = self.probe();
+            let saved = std::mem::take(&mut self.obligations);
+            let holds = self.select(c, tr, args, 1).holds();
+            self.obligations = saved;
+            self.rollback(p);
+            if holds {
+                fits.push(c);
+            }
+        }
+        if let [only] = fits[..] {
+            let _ = tcx;
+            return self.infer.unify(t, only);
+        }
+        false
     }
 
     /// The type at the top of `t` once known: variables followed, and a
@@ -2836,7 +2895,7 @@ fn mentions_rigid(tcx: &crate::ty::TyCtxt, t: Ty) -> bool {
 }
 
 /// Whether a type has a projection in it.
-fn has_projection(tcx: &crate::ty::TyCtxt, t: Ty) -> bool {
+pub(super) fn has_projection(tcx: &crate::ty::TyCtxt, t: Ty) -> bool {
     match tcx.kind(t) {
         TyKind::Projection(..) => true,
         TyKind::Tuple(l) | TyKind::Adt(_, l) | TyKind::Opaque(_, l) | TyKind::FnDef(_, l) => tcx.tys(l).into_iter().any(|x| has_projection(tcx, x)),

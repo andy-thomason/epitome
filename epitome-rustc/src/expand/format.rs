@@ -355,7 +355,9 @@ pub fn format_args<'s>(
         [t] if t.is_string() && !t.0.starts_with('b') && !t.0.starts_with('c') => crate::lower::parse_str(t.0)
             .and_then(|b| String::from_utf8(b).ok())
             .ok_or_else(|| cx.error(ErrorKind::BadFormatString))?,
-        _ => return Ok(None),
+        _ => {
+            return Ok(None);
+        }
     };
     let mut text = text;
     if newline {

@@ -550,6 +550,29 @@ pub(super) enum Eager<'s> {
 /// `path!(..)`, `path![..]` or `path!{..}`, the path's last name one of
 /// `concat`, `stringify`, `line`, `column`, `file`, `module_path`, `env`.
 pub(super) fn eager_literal<'s>(cx: &Context<'_, 's>, arg: &[Token<'s>]) -> Result<Eager<'s>, Error<'s>> {
+    // `(::core::concat!(..))`: an `expr` fragment, in parentheses.
+    let mut arg = arg;
+    while arg.len() > 2 && arg[0].0 == "(" && arg[arg.len() - 1].0 == ")" {
+        let mut depth = 0usize;
+        let mut whole = true;
+        for (i, t) in arg.iter().enumerate() {
+            match t.0 {
+                "(" => depth += 1,
+                ")" => {
+                    depth -= 1;
+                    if depth == 0 && i + 1 < arg.len() {
+                        whole = false;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !whole {
+            break;
+        }
+        arg = &arg[1..arg.len() - 1];
+    }
     let Some(bang) = arg.iter().position(|t| t.0 == "!") else { return Ok(Eager::NotACall) };
     let path = &arg[..bang];
     let is_path = !path.is_empty() && path.iter().all(|t| t.0 == "::" || t.0 == ":" || t.0 == "$crate" || t.is_ident());

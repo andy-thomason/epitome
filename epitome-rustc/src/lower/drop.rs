@@ -639,11 +639,13 @@ impl Fx<'_, '_, '_, '_> {
             for a in &adj {
                 match (a, tcx.kind(t)) {
                     (Adjust::Deref, TyKind::Adt(d, l)) if tcx.lang.get("owned_box") == Some(&d) => t = tcx.tys(l)[0],
+                    // (Unsizing the whole value, `Box<A>` to `Box<dyn B>`, moves it.)
+                    (Adjust::Unsize, _) => {}
                     _ => return Ok(None),
                 }
             }
             let Some(mut mp) = self.move_path_unadjusted(n)? else { return Ok(None) };
-            mp.path.extend(std::iter::repeat_n(DEREF, adj.len()));
+            mp.path.extend(std::iter::repeat_n(DEREF, adj.iter().filter(|a| matches!(a, Adjust::Deref)).count()));
             return Ok(Some(mp));
         }
         self.move_path_unadjusted(n)

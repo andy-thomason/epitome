@@ -705,20 +705,27 @@ fn main() -> ExitCode {
                     // library's included (to be relaxed later).
                     // (A library has no `main`.)
                     let missing: Vec<_> = lowered.failures.iter().filter(|f| !f.why.contains("`main` or `lang_start` was not declared")).collect();
-                    // (`--test` runs what it can: one that did not lower
-                    // traps if it is called.)
-                    if test_mode && !missing.is_empty() {
-                        eprintln!("warning: {} functions could not be lowered (they trap if called)", missing.len());
-                        if std::env::var_os("EPITOME_LOWER_WHY").is_some() {
-                            for f in &missing {
-                                eprintln!("  {}: {}", f.name, f.why);
+                    // What cannot be built is an error, at compile time, not a
+                    // trap at run time. `EPITOME_ALLOW_TRAPS=1` builds it anyway
+                    // (the function traps if it is called).
+                    let partial: Vec<_> = lowered.partial.iter().collect();
+                    if !missing.is_empty() || !partial.is_empty() {
+                        if std::env::var_os("EPITOME_ALLOW_TRAPS").is_some() {
+                            eprintln!("warning: {} functions could not be lowered, {} lowered with traps (they trap if called)", missing.len(), partial.len());
+                            if std::env::var_os("EPITOME_LOWER_WHY").is_some() {
+                                for f in missing.iter().copied().chain(partial.iter().copied()) {
+                                    eprintln!("  {}: {}", f.name, f.why);
+                                }
                             }
+                        } else {
+                            for f in &missing {
+                                eprintln!("error: could not lower {}: {}", f.name, f.why);
+                            }
+                            for f in &partial {
+                                eprintln!("error: could not lower all of {}: {}", f.name, f.why);
+                            }
+                            return ExitCode::FAILURE;
                         }
-                    } else if !missing.is_empty() {
-                        for f in missing {
-                            eprintln!("error: could not lower {}: {}", f.name, f.why);
-                        }
-                        return ExitCode::FAILURE;
                     }
                     // Each function at its crate's level; what lowering made
                     // itself at the given crates' (2 if that is 0).

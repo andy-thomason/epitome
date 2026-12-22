@@ -619,6 +619,28 @@ pub(super) fn define(cx: &Cx, m: &mut Module) -> Result<(), String> {
         }
     }
     let _ = &mut put;
+    // `type_id_vtable`: for each pair of a type and a `dyn Trait`, the
+    // vtable (a pointer, `None` where there is none).
+    if !cx.type_id_vtables.is_empty() || cx.vtable_names.lock().unwrap().len() > 0 {
+        let noted: Vec<(u128, Ty)> = cx.typeids.lock().unwrap().iter().map(|(&h, &t)| (h, t)).collect();
+        let names = cx.vtable_names.lock().unwrap().clone();
+        let mut entries = Vec::new();
+        for &(dh, d) in &noted {
+            let TyKind::Dyn(dd) = tcx.kind(d) else { continue };
+            let Some(tr) = tcx.dyn_of(dd).traits.first().cloned() else { continue };
+            for &(th, t) in &noted {
+                let mut img = Img { bytes: vec![0; 8], relocs: Vec::new() };
+                if let Some(g) = names.get(&(t, tr.def)).and_then(|n| maker.m.find_global(n)) {
+                    img.relocs.push((0, g));
+                }
+                let gid = maker.global(img, 8, "vtable");
+                entries.push(Entry { lo: th as u64, a: Some(dh as u64), b: Some((dh >> 64) as u64), img: gid, size: 8 });
+            }
+        }
+        if !entries.is_empty() {
+            queries.insert("vtable", entries);
+        }
+    }
     for (name, entries) in &queries {
         query_fn(maker.m, name, entries)?;
     }

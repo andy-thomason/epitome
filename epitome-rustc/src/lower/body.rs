@@ -1643,6 +1643,12 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
                         Some(&t) if i + 1 == adj.len() => self.sub(t),
                         _ => return Err("unsizing that is not the last adjustment".into()),
                     };
+                    // (A variable unsized is moved out of: `let b: Box<dyn A> = a;`.)
+                    if let Pv::Place(p) = pv
+                        && i == 0
+                    {
+                        self.move_out(n, p)?;
+                    }
                     let o = self.operand_of(pv)?;
                     pv = Pv::Val(self.unsize(o, to)?);
                 }
@@ -1705,13 +1711,22 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             for i in 0..nf {
                 let sf = self.field(sp, 0, i)?;
                 let df = self.field(dp, 0, i)?;
+                // (`PhantomData<dyn A>` to `PhantomData<dyn B>`: nothing to move.)
+                if sf.ty != df.ty && self.layout(sf.ty)?.size == 0 {
+                    continue;
+                }
                 let v = self.load(sf)?;
                 let v = if sf.ty == df.ty { v } else { self.unsize(v, df.ty)? };
                 self.store(v, df)?;
             }
             return Ok(Operand { ty: to, v: Val::Mem(dp.addr) });
         }
-        let (Some(src), Some(dst)) = (self.unsize_pointee(o.ty), self.unsize_pointee(to)) else { return Err("unsizing of something not a pointer".into()) };
+        // `NonNull`'s pattern type `*const T is 1..`: its pointer unsized.
+        if let (TyKind::Pat(a, ..), TyKind::Pat(b, ..)) = (tcx.kind(o.ty), tcx.kind(to)) {
+            let r = self.unsize(Operand { ty: a, v: o.v }, b)?;
+            return Ok(Operand { ty: to, v: r.v });
+        }
+        let (Some(src), Some(dst)) = (self.unsize_pointee(o.ty), self.unsize_pointee(to)) else { return Err(format!("unsizing of something not a pointer: {} to {}", tcx.display(self.cx.r, o.ty), tcx.display(self.cx.r, to))) };
         // `S<T>` to `S<dyn Tr>`: the vtable is that of the last field's type.
         let (src, dst) = self.unsize_tail(src, dst);
         if let TyKind::Dyn(dd) = tcx.kind(dst) {
@@ -1719,11 +1734,21 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             if let TyKind::Dyn(sd) = tcx.kind(src) {
                 // `dyn A + Send` to `dyn A`: the same vtable. To a
                 // supertrait's (upcasting), not yet.
-                if want.map(|t| t.def) != tcx.dyn_of(sd).traits.first().map(|t| t.def) {
-                    return Ok(self.trap_here(to, "`dyn` (upcasting)"));
-                }
+                let have = tcx.dyn_of(sd).traits.first().map(|t| t.def);
                 let p = self.deref(o)?;
                 let meta = p.meta.ok_or("a `dyn` pointer without a vtable")?;
+                if let (Some(w), Some(h)) = (want.as_ref().map(|t| t.def), have)
+                    && w != h
+                {
+                    // The vtable of the supertrait: a pointer at the end of this one.
+                    let Some(k) = crate::mono::super_index(tcx, h, w) else { return Ok(self.trap_here(to, "`dyn` (upcasting)")) };
+                    let nm = crate::mono::vtable_methods(self.cx.r, tcx, h).len();
+                    let ptr = self.ptr_t();
+                    let ps = self.cx.lcx.target.ptr_size;
+                    let at = self.offset(meta, (3 + nm + k) as u64 * ps);
+                    let sv = self.load_imm(ptr, at, ps);
+                    return self.fat(to, p.addr, sv);
+                }
                 return self.fat(to, p.addr, meta);
             }
             let tr = want.ok_or("`dyn` of no trait")?;
@@ -1753,6 +1778,7 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             cx.type_key(a, &mut key);
         }
         let name = format!("vtable.{:016x}", crate::hash::fnv(key.as_bytes()));
+        cx.vtable_names.lock().unwrap().insert((t, tr), name.clone());
         if let Some(g) = self.b.module().find_global(&name) {
             return Ok(self.b.module().global_value(g));
         }
@@ -1783,6 +1809,12 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             };
             fns.push(g);
         }
+        // The vtables of the supertraits, for upcasting.
+        let mut supers = Vec::new();
+        for (d, a) in crate::mono::vtable_supers(tcx, &cx.typeck.hidden, &mut self.solver, t, tr, &tcx.tys(args)) {
+            let al = tcx.list(a);
+            supers.push(self.vtable(t, d, al)?);
+        }
         let ptr = self.ptr_t();
         let isz = self.isize_t();
         let ps = cx.lcx.target.ptr_size;
@@ -1801,6 +1833,12 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
         for g in fns {
             fields.push(match g.map(|g| m.global_value(g)) {
                 Some(Value::Const(c)) => c,
+                _ => null,
+            });
+        }
+        for v in supers {
+            fields.push(match v {
+                Value::Const(c) => c,
                 _ => null,
             });
         }
@@ -2028,6 +2066,35 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             Kind::Borrow => {
                 let t = self.ty(n)?;
                 let e = *kids.last().unwrap();
+                // `&Promotable::new(..)` of constants (`#[rustc_promotable]`):
+                // a `'static`, kept in a global that each evaluation fills
+                // with the same value.
+                if matches!(tcx.kind(t), TyKind::Ref(Mutbl::Not, _))
+                    && ast.kind(e) == Kind::Call
+                    && self.body.tables.methods.get(&e).is_none()
+                    && let ek = self.ty(e)?
+                    && let TyKind::FnDef(d, _) = tcx.kind(self.ty(self.kids(e)[0])?)
+                    && {
+                        let (_, _, fast, fnode) = self.cx.def_ast(d);
+                        crate::session::has_attribute(fast, fnode, "rustc_promotable")
+                    }
+                    && !self.needs_drop(ek)
+                    && let l = self.layout(ek)?
+                    && l.size > 0
+                {
+                    let v = self.operand(e)?;
+                    let name = format!("{}.promoted.{}", self.fname, self.strings);
+                    self.strings += 1;
+                    let m = self.b.module();
+                    let i8t = m.types.int(8);
+                    let ty = m.types.array(l.size, i8t);
+                    let init = m.const_zero(ty);
+                    let g = epitome_ir::module::Global::builder(&name).init(init).linkage(Linkage::Private).align(l.align.max(1)).build(m);
+                    let addr = self.b.module().global_value(g);
+                    let p = Place { addr, meta: None, ty: ek };
+                    self.store(v, p)?;
+                    return Ok(Pv::Val(self.addr_of(p, t)?));
+                }
                 let p = self.place(e)?;
                 Ok(Pv::Val(self.addr_of(p, t)?))
             }

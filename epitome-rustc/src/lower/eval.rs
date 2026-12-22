@@ -189,10 +189,10 @@ impl Session {
         };
         let roots: Vec<Item> = only.iter().copied().filter(|&k| generic(k)).flat_map(|k| crate::mono::roots(r, tcx, crates, k, false)).collect();
         let mono = if roots.is_empty() {
-            MonoItems { items: Vec::new(), uses: 0, unresolved: Vec::new() }
+            MonoItems { items: Vec::new(), uses: 0, unresolved: Vec::new(), type_id_vtables: Vec::new() }
         } else {
             let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.collect_mono_items_lazily(crates, r, tcx, &index, res, roots)));
-            got.unwrap_or(MonoItems { items: Vec::new(), uses: 0, unresolved: Vec::new() })
+            got.unwrap_or(MonoItems { items: Vec::new(), uses: 0, unresolved: Vec::new(), type_id_vtables: Vec::new() })
         };
         let mut diags = self.evaluate_constants(crates, r, tcx, &index, res, &mono, super::Target::host(), &only);
         diags.extend(self.length_mismatches(crates, r, tcx, &index, res, &only));

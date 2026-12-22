@@ -641,6 +641,29 @@ impl Fx<'_, '_, '_, '_> {
                 self.b.call(g, &[out.addr, lo, hi, a, b]);
                 Ok(Pv::Place(out))
             }
+            // Whether a type implements a trait (`dyn Trait`'s id), and its
+            // vtable if so: from a table of every pair (`reflect.rs`).
+            "type_id_vtable" => {
+                self.cx.reflect.store(true, std::sync::atomic::Ordering::Relaxed);
+                for it in self.cx.type_id_vtables.clone() {
+                    if let crate::mono::Item::VTable(t, tr, l) = it {
+                        self.vtable(t, tr, l)?;
+                    }
+                }
+                let i64t = self.b.module().types.int(64);
+                let (ta, da) = (self.mem(args[0])?, self.mem(args[1])?);
+                let tlo = self.load_imm(i64t, ta, 8);
+                let thi_at = self.offset(ta, 8);
+                let thi = self.load_imm(i64t, thi_at, 8);
+                let dlo = self.load_imm(i64t, da, 8);
+                let dhi_at = self.offset(da, 8);
+                let dhi = self.load_imm(i64t, dhi_at, 8);
+                let out = self.temp(output)?;
+                let (void, ptr) = (self.b.module().types.void(), self.ptr_t());
+                let g = self.b.module().declare("epitome.q.vtable", void, &[ptr, i64t, i64t, i64t, i64t], false);
+                self.b.call(g, &[out.addr, tlo, thi, dlo, dhi]);
+                Ok(Pv::Place(out))
+            }
             "type_id_eq" => {
                 let i128t = self.b.module().types.int(128);
                 let a = self.mem(args[0])?;

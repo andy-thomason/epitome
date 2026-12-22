@@ -214,7 +214,7 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                     Some(&p) => Const::Param(p),
                     None => Const::Expr(self.k, self.file, e),
                 },
-                _ => Const::Expr(self.k, self.file, e),
+                _ => self.fold(e).map_or(Const::Expr(self.k, self.file, e), Const::Value),
             },
             Kind::Block if ast.children(e).len() == 1 => return self.konst(ast.children(e)[0]),
             // Arithmetic on literals (`[T; (32 - 1)]` in the array impls
@@ -242,6 +242,27 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                 digits.parse().ok()
             }
             Kind::Paren | Kind::Block if kids.len() == 1 => self.fold(kids[0]),
+            // `usize::MAX`, `u8::MAX`: the largest of an unsigned type (and the
+            // largest signed ones, which are no larger than `u128`).
+            Kind::PathExpr => {
+                let text: String = ast.text(e).chars().filter(|c| !c.is_whitespace()).collect();
+                let (ty, what) = text.split_once("::")?;
+                let bits = match ty {
+                    "u8" | "i8" => 8,
+                    "u16" | "i16" => 16,
+                    "u32" | "i32" => 32,
+                    "u64" | "i64" | "usize" | "isize" => 64,
+                    "u128" | "i128" => 128,
+                    _ => return None,
+                };
+                let signed = ty.starts_with('i');
+                match what {
+                    "MAX" if signed => Some((1u128 << (bits - 1)) - 1),
+                    "MAX" => Some(if bits == 128 { u128::MAX } else { (1u128 << bits) - 1 }),
+                    "MIN" if !signed => Some(0),
+                    _ => None,
+                }
+            }
             Kind::Binary if kids.len() == 3 => {
                 let (x, y) = (self.fold(kids[0])?, self.fold(kids[2])?);
                 match ast.text(kids[1]).as_str() {
@@ -687,9 +708,21 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
     /// `<self_ty as t>::name`.
     fn projection(&mut self, self_ty: Ty, t: &TraitRef, name: &str) -> Ty {
         match super::collect::find_assoc(self.env, t.def, name) {
-            Some((assoc, _)) => {
+            Some((assoc, owner)) => {
                 let mut args = vec![self_ty];
                 args.extend(self.tcx.tys(t.args));
+                // One a supertrait has (`Self::Output` of `trait T: Index<usize>`):
+                // the projection is on that supertrait, with its arguments.
+                if owner != t.def
+                    && let Some(st) = self.tcx.traits.get(&t.def).and_then(|td| td.supertraits.iter().find(|s| s.def == owner)).cloned()
+                {
+                    let params = self.tcx.all_params(t.def);
+                    let sargs: Vec<Ty> = self.tcx.tys(st.args).into_iter().map(|a| super::collect::subst(self.tcx, a, &params, &args)).collect();
+                    let mut a2 = vec![self_ty];
+                    a2.extend(sargs);
+                    let l = self.tcx.list(a2);
+                    return self.tcx.mk(TyKind::Projection(assoc, l));
+                }
                 let l = self.tcx.list(args);
                 self.tcx.mk(TyKind::Projection(assoc, l))
             }

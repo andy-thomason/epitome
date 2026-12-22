@@ -71,6 +71,23 @@ impl Budget {
         self.limit.store(limit, Ordering::Release);
         self.wake_all();
     }
+    /// Set the limit to `percent`% of the machine's physical memory (or the
+    /// container's cgroup limit, if lower) and return it in bytes.
+    /// `percent` must be 1..=100. Like [`set_limit`](Self::set_limit), this
+    /// wakes waiters. Linux only; elsewhere it returns `Unsupported`.
+    ///
+    /// ```no_run
+    /// alloc_async::global().set_from_rss(50).unwrap(); // half of RAM
+    /// ```
+    pub fn set_from_rss(&self, percent: u32) -> std::io::Result<usize> {
+        if percent == 0 || percent > 100 {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "percent must be in 1..=100"));
+        }
+        let limit = crate::sysmem::percent_of(crate::sysmem::physical_memory()?, percent);
+        self.set_limit(limit);
+        Ok(limit)
+    }
+
     pub fn available(&self) -> usize {
         self.limit().saturating_sub(self.used())
     }

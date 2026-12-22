@@ -19,6 +19,7 @@ mod deque;
 mod hash;
 mod meter;
 mod string;
+mod sysmem;
 mod vec;
 
 pub use budget::{Acquire, Budget, OverBudget, global};
@@ -26,4 +27,5 @@ pub use btree::{ABTreeMap, ENTRY_OVERHEAD};
 pub use deque::AVecDeque;
 pub use hash::{AHashMap, FxHasher};
 pub use string::AString;
+pub use sysmem::physical_memory;
 pub use vec::AVec;

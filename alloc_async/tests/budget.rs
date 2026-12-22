@@ -295,3 +295,33 @@ fn new_uses_the_global_budget() {
     drop((v, m));
     assert_eq!(g.used(), 0);
 }
+
+#[test]
+fn set_from_rss_takes_a_percentage_of_memory() {
+    let total = alloc_async::physical_memory().unwrap();
+    let b = budget(1);
+    let half = b.set_from_rss(50).unwrap();
+    assert_eq!(b.limit(), half);
+    assert_eq!(half, total / 2);
+    assert_eq!(b.set_from_rss(100).unwrap(), total);
+    assert!(b.set_from_rss(25).unwrap() < half);
+    // Out-of-range percentages are rejected and leave the limit alone.
+    let before = b.limit();
+    assert_eq!(b.set_from_rss(0).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(b.set_from_rss(101).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(b.limit(), before);
+}
+
+#[test]
+fn set_from_rss_wakes_waiters() {
+    let b = budget(8);
+    let mut v = AVec::<u64>::new_in(b);
+    block_on(v.push(1)).unwrap();
+    let (w, count) = waker();
+    let mut cx = Context::from_waker(&w);
+    let mut fut = pin!(v.push(2));
+    assert!(fut.as_mut().poll(&mut cx).is_pending());
+    b.set_from_rss(1).unwrap(); // 1% of RAM is far more than 8 bytes
+    assert_eq!(count.0.load(Ordering::SeqCst), 1);
+    assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));
+}

@@ -283,6 +283,7 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
         let mut variadic = false;
         let mut unsafety = false;
         let mut abi = Abi::Rust;
+        let mut splat: Option<u16> = None;
         for &c in ast.children(n) {
             match ast.kind(c) {
                 Kind::Keyword if ast.token(c).0 == "unsafe" => unsafety = true,
@@ -294,6 +295,9 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                             Kind::Variadic => variadic = true,
                             Kind::Param => {
                                 let t = *ast.children(p).last().unwrap();
+                                if ast.children(p).iter().any(|&a| ast.kind(a) == Kind::Attribute && ast.text(a).contains("rustc_splat")) {
+                                    splat = Some(inputs.len() as u16);
+                                }
                                 inputs.push(self.ty(t));
                             }
                             _ => {}
@@ -306,7 +310,7 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
         }
         let output = output.unwrap_or_else(|| self.tcx.unit());
         let inputs = self.tcx.list(inputs);
-        let s = self.tcx.sig(FnSig { inputs, output, unsafety, variadic, abi });
+        let s = self.tcx.sig(FnSig { inputs, output, unsafety, variadic, abi, splat });
         self.tcx.mk(TyKind::FnPtr(s))
     }
 
@@ -954,6 +958,7 @@ pub(crate) fn prim(tcx: &TyCtxt, p: &str) -> Ty {
 fn pattern_range(t: TyKind, pat: &str) -> Option<(u128, u128)> {
     let (bits, signed) = match t {
         TyKind::Ptr(..) => (64, false),
+        TyKind::Char => (32, false),
         k => crate::consteval::int_bits(k, 64)?,
     };
     let mask = if bits >= 128 { u128::MAX } else { (1u128 << bits) - 1 };
@@ -963,10 +968,26 @@ fn pattern_range(t: TyKind, pat: &str) -> Option<(u128, u128)> {
     let (min, max): (i128, i128) = if signed {
         (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
     } else {
-        (0, if bits >= 128 { i128::MAX } else { (1i128 << bits) - 1 })
+        (0, if bits >= 128 { -1 } else { (1i128 << bits) - 1 })
     };
     let value = |s: &str| -> Option<i128> {
+        // A character: `'\u{1}'`, `'a'`.
+        if let Some(c) = s.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')) {
+            return match c.strip_prefix("\\u{").and_then(|x| x.strip_suffix('}')) {
+                Some(h) => i128::from_str_radix(&h.replace('_', ""), 16).ok(),
+                None if c.chars().count() == 1 => Some(c.chars().next()? as i128),
+                None => None,
+            };
+        }
         let s = s.replace('_', "");
+        // (`char::MAX as u32`: whitespace is gone, so the cast is `as` and a type.)
+        let s = match s.find("as") {
+            Some(i) if i > 0 && !s.starts_with("0x") => s[..i].to_string(),
+            _ => s,
+        };
+        if s == "char::MAX" {
+            return Some(0x10FFFF);
+        }
         if let Some((ty, which)) = s.split_once("::") {
             let k = crate::consteval::prim_named(ty)?;
             if k != t {

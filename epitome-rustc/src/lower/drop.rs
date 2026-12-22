@@ -170,6 +170,12 @@ impl Fx<'_, '_, '_, '_> {
 
     /// A drop flag: a byte in the frame, clear on entry.
     fn flag_slot(&mut self) -> Value {
+        // In an `async` body: a byte of the frame (cleared with the rest of it when the future starts).
+        if self.asy.is_some()
+            && let Ok(addr) = self.frame_slot(1, 1)
+        {
+            return addr;
+        }
         let here = self.b.current_block();
         let entry = self.entry();
         self.b.at(entry);
@@ -885,6 +891,43 @@ impl Fx<'_, '_, '_, '_> {
                 let n = self.cx.lcx.upvar_tys(c, l).map_or(0, |v| v.len());
                 fields(self, &mut steps, 0, n, false)?
             }
+            // A future not started owns what it captured; one that has started owns it no longer (what it holds while waiting is not dropped yet).
+            TyKind::AsyncBlock(ac, _, al) => steps.push(Box::new(move |fx| {
+                let l = fx.layout(p.ty)?;
+                let i32t = fx.b.module().types.int(32);
+                let at = fx.offset(p.addr, l.offset(0));
+                let st = fx.load_imm(i32t, at, 4);
+                let zero = fx.b.const_int(i32t, 0);
+                let fresh = fx.b.icmp(ICmpPred::Eq, st, zero);
+                let then = fx.new_block("drop.async");
+                let next = fx.new_block("drop.async.next");
+                fx.b.cond_br(fresh, then, next);
+                fx.b.at(then);
+                let ups = fx.field(p, 0, 2)?;
+                let n = fx.cx.lcx.async_parts(ac, al).map_or(0, |v| v.0.len());
+                for i in 0..n {
+                    let fp = fx.field(ups, 0, i)?;
+                    fx.drop_place(fp)?;
+                }
+                fx.goto(next);
+                fx.b.at(next);
+                // The room for its slots, if it was ever polled.
+                let ptr = fx.ptr_t();
+                let lp_at = fx.offset(p.addr, l.offset(1));
+                let lp = fx.load_imm(ptr, lp_at, 8);
+                let null = fx.b.module().const_zero(ptr);
+                let some = fx.b.icmp(ICmpPred::Ne, lp, null);
+                let free_it = fx.new_block("drop.async.free");
+                let done = fx.new_block("drop.async.done");
+                fx.b.cond_br(some, free_it, done);
+                fx.b.at(free_it);
+                let void = fx.b.module().types.void();
+                let free = fx.b.module().declare("free", void, &[ptr], false);
+                fx.b.call(free, &[lp]);
+                fx.goto(done);
+                fx.b.at(done);
+                Ok(())
+            })),
             TyKind::Adt(d, _) if is_box => {
                 let n = tcx.adts.get(&d).map_or(0, |a| a.variants[0].fields.len());
                 fields(self, &mut steps, 0, n, false)?

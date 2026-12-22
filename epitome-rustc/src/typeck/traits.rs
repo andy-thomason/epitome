@@ -109,6 +109,27 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let n = self.env_preds.len();
         for i in 0..n {
             let Pred::Trait(t, tr) = self.env_preds[i].clone() else { continue };
+            // `F: FnMut(B, Self::Item) -> R`, with `Self::Item` worked out (`I::Item`): that bound too, as a body's calls meet it so.
+            let targs = self.tcx.tys(tr.args);
+            if targs.iter().any(|&a| has_projection(self.tcx, a)) {
+                let nargs: Vec<Ty> = targs
+                    .iter()
+                    .map(|&a| {
+                        let n = self.normalize(a, 1);
+                        self.infer.resolve(n)
+                    })
+                    .collect();
+                if nargs != targs && nargs.iter().all(|&a| !self.tcx.has_infer(a)) {
+                    let ntr = TraitRef { args: self.tcx.list(nargs), ..tr.clone() };
+                    let mut more = Vec::new();
+                    self.elaborate(t, &ntr, &mut more);
+                    for p in more {
+                        if !self.env_preds.contains(&p) {
+                            self.env_preds.push(p);
+                        }
+                    }
+                }
+            }
             if !matches!(self.tcx.kind(t), TyKind::Projection(..)) {
                 continue;
             }
@@ -736,6 +757,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 _ => None,
             };
             if let Some((inputs, output)) = sig {
+                let output = match self.revealed {
+                    Some(h) if matches!(tcx.kind(t), TyKind::FnDef(..)) => crate::mono::reveal(tcx, h, output),
+                    _ => output,
+                };
                 let tuple = self.mk(TyKind::Tuple(tcx.list(inputs)));
                 return match targs.first() {
                     Some(&a) if self.infer.unify(a, tuple) => Select::Yes(Source::Builtin(Some(output))),
@@ -2614,6 +2639,21 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// Whether `t` (a reference's or `Box`'s target) can be coerced to
     /// `want` by unsizing: to a `dyn` it implements, or from an array to a
     /// slice.
+    /// Whether pointer type `x` unsizes to `y` (`Box<T>` to `Box<dyn Tr>`,
+    /// `&[T; 3]` to `&[T]`): what a `Pin` wraps.
+    pub(super) fn pointer_unsizes(&mut self, x: Ty, y: Ty) -> bool {
+        let tcx = self.tcx;
+        let (x, y) = (self.infer.shallow(x), self.infer.shallow(y));
+        match (tcx.kind(x), tcx.kind(y)) {
+            (TyKind::Ref(m, a), TyKind::Ref(n, b)) | (TyKind::Ptr(m, a), TyKind::Ptr(n, b)) if m == n || m == crate::ty::Mutbl::Mut => self.unsizes_to(a, b),
+            (TyKind::Adt(d, l), TyKind::Adt(e, k)) if d == e && (Some(d) == self.lang("owned_box") || self.coerce_unsized_adt(d)) => {
+                let (xs, ys) = (tcx.tys(l), tcx.tys(k));
+                xs[1..].iter().zip(&ys[1..]).all(|(&a, &b)| self.infer.unify(a, b)) && self.unsizes_to(xs[0], ys[0])
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn unsizes_to(&mut self, t: Ty, want: Ty) -> bool {
         let tcx = self.tcx;
         let (t, w) = (self.infer.shallow(t), self.infer.shallow(want));
@@ -2662,7 +2702,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         && let Some(adt) = tcx.adts.get(&a)
                         && let Some(v) = adt.variants.first()
                         && v.fields.len() >= 2
-                        && v.fields[..v.fields.len() - 1].iter().any(|f| subst(tcx, f.ty, &params, &xs) != subst(tcx, f.ty, &params, &ys))
+                        && v.fields[..v.fields.len() - 1].iter().any(|f| {
+                            let (a, b) = (subst(tcx, f.ty, &params, &xs), subst(tcx, f.ty, &params, &ys));
+                            self.infer.resolve(a) != self.infer.resolve(b)
+                        })
                     {
                         return false;
                     }

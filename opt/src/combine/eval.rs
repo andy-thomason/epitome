@@ -366,8 +366,97 @@ pub fn fold_float(op: BinOp, kind: FloatKind, a: u128, b: u128) -> Option<u128> 
             }
             Some(r.to_bits() as u128)
         }
+        // Half: through `float` (twice the precision and more, so correctly rounded).
+        FloatKind::Half => {
+            let (x, y) = (half_to_f32(a as u16), half_to_f32(b as u16));
+            let r = match op {
+                BinOp::FAdd => x + y,
+                BinOp::FSub => x - y,
+                BinOp::FMul => x * y,
+                BinOp::FDiv => x / y,
+                _ => return None,
+            };
+            if r.is_nan() {
+                // (Of numbers: the positive quiet one; else the operand's.)
+                return Some(if !x.is_nan() && !y.is_nan() { 0x7e00 } else { (if x.is_nan() { a } else { b }) | 0x0200 });
+            }
+            Some(f32_to_half(r) as u128)
+        }
+        // Quad: only the operations that make a NaN of numbers (the positive quiet one, as an exact evaluator gives).
+        FloatKind::Fp128 => {
+            let exp = |v: u128| (v >> 112) & 0x7fff;
+            let frac = |v: u128| v & ((1u128 << 112) - 1);
+            let is_nan = |v: u128| exp(v) == 0x7fff && frac(v) != 0;
+            let is_inf = |v: u128| exp(v) == 0x7fff && frac(v) == 0;
+            let is_zero = |v: u128| exp(v) == 0 && frac(v) == 0;
+            let neg = |v: u128| v >> 127 != 0;
+            if is_nan(a) || is_nan(b) {
+                return None;
+            }
+            let invalid = match op {
+                BinOp::FDiv => (is_zero(a) && is_zero(b)) || (is_inf(a) && is_inf(b)),
+                BinOp::FMul => (is_zero(a) && is_inf(b)) || (is_inf(a) && is_zero(b)),
+                BinOp::FAdd => is_inf(a) && is_inf(b) && neg(a) != neg(b),
+                BinOp::FSub => is_inf(a) && is_inf(b) && neg(a) == neg(b),
+                _ => false,
+            };
+            if invalid { Some(0x7fff_8000u128 << 96) } else { None }
+        }
         _ => None,
     }
+}
+
+/// A `half` (its bits) as a `float`.
+fn half_to_f32(h: u16) -> f32 {
+    let sign = ((h >> 15) as u32) << 31;
+    let exp = ((h >> 10) & 0x1f) as u32;
+    let frac = (h & 0x3ff) as u32;
+    let bits = if exp == 0 {
+        if frac == 0 {
+            sign
+        } else {
+            // Subnormal: normalised.
+            let shift = frac.leading_zeros() - 21;
+            let f = (frac << shift) & 0x3ff;
+            sign | ((113 - shift) << 23) | (f << 13)
+        }
+    } else if exp == 31 {
+        sign | 0x7f80_0000 | (frac << 13)
+    } else {
+        sign | ((exp + 112) << 23) | (frac << 13)
+    };
+    f32::from_bits(bits)
+}
+
+/// A `float` rounded to nearest even as a `half`'s bits.
+fn f32_to_half(f: f32) -> u16 {
+    let b = f.to_bits();
+    let sign = ((b >> 16) & 0x8000) as u16;
+    let exp = ((b >> 23) & 0xff) as i32;
+    let frac = b & 0x7f_ffff;
+    if exp == 0xff {
+        return sign | 0x7c00 | if frac != 0 { 0x200 | (frac >> 13) as u16 } else { 0 };
+    }
+    let e = exp - 127 + 15;
+    if e >= 31 {
+        return sign | 0x7c00;
+    }
+    if e <= 0 {
+        if e < -10 {
+            return sign;
+        }
+        let m = frac | 0x80_0000;
+        let shift = (14 - e) as u32;
+        let half = m >> shift;
+        let rem = m & ((1 << shift) - 1);
+        let mid = 1 << (shift - 1);
+        let r = if rem > mid || (rem == mid && half & 1 == 1) { half + 1 } else { half };
+        return sign | r as u16;
+    }
+    let half = ((e as u32) << 10) | (frac >> 13);
+    let rem = frac & 0x1fff;
+    let r = if rem > 0x1000 || (rem == 0x1000 && half & 1 == 1) { half + 1 } else { half };
+    sign | r as u16
 }
 
 #[cfg(test)]

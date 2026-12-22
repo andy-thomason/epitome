@@ -75,6 +75,19 @@ pub fn std_crates(library: &Path, unwind: bool) -> Result<Vec<CrateRoot>, String
     Ok(out)
 }
 
+/// The crates the core tests (`library/coretests`) use besides `std`:
+/// their random numbers (`rand` without its default features,
+/// `rand_xorshift`), each before those that use it.
+pub fn test_crates(library: &Path) -> Result<Vec<CrateRoot>, String> {
+    let mut out = Vec::new();
+    for (name, dir) in [("rand_core", "rand_core"), ("rand", "rand"), ("rand_xorshift", "rand_xorshift")] {
+        let dir = vendored(library, dir)?;
+        let edition = edition(&dir.join("Cargo.toml"));
+        out.push(CrateRoot::new(name, dir.join("src/lib.rs")).edition(edition));
+    }
+    Ok(out)
+}
+
 /// The `cfg` options `std`'s crates are built with (`rustc-dep-of-std` and
 /// the features it turns on in `hashbrown`), as a name and, for
 /// `name = value`, its value: the vendored crates' `rustc-dep-of-std`

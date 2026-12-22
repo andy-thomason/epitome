@@ -1107,6 +1107,30 @@ impl Fx<'_, '_, '_, '_> {
             TyKind::Ref(m, x) => format!("&{}{}", if m == crate::ty::Mutbl::Mut { "mut " } else { "" }, self.type_name_of(x)),
             TyKind::Ptr(m, x) => format!("*{} {}", if m == crate::ty::Mutbl::Mut { "mut" } else { "const" }, self.type_name_of(x)),
             TyKind::Slice(x) => format!("[{}]", self.type_name_of(x)),
+            // `dyn Fn(A) -> R` as written; other traits with their arguments and `Name = Type` bindings; joined by `+`.
+            TyKind::Dyn(d) => {
+                let parts: Vec<String> = tcx
+                    .dyn_of(d)
+                    .traits
+                    .iter()
+                    .map(|tr| {
+                        let path = r.def_path(tr.def);
+                        let fn_family = ["fn", "fn_mut", "fn_once"].iter().any(|l| tcx.lang.get(l) == Some(&tr.def));
+                        if fn_family && let Some(&a) = tcx.tys(tr.args).first() && let TyKind::Tuple(al) = tcx.kind(a) {
+                            let args = list(al).join(", ");
+                            let out = tr.bindings.first().map(|b| self.type_name_of(b.1)).filter(|o| o != "()");
+                            return match out {
+                                Some(o) => format!("{path}({args}) -> {o}"),
+                                None => format!("{path}({args})"),
+                            };
+                        }
+                        let mut inner = list(tr.args);
+                        inner.extend(tr.bindings.iter().map(|b| format!("{} = {}", r.defs[b.0.0 as usize].name, self.type_name_of(b.1))));
+                        if inner.is_empty() { path } else { format!("{path}<{}>", inner.join(", ")) }
+                    })
+                    .collect();
+                format!("dyn {}", parts.join(" + "))
+            }
             TyKind::Tuple(l) => {
                 let a = list(l);
                 if a.len() == 1 { format!("({},)", a[0]) } else { format!("({})", a.join(", ")) }

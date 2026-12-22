@@ -372,6 +372,12 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         }
+        // The core tests use `rand`.
+        if test_mode {
+            if let Some(more) = epitome_rustc::sysroot::rust_src().and_then(|lib| epitome_rustc::sysroot::test_crates(&lib).ok()) {
+                std_roots.extend(more);
+            }
+        }
         for (n, v) in epitome_rustc::sysroot::std_cfg() {
             match v {
                 Some(v) => cfg.set_value(n, v),
@@ -1039,7 +1045,8 @@ fn crate_name(root: &Path) -> String {
         return stem.replace('-', "_");
     }
     let mut dir = root.parent();
-    if dir.is_some_and(|d| d.file_name().is_some_and(|n| n == "src")) {
+    // (Cargo's `tests/lib.rs` of a package, as `coretests`'s: the package.)
+    if dir.is_some_and(|d| d.file_name().is_some_and(|n| n == "src" || n == "tests")) {
         dir = dir.and_then(Path::parent);
     }
     dir.and_then(|d| d.file_name()).map_or(stem, |n| n.to_string_lossy().replace('-', "_"))

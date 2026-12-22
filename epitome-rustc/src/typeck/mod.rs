@@ -337,6 +337,21 @@ impl<'a, 's> Solver<'a, 's> {
         self.select_skipping(t, tr, targs, &[])
     }
 
+    /// Whether `t: tr<targs>`, an auto trait judged by what `t` holds (a raw
+    /// pointer is not `Sync`).
+    pub fn implements(&mut self, t: Ty, tr: DefId, targs: &[Ty]) -> bool {
+        if self.select(t, tr, targs).is_none() {
+            return false;
+        }
+        if self.cx.tcx.traits.get(&tr).is_some_and(|d| d.is_auto) {
+            let s = self.cx.probe();
+            let fails = self.cx.auto_fails(t, tr, &mut Vec::new());
+            self.cx.rollback(s);
+            return !fails;
+        }
+        true
+    }
+
     /// `select`, the impls in `skip` left out: where the impl taken does
     /// not define an item, the impl it specialises that does.
     fn select_skipping(&mut self, t: Ty, tr: DefId, targs: &[Ty], skip: &[usize]) -> Option<ImplSource> {

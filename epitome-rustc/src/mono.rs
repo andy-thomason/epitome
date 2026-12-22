@@ -255,7 +255,7 @@ impl Collect {
                 if self.type_id_vtables.contains(&item) {
                     continue;
                 }
-                if solver.select(t, tr.def, &tcx.tys(tr.args)).is_some() {
+                if solver.implements(t, tr.def, &tcx.tys(tr.args)) {
                     self.type_id_vtables.push(item);
                     if !self.seen.contains(&item) {
                         self.seen.insert(item);

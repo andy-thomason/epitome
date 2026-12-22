@@ -559,7 +559,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
     }
 
-    pub(super) fn auto_fails(&mut self, t: Ty, tr: DefId, seen: &mut Vec<Ty>) -> bool {
+    pub(crate) fn auto_fails(&mut self, t: Ty, tr: DefId, seen: &mut Vec<Ty>) -> bool {
         let tcx = self.tcx;
         let t = self.infer.resolve(t);
         let t = self.normalize(t, 1);

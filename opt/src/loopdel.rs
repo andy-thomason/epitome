@@ -168,6 +168,17 @@ fn deletable(sh: &Shared, f: &Function, l: &Loop, preds: &[Vec<BlockId>]) -> Opt
         }
         let counter = |v: Value| v == me || v == next;
         if (counter(lhs) && invariant(f, l, rhs)) || (counter(rhs) && invariant(f, l, lhs)) {
+            // The exit's phis take their value from the latch: a preheader that
+            // also reaches the exit by another way (a guard that skips the
+            // loop) would give one block two values, which only the loop's
+            // having run could choose between.
+            for &i in f.blocks[exit.index()].insts.iter().take_while(|&&i| f.insts[i.index()].op.is_phi()) {
+                let Op::Phi { incoming, .. } = &f.insts[i.index()].op else { continue };
+                let from_loop = incoming.iter().find(|(_, b)| *b == latch).map(|(v, _)| *v);
+                if incoming.iter().any(|(v, b)| pre.contains(b) && Some(*v) != from_loop) {
+                    return None;
+                }
+            }
             return Some((pre, exit));
         }
     }

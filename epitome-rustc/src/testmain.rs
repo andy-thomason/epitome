@@ -88,9 +88,30 @@ fn main() {
     let exact = args.iter().any(|a| a == "--exact");
     let only_ignored = args.iter().any(|a| a == "--ignored");
     let include_ignored = args.iter().any(|a| a == "--include-ignored");
-    let filters: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
-    // (name, should_panic, ignored, the test)
-    let tests: &[(&str, bool, bool, fn())] = &[
+    // `--skip NAME` (as often as wanted): that test is left out.
+    let mut skips: Vec<&str> = Vec::new();
+    let mut filters: Vec<&String> = Vec::new();
+    let mut k = 0;
+    while k < args.len() {
+        if args[k] == "--skip" {
+            if let Some(n) = args.get(k + 1) {
+                skips.push(n.as_str());
+            }
+            k += 2;
+            continue;
+        }
+        if !args[k].starts_with("--") {
+            filters.push(&args[k]);
+        }
+        k += 1;
+    }
+    // (name, should_panic, ignored, the test): constant data, not code that
+    // builds an array (which is as many instructions as there are fields).
+    static TESTS: [(&str, bool, bool, fn()); "#,
+    );
+    s.push_str(&tests.len().to_string());
+    s.push_str(
+        r#"] = [
 "#,
     );
     for (i, t) in tests.iter().enumerate() {
@@ -98,6 +119,7 @@ fn main() {
     }
     s.push_str(
         r#"    ];
+    let tests: &[(&str, bool, bool, fn())] = &TESTS;
     if !list {
         for sig in [4, 6, 7, 8, 11] {
             unsafe { signal(sig, on_crash as extern "C" fn(i32) as usize) };
@@ -110,7 +132,7 @@ fn main() {
     for &(name, should_panic, is_ignored, test) in tests {
         let wanted = filters.is_empty()
             || filters.iter().any(|f| if exact { name == f.as_str() } else { name.contains(f.as_str()) });
-        if !wanted || (only_ignored && !is_ignored) {
+        if !wanted || (only_ignored && !is_ignored) || skips.contains(&name) {
             filtered += 1;
             continue;
         }

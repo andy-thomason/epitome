@@ -382,7 +382,8 @@ fn main() -> ExitCode {
     }
     // The standard library's crates (from rust-src) are built as rustc's
     // prebuilt `std` is: without `debug_assertions`.
-    let is_library = |p: &Path| p.to_string_lossy().contains("/lib/rustlib/src/rust/library/");
+    // (Not what is given on the command line, though it is in `library/`: the core tests.)
+    let is_library = |p: &Path| p.to_string_lossy().contains("/lib/rustlib/src/rust/library/") && !files.iter().any(|f| f.as_path() == p);
     let library_cfg = (!no_cfg).then(|| {
         let mut c = cfg.clone();
         c.unset("debug_assertions");
@@ -391,8 +392,6 @@ fn main() -> ExitCode {
     if !no_cfg {
         if test_mode {
             cfg.set("test");
-            // SAFETY: before any thread is started.
-            unsafe { std::env::set_var("EPITOME_OPT_NO_IMPLIED", "1") };
         }
         options.cfg = Some(cfg);
     }
@@ -958,13 +957,22 @@ fn build(
     emit_obj: bool,
     link: &Link,
 ) -> Result<(), String> {
+    // `EPITOME_BUILD_TRACE`: the time and the memory in use after each stage.
+    let started = std::time::Instant::now();
+    let trace = |what: &str| {
+        if std::env::var_os("EPITOME_BUILD_TRACE").is_some() {
+            let rss = std::fs::read_to_string("/proc/self/status")
+                .ok()
+                .and_then(|t| t.lines().find(|l| l.starts_with("VmRSS")).map(|l| l.split_whitespace().nth(1).unwrap_or("?").to_string()))
+                .unwrap_or_default();
+            eprintln!("build: {what}: {:.1} s, {} MB", started.elapsed().as_secs_f64(), rss.parse::<u64>().unwrap_or(0) / 1024);
+        }
+    };
+    trace("start");
     if let Some(level) = level {
-        // (`EPITOME_OPT_NO_IMPLIED`, set by `--test`: with the `implied` pass on,
-        // autochop finds the optimiser leaving `%x = add %x, 0` in a loop of
-        // the core tests, `--chop=10782:249` on its IR; to be fixed.)
-        let implied = std::env::var_os("EPITOME_OPT_NO_IMPLIED").is_none();
-        epitome_opt::pipeline::run(m, &epitome_opt::pipeline::Options { level, implied, ..Default::default() });
+        epitome_opt::pipeline::run(m, &epitome_opt::pipeline::Options { level, ..Default::default() });
     }
+    trace("optimised");
     let t = if target.triple.starts_with("x86_64") {
         epitome_codegen::target::Target::x86_64()
     } else if target.triple.starts_with("riscv64") {
@@ -972,8 +980,13 @@ fn build(
     } else {
         epitome_codegen::target::Target::aarch64()
     };
-    let compiled = epitome_codegen::compile(&t, m, &epitome_codegen::Options::default())?;
+    // The object is encoded from the machine code, so the assembly text
+    // (which `compile` writes for every function otherwise, and that nothing
+    // here reads) is not made: as `epitome-llc` does for an object.
+    let compiled = epitome_codegen::compile(&t, m, &epitome_codegen::Options { no_asm: true, ..Default::default() })?;
+    trace("compiled");
     let object = compiled.object_file(&t)?;
+    trace("object written");
     let obj_path = if emit_obj { out.to_path_buf() } else { out.with_extension("o") };
     std::fs::write(&obj_path, object).map_err(|e| format!("{}: {e}", obj_path.display()))?;
     if emit_obj {

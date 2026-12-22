@@ -993,7 +993,12 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
                     let al = self.layout(o.ty)?.align;
                     Ok(self.load_imm(t, a, al))
                 }
-                _ => Err(format!("a scalar was wanted, not {}", self.cx.tcx.display(self.cx.r, o.ty))),
+                _ => {
+                    if std::env::var_os("EPITOME_LOWER_BT").is_some() {
+                        eprintln!("{}", std::backtrace::Backtrace::force_capture());
+                    }
+                    Err(format!("a scalar was wanted, not {}", self.cx.tcx.display(self.cx.r, o.ty)))
+                }
             },
             // After a trap or a call that does not return: the code is
             // dead, and any value will do.
@@ -1076,11 +1081,31 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             let ps = self.cx.lcx.target.ptr_size;
             let addr = self.load_imm(ptr, a, ps);
             let ma = self.offset(a, ps);
-            let meta = if matches!(self.cx.tcx.kind(target), TyKind::Dyn(_)) { self.load_imm(ptr, ma, ps) } else { self.load_imm(isz, ma, ps) };
+            let tail = self.struct_tail(target);
+            let meta = if matches!(self.cx.tcx.kind(tail), TyKind::Dyn(_)) { self.load_imm(ptr, ma, ps) } else { self.load_imm(isz, ma, ps) };
             return Ok(Place { addr, meta: Some(meta), ty: target });
         }
         let addr = self.imm(o)?;
         Ok(Place { addr, meta: None, ty: target })
+    }
+
+    /// The type at the end of `t`: the last field of a struct or tuple, as far as there is one.
+    pub fn struct_tail(&mut self, t: Ty) -> Ty {
+        let tcx = self.cx.tcx;
+        let mut t = t;
+        for _ in 0..16 {
+            let n = match tcx.kind(t) {
+                TyKind::Adt(d, _) if tcx.adts.get(&d).is_some_and(|a| a.kind == AdtKind::Struct) => tcx.adts[&d].variants.first().map_or(0, |v| v.fields.len()),
+                TyKind::Tuple(l) => tcx.tys(l).len(),
+                _ => return t,
+            };
+            let Some(last) = n.checked_sub(1) else { return t };
+            match self.field_ty(t, 0, last) {
+                Ok(f) => t = f,
+                Err(_) => return t,
+            }
+        }
+        t
     }
 
     /// `&p` (or `&raw p`) as a value of pointer type `pt`.
@@ -1134,8 +1159,25 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             crate::layout::Variants::Multiple { variants, .. } => variants.get(v as usize).map(|x| x.offset(i)).unwrap_or(0),
             _ => l.offset(i),
         };
-        let addr = self.offset(p.addr, off);
         let meta = if self.is_unsized(ft)? { p.meta } else { None };
+        // A tail that is a `dyn` (or ends in one) starts at the alignment of what it is, known from its vtable.
+        if let Some(m) = meta
+            && matches!(self.cx.tcx.kind(self.struct_tail(ft)), TyKind::Dyn(_))
+        {
+            let (_, ta) = self.unsized_size_align(ft, m)?;
+            let isz = self.isize_t();
+            let one = self.b.const_int(isz, 1);
+            let mask = self.b.sub(ta, one);
+            let ones = self.b.const_int(isz, -1);
+            let nmask = self.b.xor(mask, ones);
+            let start = self.b.const_int(isz, off as i64);
+            let o = self.b.add(start, mask);
+            let o = self.b.and(o, nmask);
+            let i8t = self.i8t();
+            let addr = self.b.gep(i8t, p.addr, &[o]);
+            return Ok(Place { addr, meta, ty: ft });
+        }
+        let addr = self.offset(p.addr, off);
         Ok(Place { addr, meta, ty: ft })
     }
 
@@ -1276,7 +1318,27 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
     /// `o` (a pointer to a sized type) made a pointer to the unsized `to`.
     fn unsize(&mut self, o: Operand, to: Ty) -> R<Operand> {
         let tcx = self.cx.tcx;
+        // A struct of more than the pointer (`RefMut<[T; 3]>` to `RefMut<[T]>`): field by field, the one that holds the pointer unsized.
+        if let (TyKind::Adt(d, _), TyKind::Adt(e, _)) = (tcx.kind(o.ty), tcx.kind(to))
+            && d == e
+            && tcx.adts[&d].kind == AdtKind::Struct
+            && !matches!(self.repr(o.ty)?, Repr::Imm(_))
+        {
+            let nf = tcx.adts[&d].variants[0].fields.len();
+            let sp = self.place_of(Pv::Val(o))?;
+            let dp = self.temp(to)?;
+            for i in 0..nf {
+                let sf = self.field(sp, 0, i)?;
+                let df = self.field(dp, 0, i)?;
+                let v = self.load(sf)?;
+                let v = if sf.ty == df.ty { v } else { self.unsize(v, df.ty)? };
+                self.store(v, df)?;
+            }
+            return Ok(Operand { ty: to, v: Val::Mem(dp.addr) });
+        }
         let (Some(src), Some(dst)) = (self.unsize_pointee(o.ty), self.unsize_pointee(to)) else { return Err("unsizing of something not a pointer".into()) };
+        // `S<T>` to `S<dyn Tr>`: the vtable is that of the last field's type.
+        let (src, dst) = self.unsize_tail(src, dst);
         if let TyKind::Dyn(dd) = tcx.kind(dst) {
             let want = tcx.dyn_of(dd).traits.first().cloned();
             if let TyKind::Dyn(sd) = tcx.kind(src) {
@@ -1418,6 +1480,31 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
         let (ret, params) = Cx::ir_fn_type(self.b.module(), &abi);
         let fty = self.b.module().types.function(ret, &params, abi.variadic);
         self.emit_call(&abi, |b, a| b.call_indirect(fty, f, a), args)
+    }
+
+    /// The types at the ends of `src` and `dst` (last fields, as far as both are the same struct or tuple) when `dst` ends in a `dyn`; else as given.
+    fn unsize_tail(&mut self, src: Ty, dst: Ty) -> (Ty, Ty) {
+        let tcx = self.cx.tcx;
+        match (tcx.kind(src), tcx.kind(dst)) {
+            (TyKind::Adt(d, _), TyKind::Adt(e, _)) if d == e && tcx.adts.get(&d).is_some_and(|a| a.kind == AdtKind::Struct) => {
+                let Some(n) = tcx.adts.get(&d).and_then(|a| a.variants.first()).map(|v| v.fields.len()).and_then(|n| n.checked_sub(1)) else { return (src, dst) };
+                match (self.field_ty(src, 0, n), self.field_ty(dst, 0, n)) {
+                    (Ok(a), Ok(b)) => {
+                        let (x, y) = self.unsize_tail(a, b);
+                        if matches!(tcx.kind(y), TyKind::Dyn(_)) { (x, y) } else { (src, dst) }
+                    }
+                    _ => (src, dst),
+                }
+            }
+            (TyKind::Tuple(l), TyKind::Tuple(m)) => match (tcx.tys(l).last().copied(), tcx.tys(m).last().copied()) {
+                (Some(a), Some(b)) => {
+                    let (x, y) = self.unsize_tail(a, b);
+                    if matches!(tcx.kind(y), TyKind::Dyn(_)) { (x, y) } else { (src, dst) }
+                }
+                _ => (src, dst),
+            },
+            _ => (src, dst),
+        }
     }
 
     /// The length a pointer gets when `src` is unsized to `dst`: an

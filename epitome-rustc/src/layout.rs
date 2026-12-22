@@ -212,6 +212,8 @@ struct Repr {
     transparent: bool,
     /// `repr(simd)`: a vector of its fields (or of its one array field).
     simd: bool,
+    /// The last field is a `?Sized` parameter: it stays last, as it may be unsized.
+    keep_last: bool,
     /// `packed(n)`.
     pack: Option<u64>,
     /// `align(n)`.
@@ -511,7 +513,7 @@ impl<'a, 's> LayoutCx<'a, 's> {
         let last_unsized = fields.last().is_some_and(|f| !f.is_sized());
         if !repr.c && !in_order && repr.pack.is_none() {
             // Most aligned first; an unsized last field stays last.
-            let m = if last_unsized { n - 1 } else { n };
+            let m = if last_unsized || repr.keep_last { n - 1 } else { n };
             order[..m].sort_by_key(|&i| std::cmp::Reverse(fields[i as usize].align));
         }
         let field_align = |f: &Layout| match repr.pack {
@@ -630,6 +632,9 @@ impl<'a, 's> LayoutCx<'a, 's> {
         match adt.kind {
             AdtKind::Struct => {
                 let fields = field_layouts(&adt.variants[0])?;
+                let mut repr = repr;
+                let env = crate::ty::lower::Env { r: self.r, crates: self.crates };
+                repr.keep_last = adt.variants[0].fields.last().is_some_and(|f| matches!(tcx.kind(f.ty), TyKind::Param(p) if crate::typeck::wf::relaxed(tcx, &env, p)));
                 let mut l = self.univariant(&fields, repr, 0, repr.simd)?;
                 if repr.simd {
                     // A vector: its lanes one after another, kept in memory,

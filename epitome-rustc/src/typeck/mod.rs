@@ -37,7 +37,7 @@ fn wrong_nodes(res: &TypeckResults) -> crate::hash::FastMap<(u32, u32), crate::h
     }
     out
 }
-mod wf;
+pub(crate) mod wf;
 
 use crate::error::{Code, ErrorKind};
 use crate::ast::{Kind, NodeId};
@@ -234,6 +234,11 @@ impl<'a, 's> Solver<'a, 's> {
         let mut cx = check::FnCtxt::new(tcx, r, crates, index, root, def.krate, def.file);
         cx.where_depth = 4;
         Solver { cx }
+    }
+
+    /// Makes opaque result types of functions the types they hide, when selecting `Fn` impls.
+    pub fn set_hidden(&mut self, h: &'a FastMap<crate::ty::OpaqueId, Ty>) {
+        self.cx.revealed = Some(h);
     }
 
     /// A solver for the body of `owner`: what it may assume (its `where`

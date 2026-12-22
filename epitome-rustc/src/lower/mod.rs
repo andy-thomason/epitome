@@ -362,7 +362,9 @@ impl<'a, 's> Cx<'a, 's> {
     }
 
     pub fn solver(&self) -> Solver<'a, 's> {
-        Solver::new(self.tcx, self.r, self.crates, self.index)
+        let mut s = Solver::new(self.tcx, self.r, self.crates, self.index);
+        s.set_hidden(&self.typeck.hidden);
+        s
     }
 
     pub fn layout(&self, t: Ty) -> Result<Arc<Layout>, String> {

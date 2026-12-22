@@ -373,6 +373,8 @@ pub(super) struct FnCtxt<'a, 's> {
     /// How deep impls' `where` clauses are checked in selection: shallow
     /// in bodies, deeper for concrete types after type checking.
     pub(super) where_depth: u32,
+    /// What each `impl Trait` is (known when types are concrete): a function's opaque result then is that.
+    pub(super) revealed: Option<&'a crate::hash::FastMap<crate::ty::OpaqueId, Ty>>,
     /// How many `select`s are open, one in another.
     pub(super) select_nesting: u32,
     /// Selecting for a projection's trait: a bound that could be any of
@@ -513,6 +515,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             fn_ptr_closures: Vec::new(),
             cast_closures: Vec::new(),
             where_depth: 2,
+            revealed: None,
             select_nesting: 0,
             projecting: false,
             proj_nest: 0,
@@ -1456,6 +1459,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
     }
 
     pub(super) fn coerce(&mut self, n: NodeId, got: Ty, want: Ty) -> bool {
+        // What is wanted may be a projection (`Self::Item` of a known type): worked out, so that an array of a length not yet known meets it.
+        let want = if matches!(self.tcx.kind(want), TyKind::Projection(..)) && self.tcx.has_infer(self.infer.resolve(got)) { self.norm(want) } else { want };
         // A result that is a projection not yet worked out (`a.bar()` of
         // `Self::T`) is known by now: before it is taken for what is wanted.
         if !self.pending.is_empty()
@@ -2219,7 +2224,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                             self.consts.push((n, d, args.clone()));
                         }
                         match tcx.type_of(d) {
-                            Some(t) => subst(tcx, t, &tcx.all_params(d), &args),
+                            Some(t) => {
+                                let t = subst(tcx, t, &tcx.all_params(d), &args);
+                                // (A projection, `<F as Tr>::Int`, is the type it names.)
+                                self.norm(t)
+                            }
                             None => self.err(n, ErrorKind::ConstWithoutType),
                         }
                     }
@@ -3676,6 +3685,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 self.coerce(kids[2], b, a);
                 return bool_;
             }
+            // Types waiting on projections (a `for` pattern's items) may be known by now.
+            let (sa, sb) = if !self.pending.is_empty() && (tcx.has_infer(self.infer.resolve(sa)) || tcx.has_infer(self.infer.resolve(sb))) {
+                self.process_pending();
+                (self.infer.resolve(sa), self.infer.resolve(sb))
+            } else {
+                (sa, sb)
+            };
             // `PartialEq<B> for A` or `PartialOrd<B> for A`; failing
             // that, the same type.
             let lang = if matches!(op.as_str(), "==" | "!=") { "eq" } else { "partial_ord" };
@@ -3688,7 +3704,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 _ => "ge",
             };
             let p = self.probe();
-            match self.lang(lang).map(|tr| (tr, self.select(sa, tr, &[sb], 0))) {
+            let dbg = self.lang(lang).map(|tr| (tr, self.select(sa, tr, &[sb], 0)));
+            if std::env::var_os("EPITOME_DBG_CMP").is_some() { eprintln!("cmp {} {} -> {:?}", self.tcx.display(self.r, sa), self.tcx.display(self.r, sb), dbg.as_ref().map(|x| format!("{:?}", std::mem::discriminant(&x.1)))); }
+            match dbg {
                 Some((tr, super::traits::Select::Yes(_))) => {
                     self.record_trait_method(n, tr, method, sa, &[sb]);
                     self.compared.push((n, sa, tr, sb));
@@ -3701,7 +3719,19 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 // The right side not known yet, and more than one impl
                 // for it (`*v == s` with `s` a closure's parameter, later
                 // a `String`): settled when it is.
-                Some((tr, super::traits::Select::Ambiguous)) if self.infer.var_kind(sb) == Some(VarKind::General) && std::env::var_os("EPITOME_NO_DEFER_EQ").is_none() => {
+                Some((tr, super::traits::Select::Ambiguous)) if (self.infer.var_kind(sb) == Some(VarKind::General) || matches!(tcx.kind(sa), TyKind::Tuple(_)) && matches!(tcx.kind(self.infer.shallow(sb)), TyKind::Tuple(_)) && tcx.has_infer(self.infer.resolve(sb))) && std::env::var_os("EPITOME_NO_DEFER_EQ").is_none() => {
+                    self.record_trait_method(n, tr, method, sa, &[sb]);
+                    self.compared.push((n, sa, tr, sb));
+                    self.pending_traits.push((sa, tr, tcx.list(vec![sb])));
+                }
+                // A tuple with a projection not yet worked out in it
+                // (a `for` pattern's item of an iterator not yet known): settled when it is.
+                Some((tr, super::traits::Select::No))
+                    if matches!(tcx.kind(sa), TyKind::Tuple(_))
+                        && matches!(tcx.kind(self.infer.shallow(sb)), TyKind::Tuple(_))
+                        && [sa, self.infer.shallow(sb)].iter().any(|&x| match tcx.kind(x) { TyKind::Tuple(l) => tcx.tys(l).iter().any(|&t| matches!(tcx.kind(self.infer.shallow(t)), TyKind::Projection(..))), _ => false }) =>
+                {
+                    self.rollback(p);
                     self.record_trait_method(n, tr, method, sa, &[sb]);
                     self.compared.push((n, sa, tr, sb));
                     self.pending_traits.push((sa, tr, tcx.list(vec![sb])));
@@ -3943,6 +3973,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// expected result says it should be) where given, then coerced to its
     /// parameter's type.
     fn check_args_hinted(&mut self, n: NodeId, args: &[NodeId], inputs: &[Ty], hints: Option<&[Ty]>) {
+        let inputs: Vec<Ty> = inputs.iter().map(|&t| self.norm(t)).collect();
+        let inputs = &inputs[..];
         let before = self.located.len();
         let wrong_count = args.len() != inputs.len();
         if wrong_count {
@@ -4015,6 +4047,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         .copied()
                         .filter(|&h| self.infer.var_kind(self.infer.shallow(h)) != Some(VarKind::General))
                         .unwrap_or(want);
+                    // (A projection is worked out first: `[T; ?N]` of the
+                    // argument then meets the array it is.)
+                    let hint = if hint == want { self.norm(hint) } else { hint };
                     let t = self.expr(a, Some(hint));
                     // A reference parameter with a variable in it
                     // (`replace(&mut self.borrow_mut(), t)`, `&mut ?U` where
@@ -4148,7 +4183,16 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     // array's elements `Box<dyn Shape>`): hints only.
                     let hints = expect.and_then(|e| {
                         let p = self.probe();
-                        let h = self.infer.unify(output, e).then(|| inputs.iter().map(|&t| self.infer.resolve(t)).collect::<Vec<Ty>>());
+                        let h = self.infer.unify(output, e).then(|| {
+                            // (An unsized one is no hint: a parameter is `Sized`, `Box::new(x)` as a `Box<[T]>` makes `x` an array.)
+                            inputs
+                                .iter()
+                                .map(|&t| {
+                                    let r = self.infer.resolve(t);
+                                    if super::wf::is_unsized(tcx, &self.env, self.owner, r, 0) { t } else { r }
+                                })
+                                .collect::<Vec<Ty>>()
+                        });
                         self.rollback(p);
                         h
                     });
@@ -4915,7 +4959,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
                                 opaque |= ast.kind(c) == Kind::ImplTraitType;
                                 stack.extend_from_slice(ast.children(c));
                             }
-                            if opaque { Some(self.infer.fresh()) } else { Some(self.written_ty(t)) }
+                            if opaque {
+                                Some(self.infer.fresh())
+                            } else {
+                                let w = self.written_ty(t);
+                                Some(self.norm(w))
+                            }
                         }
                         _ => None,
                     };
@@ -5216,7 +5265,15 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
             }
             Kind::PathPat => {
+                let consts_before = self.consts.len();
                 let vt = self.path_value(p, kids[0]);
+                // An associated constant (`Ipv4Addr::LOCALHOST`) of a type that is not a scalar: matched with `PartialEq::eq` too.
+                if self.consts.len() > consts_before
+                    && !matches!(self.res(kids[0]), Some(Res::Def(_)))
+                    && let Some(eq) = self.lang("eq")
+                {
+                    self.implicit_call(p, eq, "eq", vec![t, t]);
+                }
                 // A static is no constant to match against.
                 if matches!(self.res(kids[0]), Some(Res::Def(d)) if self.r.defs[d.0 as usize].kind == DefKind::Static) {
                     self.err(p, ErrorKind::NotAPatternCtor);

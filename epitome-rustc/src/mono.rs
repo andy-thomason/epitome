@@ -157,7 +157,11 @@ impl Collect {
                 r,
                 crates,
                 typeck,
-                solver: Solver::new(tcx, r, crates, index),
+                solver: {
+                    let mut s = Solver::new(tcx, r, crates, index);
+                    s.set_hidden(&typeck.hidden);
+                    s
+                },
                 found: Vec::new(),
                 unresolved: FastMap::default(),
                 drops,

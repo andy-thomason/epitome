@@ -736,6 +736,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 _ => None,
             };
             if let Some((inputs, output)) = sig {
+                let output = match self.revealed {
+                    Some(h) if matches!(tcx.kind(t), TyKind::FnDef(..)) => crate::mono::reveal(tcx, h, output),
+                    _ => output,
+                };
                 let tuple = self.mk(TyKind::Tuple(tcx.list(inputs)));
                 return match targs.first() {
                     Some(&a) if self.infer.unify(a, tuple) => Select::Yes(Source::Builtin(Some(output))),
@@ -2662,7 +2666,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         && let Some(adt) = tcx.adts.get(&a)
                         && let Some(v) = adt.variants.first()
                         && v.fields.len() >= 2
-                        && v.fields[..v.fields.len() - 1].iter().any(|f| subst(tcx, f.ty, &params, &xs) != subst(tcx, f.ty, &params, &ys))
+                        && v.fields[..v.fields.len() - 1].iter().any(|f| {
+                            let (a, b) = (subst(tcx, f.ty, &params, &xs), subst(tcx, f.ty, &params, &ys));
+                            self.infer.resolve(a) != self.infer.resolve(b)
+                        })
                     {
                         return false;
                     }

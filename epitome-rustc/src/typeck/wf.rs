@@ -14,7 +14,7 @@ use crate::ty::{AdtKind, ParamId, Pred, Ty, TyCtxt, TyKind};
 
 /// Whether parameter `p` is declared `?Sized`, where it is or in its
 /// owner's `where` clause.
-fn relaxed(tcx: &TyCtxt, env: &Env, p: ParamId) -> bool {
+pub(crate) fn relaxed(tcx: &TyCtxt, env: &Env, p: ParamId) -> bool {
     let def = &tcx.params[p.0 as usize];
     let (k, f, node) = def.at;
     // A trait's `Self` has no size unless a bound gives it one.

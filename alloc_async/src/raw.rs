@@ -10,9 +10,13 @@
 //!   (`__mmask64`), AVX512BW, found at run time;
 //! * `Swar`: 8 bytes at a time in an ordinary `u64`, on any hardware.
 //!
-//! The last [`TAIL`] control bytes repeat the first ones (the whole control
-//! array is periodic with period `buckets`), so a group load never needs to
-//! wrap, whatever its width, even for tables smaller than a group.
+//! A group at position `p` holds control bytes `p, p+1, ...` wrapping round
+//! the table (the control array is periodic with period `buckets`). Tables
+//! under [`TAIL_BELOW`] buckets keep [`TAIL`] extra bytes repeating the
+//! first ones, so their loads never wrap. Larger tables have no tail: a
+//! group that runs off the end is assembled from two *partial* loads (a
+//! masked load for AVX512, two shifted `u64` reads for SWAR) that never
+//! touch memory outside the control bytes, so nothing is padded or aligned.
 
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
 use std::marker::PhantomData;
@@ -21,8 +25,17 @@ use std::ptr::{self, NonNull};
 
 pub(crate) const EMPTY: u8 = 0xFF;
 pub(crate) const DELETED: u8 = 0x80;
-/// Control bytes repeated after the table: the widest group.
+/// Control bytes repeated after a small table: the widest group.
 pub(crate) const TAIL: usize = 64;
+/// Tables with fewer buckets than this carry the tail (it keeps a probe near
+/// the end of a small table off the slower wrapping load).
+pub(crate) const TAIL_BELOW: usize = 512;
+
+/// Control bytes held after the `buckets` real ones.
+#[inline(always)]
+const fn tail_of(buckets: usize) -> usize {
+    if buckets < TAIL_BELOW { TAIL } else { 0 }
+}
 /// Smallest allocated table.
 pub(crate) const MIN_BUCKETS: usize = 4;
 
@@ -101,6 +114,12 @@ pub(crate) trait Group: Copy {
     /// # Safety
     /// `p` must be readable for `WIDTH` bytes.
     unsafe fn load(p: *const u8) -> Self;
+    /// The group starting at `ctrl + pos`, wrapping round a table of `n`
+    /// control bytes, when fewer than `WIDTH` bytes remain before the end
+    /// (`0 < n - pos < WIDTH`, `n >= 64`). Reads only inside `ctrl[..n]`.
+    /// # Safety
+    /// `ctrl` must be readable for `n` bytes.
+    unsafe fn load_wrapped(ctrl: *const u8, pos: usize, n: usize) -> Self;
     /// Lanes whose byte is `b`. May also flag a FULL lane (never an EMPTY or
     /// DELETED one), which the caller's key comparison rejects.
     fn match_byte(self, b: u8) -> u64;
@@ -122,6 +141,15 @@ impl Group for Swar {
     #[inline(always)]
     unsafe fn load(p: *const u8) -> Self {
         Swar(u64::from_le(unsafe { ptr::read_unaligned(p as *const u64) }))
+    }
+    #[inline(always)]
+    unsafe fn load_wrapped(ctrl: *const u8, pos: usize, n: usize) -> Self {
+        let avail = n - pos; // 1..=7
+        // The last `avail` bytes, moved down to lane 0, then the first bytes
+        // moved up above them.
+        let tail = u64::from_le(unsafe { ptr::read_unaligned(ctrl.add(n - 8) as *const u64) });
+        let head = u64::from_le(unsafe { ptr::read_unaligned(ctrl as *const u64) });
+        Swar((tail >> (8 * (8 - avail))) | (head << (8 * avail)))
     }
     #[inline(always)]
     fn match_byte(self, b: u8) -> u64 {
@@ -170,6 +198,17 @@ mod avx512 {
             Avx512(unsafe { _mm512_loadu_si512(p.cast()) })
         }
         #[inline(always)]
+        unsafe fn load_wrapped(ctrl: *const u8, pos: usize, n: usize) -> Self {
+            let avail = n - pos; // 1..=63
+            let k: __mmask64 = (1u64 << avail) - 1;
+            // Masked-off lanes are never read, so neither load can fault.
+            unsafe {
+                let a = _mm512_maskz_loadu_epi8(k, ctrl.add(pos).cast());
+                // Lane i >= avail takes ctrl[i - avail].
+                Avx512(_mm512_mask_loadu_epi8(a, !k, ctrl.wrapping_sub(avail).cast()))
+            }
+        }
+        #[inline(always)]
         fn match_byte(self, b: u8) -> u64 {
             unsafe { _mm512_cmpeq_epi8_mask(self.0, _mm512_set1_epi8(b as i8)) }
         }
@@ -208,6 +247,10 @@ pub(crate) struct RawTable<T> {
     shift: u32,
     growth_left: usize,
     items: usize,
+    /// Control bytes that can be read in place: `buckets` plus the tail (all
+    /// of `EMPTY_GROUP` when unallocated). A group that would run past this
+    /// is loaded with `load_wrapped`.
+    ctrl_len: usize,
     kind: GroupKind,
     _marker: PhantomData<T>,
 }
@@ -243,6 +286,7 @@ impl<T> RawTable<T> {
             shift: 57,
             growth_left: 0,
             items: 0,
+            ctrl_len: 2 * TAIL,
             kind,
             _marker: PhantomData,
         }
@@ -253,7 +297,7 @@ impl<T> RawTable<T> {
         if buckets == 0 {
             0
         } else {
-            buckets.saturating_mul(size_of::<T>()).saturating_add(buckets).saturating_add(TAIL)
+            buckets.saturating_mul(size_of::<T>()).saturating_add(buckets).saturating_add(tail_of(buckets))
         }
     }
 
@@ -271,13 +315,14 @@ impl<T> RawTable<T> {
                 handle_alloc_error(layout);
             }
             let ctrl = base.add(buckets * size_of::<T>());
-            ptr::write_bytes(ctrl, EMPTY, buckets + TAIL);
+            ptr::write_bytes(ctrl, EMPTY, buckets + tail_of(buckets));
             RawTable {
                 ctrl: NonNull::new_unchecked(ctrl),
                 mask: buckets - 1,
                 shift: 57 - buckets.trailing_zeros(),
                 growth_left: capacity_of(buckets),
                 items: 0,
+                ctrl_len: buckets + tail_of(buckets),
                 kind,
                 _marker: PhantomData,
             }
@@ -309,7 +354,7 @@ impl<T> RawTable<T> {
     /// Mark all entries gone (their memory is not touched).
     fn reset(&mut self) {
         if self.mask != 0 {
-            unsafe { ptr::write_bytes(self.ctrl.as_ptr(), EMPTY, self.mask + 1 + TAIL) };
+            unsafe { ptr::write_bytes(self.ctrl.as_ptr(), EMPTY, self.ctrl_len) };
             self.growth_left = capacity_of(self.mask + 1);
         }
         self.items = 0;
@@ -338,7 +383,8 @@ impl<T> RawTable<T> {
         let n = self.mask + 1;
         unsafe {
             *self.ctrl.as_ptr().add(index) = c;
-            if n >= TAIL {
+            if n >= TAIL_BELOW {
+            } else if n >= TAIL {
                 if index < TAIL {
                     *self.ctrl.as_ptr().add(index + n) = c;
                 }
@@ -354,13 +400,25 @@ impl<T> RawTable<T> {
 
     // --- group operations, one generic body each, dispatched on `kind` ----
 
+    /// The group at `pos` (`pos <= mask`).
+    #[inline(always)]
+    fn group<G: Group>(&self, pos: usize) -> G {
+        unsafe {
+            if pos + G::WIDTH <= self.ctrl_len {
+                G::load(self.ctrl.as_ptr().add(pos))
+            } else {
+                G::load_wrapped(self.ctrl.as_ptr(), pos, self.mask + 1)
+            }
+        }
+    }
+
     #[inline(always)]
     fn find_impl<G: Group, F: FnMut(&T) -> bool>(&self, hash: u64, mut eq: F) -> Option<usize> {
         let tag = Self::tag(hash);
         let mut pos = self.probe_start(hash);
         let mut stride = 0;
         loop {
-            let g = unsafe { G::load(self.ctrl.as_ptr().add(pos)) };
+            let g = self.group::<G>(pos);
             let mut m = g.match_byte(tag);
             while m != 0 {
                 let idx = (pos + (m.trailing_zeros() >> G::SHIFT) as usize) & self.mask;
@@ -382,7 +440,7 @@ impl<T> RawTable<T> {
         let mut pos = self.probe_start(hash);
         let mut stride = 0;
         loop {
-            let g = unsafe { G::load(self.ctrl.as_ptr().add(pos)) };
+            let g = self.group::<G>(pos);
             let m = g.match_empty_or_deleted();
             if m != 0 {
                 return (pos + (m.trailing_zeros() >> G::SHIFT) as usize) & self.mask;
@@ -398,12 +456,7 @@ impl<T> RawTable<T> {
     #[inline(always)]
     fn erase_byte_impl<G: Group>(&self, index: usize) -> u8 {
         let before = index.wrapping_sub(G::WIDTH) & self.mask;
-        let (eb, ea) = unsafe {
-            (
-                G::load(self.ctrl.as_ptr().add(before)).match_empty(),
-                G::load(self.ctrl.as_ptr().add(index)).match_empty(),
-            )
-        };
+        let (eb, ea) = (self.group::<G>(before).match_empty(), self.group::<G>(index).match_empty());
         // Non-EMPTY bytes just before `index` and from `index` on. A mask
         // register holds exactly `WIDTH` bits, a SWAR mask `WIDTH` bytes.
         let lead = (eb.leading_zeros() >> G::SHIFT) as usize;
@@ -574,7 +627,7 @@ impl<T> RawTable<T> {
             new.set_ctrl(i, unsafe { *self.ctrl.as_ptr().add(i) });
             new.items += 1;
         }
-        unsafe { ptr::copy_nonoverlapping(self.ctrl.as_ptr(), new.ctrl.as_ptr(), self.mask + 1 + TAIL) };
+        unsafe { ptr::copy_nonoverlapping(self.ctrl.as_ptr(), new.ctrl.as_ptr(), self.ctrl_len) };
         new.growth_left = self.growth_left;
         new
     }
@@ -768,6 +821,40 @@ mod tests {
         #[target_feature(enable = "avx512bw")]
         fn run() {
             check::<Avx512>(&mut 0x0fed_cba9_8765_4321, |n| GroupKind::Avx512.valid_lanes(n));
+        }
+        unsafe { run() }
+    }
+
+    /// `load_wrapped` against a scalar rotation of the control bytes, for
+    /// every position that wraps, in tables with no tail.
+    fn check_wrapped<G: Group>(s: &mut u64) {
+        for n in [64usize, 128, 512, 4096] {
+            let c = random_ctrl(s, n);
+            for pos in n - G::WIDTH + 1..n {
+                let g = unsafe { G::load_wrapped(c.as_ptr(), pos, n) };
+                let want = |f: &dyn Fn(u8) -> bool| {
+                    (0..G::WIDTH).filter(|&i| f(c[(pos + i) % n])).fold(0u64, |m, i| m | 1 << i)
+                };
+                assert_eq!(lanes::<G>(g.match_empty()), want(&|b| b == EMPTY), "n {n} pos {pos}");
+                assert_eq!(lanes::<G>(g.match_empty_or_deleted()), want(&|b| b & 0x80 != 0), "n {n} pos {pos}");
+            }
+        }
+    }
+
+    #[test]
+    fn swar_wrapped_load_rotates() {
+        check_wrapped::<Swar>(&mut 0x2468_ace0_1357_9bdf);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn avx512_wrapped_load_rotates() {
+        if !std::arch::is_x86_feature_detected!("avx512bw") {
+            return;
+        }
+        #[target_feature(enable = "avx512bw")]
+        fn run() {
+            check_wrapped::<Avx512>(&mut 0x1357_9bdf_2468_ace1);
         }
         unsafe { run() }
     }

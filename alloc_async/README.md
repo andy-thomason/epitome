@@ -257,8 +257,9 @@ requests harder.
 
 - Wake-up is wake-all, with no fairness.
 - Not `no_std`: the waiter list uses `std::sync::Mutex`.
-- `AHashMap` tables hold 64 extra control bytes whatever the probe, so a map of a few
-  entries costs about 100 bytes more than its buckets.
+- `AHashMap` tables under 512 buckets hold 64 extra control bytes (so a small map costs
+  about 100 bytes more than its buckets); larger tables have none, and a probe that runs
+  off the end is assembled from partial loads (masked on AVX512).
 - If a key's `Hash` impl panics while the table is rehashing, the map stays
   memory-safe but loses the entries that had not yet moved.
 - No `get_disjoint_mut`, no `HashMap::raw_entry`-style APIs.

@@ -242,9 +242,9 @@ fn string_model() {
 
 // --- AHashMap --------------------------------------------------------------
 
-/// Bytes of a table of `n` buckets: the buckets, a control byte each, and 64 repeated control bytes.
+/// Bytes of a table of `n` buckets: the buckets, a control byte each, and (below 512 buckets) 64 repeated control bytes.
 fn table_bytes<K, V>(n: usize) -> usize {
-    n * size_of::<(K, V)>() + n + 64
+    n * size_of::<(K, V)>() + n + if n < 512 { 64 } else { 0 }
 }
 
 fn check_map_charge<K, V, S>(m: &AHashMap<K, V, S>, used: usize) {

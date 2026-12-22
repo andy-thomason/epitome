@@ -1,12 +1,14 @@
 use crate::budget::{Budget, OverBudget};
 use crate::meter::Meter;
+use crate::raw::{GroupKind, RawIter, RawTable, buckets_for};
 use std::borrow::Borrow;
 use std::fmt;
 use std::hash::{BuildHasher, BuildHasherDefault, Hash, Hasher};
 use std::iter::FusedIterator;
 use std::marker::PhantomData;
-use std::mem::size_of;
+use std::mem::ManuallyDrop;
 use std::ops::Index;
+use std::ptr::{self, NonNull};
 
 /// Multiply-and-rotate hash: no `RandomState`, no per-map seed. Not
 /// resistant to collision attacks, so only for keys you trust.
@@ -67,29 +69,17 @@ impl Hasher for FxHasher {
 /// The default hasher: Fx, with no per-map seed.
 pub type FxBuildHasher = BuildHasherDefault<FxHasher>;
 
-const MIN_SLOTS: usize = 8;
-
-/// Slots (a power of two) needed to hold `entries` at a load factor of 3/4.
-fn slots_for(entries: usize) -> usize {
-    if entries == 0 {
-        0
-    } else {
-        entries.saturating_mul(4).div_ceil(3).checked_next_power_of_two().unwrap_or(usize::MAX).max(MIN_SLOTS)
-    }
-}
-
-/// Open-addressing hash map (linear probing, backward-shift deletion, load
-/// factor 3/4) whose table is charged to a [`Budget`]. Slots are indexed by
-/// the *high* bits of the hash, which is where a multiplicative hash is good.
+/// Hash map on a control-byte table, with an AVX512BW probe where the CPU has
+/// it and an 8-byte SWAR probe everywhere else, whose table is charged to a
+/// [`Budget`]. Load factor 7/8; one tag byte per bucket; a lookup compares a
+/// whole group of tags at once and touches a key only when its tag matches.
 ///
-/// Methods that can grow the table are `async` and have `try_*` forms.
+/// Methods that can grow the table are `async` and have `try_*` forms. The
+/// hasher's top bits should be well mixed (the default Fx hasher's are).
 pub struct AHashMap<K, V, S = FxBuildHasher> {
-    slots: Vec<Option<(K, V)>>,
-    len: usize,
-    /// `64 - log2(slots.len())`; unused while the table is empty.
-    shift: u32,
+    table: RawTable<(K, V)>,
     hasher: S,
-    meter: Meter, // last: drops after `slots`
+    meter: Meter, // last: drops after `table`
 }
 
 // --- construction ----------------------------------------------------------
@@ -103,6 +93,13 @@ impl<K, V> AHashMap<K, V, FxBuildHasher> {
     /// Charge a specific budget.
     pub fn new_in(budget: &'static Budget) -> Self {
         Self::with_hasher_in(budget, FxBuildHasher::default())
+    }
+
+    /// Like [`new_in`](Self::new_in) but forcing a probe implementation
+    /// (panics if this CPU cannot run it). For tests and benchmarks.
+    #[doc(hidden)]
+    pub fn new_in_with_group(budget: &'static Budget, kind: GroupKind) -> Self {
+        Self::with_hasher_in_with_group(budget, FxBuildHasher::default(), kind)
     }
 }
 
@@ -133,7 +130,12 @@ impl<K: Hash + Eq, V> AHashMap<K, V, FxBuildHasher> {
 }
 
 impl<K, V, S> AHashMap<K, V, S> {
-    const SLOT: usize = size_of::<Option<(K, V)>>();
+    /// Bytes a table of `buckets` buckets occupies: the buckets, one control
+    /// byte each, and 64 repeated control bytes. This is what the budget is
+    /// charged. (Capacity is 7/8 of the buckets, or `buckets - 1` below 8.)
+    pub const fn table_bytes_for(buckets: usize) -> usize {
+        RawTable::<(K, V)>::bytes_for(buckets)
+    }
 
     /// A map with your own hasher, charging the global budget.
     pub fn with_hasher(hasher: S) -> Self {
@@ -141,7 +143,15 @@ impl<K, V, S> AHashMap<K, V, S> {
     }
 
     pub fn with_hasher_in(budget: &'static Budget, hasher: S) -> Self {
-        AHashMap { slots: Vec::new(), len: 0, shift: 64, hasher, meter: Meter::new(budget) }
+        AHashMap { table: RawTable::new(GroupKind::detect()), hasher, meter: Meter::new(budget) }
+    }
+
+    /// Your own hasher and a forced probe implementation (panics if this CPU
+    /// cannot run it). For tests and benchmarks.
+    #[doc(hidden)]
+    pub fn with_hasher_in_with_group(budget: &'static Budget, hasher: S, kind: GroupKind) -> Self {
+        assert!(GroupKind::supported().contains(&kind), "{kind:?} is not supported on this CPU");
+        AHashMap { table: RawTable::new(kind), hasher, meter: Meter::new(budget) }
     }
 
     pub fn hasher(&self) -> &S {
@@ -151,21 +161,33 @@ impl<K, V, S> AHashMap<K, V, S> {
         self.meter.budget()
     }
     pub fn len(&self) -> usize {
-        self.len
+        self.table.len()
     }
     pub fn is_empty(&self) -> bool {
-        self.len == 0
+        self.table.len() == 0
     }
     /// Entries that fit before the table next grows.
     pub fn capacity(&self) -> usize {
-        self.slots.len() / 4 * 3
+        self.table.capacity()
+    }
+    /// Buckets in the table (zero before the first insert).
+    pub fn buckets(&self) -> usize {
+        self.table.buckets()
+    }
+    /// Bytes the table holds, which is what this map has charged.
+    pub fn table_bytes(&self) -> usize {
+        self.table.bytes()
+    }
+    /// The probe implementation this map uses.
+    pub fn group_kind(&self) -> GroupKind {
+        self.table.kind()
     }
 
     pub fn iter(&self) -> Iter<'_, K, V> {
-        Iter { inner: self.slots.iter(), left: self.len }
+        Iter { table: &self.table, raw: self.table.iter(), _lt: PhantomData }
     }
     pub fn iter_mut(&mut self) -> IterMut<'_, K, V> {
-        IterMut { inner: self.slots.iter_mut(), left: self.len }
+        IterMut { table: &self.table, raw: self.table.iter(), _lt: PhantomData }
     }
     pub fn keys(&self) -> Keys<'_, K, V> {
         Keys(self.iter())
@@ -185,34 +207,23 @@ impl<K, V, S> AHashMap<K, V, S> {
 
     /// Drop all entries, keeping the table (and its charge).
     pub fn clear(&mut self) {
-        self.slots.iter_mut().for_each(|s| *s = None);
-        self.len = 0;
+        self.table.clear();
     }
 
     /// Drop all entries and return the table's memory to the budget.
     pub fn clear_and_shrink(&mut self) {
-        self.slots = Vec::new();
-        self.len = 0;
-        self.shift = 64;
+        self.table = RawTable::new(self.table.kind());
         self.meter.settle(0);
     }
 
-    /// Remove and yield every entry, keeping the (now empty) table. The
-    /// table is emptied up front, so leaking the iterator is safe.
+    /// Remove and yield every entry, keeping the (now empty) table. The map
+    /// is emptied up front, so leaking the iterator is safe (it then leaks the
+    /// table's memory too, which stays charged).
     pub fn drain(&mut self) -> Drain<'_, K, V> {
-        let n = self.slots.len();
-        let mut fresh = Vec::with_capacity(n);
-        fresh.resize_with(n, || None);
-        let old = std::mem::replace(&mut self.slots, fresh);
-        let left = std::mem::take(&mut self.len);
-        Drain { inner: old.into_iter(), left, _lt: PhantomData }
-    }
-
-    /// Fresh empty table of `new_len` slots, entries moved by `place`.
-    fn fresh_table(new_len: usize) -> Vec<Option<(K, V)>> {
-        let mut fresh = Vec::with_capacity(new_len);
-        fresh.resize_with(new_len, || None);
-        fresh
+        let empty = RawTable::new(self.table.kind());
+        let old = std::mem::replace(&mut self.table, empty);
+        let raw = old.iter();
+        Drain { orig: NonNull::from(&mut self.table), table: ManuallyDrop::new(old), raw, _lt: PhantomData }
     }
 }
 
@@ -220,27 +231,30 @@ impl<K, V, S> AHashMap<K, V, S> {
 
 impl<K: Hash + Eq, V, S: BuildHasher> AHashMap<K, V, S> {
     #[inline]
-    fn ideal<Q: Hash + ?Sized>(&self, k: &Q) -> usize {
-        (self.hasher.hash_one(k) >> self.shift) as usize
+    fn find_hashed<Q>(&self, hash: u64, k: &Q) -> Option<usize>
+    where
+        K: Borrow<Q>,
+        Q: Eq + ?Sized,
+    {
+        self.table.find(hash, |b| b.0.borrow() == k)
     }
 
+    #[inline]
     fn find<Q>(&self, k: &Q) -> Option<usize>
     where
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
-        if self.len == 0 {
-            return None;
-        }
-        let mask = self.slots.len() - 1;
-        let mut i = self.ideal(k);
-        loop {
-            match &self.slots[i] {
-                None => return None,
-                Some((sk, _)) if sk.borrow() == k => return Some(i),
-                _ => i = (i + 1) & mask,
-            }
-        }
+        self.find_hashed(self.hasher.hash_one(k), k)
+    }
+
+    #[inline]
+    fn entry_at(&self, i: usize) -> &(K, V) {
+        unsafe { &*self.table.bucket(i) }
+    }
+    #[inline]
+    fn entry_at_mut(&mut self, i: usize) -> &mut (K, V) {
+        unsafe { &mut *self.table.bucket(i) }
     }
 
     pub fn get<Q>(&self, k: &Q) -> Option<&V>
@@ -248,7 +262,7 @@ impl<K: Hash + Eq, V, S: BuildHasher> AHashMap<K, V, S> {
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
-        self.find(k).map(|i| &self.slots[i].as_ref().unwrap().1)
+        self.find(k).map(|i| &self.entry_at(i).1)
     }
     pub fn get_key_value<Q>(&self, k: &Q) -> Option<(&K, &V)>
     where
@@ -256,7 +270,7 @@ impl<K: Hash + Eq, V, S: BuildHasher> AHashMap<K, V, S> {
         Q: Hash + Eq + ?Sized,
     {
         self.find(k).map(|i| {
-            let (k, v) = self.slots[i].as_ref().unwrap();
+            let (k, v) = self.entry_at(i);
             (k, v)
         })
     }
@@ -265,7 +279,7 @@ impl<K: Hash + Eq, V, S: BuildHasher> AHashMap<K, V, S> {
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
-        self.find(k).map(|i| &mut self.slots[i].as_mut().unwrap().1)
+        self.find(k).map(|i| &mut self.entry_at_mut(i).1)
     }
     pub fn contains_key<Q>(&self, k: &Q) -> bool
     where
@@ -275,38 +289,20 @@ impl<K: Hash + Eq, V, S: BuildHasher> AHashMap<K, V, S> {
         self.find(k).is_some()
     }
 
-    fn needs_grow(&self) -> bool {
-        (self.len + 1) * 4 > self.slots.len() * 3
-    }
-    fn next_len(&self) -> usize {
-        (self.slots.len() * 2).max(MIN_SLOTS)
-    }
-
-    /// Place a key known to be absent, with room guaranteed. Returns its slot.
-    fn place(&mut self, k: K, v: V) -> usize {
-        let mask = self.slots.len() - 1;
-        let mut i = self.ideal(&k);
-        while self.slots[i].is_some() {
-            i = (i + 1) & mask;
-        }
-        self.slots[i] = Some((k, v));
-        self.len += 1;
-        i
+    /// Buckets for the next insert when the table is out of room: grow when
+    /// it is full, or rebuild at the same size to clear tombstones.
+    fn buckets_for_one_more(&self) -> usize {
+        buckets_for(self.table.len() + 1).max(self.table.buckets())
     }
 
-    /// Move every entry into a table of `new_len` slots (a power of two that
-    /// holds them), and bring the charge to the new size. Memory for a larger
-    /// table must already be charged by the caller.
-    fn rebuild(&mut self, new_len: usize) {
-        debug_assert!(new_len.is_power_of_two() && new_len >= MIN_SLOTS && self.len * 4 <= new_len * 3);
-        let old = std::mem::replace(&mut self.slots, Self::fresh_table(new_len));
-        self.shift = 64 - new_len.trailing_zeros();
-        self.len = 0;
-        for (k, v) in old.into_iter().flatten() {
-            self.place(k, v);
-        }
+    /// Move every entry into a table of `buckets`, and bring the charge to the
+    /// new size. Memory for a larger table must already be charged by the
+    /// caller.
+    fn rebuild(&mut self, buckets: usize) {
+        let hasher = &self.hasher;
+        self.table.resize(buckets, |b| hasher.hash_one(&b.0));
         // The old table is freed by now: charge exactly the new one.
-        self.meter.settle(new_len * Self::SLOT);
+        self.meter.settle(self.table.bytes());
     }
 
     /// Rehashing holds the old and new tables at once, so the accurate charge
@@ -315,40 +311,40 @@ impl<K: Hash + Eq, V, S: BuildHasher> AHashMap<K, V, S> {
     /// asked for, and insisting on the transient peak could make a table
     /// deadlock against itself. The peak is then under-counted by the old
     /// table's size for the duration of the rehash.
-    async fn grow_slots(&mut self, new_len: usize) -> Result<(), OverBudget> {
-        let full = new_len.saturating_mul(Self::SLOT);
+    async fn grow_buckets(&mut self, buckets: usize) -> Result<(), OverBudget> {
+        let full = Self::table_bytes_for(buckets);
         if self.meter.try_charge(full).is_err() {
             let net = full.saturating_sub(self.meter.charged());
             self.meter.charge(net).await?;
         }
-        self.rebuild(new_len);
+        self.rebuild(buckets);
         Ok(())
     }
 
-    fn try_grow_slots(&mut self, new_len: usize) -> Result<(), OverBudget> {
-        let full = new_len.saturating_mul(Self::SLOT);
+    fn try_grow_buckets(&mut self, buckets: usize) -> Result<(), OverBudget> {
+        let full = Self::table_bytes_for(buckets);
         if self.meter.try_charge(full).is_err() {
             let net = full.saturating_sub(self.meter.charged());
             self.meter.try_charge(net)?;
         }
-        self.rebuild(new_len);
+        self.rebuild(buckets);
         Ok(())
     }
 
     /// Make room for `additional` more entries without growing again.
     pub async fn reserve(&mut self, additional: usize) -> Result<(), OverBudget> {
-        let want = slots_for(self.len.saturating_add(additional));
-        if want > self.slots.len() {
-            self.grow_slots(want).await?;
+        if additional > self.table.growth_left() {
+            let want = buckets_for(self.table.len().saturating_add(additional)).max(self.table.buckets());
+            self.grow_buckets(want).await?;
         }
         Ok(())
     }
 
     /// Never suspends.
     pub fn try_reserve(&mut self, additional: usize) -> Result<(), OverBudget> {
-        let want = slots_for(self.len.saturating_add(additional));
-        if want > self.slots.len() {
-            self.try_grow_slots(want)?;
+        if additional > self.table.growth_left() {
+            let want = buckets_for(self.table.len().saturating_add(additional)).max(self.table.buckets());
+            self.try_grow_buckets(want)?;
         }
         Ok(())
     }
@@ -360,10 +356,10 @@ impl<K: Hash + Eq, V, S: BuildHasher> AHashMap<K, V, S> {
 
     /// Shrink the table, keeping room for at least `min_capacity` entries.
     pub fn shrink_to(&mut self, min_capacity: usize) {
-        let want = slots_for(self.len.max(min_capacity));
+        let want = buckets_for(self.table.len().max(min_capacity));
         if want == 0 {
             self.clear_and_shrink();
-        } else if want < self.slots.len() {
+        } else if want < self.table.buckets() {
             self.rebuild(want);
         }
     }
@@ -372,27 +368,27 @@ impl<K: Hash + Eq, V, S: BuildHasher> AHashMap<K, V, S> {
     /// full). Replacing an existing key never grows. On failure the pair is
     /// handed back.
     pub async fn insert(&mut self, k: K, v: V) -> Result<Option<V>, OverBudget<(K, V)>> {
-        if let Some(i) = self.find(&k) {
-            let slot = &mut self.slots[i].as_mut().unwrap().1;
-            return Ok(Some(std::mem::replace(slot, v)));
+        let hash = self.hasher.hash_one(&k);
+        if let Some(i) = self.find_hashed(hash, &k) {
+            return Ok(Some(std::mem::replace(&mut self.entry_at_mut(i).1, v)));
         }
-        if self.needs_grow() && self.grow_slots(self.next_len()).await.is_err() {
+        if self.table.growth_left() == 0 && self.grow_buckets(self.buckets_for_one_more()).await.is_err() {
             return Err(OverBudget((k, v)));
         }
-        self.place(k, v);
+        self.table.insert_no_grow(hash, (k, v));
         Ok(None)
     }
 
     /// Never suspends.
     pub fn try_insert(&mut self, k: K, v: V) -> Result<Option<V>, OverBudget<(K, V)>> {
-        if let Some(i) = self.find(&k) {
-            let slot = &mut self.slots[i].as_mut().unwrap().1;
-            return Ok(Some(std::mem::replace(slot, v)));
+        let hash = self.hasher.hash_one(&k);
+        if let Some(i) = self.find_hashed(hash, &k) {
+            return Ok(Some(std::mem::replace(&mut self.entry_at_mut(i).1, v)));
         }
-        if self.needs_grow() && self.try_grow_slots(self.next_len()).is_err() {
+        if self.table.growth_left() == 0 && self.try_grow_buckets(self.buckets_for_one_more()).is_err() {
             return Err(OverBudget((k, v)));
         }
-        self.place(k, v);
+        self.table.insert_no_grow(hash, (k, v));
         Ok(None)
     }
 
@@ -407,26 +403,6 @@ impl<K: Hash + Eq, V, S: BuildHasher> AHashMap<K, V, S> {
             self.insert(k, v).await?;
         }
         Ok(())
-    }
-
-    /// Remove the entry in slot `hole`, shifting later entries of its probe
-    /// run back so lookups stay correct.
-    fn remove_index(&mut self, mut hole: usize) -> (K, V) {
-        let kv = self.slots[hole].take().unwrap();
-        self.len -= 1;
-        let mask = self.slots.len() - 1;
-        let mut j = hole;
-        loop {
-            j = (j + 1) & mask;
-            let Some((sk, _)) = &self.slots[j] else { break };
-            let ideal = self.ideal(sk);
-            // Move back if the hole lies on the path from its ideal slot.
-            if (j.wrapping_sub(ideal) & mask) >= (j.wrapping_sub(hole) & mask) {
-                self.slots[hole] = self.slots[j].take();
-                hole = j;
-            }
-        }
-        kv
     }
 
     /// Remove a key. The table does not shrink; see `shrink_to_fit`.
@@ -444,31 +420,26 @@ impl<K: Hash + Eq, V, S: BuildHasher> AHashMap<K, V, S> {
         Q: Hash + Eq + ?Sized,
     {
         let i = self.find(k)?;
-        Some(self.remove_index(i))
+        Some(self.table.remove(i))
     }
 
-    /// Keep only the entries for which `f` returns true. Rebuilds into a
-    /// fresh table of the same size (uncharged transient), so `f` sees each
-    /// entry exactly once.
+    /// Keep only the entries for which `f` returns true, visiting each once.
     pub fn retain<F: FnMut(&K, &mut V) -> bool>(&mut self, mut f: F) {
-        if self.len == 0 {
-            return;
-        }
-        let n = self.slots.len();
-        let old = std::mem::replace(&mut self.slots, Self::fresh_table(n));
-        self.len = 0;
-        for (k, mut v) in old.into_iter().flatten() {
-            if f(&k, &mut v) {
-                self.place(k, v);
+        let mut it = self.table.iter();
+        while let Some(i) = it.next() {
+            let (k, v) = unsafe { &mut *self.table.bucket(i) };
+            if !f(k, v) {
+                drop(self.table.remove(i));
             }
         }
     }
 
     /// Look a key up for in-place update or insertion.
     pub fn entry(&mut self, key: K) -> Entry<'_, K, V, S> {
-        match self.find(&key) {
+        let hash = self.hasher.hash_one(&key);
+        match self.find_hashed(hash, &key) {
             Some(idx) => Entry::Occupied(OccupiedEntry { map: self, idx }),
-            None => Entry::Vacant(VacantEntry { map: self, key }),
+            None => Entry::Vacant(VacantEntry { map: self, key, hash }),
         }
     }
 
@@ -480,7 +451,7 @@ impl<K: Hash + Eq, V, S: BuildHasher> AHashMap<K, V, S> {
         S: Clone,
     {
         let mut meter = Meter::new(self.meter.budget());
-        meter.try_charge(self.slots.len() * Self::SLOT)?;
+        meter.try_charge(self.table.bytes())?;
         Ok(self.clone_with(meter))
     }
 
@@ -492,7 +463,7 @@ impl<K: Hash + Eq, V, S: BuildHasher> AHashMap<K, V, S> {
         S: Clone,
     {
         let mut meter = Meter::new(self.meter.budget());
-        meter.charge(self.slots.len() * Self::SLOT).await?;
+        meter.charge(self.table.bytes()).await?;
         Ok(self.clone_with(meter))
     }
 
@@ -502,13 +473,7 @@ impl<K: Hash + Eq, V, S: BuildHasher> AHashMap<K, V, S> {
         V: Clone,
         S: Clone,
     {
-        AHashMap {
-            slots: self.slots.clone(),
-            len: self.len,
-            shift: self.shift,
-            hasher: self.hasher.clone(),
-            meter,
-        }
+        AHashMap { table: self.table.clone_table(), hasher: self.hasher.clone(), meter }
     }
 }
 
@@ -528,6 +493,7 @@ pub struct OccupiedEntry<'a, K, V, S> {
 pub struct VacantEntry<'a, K, V, S> {
     map: &'a mut AHashMap<K, V, S>,
     key: K,
+    hash: u64,
 }
 
 impl<'a, K: Hash + Eq, V, S: BuildHasher> Entry<'a, K, V, S> {
@@ -592,16 +558,16 @@ impl<'a, K: Hash + Eq, V, S: BuildHasher> Entry<'a, K, V, S> {
 
 impl<'a, K: Hash + Eq, V, S: BuildHasher> OccupiedEntry<'a, K, V, S> {
     pub fn key(&self) -> &K {
-        &self.map.slots[self.idx].as_ref().unwrap().0
+        &self.map.entry_at(self.idx).0
     }
     pub fn get(&self) -> &V {
-        &self.map.slots[self.idx].as_ref().unwrap().1
+        &self.map.entry_at(self.idx).1
     }
     pub fn get_mut(&mut self) -> &mut V {
-        &mut self.map.slots[self.idx].as_mut().unwrap().1
+        &mut self.map.entry_at_mut(self.idx).1
     }
     pub fn into_mut(self) -> &'a mut V {
-        &mut self.map.slots[self.idx].as_mut().unwrap().1
+        &mut self.map.entry_at_mut(self.idx).1
     }
     /// Replace the value, returning the old one.
     pub fn insert(&mut self, v: V) -> V {
@@ -611,7 +577,7 @@ impl<'a, K: Hash + Eq, V, S: BuildHasher> OccupiedEntry<'a, K, V, S> {
         self.remove_entry().1
     }
     pub fn remove_entry(self) -> (K, V) {
-        self.map.remove_index(self.idx)
+        self.map.table.remove(self.idx)
     }
 }
 
@@ -619,6 +585,7 @@ impl<'a, K: Hash + Eq, V, S: BuildHasher> OccupiedEntry<'a, K, V, S> {
 struct Placed<'a, K, V, S> {
     map: &'a mut AHashMap<K, V, S>,
     key: K,
+    hash: u64,
 }
 
 impl<'a, K: Hash + Eq, V, S: BuildHasher> Placed<'a, K, V, S> {
@@ -626,8 +593,8 @@ impl<'a, K: Hash + Eq, V, S: BuildHasher> Placed<'a, K, V, S> {
         &self.key
     }
     fn place(self, v: V) -> &'a mut V {
-        let i = self.map.place(self.key, v);
-        &mut self.map.slots[i].as_mut().unwrap().1
+        let i = self.map.table.insert_no_grow(self.hash, (self.key, v));
+        &mut self.map.entry_at_mut(i).1
     }
 }
 
@@ -641,11 +608,11 @@ impl<'a, K: Hash + Eq, V, S: BuildHasher> VacantEntry<'a, K, V, S> {
 
     /// Wait for room, handing back the key if it can never fit.
     async fn into_room(self) -> Result<Placed<'a, K, V, S>, OverBudget<K>> {
-        let VacantEntry { map, key } = self;
-        if map.needs_grow() && map.grow_slots(map.next_len()).await.is_err() {
+        let VacantEntry { map, key, hash } = self;
+        if map.table.growth_left() == 0 && map.grow_buckets(map.buckets_for_one_more()).await.is_err() {
             return Err(OverBudget(key));
         }
-        Ok(Placed { map, key })
+        Ok(Placed { map, key, hash })
     }
 
     /// Insert, waiting for memory. On failure the pair is handed back.
@@ -664,60 +631,56 @@ impl<'a, K: Hash + Eq, V, S: BuildHasher> VacantEntry<'a, K, V, S> {
 
     /// Never suspends.
     pub fn try_insert(self, v: V) -> Result<&'a mut V, OverBudget<(K, V)>> {
-        let VacantEntry { map, key } = self;
-        if map.needs_grow() && map.try_grow_slots(map.next_len()).is_err() {
+        let VacantEntry { map, key, hash } = self;
+        if map.table.growth_left() == 0 && map.try_grow_buckets(map.buckets_for_one_more()).is_err() {
             return Err(OverBudget((key, v)));
         }
-        Ok(Placed { map, key }.place(v))
+        Ok(Placed { map, key, hash }.place(v))
     }
 }
 
 // --- iterators -------------------------------------------------------------
 
 pub struct Iter<'a, K, V> {
-    inner: std::slice::Iter<'a, Option<(K, V)>>,
-    left: usize,
+    table: &'a RawTable<(K, V)>,
+    raw: RawIter,
+    _lt: PhantomData<&'a (K, V)>,
 }
 impl<'a, K, V> Iterator for Iter<'a, K, V> {
     type Item = (&'a K, &'a V);
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        for s in self.inner.by_ref() {
-            if let Some((k, v)) = s {
-                self.left -= 1;
-                return Some((k, v));
-            }
-        }
-        None
+        let i = self.raw.next()?;
+        let (k, v) = unsafe { &*self.table.bucket(i) };
+        Some((k, v))
     }
     fn size_hint(&self) -> (usize, Option<usize>) {
-        (self.left, Some(self.left))
+        (self.raw.remaining(), Some(self.raw.remaining()))
     }
 }
 impl<K, V> ExactSizeIterator for Iter<'_, K, V> {}
 impl<K, V> FusedIterator for Iter<'_, K, V> {}
 impl<K, V> Clone for Iter<'_, K, V> {
     fn clone(&self) -> Self {
-        Iter { inner: self.inner.clone(), left: self.left }
+        Iter { table: self.table, raw: self.raw.clone(), _lt: PhantomData }
     }
 }
 
 pub struct IterMut<'a, K, V> {
-    inner: std::slice::IterMut<'a, Option<(K, V)>>,
-    left: usize,
+    table: &'a RawTable<(K, V)>,
+    raw: RawIter,
+    _lt: PhantomData<&'a mut (K, V)>,
 }
 impl<'a, K, V> Iterator for IterMut<'a, K, V> {
     type Item = (&'a K, &'a mut V);
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        for s in self.inner.by_ref() {
-            if let Some((k, v)) = s {
-                self.left -= 1;
-                return Some((&*k, v));
-            }
-        }
-        None
+        let i = self.raw.next()?;
+        let (k, v) = unsafe { &mut *self.table.bucket(i) };
+        Some((&*k, v))
     }
     fn size_hint(&self) -> (usize, Option<usize>) {
-        (self.left, Some(self.left))
+        (self.raw.remaining(), Some(self.raw.remaining()))
     }
 }
 impl<K, V> ExactSizeIterator for IterMut<'_, K, V> {}
@@ -761,60 +724,74 @@ impl<K, V> ExactSizeIterator for ValuesMut<'_, K, V> {}
 
 /// Owning iterator. Keeps the table's charge until it is dropped.
 pub struct IntoIter<K, V> {
-    inner: std::vec::IntoIter<Option<(K, V)>>,
-    left: usize,
+    table: RawTable<(K, V)>,
+    raw: RawIter,
     _meter: Meter, // last: the table is freed first
 }
 impl<K, V> Iterator for IntoIter<K, V> {
     type Item = (K, V);
     fn next(&mut self) -> Option<(K, V)> {
-        for s in self.inner.by_ref() {
-            if let Some(kv) = s {
-                self.left -= 1;
-                return Some(kv);
-            }
-        }
-        None
+        let i = self.raw.next()?;
+        Some(unsafe { ptr::read(self.table.bucket(i)) })
     }
     fn size_hint(&self) -> (usize, Option<usize>) {
-        (self.left, Some(self.left))
+        (self.raw.remaining(), Some(self.raw.remaining()))
     }
 }
 impl<K, V> ExactSizeIterator for IntoIter<K, V> {}
 impl<K, V> FusedIterator for IntoIter<K, V> {}
+impl<K, V> Drop for IntoIter<K, V> {
+    fn drop(&mut self) {
+        // Drop what was not yielded; the rest of the table holds nothing.
+        while let Some(i) = self.raw.next() {
+            unsafe { ptr::drop_in_place(self.table.bucket(i)) };
+        }
+        self.table.forget_items();
+    }
+}
 
 /// Iterator returned by [`AHashMap::drain`].
 pub struct Drain<'a, K, V> {
-    inner: std::vec::IntoIter<Option<(K, V)>>,
-    left: usize,
-    _lt: PhantomData<&'a mut ()>,
+    orig: NonNull<RawTable<(K, V)>>,
+    table: ManuallyDrop<RawTable<(K, V)>>,
+    raw: RawIter,
+    _lt: PhantomData<&'a mut (K, V)>,
 }
+unsafe impl<K: Send, V: Send> Send for Drain<'_, K, V> {}
+unsafe impl<K: Sync, V: Sync> Sync for Drain<'_, K, V> {}
 impl<K, V> Iterator for Drain<'_, K, V> {
     type Item = (K, V);
     fn next(&mut self) -> Option<(K, V)> {
-        for s in self.inner.by_ref() {
-            if let Some(kv) = s {
-                self.left -= 1;
-                return Some(kv);
-            }
-        }
-        None
+        let i = self.raw.next()?;
+        Some(unsafe { ptr::read(self.table.bucket(i)) })
     }
     fn size_hint(&self) -> (usize, Option<usize>) {
-        (self.left, Some(self.left))
+        (self.raw.remaining(), Some(self.raw.remaining()))
     }
 }
 impl<K, V> ExactSizeIterator for Drain<'_, K, V> {}
 impl<K, V> FusedIterator for Drain<'_, K, V> {}
+impl<K, V> Drop for Drain<'_, K, V> {
+    fn drop(&mut self) {
+        while let Some(i) = self.raw.next() {
+            unsafe { ptr::drop_in_place(self.table.bucket(i)) };
+        }
+        self.table.clear_no_drop();
+        // Hand the emptied table back to the map it came from.
+        unsafe { ptr::write(self.orig.as_ptr(), ManuallyDrop::take(&mut self.table)) };
+    }
+}
 
 impl<K, V, S> IntoIterator for AHashMap<K, V, S> {
     type Item = (K, V);
     type IntoIter = IntoIter<K, V>;
     fn into_iter(self) -> IntoIter<K, V> {
-        let AHashMap { slots, len, meter, .. } = self;
-        IntoIter { inner: slots.into_iter(), left: len, _meter: meter }
+        let AHashMap { table, meter, .. } = self;
+        let raw = table.iter();
+        IntoIter { table, raw, _meter: meter }
     }
 }
+
 impl<'a, K, V, S> IntoIterator for &'a AHashMap<K, V, S> {
     type Item = (&'a K, &'a V);
     type IntoIter = Iter<'a, K, V>;
@@ -846,7 +823,7 @@ impl<K: fmt::Debug, V: fmt::Debug, S> fmt::Debug for AHashMap<K, V, S> {
 
 impl<K: Hash + Eq, V: PartialEq, S: BuildHasher> PartialEq for AHashMap<K, V, S> {
     fn eq(&self, other: &Self) -> bool {
-        self.len == other.len && self.iter().all(|(k, v)| other.get(k).is_some_and(|ov| v == ov))
+        self.len() == other.len() && self.iter().all(|(k, v)| other.get(k).is_some_and(|ov| v == ov))
     }
 }
 impl<K: Hash + Eq, V: Eq, S: BuildHasher> Eq for AHashMap<K, V, S> {}

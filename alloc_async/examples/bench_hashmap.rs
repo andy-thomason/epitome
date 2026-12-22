@@ -1,14 +1,15 @@
 //! AHashMap against std's HashMap.
 //! Run with `cargo run --release -p alloc_async --example bench_hashmap`.
 //!
-//! Four contenders:
+//! Five contenders:
 //!   std/SipHash  std::collections::HashMap with its default RandomState
 //!   std/Fx       std HashMap with our Fx hasher (isolates the hash from the table)
-//!   A/try        AHashMap::try_insert  (budget accounting, no await)
-//!   A/async      AHashMap::insert polled directly (what an executor would do)
+//!   A/avx512     AHashMap probing 64 control bytes at a time (AVX512BW, mask registers)
+//!   A/swar       AHashMap probing 8 control bytes at a time in a u64 (any CPU)
+//!   A/async      AHashMap::insert polled directly (what an executor would do), best probe for this CPU
 //! The budget is unlimited, so nothing waits: this measures overhead only.
 
-use alloc_async::{AHashMap, Budget, FxBuildHasher};
+use alloc_async::{AHashMap, Budget, FxBuildHasher, GroupKind};
 use std::collections::HashMap;
 use std::future::Future;
 use std::hash::Hash;
@@ -30,7 +31,8 @@ trait Bench<K> {
 
 struct StdSip<K>(HashMap<K, u64>);
 struct StdFx<K>(HashMap<K, u64, FxBuildHasher>);
-struct ATry<K>(AHashMap<K, u64>);
+struct AAvx<K>(AHashMap<K, u64>);
+struct ASwar<K>(AHashMap<K, u64>);
 struct AAsync<K>(AHashMap<K, u64>);
 
 macro_rules! std_impl {
@@ -59,11 +61,11 @@ std_impl!(StdSip, "std/SipHash", |cap| if cap == 0 { HashMap::new() } else { Has
 std_impl!(StdFx, "std/Fx", |cap| HashMap::with_capacity_and_hasher(cap, FxBuildHasher::default()));
 
 macro_rules! a_impl {
-    ($t:ident, $name:expr, |$m:ident, $k:ident, $v:ident| $ins:expr) => {
+    ($t:ident, $name:expr, $kind:expr, |$m:ident, $k:ident, $v:ident| $ins:expr) => {
         impl<K: Hash + Eq> Bench<K> for $t<K> {
             const NAME: &'static str = $name;
             fn new(cap: usize) -> Self {
-                let mut m = AHashMap::new_in(&BUDGET);
+                let mut m = AHashMap::new_in_with_group(&BUDGET, $kind);
                 if cap > 0 {
                     m.try_reserve(cap).unwrap();
                 }
@@ -86,10 +88,13 @@ macro_rules! a_impl {
         }
     };
 }
-a_impl!(ATry, "A/try", |m, k, v| {
+a_impl!(AAvx, "A/avx512", GroupKind::detect(), |m, k, v| {
     m.try_insert(k, v).ok().unwrap();
 });
-a_impl!(AAsync, "A/async", |m, k, v| {
+a_impl!(ASwar, "A/swar", GroupKind::Swar, |m, k, v| {
+    m.try_insert(k, v).ok().unwrap();
+});
+a_impl!(AAsync, "A/async", GroupKind::detect(), |m, k, v| {
     let mut cx = Context::from_waker(Waker::noop());
     let mut f = pin!(m.insert(k, v));
     match f.as_mut().poll(&mut cx) {
@@ -173,29 +178,35 @@ fn compare<K: Clone + Hash + Eq>(label: &str, keys: Vec<K>, miss: Vec<K>, reps: 
     let r = [
         run::<K, StdSip<K>>(&keys, &miss, &order, reps),
         run::<K, StdFx<K>>(&keys, &miss, &order, reps),
-        run::<K, ATry<K>>(&keys, &miss, &order, reps),
+        run::<K, AAvx<K>>(&keys, &miss, &order, reps),
+        run::<K, ASwar<K>>(&keys, &miss, &order, reps),
         run::<K, AAsync<K>>(&keys, &miss, &order, reps),
     ];
     println!("\n### {label}, N = {n}   (ns per element, best of {reps})");
-    println!("| phase | std/SipHash | std/Fx | A/try | A/async | A/try vs std/SipHash | A/try vs std/Fx |");
-    println!("|---|---:|---:|---:|---:|---:|---:|");
+    println!("| phase | std/SipHash | std/Fx | A/avx512 | A/swar | A/async | avx512 vs SipHash | avx512 vs std/Fx | swar vs std/Fx |");
+    println!("|---|---:|---:|---:|---:|---:|---:|---:|---:|");
     for (p, name) in PHASES.iter().enumerate() {
         println!(
-            "| {name} | {:.1} | {:.1} | {:.1} | {:.1} | {:.2}x | {:.2}x |",
+            "| {name} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} | {:.2}x | {:.2}x | {:.2}x |",
             r[0][p],
             r[1][p],
             r[2][p],
             r[3][p],
+            r[4][p],
             r[0][p] / r[2][p],
-            r[1][p] / r[2][p]
+            r[1][p] / r[2][p],
+            r[1][p] / r[3][p]
         );
     }
 }
 
 fn main() {
-    println!("contenders: {} | {} | {} | {}", <StdSip<u64> as Bench<u64>>::NAME, <StdFx<u64> as Bench<u64>>::NAME,
-        <ATry<u64> as Bench<u64>>::NAME, <AAsync<u64> as Bench<u64>>::NAME);
-    println!("(speedup > 1.00x means A/try is faster)");
+    let kind = GroupKind::detect();
+    println!("this CPU runs: {:?}; \"A/avx512\" below uses {kind:?}", GroupKind::supported());
+    if kind == GroupKind::Swar {
+        println!("(no AVX512BW here: the A/avx512 column is the SWAR probe too)");
+    }
+    println!("(speedup > 1.00x means AHashMap is faster)");
     for &n in &[1_000usize, 100_000, 1_000_000] {
         let reps = (4_000_000 / n).clamp(3, 40);
         let seq: Vec<u64> = (0..n as u64).collect();

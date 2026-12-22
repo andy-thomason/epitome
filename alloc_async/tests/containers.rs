@@ -242,13 +242,17 @@ fn string_model() {
 
 // --- AHashMap --------------------------------------------------------------
 
-fn slot_bytes<K, V>() -> usize {
-    size_of::<Option<(K, V)>>()
+/// Bytes of a table of `n` buckets: the buckets, a control byte each, and 64 repeated control bytes.
+fn table_bytes<K, V>(n: usize) -> usize {
+    n * size_of::<(K, V)>() + n + 64
 }
 
 fn check_map_charge<K, V, S>(m: &AHashMap<K, V, S>, used: usize) {
-    let slots = m.capacity() / 3 * 4;
-    assert_eq!(used, slots * slot_bytes::<K, V>(), "the table's bytes are what the budget holds");
+    let n = m.buckets();
+    let expect = if n == 0 { 0 } else { table_bytes::<K, V>(n) };
+    assert_eq!(used, expect, "the table's bytes are what the budget holds");
+    assert_eq!(m.table_bytes(), expect);
+    assert_eq!(AHashMap::<K, V, S>::table_bytes_for(n), expect);
 }
 
 #[test]
@@ -416,10 +420,9 @@ fn hashmap_entry_api() {
 
 #[test]
 fn hashmap_entry_failure_hands_back_and_skips_the_closure() {
-    let slot = slot_bytes::<u32, u32>();
-    let b = budget(8 * slot); // exactly one 8-slot table
+    let b = budget(table_bytes::<u32, u32>(8)); // exactly one 8-bucket table
     let mut m = AHashMap::<u32, u32>::new_in(b);
-    for k in 0..6 {
+    for k in 0..7 {
         block_on(m.entry(k).or_insert(k)).unwrap();
     }
     // The table is full and cannot grow: try_ fails at once...
@@ -428,11 +431,11 @@ fn hashmap_entry_failure_hands_back_and_skips_the_closure() {
         Entry::Occupied(_) => panic!(),
     }
     assert_eq!(m.entry(98).try_or_insert(1), Err(OverBudget((98, 1))));
-    assert_eq!(m.len(), 6);
+    assert_eq!(m.len(), 7);
     // ...and an occupied entry still works.
     assert_eq!(m.entry(3).try_or_insert(0), Ok(&mut 3));
     // The async path with an impossible table (> limit) errors without calling f.
-    let tiny = budget(2 * slot);
+    let tiny = budget(table_bytes::<u32, u32>(4) - 1);
     let mut t = AHashMap::<u32, u32>::new_in(tiny);
     let called = Cell::new(false);
     let r = block_on(t.entry(1).or_insert_with(|| {
@@ -509,7 +512,7 @@ fn hashmap_capacity_and_reserve() {
         block_on(m.insert(k, k)).unwrap();
     }
     assert_eq!(m.capacity(), cap, "no growth within the reserved capacity");
-    let t = budget(8 * slot_bytes::<u32, u32>());
+    let t = budget(table_bytes::<u32, u32>(8));
     let mut small = AHashMap::<u32, u32>::new_in(t);
     assert!(small.try_reserve(1000).is_err());
     assert_eq!(small.capacity(), 0);
@@ -523,15 +526,15 @@ fn hashmap_extend_from_iter_and_clone() {
     assert_eq!(m.len(), 50);
     let c = m.try_clone().unwrap();
     assert_eq!(c, m);
-    assert_eq!(b.used(), 2 * m.capacity() / 3 * 4 * slot_bytes::<u32, u32>());
+    assert_eq!(b.used(), 2 * table_bytes::<u32, u32>(m.buckets()));
     let mut d = block_on(m.clone_async()).unwrap();
     assert_eq!(d, m);
     block_on(d.insert(0, 999)).unwrap();
     assert_ne!(d, m);
     drop((c, d));
-    assert_eq!(b.used(), m.capacity() / 3 * 4 * slot_bytes::<u32, u32>());
+    assert_eq!(b.used(), table_bytes::<u32, u32>(m.buckets()));
     // Not enough room for a copy: try_clone fails and leaves nothing behind.
-    let t = budget(12 * slot_bytes::<u32, u32>());
+    let t = budget(table_bytes::<u32, u32>(8) * 3 / 2); // the table fits, a copy of it does not
     let mut small = AHashMap::<u32, u32>::new_in(t);
     for k in 0..6 {
         block_on(small.insert(k, k)).unwrap();
@@ -545,8 +548,7 @@ fn hashmap_extend_from_iter_and_clone() {
 #[test]
 fn hashmap_failed_insert_leaves_the_map_unchanged() {
     for seed in 1..=40u64 {
-        let slot = slot_bytes::<u32, Tracked>();
-        let b = budget(16 * slot);
+        let b = budget(table_bytes::<u32, Tracked>(16));
         let live = Rc::new(Cell::new(0));
         let mut rng = Rng(seed * 13 + 5);
         let mut m = AHashMap::<u32, Tracked>::new_in(b);

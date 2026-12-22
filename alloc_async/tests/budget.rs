@@ -153,22 +153,21 @@ fn hashmap_string_keys_borrowed_lookup() {
 
 #[test]
 fn hashmap_insert_pends_when_table_cannot_grow() {
-    let slot = std::mem::size_of::<Option<(u64, u64)>>();
-    let b = budget(8 * slot);
+    let b = budget(AHashMap::<u64, u64>::table_bytes_for(8));
     let mut m = AHashMap::<u64, u64>::new_in(b);
-    for i in 0..6 {
-        block_on(m.insert(i, i)).unwrap(); // 8 slots hold 6
+    for i in 0..7 {
+        block_on(m.insert(i, i)).unwrap(); // 8 buckets hold 7
     }
-    assert!(m.try_insert(6, 6).is_err()); // growing needs 8 more slots; none free
+    assert!(m.try_insert(7, 7).is_err()); // growing needs a bigger table; none free
     let (w, _) = waker();
     let mut cx = Context::from_waker(&w);
     {
-        let mut fut = pin!(m.insert(6, 6));
+        let mut fut = pin!(m.insert(7, 7));
         assert!(fut.as_mut().poll(&mut cx).is_pending());
     }
-    assert_eq!(m.len(), 6);
+    assert_eq!(m.len(), 7);
     // A table larger than the whole budget is refused outright, not awaited.
-    let tiny = budget(4 * slot);
+    let tiny = budget(AHashMap::<u64, u64>::table_bytes_for(4) - 1);
     let mut m2 = AHashMap::<u64, u64>::new_in(tiny);
     assert_eq!(block_on(m2.insert(1, 1)), Err(OverBudget((1, 1))));
 }

@@ -93,15 +93,15 @@ fn control_waiter_resumes_when_holder_finishes() {
 /// whose final size fits no longer deadlocks against itself.
 #[test]
 fn hashmap_rehash_does_not_self_deadlock() {
-    let slot = std::mem::size_of::<Option<(u64, u64)>>();
-    let b = budget(16 * slot); // room for the 16-slot table alone
+    let tb = AHashMap::<u64, u64>::table_bytes_for;
+    let b = budget(tb(16)); // room for the 16-bucket table alone
     let mut sim = Sim::new();
     sim.spawn(async move {
         let mut m = AHashMap::<u64, u64>::new_in(b);
-        for i in 0..7 {
-            m.insert(i, i).await.unwrap(); // 7th insert grows 8 -> 16 slots
+        for i in 0..8 {
+            m.insert(i, i).await.unwrap(); // 8th insert grows 8 -> 16 buckets
         }
-        assert_eq!(b.used(), 16 * slot);
+        assert_eq!(b.used(), tb(16));
     });
     assert_eq!(sim.run(), 0);
     assert_eq!(b.used(), 0);
@@ -111,17 +111,17 @@ fn hashmap_rehash_does_not_self_deadlock() {
 /// growth), because another task may free memory.
 #[test]
 fn hashmap_growth_that_cannot_fit_still_waits() {
-    let slot = std::mem::size_of::<Option<(u64, u64)>>();
-    let b = budget(12 * slot);
+    let tb = AHashMap::<u64, u64>::table_bytes_for;
+    let b = budget(tb(8) * 3 / 2); // the 16-bucket table cannot ever fit
     let mut sim = Sim::new();
     sim.spawn(async move {
         let mut m = AHashMap::<u64, u64>::new_in(b);
-        for i in 0..7 {
-            m.insert(i, i).await.unwrap(); // needs 16 slots; only 12 exist
+        for i in 0..8 {
+            m.insert(i, i).await.unwrap(); // needs 16 buckets; only 12 fit
         }
     });
     assert_eq!(sim.run(), 1);
-    assert_eq!(b.used(), 8 * slot);
+    assert_eq!(b.used(), tb(8));
 }
 
 /// A producer that fills a queue and a consumer that needs scratch memory.

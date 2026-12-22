@@ -1911,7 +1911,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     Some(s) => (tcx.sig_of(s).unsafety, tcx.sig_of(s).abi),
                     None => (false, crate::ty::Abi::Rust),
                 };
-                let sig = crate::ty::FnSig { inputs: tcx.list(inputs), output, unsafety, variadic: false, abi };
+                let sig = crate::ty::FnSig { inputs: tcx.list(inputs), output, unsafety, variadic: false, abi, splat: None };
                 Some(self.mk(TyKind::FnPtr(tcx.sig(sig))))
             }
             _ => None,
@@ -4704,7 +4704,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         } else {
             ret
         };
-        let sig = tcx.sig(crate::ty::FnSig { inputs: tcx.list(inputs), output: ret, unsafety: false, variadic: false, abi: crate::ty::Abi::Rust });
+        let sig = tcx.sig(crate::ty::FnSig { inputs: tcx.list(inputs), output: ret, unsafety: false, variadic: false, abi: crate::ty::Abi::Rust, splat: None });
         self.mk(TyKind::Closure(id, sig, tcx.identity_args(self.owner)))
     }
 

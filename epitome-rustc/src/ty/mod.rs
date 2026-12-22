@@ -187,6 +187,8 @@ pub struct FnSig {
     pub unsafety: bool,
     pub variadic: bool,
     pub abi: Abi,
+    /// `#[rustc_splat]`: the index of the parameter whose tuple a call spreads into arguments.
+    pub splat: Option<u16>,
 }
 
 /// A trait, its arguments (without the self type), and associated type

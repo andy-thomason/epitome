@@ -449,6 +449,7 @@ fn signature<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, d: DefId) -> Option<SigOut
             let mut output = None;
             let mut variadic = false;
             let mut unsafety = false;
+            let mut splat: Option<u16> = None;
             let mut abi = if kind == DefKind::ForeignFn { Abi::C } else { Abi::Rust };
             for &c in ast.children(node) {
                 match ast.kind(c) {
@@ -465,6 +466,9 @@ fn signature<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, d: DefId) -> Option<SigOut
                                 }
                                 Kind::Param => {
                                     let t = *ast.children(p).last().unwrap();
+                                    if ast.children(p).iter().any(|&a| ast.kind(a) == Kind::Attribute && ast.text(a).contains("rustc_splat")) {
+                                        splat = Some(inputs.len() as u16);
+                                    }
                                     inputs.push(l.ty(t));
                                 }
                                 Kind::Variadic => variadic = true,
@@ -489,7 +493,7 @@ fn signature<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, d: DefId) -> Option<SigOut
                 output = tcx.mk(TyKind::AsyncBlock(tcx.closure_id(at), output, tcx.identity_args(d)));
             }
             let inputs = tcx.list(inputs);
-            out.fn_sig = Some(tcx.sig(FnSig { inputs, output, unsafety, variadic, abi }));
+            out.fn_sig = Some(tcx.sig(FnSig { inputs, output, unsafety, variadic, abi, splat }));
         }
         DefKind::TypeAlias | DefKind::AssocType => {
             if kind == DefKind::AssocType

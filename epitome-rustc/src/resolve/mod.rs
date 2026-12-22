@@ -134,6 +134,8 @@ pub struct Module<'s> {
     pub normal: ModId,
     /// Whether this is a block (its names are seen only lexically).
     pub block: bool,
+    /// For a block of a `fn`'s body: that `fn`'s name (what paths of items in it say).
+    pub fn_name: Option<&'s str>,
     pub names: FastMap<(&'s str, Ns), Binding>,
     /// Glob imports: the module, and the visibility the import gives.
     pub globs: Vec<(ModId, Vis)>,
@@ -296,7 +298,7 @@ impl<'s> Resolver<'s> {
         while let Some(id) = m {
             let module = &self.modules[id.0 as usize];
             if module.block {
-                parts.push("{block}".to_string());
+                parts.push(module.fn_name.map_or_else(|| "{block}".to_string(), |n| n.to_string()));
             } else if let Some(md) = module.def {
                 let md = &self.defs[md.0 as usize];
                 if md.kind == DefKind::Impl {

@@ -106,7 +106,7 @@ pub(super) fn collect<'s>(session: &Session, crates: &[ParsedCrate<'s>]) -> Reso
                 }
             };
             file_modules[i] = m;
-            let mut cx = Collector { r: &mut r, krate: k as u32, file: i as u32, ast: &f.ast, crates };
+            let mut cx = Collector { r: &mut r, krate: k as u32, file: i as u32, ast: &f.ast, crates, fn_name: None };
             cx.items(f.ast.root, m);
         }
         r.file_modules.push(file_modules);
@@ -147,6 +147,7 @@ impl<'s> Resolver<'s> {
             parent,
             normal,
             block,
+            fn_name: None,
             names: FastMap::default(),
             globs: Vec::new(),
             anon_traits: Vec::new(),
@@ -203,6 +204,8 @@ struct Collector<'c, 'r, 's> {
     file: u32,
     ast: &'c Ast<'s>,
     crates: &'c [ParsedCrate<'s>],
+    /// The `fn` whose body is being searched for blocks with items (they are in its path).
+    fn_name: Option<&'s str>,
 }
 
 fn is_item(k: Kind) -> bool {
@@ -569,6 +572,15 @@ impl<'c, 'r, 's> Collector<'c, 'r, 's> {
     /// Finds blocks that hold items under `node` (an item's insides), and
     /// makes a module for each.
     fn blocks(&mut self, node: NodeId, m: ModId) {
+        let saved = self.fn_name;
+        if self.ast.kind(node) == Kind::Fn {
+            self.fn_name = Some(self.name(node));
+        }
+        self.blocks_in(node, m);
+        self.fn_name = saved;
+    }
+
+    fn blocks_in(&mut self, node: NodeId, m: ModId) {
         for k in self.ast.children(node).to_vec() {
             let kind = self.ast.kind(k);
             if kind.is_leaf() || is_item(kind) {
@@ -576,6 +588,7 @@ impl<'c, 'r, 's> Collector<'c, 'r, 's> {
             }
             if kind == Kind::Block && self.ast.children(k).iter().any(|&c| is_item(self.ast.kind(c))) {
                 let b = self.r.new_module(self.krate, Some(m), true);
+                self.r.modules[b.0 as usize].fn_name = self.fn_name;
                 self.r.module_of.insert((self.krate, self.file, k), b);
                 self.items(k, b);
                 self.blocks(k, b);

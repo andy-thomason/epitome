@@ -122,6 +122,10 @@ impl TyCtxt<'_> {
                     out.push_str("extern \"C\" ");
                 }
                 out.push_str("fn(");
+                if let Some(at) = s.splat {
+                    // (`#[rustc_splat]` on a parameter makes it another type.)
+                    out.push_str(&format!("/*splat {at}*/"));
+                }
                 self.write_list(r, &self.tys(s.inputs), out);
                 if s.variadic {
                     out.push_str(", ...");

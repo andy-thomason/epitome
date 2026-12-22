@@ -387,8 +387,8 @@ fn info(cx: &Cx, t: Ty) -> V {
                     ("inputs", V::Slice(tcx.tys(sig.inputs).into_iter().map(|i| V::TypeId(id_of(cx, i))).collect())),
                     ("output", V::TypeId(id_of(cx, sig.output))),
                     ("variadic", V::Int(sig.variadic as u128)),
-                    ("is_splatted", V::Int(0)),
-                    ("splatted_index", V::Int(0)),
+                    ("is_splatted", V::Int(sig.splat.is_some() as u128)),
+                    ("splatted_index", V::Int(sig.splat.unwrap_or(0) as u128)),
                 ])],
             )
         }

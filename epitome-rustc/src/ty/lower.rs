@@ -963,7 +963,7 @@ fn pattern_range(t: TyKind, pat: &str) -> Option<(u128, u128)> {
     let (min, max): (i128, i128) = if signed {
         (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
     } else {
-        (0, if bits >= 128 { i128::MAX } else { (1i128 << bits) - 1 })
+        (0, if bits >= 128 { -1 } else { (1i128 << bits) - 1 })
     };
     let value = |s: &str| -> Option<i128> {
         let s = s.replace('_', "");

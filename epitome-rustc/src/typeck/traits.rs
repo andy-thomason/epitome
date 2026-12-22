@@ -109,6 +109,27 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let n = self.env_preds.len();
         for i in 0..n {
             let Pred::Trait(t, tr) = self.env_preds[i].clone() else { continue };
+            // `F: FnMut(B, Self::Item) -> R`, with `Self::Item` worked out (`I::Item`): that bound too, as a body's calls meet it so.
+            let targs = self.tcx.tys(tr.args);
+            if targs.iter().any(|&a| has_projection(self.tcx, a)) {
+                let nargs: Vec<Ty> = targs
+                    .iter()
+                    .map(|&a| {
+                        let n = self.normalize(a, 1);
+                        self.infer.resolve(n)
+                    })
+                    .collect();
+                if nargs != targs && nargs.iter().all(|&a| !self.tcx.has_infer(a)) {
+                    let ntr = TraitRef { args: self.tcx.list(nargs), ..tr.clone() };
+                    let mut more = Vec::new();
+                    self.elaborate(t, &ntr, &mut more);
+                    for p in more {
+                        if !self.env_preds.contains(&p) {
+                            self.env_preds.push(p);
+                        }
+                    }
+                }
+            }
             if !matches!(self.tcx.kind(t), TyKind::Projection(..)) {
                 continue;
             }

@@ -372,6 +372,12 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         }
+        // The core tests use `rand`.
+        if test_mode {
+            if let Some(more) = epitome_rustc::sysroot::rust_src().and_then(|lib| epitome_rustc::sysroot::test_crates(&lib).ok()) {
+                std_roots.extend(more);
+            }
+        }
         for (n, v) in epitome_rustc::sysroot::std_cfg() {
             match v {
                 Some(v) => cfg.set_value(n, v),

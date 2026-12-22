@@ -328,7 +328,8 @@ pub fn expand<'s>(cx: &Context<'_, 's>, name: &str, input: &[Token<'s>]) -> Resu
             let n = if name == "line" { loc.line } else { loc.col };
             cx.text("<line!>", format!("{n}u32")).map(Some)
         }
-        "file" => cx.text("<file!>", quote(&cx.file.source.name)).map(Some),
+        // (As panic locations name it: a file of rust-src is its `/rustc/<commit>/library` path.)
+        "file" => cx.text("<file!>", quote(&crate::sysroot::remap(&cx.file.source.name))).map(Some),
         "module_path" => {
             let mut path = vec![cx.crate_name.to_string()];
             path.extend(cx.file.module.iter().cloned());

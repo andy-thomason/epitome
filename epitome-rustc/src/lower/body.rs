@@ -1681,7 +1681,7 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             }
             Kind::Call => self.call_expr(n, &kids),
             Kind::MethodCall => {
-                let (m, margs) = *self.body.tables.methods.get(&n).ok_or("method call without a method")?;
+                let (m, margs) = *self.body.tables.methods.get(&n).ok_or_else(|| format!("method call without a method: `{}`", self.body.ast.text(n).chars().take(80).collect::<String>()))?;
                 let margs = self.sub_list(margs);
                 let mut args = vec![self.operand(kids[0])?];
                 for a in self.kids(kids[2]) {

@@ -85,8 +85,9 @@ implemented (it allocates); use `try_clone()` or `clone_async().await`.
 
 `AHashMap` is a control-byte table (one tag byte per bucket, 7/8 load) with a
 multiply-and-rotate Fx hash and no `RandomState`. It is fast but not resistant to
-collision attacks: use it for trusted keys. The hasher's top bits pick the bucket
-and the tag, so a custom hasher needs well-mixed high bits.
+collision attacks: use it for trusted keys. The hash's low bits pick the bucket and
+its top seven bits are the tag, so a custom hasher needs well-mixed bits at both ends
+(`FxHasher::finish` rotates the multiply's good high bits down for this).
 
 A lookup compares a whole group of tag bytes at once and reads a key only when its
 tag matches. The probe implementation is chosen once, when the table is created,
@@ -105,7 +106,7 @@ default build a single AVX512 lookup is a call into a `target_feature` function 
 `vzeroupper`), which the compiler cannot inline. `get_each(keys, f)` does many lookups
 inside one such call, so that cost is paid once per batch. Memory is
 `buckets * size_of::<(K, V)>() + buckets` bytes, plus 64 more for tables under 512
-buckets (`table_bytes_for`), and the budget is charged exactly that.
+buckets and 16 more above that (`table_bytes_for`), and the budget is charged exactly that.
 
 ## What happens when you exceed the budget
 
@@ -282,29 +283,29 @@ treat differences under about 20% as noise.
 
 | u64 random keys, N = 1M | std SipHash | std Fx | `AHashMap` AVX512 | `AHashMap` SSE2 |
 |---|---:|---:|---:|---:|
-| insert (grow) | 39 | 22 | 34 | 27 |
-| lookup hit | 51 | 14 | 26 | 23 |
-| lookup miss | 11 | 3.0 | 10 | 4.5 |
-| remove all | 48 | 23 | 36 | 30 |
+| insert (grow) | 41 | 22 | 33 | 27 |
+| lookup hit | 50 | 14 | 20 | 16 |
+| lookup miss | 11 | 3.0 | 8.8 | 3.5 |
+| remove all | 51 | 24 | 36 | 29 |
 
 The honest summary:
 
-- Against the default `HashMap`, `AHashMap` looks integer keys up about 2x faster and
-  inserts and removes 1.1 to 1.5x faster. On `String` keys it is 0.7 to 0.97x:
+- Against the default `HashMap`, `AHashMap` looks integer keys up about 2.5-3x faster
+  and inserts and removes 1.2 to 1.8x faster. On `String` keys it is 0.7 to 0.9x:
   hashing and comparing the key dominates.
-- Against `std` using the *same* Fx hash (that is `hashbrown`) it is slower in this
-  harness: 0.5 to 0.8x on lookups and inserts at 1M keys. A separate point-lookup
-  microbenchmark (1M random hits in a tight loop, one pinned core) puts it much
-  closer: 6.9 ns for `std`+Fx, 7.6 ns for SSE2, 7.9 ns for AVX512 inlined. I have not
-  reconciled the two; a lookup loop's layout in the caller changed AVX512 timings
-  threefold during this work, so treat single numbers with care.
-- Instructions per lookup (`perf stat`, 1M random hits): `std`+Fx 34, SSE2 39,
-  AVX512 dispatched 53, AVX512 inlined 35, AVX512 through `get_each` 34. The 64-byte
-  probe does not beat the 16-byte one here: each lookup is two cache misses, and
-  the wider compare saves nothing while it waits.
-- AVX512 pays for its dispatch: a call, `vzeroupper` and saved registers around every
-  single lookup (53 against 35 instructions). Use `get_each` for batches, or build
-  with `-C target-feature=+avx512bw`.
+- Against `std` using the *same* Fx hash (that is `hashbrown`), SSE2 is within
+  0.8 to 0.9x on u64 lookups, inserts and removes at 1M keys, and about even on
+  100k removes. In a tight single-lookup loop (1M random hits, one pinned core) it is
+  7.4 ns against 6.6 ns for `std`+Fx. Hit-path instructions per lookup are now equal:
+  33 for each. The remaining gap is not in the instruction count, and I have not
+  found it. AVX512 inlined (`+avx512bw`) is about the same.
+- The 64-byte AVX512 probe does not beat the 16-byte SSE2 one: each lookup is two
+  cache misses, and the wider compare saves nothing while it waits. It also pays for
+  dispatch: a call, `vzeroupper` and saved registers around every single lookup
+  (50 against 33 instructions). Use `get_each` for batches (29 instructions, 7.3 ns),
+  or build with `-C target-feature=+avx512bw`.
+- A lookup loop's layout in the caller changed AVX512 timings threefold during this
+  work, so treat single numbers with care.
 - The budget accounting costs one atomic add per table growth, which does not show
   up in the numbers. `insert` polled as a future is within a few ns of `try_insert`.
 

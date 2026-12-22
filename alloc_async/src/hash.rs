@@ -62,7 +62,10 @@ impl Hasher for FxHasher {
     }
     #[inline]
     fn finish(&self) -> u64 {
-        self.hash
+        // A multiply leaves its best bits at the top. The table takes the
+        // bucket from the low bits and the tag from the top seven, so swing
+        // the good high bits down.
+        self.hash.rotate_left(26)
     }
 }
 

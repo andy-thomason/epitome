@@ -34,10 +34,14 @@ pub(crate) const TAIL: usize = 64;
 /// the end of a small table off the slower wrapping load).
 pub(crate) const TAIL_BELOW: usize = 512;
 
+/// Padding after every table: enough for a 16-byte (SSE2) or 8-byte group
+/// to be loaded at any position without wrapping.
+pub(crate) const MIN_TAIL: usize = 16;
+
 /// Control bytes held after the `buckets` real ones.
 #[inline(always)]
 const fn tail_of(buckets: usize) -> usize {
-    if buckets < TAIL_BELOW { TAIL } else { 0 }
+    if buckets < TAIL_BELOW { TAIL } else { MIN_TAIL }
 }
 /// Smallest allocated table.
 pub(crate) const MIN_BUCKETS: usize = 4;
@@ -315,8 +319,6 @@ pub(crate) struct RawTable<T> {
     ctrl: NonNull<u8>,
     /// `buckets - 1`; zero for the unallocated table.
     mask: usize,
-    /// `57 - log2(buckets)`: the bucket is picked by the bits just under the tag.
-    shift: u32,
     growth_left: usize,
     items: usize,
     /// Control bytes that can be read in place: `buckets` plus the tail (all
@@ -357,7 +359,6 @@ impl<T> RawTable<T> {
         RawTable {
             ctrl: NonNull::from(&EMPTY_GROUP).cast(),
             mask: 0,
-            shift: 57,
             growth_left: 0,
             items: 0,
             ctrl_len: 2 * TAIL,
@@ -394,7 +395,6 @@ impl<T> RawTable<T> {
             RawTable {
                 ctrl: NonNull::new_unchecked(ctrl),
                 mask: buckets - 1,
-                shift: 57 - buckets.trailing_zeros(),
                 growth_left: capacity_of(buckets),
                 items: 0,
                 ctrl_len: buckets + tail_of(buckets),
@@ -444,8 +444,8 @@ impl<T> RawTable<T> {
 
     #[inline(always)]
     fn probe_start(&self, hash: u64) -> usize {
-        // The seven bits above are the tag, so they are not part of the index.
-        ((hash >> self.shift) as usize) & self.mask
+        // The low bits pick the bucket; the top seven bits are the tag.
+        (hash as usize) & self.mask
     }
 
     #[inline(always)]
@@ -459,14 +459,14 @@ impl<T> RawTable<T> {
         let n = self.mask + 1;
         unsafe {
             *self.ctrl.as_ptr().add(index) = c;
-            if n >= TAIL_BELOW {
-            } else if n >= TAIL {
-                if index < TAIL {
+            let t = tail_of(n);
+            if n >= t {
+                if index < t {
                     *self.ctrl.as_ptr().add(index + n) = c;
                 }
             } else {
                 let mut j = index + n;
-                while j < n + TAIL {
+                while j < n + t {
                     *self.ctrl.as_ptr().add(j) = c;
                     j += n;
                 }
@@ -480,7 +480,8 @@ impl<T> RawTable<T> {
     #[inline(always)]
     fn group<G: Group>(&self, pos: usize) -> G {
         unsafe {
-            if pos <= self.plain_max {
+            // A group no wider than the padding never needs to wrap.
+            if G::WIDTH <= MIN_TAIL || pos <= self.plain_max {
                 G::load(self.ctrl.as_ptr().add(pos))
             } else {
                 G::load_wrapped(self.ctrl.as_ptr(), pos, self.mask + 1)
@@ -497,12 +498,16 @@ impl<T> RawTable<T> {
             let g = self.group::<G>(pos);
             let mut m = g.match_byte(tag);
             while m != 0 {
-                let idx = (pos + (m.trailing_zeros() >> G::SHIFT) as usize) & self.mask;
-                m &= m - 1;
+                let tz = m.trailing_zeros();
+                let idx = (pos + (tz >> G::SHIFT) as usize) & self.mask;
                 let b = self.bucket(idx);
                 if eq(unsafe { &*b }) {
                     return b;
                 }
+                // A false tag match is the unusual case: keep the hit as the
+                // straight-line path. Clear the bit just found (`btr`).
+                std::hint::cold_path();
+                m &= !(1u64 << tz);
             }
             if g.match_empty() != 0 {
                 return ptr::null_mut();

@@ -876,9 +876,18 @@ impl<'a, 's> LayoutCx<'a, 's> {
             return Ok(tagged);
         }
         let mask = Scalar::full(niche.scalar.prim, ptr).end;
-        let start = niche.scalar.end.wrapping_add(1) & mask;
-        // The niche's scalar now holds the others' values too.
-        let widened = Scalar { end: start.wrapping_add(count - 1) & mask, ..niche.scalar };
+        // The values just below the range, if there are enough and they are fewer
+        // than those above (`NonZero<char>`'s `None` is 0); else those just above.
+        let lower = niche.scalar.start;
+        let below = lower != 0 && lower >= count && niche.scalar.start <= niche.scalar.end && lower <= mask - niche.scalar.end;
+        let (start, widened) = if below {
+            let start = lower - count;
+            (start, Scalar { start, ..niche.scalar })
+        } else {
+            let start = niche.scalar.end.wrapping_add(1) & mask;
+            // The niche's scalar now holds the others' values too.
+            (start, Scalar { end: start.wrapping_add(count - 1) & mask, ..niche.scalar })
+        };
         let mut variants = Vec::new();
         for (i, f) in variant_fields.iter().enumerate() {
             let mut v = if i == untagged { inner.clone() } else { self.univariant(f, repr, 0, false)? };

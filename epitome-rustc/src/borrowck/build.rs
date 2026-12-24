@@ -110,6 +110,8 @@ pub struct Builder<'a, 's> {
     /// The next statement borrows a variable a closure captures by value.
     next_moved: bool,
     in_guard: bool,
+    /// An arm with a guard has been lowered in the match being built.
+    after_guard: bool,
     /// The closure expressions met, to build bodies for.
     pub closures: Vec<NodeId>,
 }
@@ -225,6 +227,7 @@ impl<'a, 's> Builder<'a, 's> {
             next_two_phase: false,
             next_moved: false,
             in_guard: false,
+            after_guard: false,
             closures: Vec::new(),
         }
     }
@@ -2008,6 +2011,9 @@ impl<'a, 's> Builder<'a, 's> {
                 (BindingMode::Value, None) => {
                     // (What a pattern takes a part of is used at the pattern.)
                     let mut p = b.place;
+                    if self.after_guard {
+                        p.at = Some(b.pat);
+                    }
                     if p.proj.iter().any(|x| matches!(x, Proj::ConstIndex(..) | Proj::Subslice(..))) && !p.proj.contains(&Proj::Deref) {
                         p.at = Some(b.pat);
                     }
@@ -2154,6 +2160,7 @@ impl<'a, 's> Builder<'a, 's> {
         // (Only what a pattern looks at is held against a guard.)
         let tests = arm_pats.iter().any(|&p| self.ast.kind(p) != Kind::WildPat && !(self.ast.kind(p) == Kind::IdentPat && self.res(p).is_none()));
         let join = self.new_block();
+        let outer_after = std::mem::replace(&mut self.after_guard, false);
         for &arm in &kids[1..] {
             if self.ast.kind(arm) != Kind::MatchArm {
                 continue;
@@ -2214,6 +2221,7 @@ impl<'a, 's> Builder<'a, 's> {
                     self.cond(ge, next)?;
                 }
                 self.in_guard = false;
+                self.after_guard = true;
                 if let Some(fake) = fake {
                     let sink = self.temp(fake.ty, g);
                     self.assign(&sink, Rvalue::Use(Operand::Use(fake)), g);
@@ -2240,6 +2248,7 @@ impl<'a, 's> Builder<'a, 's> {
         if self.cur.is_some() {
             self.end(Term::Unreachable, n);
         }
+        self.after_guard = outer_after;
         self.at(join);
         Ok(())
     }

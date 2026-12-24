@@ -1988,7 +1988,17 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 }
                 continue;
             }
+            // What the guard borrowed of a binding is the scrutinee itself:
+            // taking the binding's value (at its pattern) moves out of it.
+            let rebind = acc.kind == Kind::Write
+                && acc.place.proj.is_empty()
+                && self.cfg.guard_locals.contains(&acc.place.local)
+                && self.cfg.locals[acc.place.local.0 as usize].node == Some(acc.node);
+            if rebind && loan.mutbl == Mutbl::Mut {
+                continue;
+            }
             let kind: ErrorKind = match (acc.kind, loan.mutbl) {
+                _ if rebind => ErrorKind::MoveBorrowed,
                 // A closure that holds a `&mut` variable uniquely, made while
                 // it is borrowed; or a borrow while one holds it.
                 (Kind::MutBorrow, _) if self.unique_capture_at(pt, &acc.place) => ErrorKind::UniqueWhileBorrowed,

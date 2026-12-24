@@ -1989,8 +1989,9 @@ impl<'a, 's> Builder<'a, 's> {
     fn rebind(&mut self, later: Vec<(Local, Place)>, node: NodeId) {
         for (l, from) in later {
             let ty = self.cfg.locals[l.0 as usize].ty;
+            let at = self.cfg.locals[l.0 as usize].node.unwrap_or(node);
             self.emit(StmtKind::StorageLive(l), node);
-            self.assign(&Place::local(l, ty), Rvalue::Use(Operand::Use(from)), node);
+            self.assign(&Place::local(l, ty), Rvalue::Use(Operand::Use(from)), at);
         }
     }
 

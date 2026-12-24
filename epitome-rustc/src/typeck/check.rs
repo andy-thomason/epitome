@@ -930,18 +930,44 @@ impl<'a, 's> FnCtxt<'a, 's> {
             if params.len() != args.len() {
                 continue;
             }
+            // The bounds the item states, and for a trait's method called by path
+            // (`D::d(4)`) the trait itself on `Self`.
+            let mut bounds: Vec<(Ty, DefId)> = Vec::new();
             for pred in &tcx.predicates[d.0 as usize] {
-                let Pred::Trait(pt, tr) = pred else { continue };
-                let t = self.infer.shallow(subst(tcx, *pt, &params, &args));
-                if self.infer.var_kind(t) != Some(VarKind::Int) {
+                if let Pred::Trait(pt, tr) = pred {
+                    bounds.push((subst(tcx, *pt, &params, &args), tr.def));
+                }
+            }
+            if let Some(tr) = self.trait_of(d)
+                && let Some(&me) = args.first()
+            {
+                bounds.push((me, tr));
+            }
+            for (t, tr) in bounds {
+                // A type with only numbers not yet known in it (`{integer}`, `({integer},
+                // {integer})`): the one impl it can be says which numbers they are.
+                let rt = self.infer.resolve(t);
+                if !tcx.has_infer(rt) || !self.only_number_vars(rt) {
                     continue;
                 }
-                let Some(impls) = self.index.trait_impls.get(&tr.def) else { continue };
+                let Some(impls) = self.index.trait_impls.get(&tr) else { continue };
                 if !impls.blanket.is_empty() {
                     continue;
                 }
-                let ints: Vec<Ty> = impls.all.iter().map(|&i| tcx.impls[i].self_ty).filter(|&s| matches!(tcx.kind(s), TyKind::Int(_) | TyKind::Uint(_))).collect();
-                if let [only] = ints[..] {
+                let mut fit = Vec::new();
+                for &i in &impls.all {
+                    if !tcx.all_params(tcx.impls[i].def).is_empty() {
+                        continue;
+                    }
+                    let s = tcx.impls[i].self_ty;
+                    let p = self.probe();
+                    let ok = self.infer.unify(t, s);
+                    self.rollback(p);
+                    if ok {
+                        fit.push(s);
+                    }
+                }
+                if let [only] = fit[..] {
                     self.infer.unify(t, only);
                 }
             }
@@ -3677,7 +3703,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // known by now; it must be before deciding the operator is built in.
         let (sa, sb) = (self.norm(a), self.norm(b));
         let prim = |s: Ty| self.infer.is_numeric(s) || matches!(tcx.kind(s), TyKind::Bool | TyKind::Char);
-        let both_prim = prim(sa) && prim(sb) || prim(sa) && self.infer.var_kind(sb).is_some() || self.infer.var_kind(sa).is_some() && prim(sb);
+        // (A variable that is a number's, not any unknown type: `x - w` with `w` the item of
+        // an iterator not yet known may end as `f64 - &f64`, an operator impl, not the built-in.)
+        let num_var = |cx: &Self, t: Ty| matches!(cx.infer.var_kind(t), Some(VarKind::Int | VarKind::Float));
+        let both_prim = prim(sa) && prim(sb) || prim(sa) && num_var(self, sb) || num_var(self, sa) && prim(sb);
         let assign = op.ends_with('=') && !matches!(op.as_str(), "==" | "!=" | "<=" | ">=");
         let compare = matches!(op.as_str(), "==" | "!=" | "<" | ">" | "<=" | ">=");
         if compare {
@@ -3775,7 +3804,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         if shift && integer && amount {
             return self.err(n, ErrorKind::TraitNotImplemented);
         }
-        if both_prim || self.infer.var_kind(sa).is_some() && self.infer.var_kind(sb).is_some() {
+        if both_prim || num_var(self, sa) && num_var(self, sb) {
             if !shift {
                 let (ra, rb) = (self.infer.resolve(sa), self.infer.resolve(sb));
                 let numeric = |t: Ty| matches!(tcx.kind(t), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_));
@@ -4195,9 +4224,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
                             // (An unsized one is no hint: a parameter is `Sized`, `Box::new(x)` as a `Box<[T]>` makes `x` an array.)
                             inputs
                                 .iter()
-                                .map(|&t| {
+                                .enumerate()
+                                .map(|(i, &t)| {
                                     let r = self.infer.resolve(t);
-                                    if super::wf::is_unsized(tcx, &self.env, self.owner, r, 0) { t } else { r }
+                                    // (But a closure takes its parameters' types from a `dyn Fn(..)`:
+                                    // `set_hook(Box::new(|info| ..))` says what `info` is.)
+                                    let closure = matches!(tcx.kind(r), TyKind::Dyn(_)) && args.get(i).is_some_and(|&a| self.ast.kind(a) == Kind::Closure);
+                                    if !closure && super::wf::is_unsized(tcx, &self.env, self.owner, r, 0) { t } else { r }
                                 })
                                 .collect::<Vec<Ty>>()
                         });

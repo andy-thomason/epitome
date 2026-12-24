@@ -1,0 +1,13 @@
+[package]
+name = "epitome-emu-launch"
+version = "0.1.0"
+edition = "2024"
+description = "Runs gfx950 kernels of a host program on the emulated MI355X: the launch runtime epitome-rustc links in"
+
+[lib]
+name = "epitome_emu_launch"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+epitome-emu = { path = "../emu" }
+epitome-codegen = { path = "../codegen" }

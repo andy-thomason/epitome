@@ -645,7 +645,8 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                             },
                             false => (None, Default::default()),
                         };
-                        let ignored = an.behind_shared(p)
+                        let fake = cfg.fakes.contains(&d.local);
+                        let ignored = (an.behind_shared(p) && !fake)
                             || (cfg.locals[p.local.0 as usize].kind == LocalKind::Static && !cfg.thread_locals.contains(&p.local))
                             || cfg.promoted_temps.contains(&p.local)
                             || promoted.get(&p.local.0).is_some_and(|&empty_array| *m == Mutbl::Not || empty_array);
@@ -761,7 +762,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 let (Some(&at), true) = (defs.get(&t.local.0), t.proj.is_empty()) else { continue };
                 let StmtKind::Assign(_, Rvalue::CaptureRef(src)) = &data.stmts[at as usize].kind else { continue };
                 let Some(u) = self.cx.closures.get(c).and_then(|v| v.get(k)) else { continue };
-                if !u.used {
+                if !u.used && !whole_var {
                     continue;
                 }
                 // The parts used, and not those inside another.
@@ -1505,6 +1506,27 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     vals = vec![Vec::new(); n];
                 }
                 self.write(st, d, vals, d.proj.is_empty(), 0);
+                // What a closure stores through one capture of the borrow
+                // it holds of another is held by the variable it borrows.
+                if let Rvalue::Aggregate(AggKind::Closure(c), ops) = rv
+                    && let Some(uses) = self.cx.closures.get(c)
+                {
+                    for (i, u) in uses.iter().enumerate() {
+                        for &k in &u.stores {
+                            let (Some(Operand::Use(oi)), Some(ok)) = (ops.get(i), ops.get(k)) else { continue };
+                            let src = self.operand(st, ok).first().cloned().unwrap_or_default();
+                            let targets: Vec<Local> = st.held.get(&oi.local.0).and_then(|h| h.first()).map(|ids| ids.iter().map(|&l| self.loans[l as usize].place.local).collect()).unwrap_or_default();
+                            for t in targets {
+                                let n = self.cx.slots(self.cfg.locals[t.0 as usize].ty) as usize;
+                                if n == 0 {
+                                    continue;
+                                }
+                                let slots = st.held.entry(t.0).or_insert_with(|| vec![Vec::new(); n]);
+                                union_into(&mut slots[0], &src);
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -2004,7 +2026,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         if self.trace { eprintln!("conflict {:?} ids={:?}", acc.kind, ids); }
         for l in ids {
             let loan = &self.loans[l as usize];
-            if loan.ignored || !self.overlap(&loan.place, &acc.place, acc.shallow) {
+            if loan.ignored || !self.overlap(&loan.place, &acc.place, acc.shallow && !(acc.kind == Kind::Write && self.fake_loans.contains(&l))) {
                 continue;
             }
             // A two-phase borrow only reserves until its call: it is as a
@@ -2013,12 +2035,30 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             if self.fake_loans.contains(&l) {
                 // A shallow borrow: only what changes the place itself, or
                 // what holds it, is in its way.
-                if matches!(acc.kind, Kind::Write | Kind::MutBorrow | Kind::Reserve) && acc.place.proj.len() <= loan.place.proj.len() {
+                if matches!(acc.kind, Kind::Write | Kind::MutBorrow | Kind::Reserve)
+                    && (acc.place.proj.len() <= loan.place.proj.len()
+                        || self.cfg.tested.iter().any(|t| {
+                            t.local == loan.place.local
+                                && t.proj.starts_with(&loan.place.proj)
+                                && acc.place.proj.len() <= t.proj.len()
+                                && self.overlap(t, &acc.place, false)
+                        }))
+                {
                     self.out.push(Raw { kind: ErrorKind::MutateInGuard, node: acc.node, local: None, sub: 0, key: 0 });
                 }
                 continue;
             }
+            // What the guard borrowed of a binding is the scrutinee itself:
+            // taking the binding's value (at its pattern) moves out of it.
+            let rebind = acc.kind == Kind::Write
+                && acc.place.proj.is_empty()
+                && self.cfg.guard_locals.contains(&acc.place.local)
+                && self.cfg.locals[acc.place.local.0 as usize].node == Some(acc.node);
+            if rebind && loan.mutbl == Mutbl::Mut {
+                continue;
+            }
             let kind: ErrorKind = match (acc.kind, loan.mutbl) {
+                _ if rebind => ErrorKind::MoveBorrowed,
                 // A closure that holds a `&mut` variable uniquely, made while
                 // it is borrowed; or a borrow while one holds it.
                 (Kind::MutBorrow, _) if self.unique_capture_at(pt, &acc.place) => ErrorKind::UniqueWhileBorrowed,
@@ -2066,7 +2106,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         // A closure on its way to being returned.
                         self.e0373(&loan.place)
                     } else if loan.capture
-                        && st.held.iter().any(|(&h, slots)| h != 0 && h < local.0 && live.get(h) && slots.iter().any(|s| s.contains(&l)) && !self.moved_from_temp(h))
+                        && st.held.iter().any(|(&h, slots)| h != 0 && h < local.0 && live.get(h) && slots.iter().any(|s| s.contains(&l)) && !self.moved_from_temp(h) && !self.holds_plain_ref(h))
                     {
                         // A closure that outlives what it borrows, held by a
                         // variable declared before it.
@@ -2420,8 +2460,10 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     let w = Access { place: dest.clone(), kind: Kind::Write, node: *term_node, shallow: true };
                     self.conflict(&st, &live[n + 1], &w, None, (b.0, ti), &returns);
                     if let Callee::Fn(d, targs) = func {
-                        let user = self.user_args(*term_node, *d, *targs);
-                        let regions = self.user_regions(*term_node, *d);
+                        // (`let f = S::<&'a u32>; f(&x)`: what the path says.)
+                        let at = self.cfg.call_paths.iter().find(|x| x.0 == *term_node).map_or(*term_node, |x| x.1);
+                        let user = self.user_args(at, *d, *targs);
+                        let regions = self.user_regions(at, *d);
                         self.static_requirements(*d, args, &st, *term_node, &user, &regions);
                     }
                 }
@@ -2532,6 +2574,13 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         best
     }
 
+    /// Whether local `h` is a reference to a plain value (never a closure
+    /// holding the borrow).
+    fn holds_plain_ref(&self, h: u32) -> bool {
+        let tcx = self.cx.tcx;
+        matches!(tcx.kind(self.cfg.locals[h as usize].ty), TyKind::Ref(_, i) if matches!(tcx.kind(i), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Bool | TyKind::Char | TyKind::Float(_)))
+    }
+
     /// E0373 for a closure that borrows `p` and outlives the function.
     fn e0373(&self, p: &Place) -> ErrorKind {
         let Some(n) = &self.cfg.locals[p.local.0 as usize].name else {
@@ -2620,8 +2669,9 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
     fn static_fields(&mut self, s: &Stmt, st: &State) {
         let StmtKind::Assign(_, Rvalue::Aggregate(AggKind::Adt(d, v, targs), ops)) = &s.kind else { return };
         let cx = self.cx;
-        let user = self.user_args(s.node, *d, *targs);
-        let regions = self.user_adt_regions(s.node);
+        let at = self.cfg.call_paths.iter().find(|x| x.0 == s.node).map_or(s.node, |x| x.1);
+        let user = self.user_args(at, *d, *targs);
+        let regions = self.user_adt_regions(at);
         let Some(fields) = cx.adt_fields(*d) else { return };
         let Some(fs) = fields.get(*v as usize) else { return };
         for (i, o) in ops.iter().enumerate() {
@@ -2762,6 +2812,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         let ast = &cx.crates[self.cfg.krate as usize].files[self.cfg.file as usize].ast;
         let seg = match ast.kind(at) {
             Kind::Call => ast.children(at).first().filter(|&&c| ast.kind(c) == Kind::PathExpr).and_then(|&c| ast.child(c, Kind::Path)).and_then(|p| last_segment(ast, p)),
+            Kind::PathExpr => ast.child(at, Kind::Path).and_then(|p| last_segment(ast, p)),
             Kind::StructExpr => ast.child(at, Kind::Path).and_then(|p| last_segment(ast, p)),
             Kind::MethodCall => ast.child(at, Kind::Segment),
             _ => None,
@@ -2798,6 +2849,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         let path = match ast.kind(at) {
             Kind::Call => ast.children(at).first().filter(|&&c| ast.kind(c) == Kind::PathExpr).and_then(|&c| ast.child(c, Kind::Path)),
             Kind::StructExpr => ast.child(at, Kind::Path),
+            Kind::PathExpr => ast.child(at, Kind::Path),
             _ => None,
         };
         path.map_or_else(Vec::new, |p| ast.children(p).to_vec())
@@ -3115,6 +3167,9 @@ pub struct UpvarUse {
     pub used: bool,
     /// Where the body first uses it.
     pub first: Option<NodeId>,
+    /// Captured-by-reference variables (by index) whose borrow the body
+    /// stores into this one (`|| p = &y`).
+    pub stores: Vec<usize>,
 }
 
 /// For each closure, how its body uses each captured variable.
@@ -3252,6 +3307,71 @@ pub fn closure_uses(cfgs: &[Cfg], tcx: &TyCtxt) -> FastMap<ClosureId, Vec<UpvarU
                 if let Callee::Value(Operand::Use(p)) = func {
                     visit(p, false);
                 }
+            }
+        }
+        // `*_1.i = &*_1.k` (maybe through a temporary): the borrow of `k` is
+        // stored in `i`.
+        let mut made: FastMap<Local, usize> = FastMap::default();
+        let by_ref_field = |p: &Place| -> Option<usize> {
+            if p.local != Local(1) {
+                return None;
+            }
+            match (p.proj.first(), p.proj.get(1)) {
+                (Some(Proj::Field(k, _)), Some(Proj::Deref)) if p.proj.len() == 2 && cfg.upvars.get(*k as usize).is_some_and(|u| !u.1) => Some(*k as usize),
+                _ => None,
+            }
+        };
+        let mut stored: Vec<(usize, usize)> = Vec::new();
+        let mut origin: FastMap<Local, usize> = FastMap::default();
+        for b in cfg.reachable() {
+            for s in &cfg.blocks[b.0 as usize].stmts {
+                let StmtKind::Assign(d, rv) = &s.kind else { continue };
+                // A closure in this body that stores one capture's borrow in
+                // another, of what this body itself captured.
+                match rv {
+                    Rvalue::CaptureRef(q) | Rvalue::Ref(_, q) if d.proj.is_empty() && q.local == Local(1) => {
+                        if let Some(Proj::Field(k, _)) = q.proj.first() {
+                            origin.insert(d.local, *k as usize);
+                        }
+                    }
+                    Rvalue::Aggregate(AggKind::Closure(inner), ops) => {
+                        if let Some(iu) = out.get(inner) {
+                            for (i, u) in iu.iter().enumerate() {
+                                for &k in &u.stores {
+                                    if let (Some(Operand::Use(oi)), Some(Operand::Use(ok))) = (ops.get(i), ops.get(k))
+                                        && let (Some(&a), Some(&b)) = (origin.get(&oi.local), origin.get(&ok.local))
+                                        && a != b
+                                    {
+                                        stored.push((a, b));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                let src = match rv {
+                    Rvalue::Ref(_, q) => by_ref_field(q),
+                    Rvalue::Use(Operand::Use(t)) if t.proj.is_empty() => made.get(&t.local).copied(),
+                    _ => None,
+                };
+                if d.proj.is_empty() {
+                    if let Some(k) = src {
+                        made.insert(d.local, k);
+                    }
+                } else if let (Some(k), Some(Proj::Field(i, _))) = (src, d.proj.first())
+                    && d.local == Local(1)
+                    && *i as usize != k
+                {
+                    stored.push((*i as usize, k));
+                }
+            }
+        }
+        for (i, k) in stored {
+            if let Some(u) = uses.get_mut(i)
+                && !u.stores.contains(&k)
+            {
+                u.stores.push(k);
             }
         }
         out.insert(c, uses);

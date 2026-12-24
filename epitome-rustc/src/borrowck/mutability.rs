@@ -187,7 +187,7 @@ pub fn check(cfg: &Cfg, tcx: &TyCtxt, fn_mut: &FastSet<ClosureId>, asked: &FastM
         let data = &cfg.blocks[b.0 as usize];
         for s in &data.stmts {
             if let StmtKind::Assign(dest, rv) = &s.kind {
-                an.stmt(dest, rv, s.node);
+                an.stmt(dest, rv, s.node, s.in_guard);
                 // A closure that changes what it captures, made in a body that
                 // is asked to be `Fn`, takes it from the environment mutably.
                 if an.shared
@@ -349,9 +349,19 @@ impl<'a, 's> An<'a, 's> {
         self.out.push(Raw { kind, node, local: None, sub: 0, key: 0 });
     }
 
-    fn stmt(&mut self, dest: &Place, rv: &Rvalue, node: NodeId) {
+    fn stmt(&mut self, dest: &Place, rv: &Rvalue, node: NodeId, in_guard: bool) {
+        // What the patterns of an arm bind is immutable for its guard.
+        if in_guard
+            && let Rvalue::Ref(Mutbl::Mut, p) | Rvalue::AddrOf(Mutbl::Mut, p) = rv
+            && self.cfg.guard_locals.contains(&p.local)
+        {
+            self.err(ErrorKind::BorrowAsMutable, p.at.unwrap_or(node));
+            return;
+        }
         // `&mut p`, `&raw mut p`: p must be able to change.
         if let Rvalue::Ref(Mutbl::Mut, p) | Rvalue::AddrOf(Mutbl::Mut, p) = rv
+            // (A `Reborrow` value reborrowed is a `Ref` into a non-reference.)
+            && !(matches!(rv, Rvalue::Ref(..)) && !matches!(self.tcx.kind(dest.ty), TyKind::Ref(..)))
             && !self.can_change(p)
         {
             let at = if self.through_shared(p) { self.cfg.node } else { p.at.unwrap_or(node) };

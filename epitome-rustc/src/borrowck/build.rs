@@ -88,6 +88,8 @@ pub struct Builder<'a, 's> {
     /// Whether the expression being built is where a `let`'s temporaries
     /// are extended to the block (`let x = &f();`, not `let x = g(&f());`).
     extending: bool,
+    /// The sink of an expression statement: what is copied into it is dropped.
+    discard: Option<Local>,
     /// Before edition 2024 the temporaries of a block's tail expression live to
     /// the end of the statement the block is in: that scope.
     tail_outer: Option<(usize, usize)>,
@@ -199,7 +201,7 @@ impl<'a, 's> Builder<'a, 's> {
             types: &cx.res.types[k as usize][file as usize],
             k,
             file,
-            cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new(), move_closures: Vec::new() },
+            cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new(), promoted_temps: Vec::new(), move_closures: Vec::new() },
             static_pats: Vec::new(),
             cur: None,
             scopes: Vec::new(),
@@ -212,6 +214,7 @@ impl<'a, 's> Builder<'a, 's> {
             binds: Vec::new(),
             extend: None,
             extending: false,
+            discard: None,
             tail_outer: None,
             block_adjusted: false,
             first_def: FastMap::default(),
@@ -654,6 +657,9 @@ impl<'a, 's> Builder<'a, 's> {
             let p = self.expr_place(n);
             self.block_adjusted = false;
             let p = p?;
+            if self.discard == Some(dest.local) && dest.proj.is_empty() && matches!(self.tcx().kind(dest.ty), TyKind::Ref(Mutbl::Not, _)) {
+                return Ok(());
+            }
             // (A coerced block's value is its tail's: errors point there.)
             let at = if self.ast.kind(n) == Kind::Block { self.kids(n).last().copied().unwrap_or(n) } else { n };
             self.assign(dest, Rvalue::Use(Operand::Use(p)), at);
@@ -939,13 +945,32 @@ impl<'a, 's> Builder<'a, 's> {
         Ok(base.project(Proj::Index(il, elem), elem))
     }
 
+    /// Whether `n` is a call of a tuple struct's or variant's constructor named
+    /// by a path (not a local that holds one): its operands are extended.
+    fn is_ctor_call(&self, n: NodeId) -> bool {
+        if self.ast.kind(n) != Kind::Call {
+            return false;
+        }
+        let Some(&callee) = self.ast.children(n).first() else { return false };
+        if self.ast.kind(callee) != Kind::PathExpr {
+            return false;
+        }
+        if matches!(self.ast.children(callee).first().and_then(|&p| self.res(p)), Some(Res::Local(_))) {
+            return false;
+        }
+        match self.ty(callee).map(|t| self.tcx().kind(t)) {
+            Ok(TyKind::FnDef(d, _)) => matches!(self.cx.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Variant),
+            _ => false,
+        }
+    }
+
     /// `n`'s own value (before adjustments) into `dest`.
     fn expr_into_raw(&mut self, n: NodeId, dest: &Place) -> R<()> {
         // (What is made here is a value, not a place that is changed.)
         let saved = std::mem::replace(&mut self.mut_use, false);
         // What is extended: through what only holds or wraps its operands.
         let entered = self.extending;
-        let keep = matches!(self.ast.kind(n), Kind::Paren | Kind::Tuple | Kind::Array | Kind::StructExpr | Kind::Cast | Kind::Block | Kind::FieldInit | Kind::AttrExpr);
+        let keep = matches!(self.ast.kind(n), Kind::Paren | Kind::Tuple | Kind::Array | Kind::StructExpr | Kind::Cast | Kind::Block | Kind::FieldInit | Kind::AttrExpr | Kind::If) || entered && self.is_ctor_call(n);
         self.extending = entered && keep;
         self.depth += 1;
         let r = if self.depth > 400 { Err("expressions nested too deep".to_string()) } else { self.expr_into_raw_in(n, dest, entered) };
@@ -964,9 +989,22 @@ impl<'a, 's> Builder<'a, 's> {
                 self.assign(dest, Rvalue::Use(Operand::Const(self.ast.token(n).0.to_string(), t)), n);
             }
             Kind::PathExpr => self.path_into(n, kids[0], dest)?,
-            Kind::Paren | Kind::AttrExpr | Kind::ConstBlock => {
+            Kind::Paren | Kind::AttrExpr => {
                 let e = *kids.last().unwrap();
                 self.expr_into(e, dest)?;
+            }
+            Kind::ConstBlock => {
+                let e = *kids.last().unwrap();
+                let first = self.cfg.locals.len();
+                self.expr_into(e, dest)?;
+                // (Only what a block that is just its value makes: a `&'static`
+                // taken inside is checked as usual.)
+                let only_tail = self.ast.kind(e) != Kind::Block || self.ast.children(e).len() == 1;
+                for i in first..self.cfg.locals.len() {
+                    if only_tail && self.cfg.locals[i].kind == LocalKind::Temp {
+                        self.cfg.promoted_temps.push(Local(i as u32));
+                    }
+                }
             }
             Kind::Tuple => {
                 let ops = self.operands(&kids)?;
@@ -1479,7 +1517,22 @@ impl<'a, 's> Builder<'a, 's> {
         let arg_nodes = self.kids(kids[1]);
         if let Some(&(m, margs)) = self.tables.methods.get(&n) {
             // Through the `Fn` traits: `f(a, b)` is `Fn::call(&f, (a, b))`.
-            let name = self.cx.r.defs[m.0 as usize].name;
+            let mut name = self.cx.r.defs[m.0 as usize].name;
+            // `f: &mut F` with `F: Fn` is called through `Fn::call(&*f)`,
+            // whatever the method lookup picked.
+            if name == "call_mut" {
+                let mut t = self.ty(kids[0])?;
+                while let TyKind::Ref(_, x) = tcx.kind(t) {
+                    t = x;
+                }
+                if matches!(tcx.kind(t), TyKind::Param(_) | TyKind::Dyn(_)) {
+                    if let Some(&args_t) = tcx.tys(margs).get(1) {
+                        if self.solver.may_implement(t, "fn", &[args_t]) {
+                            name = "call";
+                        }
+                    }
+                }
+            }
             let mut callee = self.expr_place_mut(kids[0], name == "call_mut")?;
             // The callee is what `Self` is: through the references (and boxes)
             // it is behind (`f: &mut F` calls `F`).
@@ -1627,7 +1680,13 @@ impl<'a, 's> Builder<'a, 's> {
                     self.push_scope(false);
                     let t = self.ty(e)?;
                     let sink = self.temp(t, s);
-                    self.expr_into(e, &sink)?;
+                    // (A shared reference an adjustment makes, in a value that
+                    // is dropped, is not copied into the sink: it would be
+                    // held by it after what it points to is gone.)
+                    let saved = self.discard.replace(sink.local);
+                    let r = self.expr_into(e, &sink);
+                    self.discard = saved;
+                    r?;
                     self.pop_scope(s);
                 }
                 Kind::EmptyStmt => {}
@@ -1986,7 +2045,11 @@ impl<'a, 's> Builder<'a, 's> {
         {
             self.tail_outer = Some((o, self.scopes.len()));
         }
-        self.cond(kids[0], els)?;
+        // (The condition is not extended.)
+        let extending = std::mem::replace(&mut self.extending, false);
+        let c = self.cond(kids[0], els);
+        self.extending = extending;
+        c?;
         self.tail_outer = outer;
         self.expr_into(kids[1], dest)?;
         self.exit_to(depth, n);
@@ -2074,7 +2137,7 @@ impl<'a, 's> Builder<'a, 's> {
                 self.expr_into(body, &arm_dest)?;
             }
             self.exit_to(depth, arm);
-            if holder.is_some() && self.cur.is_some() {
+            if holder.is_some() && self.cur.is_some() && !(self.discard == Some(dest.local) && dest.proj.is_empty() && matches!(self.tcx().kind(dest.ty), TyKind::Ref(Mutbl::Not, _))) {
                 self.assign(dest, Rvalue::Use(Operand::Use(arm_dest.clone())), arm);
             }
             self.goto(join, arm);
@@ -2577,7 +2640,9 @@ fn build_fn(b: &mut Builder, owner: DefId) -> R<()> {
         (sig.output, tcx.tys(sig.inputs))
     } else {
         let e = ast.children(item).iter().rev().copied().find(|&c| !crate::ty::lower::is_type(ast.kind(c))).ok_or("a constant without a value")?;
-        (b.ty(e)?, Vec::new())
+        // (The declared type: `*const T` for a value of `&T`.)
+        let declared = tcx.type_of(owner).filter(|&t| matches!(tcx.kind(t), TyKind::Ptr(..)));
+        (match declared { Some(t) => t, None => b.ty(e)? }, Vec::new())
     };
     b.new_local(ret_ty, LocalKind::Return, None, true, None);
     let entry = b.new_block();

@@ -74,7 +74,7 @@ Edition rules already in: before 2021 a closure captures the whole variable (`lo
   `StmtKind::FakeBorrow(place)`), make `loans.rs::accesses` treat it as a shallow shared borrow, and report
   E0510 when a write or `&mut` of an overlapping place happens while a guard runs. Do this together with Batch 5.
 
-### Batch 2: output the harness cannot read (11 tests)
+### Batch 2: output the harness cannot read (11 tests; 7 done, left: match-edge-cases_2 (a closure that only reads the discriminant of a single-variant enum must not capture it), structural_identity_dependent_reborrows (reborrow elision for a written `&'a`), rfc-3627 borrowck-errors structural2021/2024 (typeck binding modes))
 
 Entries of the form `wrong diagnostics (missing ; extra X@N)`: the expected side is empty, so the test expects
 errors our harness does not count (other codes, or none) and we print one extra. For each, diff against the `.stderr`

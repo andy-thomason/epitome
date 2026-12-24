@@ -238,6 +238,8 @@ pub struct Cfg {
     pub upvars: Vec<(bool, bool, Ty)>,
     /// Variables whose declared type is a reference to 'static.
     pub static_vars: Vec<Local>,
+    /// Temporaries of an inline `const { .. }` block: promoted to `'static`.
+    pub promoted_temps: Vec<Local>,
     /// The `move` closures made here.
     pub move_closures: Vec<ClosureId>,
 }

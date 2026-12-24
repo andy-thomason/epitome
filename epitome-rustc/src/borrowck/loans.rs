@@ -2315,7 +2315,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 let own = own.filter(|&l| match &s.kind {
                     StmtKind::Assign(d, _) => {
                         let nl = self.cfg.locals.len() as u32;
-                        !st.held.iter().any(|(&h, slots)| h != d.local.0 && (live[i].get(nl + h) || live[i].get(h)) && slots.iter().any(|sl| sl.contains(&l)))
+                        !self.scope.contains(&l) && !st.held.iter().any(|(&h, slots)| h != d.local.0 && (live[i].get(nl + h) || live[i].get(h)) && slots.iter().any(|sl| sl.contains(&l)))
                     }
                     _ => true,
                 });

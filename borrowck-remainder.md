@@ -74,7 +74,7 @@ Edition rules already in: before 2021 a closure captures the whole variable (`lo
   `StmtKind::FakeBorrow(place)`), make `loans.rs::accesses` treat it as a shallow shared borrow, and report
   E0510 when a write or `&mut` of an overlapping place happens while a guard runs. Do this together with Batch 5.
 
-### Batch 2: output the harness cannot read (11 tests)
+### Batch 2: output the harness cannot read (11 tests; 7 done, left: match-edge-cases_2 (a closure that only reads the discriminant of a single-variant enum must not capture it), structural_identity_dependent_reborrows (reborrow elision for a written `&'a`), rfc-3627 borrowck-errors structural2021/2024 (typeck binding modes))
 
 Entries of the form `wrong diagnostics (missing ; extra X@N)`: the expected side is empty, so the test expects
 errors our harness does not count (other codes, or none) and we print one extra. For each, diff against the `.stderr`
@@ -86,7 +86,7 @@ like), the test belongs to another suite and can be left. Likely real false posi
 extend `build.rs::extending` to `Kind::Call` of a tuple-struct/variant constructor), `suggestions/option-content-move-from-tuple-match`,
 `closures/2229_closure_analysis/match/partial-move` (E0373 extras: a closure that moves a part is `by_value`).
 
-### Batch 3: local rules in the mutability and overlap code (about 20 tests; each a few lines)
+### Batch 3 (done on `borrowck-b3`, except `issue-93078`, `coroutine-upvar-mutability` (coroutines not built), and the 4 `ref-mut-inside-shared-ref-pat` revisions (typeck rejects the experimental `&` pattern on `&mut`)): local rules in the mutability and overlap code (about 20 tests; each a few lines)
 
 - **Union fields overlap.** `loans.rs::overlap` says two different `Field`s never overlap; for a union they always
   do. Check the type at that step (`self.cx.tcx.adts.get(&d).kind == AdtKind::Union`, as `moves.rs` line ~246 does).

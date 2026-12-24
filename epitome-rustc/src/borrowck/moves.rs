@@ -131,6 +131,8 @@ struct An<'a, 'b, 's> {
     /// Which operand of an aggregate is being used (from 1), else 0.
     hint: u32,
     key: usize,
+    /// The statement being checked gives the return place a value.
+    to_ret: bool,
 }
 
 /// The errors of moves and initialisation in a body.
@@ -142,7 +144,7 @@ pub fn calls_once<'b, 's>(cfg: &Cfg, tcx: &TyCtxt<'s>, solver: &mut Solver<'b, '
     if cfg.closure.is_none() {
         return false;
     }
-    let mut an = An { sub: 0, hint: 0, key: 0, pin_reborrow: false, cfg, tcx, solver, paths: Vec::new(), index: FastMap::default(), copy: FastMap::default(), out: Vec::new(), reporting: false, once: &Default::default(), fn_mut: &Default::default(), repeats: false };
+    let mut an = An { sub: 0, hint: 0, key: 0, to_ret: false, pin_reborrow: false, cfg, tcx, solver, paths: Vec::new(), index: FastMap::default(), copy: FastMap::default(), out: Vec::new(), reporting: false, once: &Default::default(), fn_mut: &Default::default(), repeats: false };
     let mut types = Vec::new();
     let mut take = |o: &Operand| {
         if let Operand::Use(p) = o
@@ -176,7 +178,7 @@ pub fn calls_once<'b, 's>(cfg: &Cfg, tcx: &TyCtxt<'s>, solver: &mut Solver<'b, '
 }
 
 pub fn check<'b, 's>(cfg: &Cfg, tcx: &TyCtxt<'s>, solver: &mut Solver<'b, 's>, once: &FastSet<ClosureId>, fn_mut: &FastSet<ClosureId>, asked: &FastMap<ClosureId, u8>, order: &dyn Fn(NodeId) -> u32, pin_reborrow: bool) -> Vec<Raw> {
-    let mut an = An { sub: 0, hint: 0, key: 0, pin_reborrow, cfg, tcx, solver, paths: Vec::new(), index: FastMap::default(), copy: FastMap::default(), out: Vec::new(), reporting: false, once, fn_mut, repeats: cfg.closure.is_some_and(|c| asked.get(&c).is_some_and(|&k| k < 2)) };
+    let mut an = An { sub: 0, hint: 0, key: 0, to_ret: false, pin_reborrow, cfg, tcx, solver, paths: Vec::new(), index: FastMap::default(), copy: FastMap::default(), out: Vec::new(), reporting: false, once, fn_mut, repeats: cfg.closure.is_some_and(|c| asked.get(&c).is_some_and(|&k| k < 2)) };
     an.run();
     let mut seen = std::collections::HashSet::new();
     an.out.retain(|r| seen.insert((r.kind.code(), r.node, r.sub)));
@@ -516,6 +518,7 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
                 }
             }
             StmtKind::Assign(dest, rv) => {
+                self.to_ret = dest.local == Local(0);
                 match rv {
                     // A `&mut` a pattern binds by value is moved out of what it
                     // matched (not reborrowed, as one passed on is).
@@ -620,6 +623,25 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
                 return;
             }
             if self.is_copy(p.ty) && !matches!(self.tcx.kind(p.ty), TyKind::Closure(c, _, _) if self.fn_mut.contains(&c)) {
+                // A `&mut` that is `Copy` (by a bound that cannot hold) copied
+                // out from behind a `&`: an implicit `&mut **t`.
+                if matches!(self.tcx.kind(p.ty), TyKind::Ref(crate::ty::Mutbl::Mut, _)) && self.to_ret && !p.proj.is_empty() && self.solver.implements_lang(p.ty, "copy") {
+                    let mut ty = self.cfg.locals[p.local.0 as usize].ty;
+                    let mut behind = false;
+                    for pr in &p.proj {
+                        match pr {
+                            Proj::Field(_, t) => ty = *t,
+                            Proj::Deref => {
+                                behind |= matches!(self.tcx.kind(ty), TyKind::Ref(crate::ty::Mutbl::Not, _));
+                                ty = self.pointee(ty).unwrap_or(ty);
+                            }
+                            _ => {}
+                        }
+                    }
+                    if behind {
+                        self.err(ErrorKind::BorrowBehindShared, p.at.unwrap_or(node), None);
+                    }
+                }
                 self.read(p, node, st);
             } else {
                 self.mov(p, node, st);

@@ -447,6 +447,8 @@ enum Kind {
     Write,
     Move,
     Dead,
+    /// The destructor of a value runs: it may use what its fields borrow.
+    DropAt,
 }
 
 struct Access {
@@ -519,6 +521,7 @@ pub fn check<'b, 's>(cx: &Cx<'_, 's>, cfg: &Cfg, solver: &mut Solver<'b, 's>, or
     if an.loans.is_empty() || an.loans.len() > MAX_LOANS || cfg.blocks.len() * cfg.locals.len() > 40_000_000 {
         return Vec::new();
     }
+    an.find_drop_loans(solver);
     an.drops(solver);
     an.liveness();
     an.flow();
@@ -535,6 +538,10 @@ struct An<'a, 'c, 's> {
     static_params: Vec<ParamId>,
     /// The function returns an `impl Trait` with no lifetime bound.
     hidden_return: bool,
+    /// Loans of a field (reached through a `Deref`, or returned) of a value with a `Drop` impl.
+    drop_loans: FastMap<u32, bool>,
+    /// Loans that are the fake borrow of a scrutinee, live through its guards.
+    fake_loans: FastSet<u32>,
     /// Whether a node is written in the file (not made by a macro).
     original: Option<&'a dyn Fn(NodeId) -> bool>,
     trace: bool,
@@ -577,6 +584,8 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             const_mode: false,
             static_proj,
             static_params,
+            drop_loans: FastMap::default(),
+            fake_loans: FastSet::default(),
             hidden_return: cfg.closure.is_none() && owner_sig.as_ref().is_some_and(|s| hidden_opaque(&s.output)),
 
             original: None,
@@ -618,11 +627,15 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                             false => (None, Default::default()),
                         };
                         let ignored = an.behind_shared(p)
-                            || cfg.locals[p.local.0 as usize].kind == LocalKind::Static
+                            || (cfg.locals[p.local.0 as usize].kind == LocalKind::Static && !cfg.thread_locals.contains(&p.local))
+                            || cfg.promoted_temps.contains(&p.local)
                             || promoted.get(&p.local.0).is_some_and(|&empty_array| *m == Mutbl::Not || empty_array);
                         let id = an.loans.len() as u32;
                         an.rooted[p.local.0 as usize].push(id);
                         an.loans.push(Loan { place: p.clone(), mutbl: *m, node: p.at.unwrap_or(s.node), block: b.0, idx: i as u32, act, reserved, ignored, capture: false, universal: false, use_node: None });
+                        if cfg.fakes.contains(&d.local) {
+                            an.fake_loans.insert(id);
+                        }
                         an.loan_at.insert((b.0, i as u32), id);
                     }
                 }
@@ -763,7 +776,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         let ty = self.cx.after(place.ty, pr);
                         place = place.project(*pr, ty);
                     }
-                    let ignored = self.behind_shared(&place) || cfg.locals[place.local.0 as usize].kind == LocalKind::Static || promoted.contains_key(&place.local.0);
+                    let ignored = self.behind_shared(&place) || (cfg.locals[place.local.0 as usize].kind == LocalKind::Static && !cfg.thread_locals.contains(&place.local)) || promoted.contains_key(&place.local.0);
                     let id = self.loans.len() as u32;
                     self.rooted[place.local.0 as usize].push(id);
                     let mutbl = if u.mutated { Mutbl::Mut } else { Mutbl::Not };
@@ -1416,7 +1429,20 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 let n = self.cx.slots(d.ty) as usize;
                 let mut vals = match rv {
                     Rvalue::Use(o) | Rvalue::Repeat(o, _) => self.operand(st, o),
-                    Rvalue::Cast(o, _) => self.operand(st, o),
+                    Rvalue::Cast(o, to) => {
+                        let mut v = self.operand(st, o);
+                        // An unsizing (`&R<T>` to `&R<dyn Tr>`) makes the
+                        // data's regions one: the reference's own stays apart.
+                        if n >= 2 && v.len() > n && matches!(self.cx.tcx.kind(*to), TyKind::Ref(..)) {
+                            let mut rest: Set = Vec::new();
+                            for s in &v[1..] {
+                                union_into(&mut rest, s);
+                            }
+                            let first = v[0].clone();
+                            v = std::iter::once(first).chain(std::iter::repeat(rest).take(n - 1)).collect();
+                        }
+                        v
+                    }
                     Rvalue::Ref(_, p) => {
                         let mut v = vec![Vec::new()];
                         if let Some(&l) = self.loan_at.get(&(b, i)) {
@@ -1787,10 +1813,12 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     _ => p.clone(),
                 }
             };
+            let before = t;
             t = self.cx.after(t, &a.proj[k]);
             let (pa, pb) = (norm(&a.proj[k]), norm(&b.proj[k]));
+            let in_union = matches!(self.cx.tcx.kind(before), TyKind::Adt(d, _) if self.cx.tcx.adts.get(&d).is_some_and(|a| a.kind == crate::ty::AdtKind::Union));
             match (&pa, &pb) {
-                (Proj::Field(i, _), Proj::Field(j, _)) if i != j => return false,
+                (Proj::Field(i, _), Proj::Field(j, _)) if i != j && !in_union => return false,
                 (Proj::Downcast(i), Proj::Downcast(j)) if i != j => return false,
                 (Proj::ConstIndex(i, e1, _), Proj::ConstIndex(j, e2, _)) if i != j && e1 == e2 => return false,
                 // (From the start against from the end, of a length not known: a
@@ -1861,6 +1889,12 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         let mut reads = Vec::new();
         let mut writes = Vec::new();
         let StmtKind::Assign(d, rv) = &s.kind else {
+            if let StmtKind::Drop(p) = &s.kind
+                && p.proj.is_empty()
+                && !self.drop_loans.is_empty()
+            {
+                writes.push(Access { place: p.clone(), kind: Kind::DropAt, node: s.node, shallow: false });
+            }
             if let StmtKind::StorageDead(l) = &s.kind {
                 let ty = self.cfg.locals[l.0 as usize].ty;
                 writes.push(Access { place: Place::local(*l, ty), kind: Kind::Dead, node: s.node, shallow: true });
@@ -1936,6 +1970,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         // What an assignment overwrites is not in the way of its own loan.
         ids.retain(|&l| Some(l) != except);
         ids.sort_unstable();
+        if self.trace { eprintln!("conflict {:?} ids={:?}", acc.kind, ids); }
         for l in ids {
             let loan = &self.loans[l as usize];
             if loan.ignored || !self.overlap(&loan.place, &acc.place, acc.shallow) {
@@ -1944,6 +1979,14 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             // A two-phase borrow only reserves until its call: it is as a
             // shared borrow to what only reads.
             let reserved = loan.reserved.contains(&pt);
+            if self.fake_loans.contains(&l) {
+                // A shallow borrow: only what changes the place itself, or
+                // what holds it, is in its way.
+                if matches!(acc.kind, Kind::Write | Kind::MutBorrow | Kind::Reserve) && acc.place.proj.len() <= loan.place.proj.len() {
+                    self.out.push(Raw { kind: ErrorKind::MutateInGuard, node: acc.node, local: None, sub: 0, key: 0 });
+                }
+                continue;
+            }
             let kind: ErrorKind = match (acc.kind, loan.mutbl) {
                 // A closure that holds a `&mut` variable uniquely, made while
                 // it is borrowed; or a borrow while one holds it.
@@ -1956,6 +1999,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 (Kind::MutBorrow, Mutbl::Not) => ErrorKind::MutWhileShared,
                 (Kind::Write, _) => ErrorKind::AssignBorrowed,
                 (Kind::Move, _) => ErrorKind::MoveBorrowed,
+                (Kind::DropAt, _) if self.drop_loans.contains_key(&l) => ErrorKind::BorrowedAtDrop,
                 (Kind::Dead, _) => {
                     let local = loan.place.local;
                     // (What a macro declares is not for us to judge.)
@@ -1966,7 +2010,12 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     {
                         continue;
                     }
-                    if self.const_mode {
+                    if self.cfg.thread_locals.contains(&local) {
+                        // (It lives as long as the thread: only what needs it longer is an error.)
+                        continue;
+                    } else if self.drop_loans.get(&l).is_some_and(|&deref| deref || returns.binary_search(&l).is_ok()) && !self.const_mode {
+                        ErrorKind::BorrowedAtDrop
+                    } else if self.const_mode {
                         // (Its temporaries are promoted; its variables are not.)
                         if self.cfg.locals[local.0 as usize].kind != LocalKind::Var || returns.binary_search(&l).is_err() || matches!(self.cx.tcx.kind(self.cfg.locals[0].ty), TyKind::Ptr(..)) {
                             continue;
@@ -2001,7 +2050,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             let node = match code {
                 Some(Code::E0515) if returns.binary_search(&l).is_ok() => self.result_def(pt.0).0.unwrap_or(loan.node),
                 Some(Code::E0597) if loan.capture => loan.use_node.unwrap_or(loan.node),
-                Some(Code::E0597 | Code::E0515 | Code::E0373) => loan.node,
+                Some(Code::E0597 | Code::E0515 | Code::E0373 | Code::E0712 | Code::E0713) => loan.node,
                 Some(Code::E0716) => self.def_node.get(&loan.place.local.0).copied().unwrap_or(loan.node),
                 _ => acc.node,
             };
@@ -2012,6 +2061,57 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 break;
             }
         }
+    }
+
+    /// The loans of a place inside a value that has a `Drop` impl: its
+    /// destructor may use what is borrowed (E0713).
+    fn find_drop_loans(&mut self, solver: &mut Solver<'_, '_>) {
+        for i in 0..self.loans.len() {
+            let loan = &self.loans[i];
+            if loan.ignored || loan.capture {
+                continue;
+            }
+            let place = loan.place.clone();
+            if let Some(after) = self.drop_field(solver, &place) {
+                self.drop_loans.insert(i as u32, after);
+            }
+        }
+    }
+
+    /// Whether `place` is inside a value that has a `Drop` impl, reached by
+    /// fields and boxes; if so, whether a reference is dereferenced after.
+    fn drop_field(&self, solver: &mut Solver<'_, '_>, place: &Place) -> Option<bool> {
+        let tcx = self.cx.tcx;
+        let mut ty = self.cfg.locals[place.local.0 as usize].ty;
+        let mut field = false;
+        let mut after = false;
+        let mut owned = true;
+        for pr in &place.proj {
+            match pr {
+                Proj::Field(_, t) => {
+                    if owned && solver.has_drop_impl(ty) {
+                        field = true;
+                    }
+                    ty = *t;
+                }
+                Proj::Deref => match tcx.kind(ty) {
+                    TyKind::Adt(d, l) if tcx.lang.get("owned_box") == Some(&d) => ty = tcx.tys(l).first().copied().unwrap_or(ty),
+                    TyKind::Ref(_, x) | TyKind::Ptr(_, x) => {
+                        if field {
+                            after = true;
+                        } else {
+                            owned = false;
+                        }
+                        ty = x;
+                    }
+                    _ => {}
+                },
+                Proj::Index(_, e) | Proj::ConstIndex(_, _, e) => ty = *e,
+                Proj::Subslice(_, _, _, e) => ty = tcx.mk(TyKind::Slice(*e)),
+                Proj::Downcast(_) => {}
+            }
+        }
+        (field && owned).then_some(after)
     }
 
     /// Whether `l` is the temporary that a `vec![..]` makes, which is the
@@ -2067,6 +2167,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         let cfg = self.cfg;
         let nl = cfg.locals.len();
         if self.trace {
+            eprintln!("drop_loans {:?}", self.drop_loans);
             eprintln!("=== {}", cfg.name);
             for (i, l) in self.loans.iter().enumerate() {
                 eprintln!("loan {i}: {:?} {:?} ignored={} at bb{}#{}", l.mutbl, (l.place.local, &l.place.proj), l.ignored, l.block, l.idx);
@@ -2098,6 +2199,8 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 }
                 let (reads, writes) = self.accesses(solver, s, (b.0, i as u32));
                 let own = self.loan_at.get(&(b.0, i as u32)).copied();
+                // (The fake borrow of a scrutinee is no access of it.)
+                let (reads, writes) = if own.is_some_and(|l| self.fake_loans.contains(&l)) { (Vec::new(), Vec::new()) } else { (reads, writes) };
                 // (Its own loan is not in its way, unless something other than
                 // what is assigned holds it: the loan of an earlier turn of a
                 // loop.)
@@ -2135,6 +2238,17 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     });
                 }
                 self.static_fields(s, &st);
+                // A `&mut` field of a value with a destructor, returned as it
+                // is: reborrowed for as long as the result lives.
+                if let StmtKind::Assign(d, Rvalue::Use(Operand::Use(p))) = &s.kind
+                    && d.local.0 == 0
+                    && d.proj.is_empty()
+                    && !p.proj.is_empty()
+                    && matches!(self.cx.tcx.kind(p.ty), TyKind::Ref(Mutbl::Mut, _))
+                    && self.drop_field(solver, p).is_some()
+                {
+                    self.out.push(Raw { kind: ErrorKind::BorrowedAtDrop, node: p.at.unwrap_or(s.node), local: None, sub: 0, key: 0 });
+                }
                 let env_before = self.env_holds(&st);
                 self.transfer_stmt(b.0, i as u32, s, &mut st);
                 self.closure_env(env_before, &st, s.node);
@@ -2214,7 +2328,11 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                             // (Returned as an `impl Trait` with no lifetime bound,
                             // rustc says the borrow does not live long enough.)
                             let temp = self.cfg.locals[loan.place.local.0 as usize].kind == LocalKind::Temp;
-                            let kind = if loan.capture && self.hidden_return && from_var {
+                            let kind = if self.cfg.thread_locals.contains(&loan.place.local) {
+                                ErrorKind::ThreadLocalOutlives
+                            } else if self.drop_loans.contains_key(&l) {
+                                ErrorKind::BorrowedAtDrop
+                            } else if loan.capture && self.hidden_return && from_var {
                                 ErrorKind::DoesNotLiveLongEnough
                             } else if loan.capture {
                                 self.e0373(&loan.place)
@@ -2227,7 +2345,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                             };
                             let node = match kind.code() {
                                 Some(Code::E0597) if loan.capture => loan.use_node.unwrap_or(loan.node),
-                                Some(Code::E0597 | Code::E0373) => loan.node,
+                                Some(Code::E0597 | Code::E0373 | Code::E0712) => loan.node,
                                 Some(Code::E0716) => self.def_node.get(&loan.place.local.0).copied().unwrap_or(loan.node),
                                 _ => node,
                             };
@@ -2243,7 +2361,15 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         }
         let mut seen = std::collections::HashSet::new();
         // (A closure that outlives several variables: an error for each.)
-        self.out.retain(|r| seen.insert((r.kind.code(), r.node, (r.kind.code() == Some(Code::E0373)).then(|| r.kind.clone()))));
+        self.out.retain(|r| seen.insert((r.kind.code(), r.node, (r.kind.code() == Some(Code::E0373)).then(|| match &r.kind {
+            // (Two tuple fields of one variable are one error: rustc moves
+            // the one that is not `Copy` into the closure, which we do not
+            // tell apart.)
+            ErrorKind::ClosureOutlivesFunction(Some(n)) if n.rsplit('.').next().is_some_and(|l| !l.is_empty() && l.bytes().all(|c| c.is_ascii_hexdigit() && c < b'a')) => {
+                ErrorKind::ClosureOutlivesFunction(Some(n.rsplit_once('.').map_or(n.as_str(), |x| x.0).to_string()))
+            }
+            k => k.clone(),
+        }))));
         self.out
     }
 
@@ -2352,7 +2478,9 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             {
                 continue;
             }
-            let (kind, node) = if temp { (ErrorKind::TemporaryDropped, self.def_node.get(&local.0).copied().unwrap_or(loan.node)) } else { (ErrorKind::DoesNotLiveLongEnough, loan.node) };
+            let (kind, node) = if self.cfg.thread_locals.contains(&local) {
+                (ErrorKind::ThreadLocalOutlives, loan.node)
+            } else if temp { (ErrorKind::TemporaryDropped, self.def_node.get(&local.0).copied().unwrap_or(loan.node)) } else { (ErrorKind::DoesNotLiveLongEnough, loan.node) };
             self.out.push(Raw { kind, node, local: None, sub: 0, key: 0 });
         }
     }
@@ -2478,7 +2606,9 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     {
                         continue;
                     }
-                    let (kind, node) = if loan.capture {
+                    let (kind, node) = if self.cfg.thread_locals.contains(&local) {
+                        (ErrorKind::ThreadLocalOutlives, loan.node)
+                    } else if loan.capture {
                         (self.e0373(&loan.place), loan.node)
                     } else if self.cfg.locals[local.0 as usize].kind == LocalKind::Temp {
                         (ErrorKind::TemporaryDropped, self.def_node.get(&local.0).copied().unwrap_or(loan.node))

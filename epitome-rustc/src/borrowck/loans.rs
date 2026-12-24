@@ -503,11 +503,28 @@ pub fn check<'b, 's>(cx: &Cx<'_, 's>, cfg: &Cfg, solver: &mut Solver<'b, 's>, or
         let mut seen: FastMap<Ty, bool> = FastMap::default();
         for b in cfg.reachable() {
             for st in &cfg.blocks[b.0 as usize].stmts {
-                if let StmtKind::Assign(d, Rvalue::Aggregate(AggKind::Adt(..), _)) = &st.kind
+                if let StmtKind::Assign(d, Rvalue::Aggregate(k, ops)) = &st.kind
                     && d.proj.is_empty()
                 {
-                    let t = d.ty;
-                    let has = *seen.entry(t).or_insert_with(|| solver.has_drop_impl(t));
+                    let mut tys = vec![d.ty];
+                    if matches!(k, AggKind::Array | AggKind::Tuple) {
+                        tys = ops.iter().map(|o| match o { Operand::Use(p) => p.ty, Operand::Const(_, t) => *t }).collect();
+                    }
+                    let mut has = false;
+                    for t in tys {
+                        has |= *seen.entry(t).or_insert_with(|| {
+                            let mut stack = vec![t];
+                            let mut any = false;
+                            while let Some(t) = stack.pop() {
+                                match cx.tcx.kind(t) {
+                                    TyKind::Tuple(l) => stack.extend(cx.tcx.tys(l)),
+                                    TyKind::Array(e, _) => stack.push(e),
+                                    _ => any |= solver.has_drop_impl(t),
+                                }
+                            }
+                            any
+                        });
+                    }
                     if has {
                         droppy.insert(d.local.0);
                     }
@@ -2451,9 +2468,11 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
     /// the function's own data.
     fn static_annotation(&mut self, v: Local, st: &State, at: NodeId) {
         let Some(slots) = st.held.get(&v.0) else { return };
-        let Some(first) = slots.first() else { return };
-        let ids = first.clone();
+        // (`&'static T` is well-formed only when `T: 'static`: what `T` holds too.)
+        let ids: Vec<u32> = slots.iter().flatten().copied().collect();
+        let cm = std::mem::replace(&mut self.const_mode, false);
         self.flag_static(&ids, at);
+        self.const_mode = cm;
     }
 
     /// Loans of the function's own data that must outlive `'static`.

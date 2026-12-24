@@ -606,7 +606,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     // A method's receiver is a place only if it is
                     // borrowed (`borrowed`, from its adjustments): one taken
                     // by value (`hooks.run()`) is moved.
-                    Kind::Field | Kind::Index | Kind::Match => first,
+                    Kind::Match => first && !self.match_moves_enum(up, p),
+                    Kind::Field | Kind::Index => first,
                     // A function value called: borrowed, unless the call
                     // consumes it (`FnOnce::call_once`).
                     Kind::Call => first && !self.methods.iter().any(|m| m.0 == up && self.r.defs[m.1.0 as usize].name == "call_once"),
@@ -636,6 +637,54 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
         }
         out
+    }
+
+    /// Whether `match x { .. }` (scrutinee the local `p`) moves a non-`Copy`
+    /// value out of an enum that is not a single exhaustive variant: the
+    /// variant cannot be told apart from the rest, so the whole of `x` is
+    /// captured by value (a struct or one-variant enum captures its fields).
+    fn match_moves_enum(&mut self, m: NodeId, p: NodeId) -> bool {
+        let ast = self.ast;
+        let Some(t) = self.types.get(&p).copied().map(|t| self.infer.resolve(t)) else { return false };
+        if self.tcx.has_infer(t) {
+            return false;
+        }
+        let TyKind::Adt(d, _) = self.tcx.kind(t) else { return false };
+        let Some(adt) = self.tcx.adts.get(&d) else { return false };
+        if adt.kind != crate::ty::AdtKind::Enum {
+            return false;
+        }
+        let def = &self.r.defs[d.0 as usize];
+        let single = adt.variants.len() == 1 && !crate::session::has_attribute(&self.crates[def.krate as usize].files[def.file as usize].ast, def.node, "non_exhaustive");
+        if single {
+            return false;
+        }
+        let Some(cp) = self.lang("copy") else { return false };
+        let mut stack: Vec<NodeId> = Vec::new();
+        for &arm in ast.children(m) {
+            if ast.kind(arm) == Kind::MatchArm
+                && let Some(&pat) = ast.children(arm).first()
+            {
+                stack.push(pat);
+            }
+        }
+        while let Some(x) = stack.pop() {
+            if ast.kind(x) == Kind::IdentPat && self.res(x).is_none() && matches!(self.bindings.get(&x), Some(BindingMode::Value)) {
+                if let Some(bt) = self.types.get(&x).copied().map(|t| self.infer.resolve(t))
+                    && !self.tcx.has_infer(bt)
+                    && !matches!(self.tcx.kind(bt), TyKind::Ref(Mutbl::Not, _))
+                    && !self.select(bt, cp, &[], 0).holds()
+                {
+                    return true;
+                }
+            }
+            for &c in ast.children(x) {
+                if format!("{:?}", ast.kind(c)).ends_with("Pat") {
+                    stack.push(c);
+                }
+            }
+        }
+        false
     }
 
     /// E0277: the bounds of the generic functions used (and, for a

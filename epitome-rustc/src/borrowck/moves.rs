@@ -663,7 +663,12 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
             related.push(a);
             up = self.paths[a].parent;
         }
-        if let Some(&m) = related.iter().filter(|&&r| st.moved.get(r)).min() {
+        if self.cfg.locals[local.0 as usize].kind == LocalKind::Var
+            && related.iter().any(|&r| st.moved.get(r))
+            && related.iter().any(|&r| st.uninit.get(r))
+        {
+            self.err(ErrorKind::Uninitialized, node, Some(local));
+        } else if let Some(&m) = related.iter().filter(|&&r| st.moved.get(r)).min() {
             self.key = m;
             self.err(ErrorKind::UseOfMoved, node, Some(local));
         } else if related.iter().any(|&r| st.uninit.get(r)) {

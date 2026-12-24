@@ -2339,8 +2339,11 @@ impl<'a, 's> Builder<'a, 's> {
                 if let Some(res) = self.res(pat) {
                     return self.path_test(pat, pat, res.clone(), p, fail);
                 }
+                let mut p = p;
                 if let Some(&sub) = kids.iter().find(|&&c| !matches!(self.ast.kind(c), Kind::Keyword | Kind::Name)) {
                     self.match_pat(sub, p.clone(), fail)?;
+                    // (The whole, taken after its parts, is at the binding.)
+                    p.at = Some(pat);
                 }
                 let mode = self.tables.bindings.get(&pat).copied().unwrap_or(BindingMode::Value);
                 self.binds.push(Bind { pat, place: p, mode });

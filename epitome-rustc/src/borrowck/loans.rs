@@ -643,7 +643,8 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                             },
                             false => (None, Default::default()),
                         };
-                        let ignored = an.behind_shared(p)
+                        let fake = cfg.fakes.contains(&d.local);
+                        let ignored = (an.behind_shared(p) && !fake)
                             || (cfg.locals[p.local.0 as usize].kind == LocalKind::Static && !cfg.thread_locals.contains(&p.local))
                             || cfg.promoted_temps.contains(&p.local)
                             || promoted.get(&p.local.0).is_some_and(|&empty_array| *m == Mutbl::Not || empty_array);

@@ -86,7 +86,7 @@ like), the test belongs to another suite and can be left. Likely real false posi
 extend `build.rs::extending` to `Kind::Call` of a tuple-struct/variant constructor), `suggestions/option-content-move-from-tuple-match`,
 `closures/2229_closure_analysis/match/partial-move` (E0373 extras: a closure that moves a part is `by_value`).
 
-### Batch 3: local rules in the mutability and overlap code (about 20 tests; each a few lines)
+### Batch 3 (done on `borrowck-b3`, except `issue-93078`, `coroutine-upvar-mutability` (coroutines not built), and the 4 `ref-mut-inside-shared-ref-pat` revisions (typeck rejects the experimental `&` pattern on `&mut`)): local rules in the mutability and overlap code (about 20 tests; each a few lines)
 
 - **Union fields overlap.** `loans.rs::overlap` says two different `Field`s never overlap; for a union they always
   do. Check the type at that step (`self.cx.tcx.adts.get(&d).kind == AdtKind::Union`, as `moves.rs` line ~246 does).

@@ -2209,11 +2209,18 @@ impl<'a, 's> Builder<'a, 's> {
                     found
                 };
                 self.in_guard = true;
-                if self.ast.kind(ak[0]) == Kind::OrPat && !binds_let {
+                if self.ast.kind(ak[0]) == Kind::OrPat && true {
                     let (again, body) = (self.new_block(), self.new_block());
+                    let n0 = self.cfg.locals.len();
                     self.cond(ge, again)?;
                     self.goto(body, arm);
                     self.at(again);
+                    // (What a `let` of the guard binds is made anew.)
+                    if binds_let {
+                        for i in n0..self.cfg.locals.len() {
+                            self.emit(StmtKind::StorageLive(Local(i as u32)), g);
+                        }
+                    }
                     self.cond(ge, next)?;
                     self.goto(body, arm);
                     self.at(body);

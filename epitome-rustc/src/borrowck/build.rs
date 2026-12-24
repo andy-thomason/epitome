@@ -1289,6 +1289,26 @@ impl<'a, 's> Builder<'a, 's> {
                 let compound = op.ends_with('=') && !matches!(op.as_str(), "==" | "!=" | "<=" | ">=");
                 if compound {
                     let base = op.trim_end_matches('=').to_string();
+                    // An operator a type defines (`AddAssign`) borrows the place
+                    // it changes first, then evaluates the right side (two-phase:
+                    // that borrow only reserves until the call). A built-in one
+                    // evaluates the right side first.
+                    let overloaded = self.tables.methods.contains_key(&n)
+                        && !matches!((self.ty(kids[0]), self.ty(kids[2])), (Ok(a), Ok(b)) if self.is_prim(a) && self.is_prim(b));
+                    if overloaded {
+                        let (m, margs) = *self.tables.methods.get(&n).unwrap();
+                        let p = self.expr_place_mut(kids[0], true)?;
+                        let rt = tcx.mk(TyKind::Ref(Mutbl::Mut, p.ty));
+                        let recv = self.temp(rt, n);
+                        self.next_two_phase = true;
+                        self.assign(&recv, Rvalue::Ref(Mutbl::Mut, p), n);
+                        let rhs = self.expr_operand(kids[2])?;
+                        let u = self.unit();
+                        let sink = self.temp(u, n);
+                        self.call_into(Callee::Fn(m, margs), vec![Operand::Use(recv), rhs], &sink, n);
+                        self.assign(dest, Rvalue::Aggregate(AggKind::Tuple, Vec::new()), n);
+                        return Ok(());
+                    }
                     let rhs = self.expr_operand(kids[2])?;
                     let rhs = if self.is_pure(kids[0]) { rhs } else { self.freeze(rhs, kids[2]) };
                     let p = self.expr_place_mut(kids[0], true)?;
@@ -1672,8 +1692,10 @@ impl<'a, 's> Builder<'a, 's> {
         let pat = sk[0];
         let mut rest = &sk[1..];
         let mut static_ann = false;
+        let mut annotated = false;
         if rest.first().is_some_and(|&t| crate::ty::lower::is_type(self.ast.kind(t))) {
             let t = rest[0];
+            annotated = true;
             static_ann = self.ast.kind(t) == Kind::RefType
                 // (A named lifetime parameter outlives the body too.)
                 && self.ast.children(t).iter().any(|&c| self.ast.kind(c) == Kind::Lifetime && self.ast.token(c).0 != "'_");
@@ -1731,6 +1753,20 @@ impl<'a, 's> Builder<'a, 's> {
                     self.cfg.static_vars.push(l);
                 }
                 let place = Place::local(l, self.cfg.locals[l.0 as usize].ty);
+                // `let t1 = t0;` of a `&mut` variable, with nothing to say what
+                // `t1` is, moves it (a type written, or a use, would reborrow).
+                if !annotated
+                    && self.ast.kind(init) == Kind::PathExpr
+                    && !self.tables.adjustments.get(&init).is_some_and(|a| !a.is_empty())
+                    && matches!(self.tcx().kind(self.ty(init)?), TyKind::Ref(Mutbl::Mut, _))
+                {
+                    let o = self.expr_operand(init)?;
+                    if matches!(&o, Operand::Use(p) if p.proj.is_empty()) {
+                        self.next_moved = true;
+                    }
+                    self.assign(&place, Rvalue::Use(o), init);
+                    return Ok(());
+                }
                 self.extend = Some(block_scope);
                 self.extending = true;
                 let r = self.expr_into_extending(init, &place);
@@ -1971,6 +2007,13 @@ impl<'a, 's> Builder<'a, 's> {
         let arm_pats: Vec<NodeId> = kids[1..].iter().filter(|&&a| self.ast.kind(a) == Kind::MatchArm).filter_map(|&a| self.kids(a).first().copied()).collect();
         let changes = arm_pats.iter().any(|&p| self.binds_mut(p));
         let scrut = self.expr_place_mut(kids[0], changes)?;
+        // (A match with no arm but `!` ones, or with none, tests nothing, but
+        // still reads what it matches: `match x { ! }` of an `x` that has no
+        // value is an error.)
+        if arm_pats.iter().all(|&p| self.ast.kind(p) == Kind::NeverPat) {
+            let d = self.temp(self.usize_ty(), n);
+            self.assign(&d, Rvalue::Discriminant(scrut.clone()), n);
+        }
         let join = self.new_block();
         for &arm in &kids[1..] {
             if self.ast.kind(arm) != Kind::MatchArm {
@@ -2145,7 +2188,9 @@ impl<'a, 's> Builder<'a, 's> {
             let src = self.place_of_local(cap.local)?;
             // (A `use ||` closure clones what it uses, where it can.)
             let uses = self.ast.children(n).iter().any(|&c| self.ast.kind(c) == Kind::Keyword && self.ast.token(c).0 == "use");
-            if cap.by_value && !uses && !self.only_fields_used(n, cap.local) {
+            // (Before 2021 a closure moves the whole variable, not the fields it uses.)
+            let precise = !matches!(self.cx.crates[self.cfg.krate as usize].edition, crate::lexer::Edition::E2015 | crate::lexer::Edition::E2018);
+            if cap.by_value && !uses && (!precise || !self.only_fields_used(n, cap.local)) {
                 ops.push(Operand::Use(src));
             } else {
                 // (Shared: whether it is changed through is not recorded.)

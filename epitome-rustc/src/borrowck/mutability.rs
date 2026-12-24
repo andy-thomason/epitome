@@ -30,13 +30,30 @@ struct An<'a, 's> {
     fn_mut: &'a FastSet<ClosureId>,
     /// The body of a closure asked to be `Fn`: it changes nothing it captured.
     shared: bool,
+    /// Edition 2021 or later: a closure captures the parts it uses.
+    precise: bool,
     out: Vec<Raw>,
 }
 
 /// The closures whose bodies change what they captured: `FnMut` (or `FnOnce`),
 /// so that calling one needs it to be mutable.
-pub fn mutating_closures(cfgs: &[Cfg], tcx: &TyCtxt) -> FastSet<ClosureId> {
+pub fn mutating_closures(cfgs: &[Cfg], tcx: &TyCtxt, precise_of: &dyn Fn(u32) -> bool) -> FastSet<ClosureId> {
     let mut out = FastSet::default();
+    let none = FastSet::default();
+    // A closure that changes what a `&` reaches (where it captures the parts it
+    // uses) is in error already: calling it is not asked to be `mut`.
+    let broken = |cfg: &Cfg| {
+        let an = An { cfg, tcx, fn_mut: &none, shared: false, precise: precise_of(cfg.krate), out: Vec::new() };
+        cfg.reachable().into_iter().any(|b| {
+            cfg.blocks[b.0 as usize].stmts.iter().any(|s| match &s.kind {
+                StmtKind::Assign(dest, rv) => {
+                    (!dest.proj.is_empty() && an.through_shared(dest))
+                        || matches!(rv, Rvalue::Ref(Mutbl::Mut, p) | Rvalue::AddrOf(Mutbl::Mut, p) if an.through_shared(p))
+                }
+                _ => false,
+            })
+        })
+    };
     // (Again for what calls what has just been found.)
     loop {
         let before = out.len();
@@ -59,7 +76,7 @@ pub fn mutating_closures(cfgs: &[Cfg], tcx: &TyCtxt) -> FastSet<ClosureId> {
                         _ => false,
                     })
             });
-            if changes {
+            if changes && !broken(cfg) {
                 out.insert(c);
             }
         }
@@ -99,9 +116,9 @@ pub fn asked_kinds(cfgs: &[Cfg], tcx: &TyCtxt) -> FastMap<ClosureId, u8> {
 }
 
 /// The mutability errors of a body.
-pub fn check(cfg: &Cfg, tcx: &TyCtxt, fn_mut: &FastSet<ClosureId>, asked: &FastMap<ClosureId, u8>) -> Vec<Raw> {
+pub fn check(cfg: &Cfg, tcx: &TyCtxt, fn_mut: &FastSet<ClosureId>, asked: &FastMap<ClosureId, u8>, precise: bool) -> Vec<Raw> {
     let shared = cfg.closure.is_some_and(|c| asked.get(&c) == Some(&0));
-    let mut an = An { cfg, tcx, fn_mut, shared, out: Vec::new() };
+    let mut an = An { cfg, tcx, fn_mut, shared, precise, out: Vec::new() };
     for b in cfg.reachable() {
         let data = &cfg.blocks[b.0 as usize];
         for s in &data.stmts {
@@ -221,6 +238,19 @@ impl<'a, 's> An<'a, 's> {
         self.mutable(d.ty, var_mut, &p.proj, false)
     }
 
+    /// In a closure that captures the parts it uses: a change to what a `&`
+    /// reached from a captured variable points to. The closure cannot take
+    /// that part mutably, so the error is of the closure, not of the change.
+    fn through_shared(&self, p: &Place) -> bool {
+        if !self.precise || self.shared || self.cfg.closure.is_none() || p.local != Local(1) {
+            return false;
+        }
+        let Some(Proj::Field(i, _)) = p.proj.first() else { return false };
+        let Some(&(_, by_value, ty)) = self.cfg.upvars.get(*i as usize) else { return false };
+        let rest = if by_value { &p.proj[1..] } else { p.proj.get(2..).unwrap_or(&[]) };
+        rest.iter().enumerate().any(|(k, x)| *x == Proj::Deref && matches!(self.tcx.kind(self.type_after(ty, &rest[..k])), TyKind::Ref(Mutbl::Not, _)))
+    }
+
     fn never_whole(&self, p: &Place) -> bool {
         self.cfg.locals[p.local.0 as usize].kind == LocalKind::Var
             && !p.proj.is_empty()
@@ -240,7 +270,8 @@ impl<'a, 's> An<'a, 's> {
         if let Rvalue::Ref(Mutbl::Mut, p) | Rvalue::AddrOf(Mutbl::Mut, p) = rv
             && !self.can_change(p)
         {
-            self.err(ErrorKind::BorrowAsMutable, p.at.unwrap_or(node));
+            let at = if self.through_shared(p) { self.cfg.node } else { p.at.unwrap_or(node) };
+            self.err(ErrorKind::BorrowAsMutable, at);
             // (The variable's own fault: not what a reference lets through.)
             let d = &self.cfg.locals[p.local.0 as usize];
             if matches!(d.kind, LocalKind::Var | LocalKind::Arg)
@@ -258,7 +289,11 @@ impl<'a, 's> An<'a, 's> {
         // (Giving a part of a variable that never has a whole value is the
         // error of that, in `moves`.)
         if (!dest.proj.is_empty() || whole_static) && !self.can_change(dest) && !self.never_whole(dest) {
-            self.err(ErrorKind::AssignImmutable, dest.at.unwrap_or(node));
+            if self.through_shared(dest) {
+                self.err(ErrorKind::BorrowAsMutable, self.cfg.node);
+            } else {
+                self.err(ErrorKind::AssignImmutable, dest.at.unwrap_or(node));
+            }
         }
     }
 }

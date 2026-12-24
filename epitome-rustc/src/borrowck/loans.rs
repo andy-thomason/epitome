@@ -1484,6 +1484,27 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     vals = vec![Vec::new(); n];
                 }
                 self.write(st, d, vals, d.proj.is_empty(), 0);
+                // What a closure stores through one capture of the borrow
+                // it holds of another is held by the variable it borrows.
+                if let Rvalue::Aggregate(AggKind::Closure(c), ops) = rv
+                    && let Some(uses) = self.cx.closures.get(c)
+                {
+                    for (i, u) in uses.iter().enumerate() {
+                        for &k in &u.stores {
+                            let (Some(Operand::Use(oi)), Some(ok)) = (ops.get(i), ops.get(k)) else { continue };
+                            let src = self.operand(st, ok).first().cloned().unwrap_or_default();
+                            let targets: Vec<Local> = st.held.get(&oi.local.0).and_then(|h| h.first()).map(|ids| ids.iter().map(|&l| self.loans[l as usize].place.local).collect()).unwrap_or_default();
+                            for t in targets {
+                                let n = self.cx.slots(self.cfg.locals[t.0 as usize].ty) as usize;
+                                if n == 0 {
+                                    continue;
+                                }
+                                let slots = st.held.entry(t.0).or_insert_with(|| vec![Vec::new(); n]);
+                                union_into(&mut slots[0], &src);
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -2035,7 +2056,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         // A closure on its way to being returned.
                         self.e0373(&loan.place)
                     } else if loan.capture
-                        && st.held.iter().any(|(&h, slots)| h != 0 && h < local.0 && live.get(h) && slots.iter().any(|s| s.contains(&l)) && !self.moved_from_temp(h))
+                        && st.held.iter().any(|(&h, slots)| h != 0 && h < local.0 && live.get(h) && slots.iter().any(|s| s.contains(&l)) && !self.moved_from_temp(h) && !self.holds_plain_ref(h))
                     {
                         // A closure that outlives what it borrows, held by a
                         // variable declared before it.
@@ -2402,6 +2423,13 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             stack.extend(ast.children(x).iter().copied());
         }
         best
+    }
+
+    /// Whether local `h` is a reference to a plain value (never a closure
+    /// holding the borrow).
+    fn holds_plain_ref(&self, h: u32) -> bool {
+        let tcx = self.cx.tcx;
+        matches!(tcx.kind(self.cfg.locals[h as usize].ty), TyKind::Ref(_, i) if matches!(tcx.kind(i), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Bool | TyKind::Char | TyKind::Float(_)))
     }
 
     /// E0373 for a closure that borrows `p` and outlives the function.
@@ -2990,6 +3018,9 @@ pub struct UpvarUse {
     pub used: bool,
     /// Where the body first uses it.
     pub first: Option<NodeId>,
+    /// Captured-by-reference variables (by index) whose borrow the body
+    /// stores into this one (`|| p = &y`).
+    pub stores: Vec<usize>,
 }
 
 /// For each closure, how its body uses each captured variable.
@@ -3127,6 +3158,46 @@ pub fn closure_uses(cfgs: &[Cfg], tcx: &TyCtxt) -> FastMap<ClosureId, Vec<UpvarU
                 if let Callee::Value(Operand::Use(p)) = func {
                     visit(p, false);
                 }
+            }
+        }
+        // `*_1.i = &*_1.k` (maybe through a temporary): the borrow of `k` is
+        // stored in `i`.
+        let mut made: FastMap<Local, usize> = FastMap::default();
+        let by_ref_field = |p: &Place| -> Option<usize> {
+            if p.local != Local(1) {
+                return None;
+            }
+            match (p.proj.first(), p.proj.get(1)) {
+                (Some(Proj::Field(k, _)), Some(Proj::Deref)) if p.proj.len() == 2 && cfg.upvars.get(*k as usize).is_some_and(|u| !u.1) => Some(*k as usize),
+                _ => None,
+            }
+        };
+        let mut stored: Vec<(usize, usize)> = Vec::new();
+        for b in cfg.reachable() {
+            for s in &cfg.blocks[b.0 as usize].stmts {
+                let StmtKind::Assign(d, rv) = &s.kind else { continue };
+                let src = match rv {
+                    Rvalue::Ref(_, q) => by_ref_field(q),
+                    Rvalue::Use(Operand::Use(t)) if t.proj.is_empty() => made.get(&t.local).copied(),
+                    _ => None,
+                };
+                if d.proj.is_empty() {
+                    if let Some(k) = src {
+                        made.insert(d.local, k);
+                    }
+                } else if let (Some(k), Some(Proj::Field(i, _))) = (src, d.proj.first())
+                    && d.local == Local(1)
+                    && *i as usize != k
+                {
+                    stored.push((*i as usize, k));
+                }
+            }
+        }
+        for (i, k) in stored {
+            if let Some(u) = uses.get_mut(i)
+                && !u.stores.contains(&k)
+            {
+                u.stores.push(k);
             }
         }
         out.insert(c, uses);

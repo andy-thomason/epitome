@@ -244,6 +244,8 @@ pub struct Cfg {
     pub thread_locals: Vec<Local>,
     /// Temporaries holding the fake borrow of a scrutinee that guards run under.
     pub fakes: Vec<Local>,
+    /// The places the patterns of matches look at.
+    pub tested: Vec<Place>,
     /// The variables the patterns of an arm with a guard bind.
     pub guard_locals: Vec<Local>,
     /// Temporaries of an inline `const { .. }` block: promoted to `'static`.
@@ -253,6 +255,10 @@ pub struct Cfg {
     pub cell_temps: Vec<Local>,
     /// The `move` closures made here.
     pub move_closures: Vec<ClosureId>,
+    /// Locals bound to a path expression (`let f = S::<&'a u32>;`), by its node.
+    pub fn_paths: Vec<(Local, NodeId)>,
+    /// Calls (by node) of such a local: the path expression it was bound to.
+    pub call_paths: Vec<(NodeId, NodeId)>,
 }
 
 impl Cfg {

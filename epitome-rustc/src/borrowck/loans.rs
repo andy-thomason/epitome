@@ -51,6 +51,9 @@ pub struct Cx<'a, 's> {
     /// For each closure parameter, whether its region is one the caller
     /// does not name (`F: FnOnce(&T)`): it stands for any lifetime.
     pub hr: &'a FastMap<ClosureId, Vec<bool>>,
+    /// For each crate, whether it is checked with polonius (`-Zpolonius`),
+    /// which does not keep a loan live on paths where it is not used.
+    pub polonius: Vec<bool>,
     sigs: RefCell<FastMap<DefId, Option<Rc<FnRegions>>>>,
     fields: RefCell<FastMap<DefId, Option<Rc<Vec<Vec<RTy>>>>>>,
     counts: RefCell<FastMap<Ty, u32>>,
@@ -79,7 +82,9 @@ fn cx_param_slots(cx: &Cx<'_, '_>, t: Ty, out: &mut Vec<bool>) {
             }
         }
         TyKind::Array(e, _) | TyKind::Slice(e) | TyKind::Pat(e, _, _) => cx_param_slots(cx, e, out),
-        TyKind::Param(_) | TyKind::Projection(..) => out.push(true),
+        TyKind::Param(_) => out.push(true),
+        // (A generic associated type with a lifetime may hold what is lent.)
+        TyKind::Projection(d, _) => out.push(!cx.has_lifetime_param(d)),
         _ => {}
     }
     out.resize(start + want, false);
@@ -87,7 +92,7 @@ fn cx_param_slots(cx: &Cx<'_, '_>, t: Ty, out: &mut Vec<bool>) {
 
 impl<'a, 's> Cx<'a, 's> {
     pub fn new(tcx: &'a TyCtxt<'s>, r: &'a Resolver<'s>, crates: &'a [ParsedCrate<'s>], var: &'a Variances, closures: &'a FastMap<ClosureId, Vec<UpvarUse>>, hr: &'a FastMap<ClosureId, Vec<bool>>) -> Self {
-        Cx { tcx, r, crates, var, closures, hr, sigs: Default::default(), fields: Default::default(), counts: Default::default() }
+        Cx { tcx, r, crates, var, closures, hr, polonius: Vec::new(), sigs: Default::default(), fields: Default::default(), counts: Default::default() }
     }
 
     fn sig(&self, d: DefId) -> Option<Rc<FnRegions>> {
@@ -96,6 +101,13 @@ impl<'a, 's> Cx<'a, 's> {
 
     fn adt_fields(&self, d: DefId) -> Option<Rc<Vec<Vec<RTy>>>> {
         self.fields.borrow_mut().entry(d).or_insert_with(|| sig::adt_fields(self.crates, self.r, self.tcx, d).map(Rc::new)).clone()
+    }
+
+    /// Whether the item `d` (an associated type) declares a lifetime parameter.
+    fn has_lifetime_param(&self, d: DefId) -> bool {
+        let def = &self.r.defs[d.0 as usize];
+        let ast = &self.crates[def.krate as usize].files[def.file as usize].ast;
+        ast.child(def.node, crate::ast::Kind::Generics).is_some_and(|g| ast.children(g).iter().any(|&p| ast.kind(p) == crate::ast::Kind::LifetimeParam))
     }
 
     fn lifetimes(&self, d: DefId) -> u32 {
@@ -586,6 +598,11 @@ struct An<'a, 'c, 's> {
     drop_live: std::collections::HashSet<(u32, u32)>,
     /// The node of the first assignment to each local (for a temporary).
     def_node: FastMap<u32, NodeId>,
+    /// Loans that flow into the return value on some path: NLL keeps them
+    /// live on every path after the borrow (problem case 3).
+    sticky: FastSet<u32>,
+    /// The sticky loans in scope at the point being checked.
+    scope: Vec<u32>,
 }
 
 impl<'a, 'c, 's> An<'a, 'c, 's> {
@@ -603,6 +620,8 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             static_params,
             drop_loans: FastMap::default(),
             fake_loans: FastSet::default(),
+            sticky: FastSet::default(),
+            scope: Vec::new(),
             hidden_return: cfg.closure.is_none() && owner_sig.as_ref().is_some_and(|s| hidden_opaque(&s.output)),
 
             original: None,
@@ -760,7 +779,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 let (Some(&at), true) = (defs.get(&t.local.0), t.proj.is_empty()) else { continue };
                 let StmtKind::Assign(_, Rvalue::CaptureRef(src)) = &data.stmts[at as usize].kind else { continue };
                 let Some(u) = self.cx.closures.get(c).and_then(|v| v.get(k)) else { continue };
-                if !u.used {
+                if !u.used && !whole_var {
                     continue;
                 }
                 // The parts used, and not those inside another.
@@ -1117,6 +1136,8 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 }
                 TyKind::Array(e, _) | TyKind::Slice(e) => m.extend(self.drop_mask(solver, e, depth + 1).iter()),
                 TyKind::Dyn(_) => m.push(true),
+                // (A GAT's value may have a destructor that reads what it borrows.)
+                TyKind::Projection(d, _) if cx.has_lifetime_param(d) => m.push(true),
                 _ => {}
             }
         }
@@ -1502,6 +1523,27 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     vals = vec![Vec::new(); n];
                 }
                 self.write(st, d, vals, d.proj.is_empty(), 0);
+                // What a closure stores through one capture of the borrow
+                // it holds of another is held by the variable it borrows.
+                if let Rvalue::Aggregate(AggKind::Closure(c), ops) = rv
+                    && let Some(uses) = self.cx.closures.get(c)
+                {
+                    for (i, u) in uses.iter().enumerate() {
+                        for &k in &u.stores {
+                            let (Some(Operand::Use(oi)), Some(ok)) = (ops.get(i), ops.get(k)) else { continue };
+                            let src = self.operand(st, ok).first().cloned().unwrap_or_default();
+                            let targets: Vec<Local> = st.held.get(&oi.local.0).and_then(|h| h.first()).map(|ids| ids.iter().map(|&l| self.loans[l as usize].place.local).collect()).unwrap_or_default();
+                            for t in targets {
+                                let n = self.cx.slots(self.cfg.locals[t.0 as usize].ty) as usize;
+                                if n == 0 {
+                                    continue;
+                                }
+                                let slots = st.held.entry(t.0).or_insert_with(|| vec![Vec::new(); n]);
+                                union_into(&mut slots[0], &src);
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1702,7 +1744,12 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         }
         if let RTy::Param(p) = &sig.output
             && borrows(self.cx, dest_ty)
-            && sig.bounds.iter().any(|(t, b)| matches!(t, RTy::Param(q) if q == p) && !b.args.is_empty())
+            && (sig.bounds.iter().any(|(t, b)| matches!(t, RTy::Param(q) if q == p) && !b.args.is_empty())
+                // (`From::from(x)`, `x.into()`: the result holds what `x` does.)
+                || sig::parent_of(cx.r, d).is_some_and(|q| {
+                    let def = &cx.r.defs[q.0 as usize];
+                    def.kind == crate::resolve::DefKind::Trait && matches!(&*def.name, "From" | "Into" | "FromResidual")
+                }))
             && !proj_static
             && !opaque_static
             && !sig.inputs.iter().any(|t| matches!(t, RTy::Param(q) if q == p))
@@ -1985,13 +2032,18 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             return;
         }
         let mut ids = self.live_loans(st, live);
+        if !self.scope.is_empty() && !matches!(acc.kind, Kind::Dead | Kind::DropAt) {
+            for &l in &self.scope {
+                union_into(&mut ids, &vec![l]);
+            }
+        }
         // What an assignment overwrites is not in the way of its own loan.
         ids.retain(|&l| Some(l) != except);
         ids.sort_unstable();
         if self.trace { eprintln!("conflict {:?} ids={:?}", acc.kind, ids); }
         for l in ids {
             let loan = &self.loans[l as usize];
-            if loan.ignored || !self.overlap(&loan.place, &acc.place, acc.shallow) {
+            if loan.ignored || !self.overlap(&loan.place, &acc.place, acc.shallow && !(acc.kind == Kind::Write && self.fake_loans.contains(&l))) {
                 continue;
             }
             // A two-phase borrow only reserves until its call: it is as a
@@ -2000,12 +2052,30 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             if self.fake_loans.contains(&l) {
                 // A shallow borrow: only what changes the place itself, or
                 // what holds it, is in its way.
-                if matches!(acc.kind, Kind::Write | Kind::MutBorrow | Kind::Reserve) && acc.place.proj.len() <= loan.place.proj.len() {
+                if matches!(acc.kind, Kind::Write | Kind::MutBorrow | Kind::Reserve)
+                    && (acc.place.proj.len() <= loan.place.proj.len()
+                        || self.cfg.tested.iter().any(|t| {
+                            t.local == loan.place.local
+                                && t.proj.starts_with(&loan.place.proj)
+                                && acc.place.proj.len() <= t.proj.len()
+                                && self.overlap(t, &acc.place, false)
+                        }))
+                {
                     self.out.push(Raw { kind: ErrorKind::MutateInGuard, node: acc.node, local: None, sub: 0, key: 0 });
                 }
                 continue;
             }
+            // What the guard borrowed of a binding is the scrutinee itself:
+            // taking the binding's value (at its pattern) moves out of it.
+            let rebind = acc.kind == Kind::Write
+                && acc.place.proj.is_empty()
+                && self.cfg.guard_locals.contains(&acc.place.local)
+                && self.cfg.locals[acc.place.local.0 as usize].node == Some(acc.node);
+            if rebind && loan.mutbl == Mutbl::Mut {
+                continue;
+            }
             let kind: ErrorKind = match (acc.kind, loan.mutbl) {
+                _ if rebind => ErrorKind::MoveBorrowed,
                 // A closure that holds a `&mut` variable uniquely, made while
                 // it is borrowed; or a borrow while one holds it.
                 (Kind::MutBorrow, _) if self.unique_capture_at(pt, &acc.place) => ErrorKind::UniqueWhileBorrowed,
@@ -2053,7 +2123,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         // A closure on its way to being returned.
                         self.e0373(&loan.place)
                     } else if loan.capture
-                        && st.held.iter().any(|(&h, slots)| h != 0 && h < local.0 && live.get(h) && slots.iter().any(|s| s.contains(&l)) && !self.moved_from_temp(h))
+                        && st.held.iter().any(|(&h, slots)| h != 0 && h < local.0 && live.get(h) && slots.iter().any(|s| s.contains(&l)) && !self.moved_from_temp(h) && !self.holds_plain_ref(h))
                     {
                         // A closure that outlives what it borrows, held by a
                         // variable declared before it.
@@ -2181,6 +2251,96 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         })
     }
 
+    /// One step of the sticky loans in scope: a borrow starts one, an
+    /// assignment to the variable it goes through ends it.
+    fn scope_step(&self, at: Option<(u32, u32)>, kind: Option<&StmtKind>, dest: Option<&Place>, scope: &mut Vec<u32>) {
+        if let Some(StmtKind::StorageDead(l)) = kind {
+            let ids = self.rooted_ids(*l);
+            scope.retain(|x| !ids.contains(x));
+        }
+        if let Some(at) = at
+            && let Some(&l) = self.loan_at.get(&at)
+            && self.sticky.contains(&l)
+        {
+            union_into(scope, &vec![l]);
+        }
+        if let Some(d) = dest {
+            if d.proj.is_empty() {
+                let ids = self.rooted_ids(d.local);
+                scope.retain(|x| !ids.contains(x));
+            } else if d.proj.iter().all(|p| matches!(p, Proj::Field(..) | Proj::Deref | Proj::Downcast(_))) {
+                scope.retain(|&x| !(self.rooted_ids(d.local).contains(&x) && self.loans[x as usize].place.proj.starts_with(&d.proj)));
+            }
+        }
+    }
+
+    /// The loans that reach the return value, and where each is in scope.
+    fn compute_sticky(&mut self) -> Vec<Option<Vec<u32>>> {
+        let cfg = self.cfg;
+        let mut returned: Set = Vec::new();
+        for b in cfg.reachable() {
+            let Some(mut st) = self.entry[b.0 as usize].clone() else { continue };
+            let note = |st: &State, out: &mut Set| {
+                if let Some(v) = st.held.get(&0) {
+                    for s in v {
+                        union_into(out, s);
+                    }
+                }
+            };
+            note(&st, &mut returned);
+            for (i, s) in cfg.blocks[b.0 as usize].stmts.iter().enumerate() {
+                self.transfer_stmt(b.0, i as u32, s, &mut st);
+                note(&st, &mut returned);
+            }
+        }
+        let n = self.loans.len() as u32;
+        self.sticky = returned
+            .into_iter()
+            .filter(|&l| l < n && {
+                let x = &self.loans[l as usize];
+                !x.ignored && !x.universal && !x.capture && !self.fake_loans.contains(&l)
+            })
+            .collect();
+        let mut scopes: Vec<Option<Vec<u32>>> = vec![None; cfg.blocks.len()];
+        if self.sticky.is_empty() {
+            return scopes;
+        }
+        scopes[Cfg::ENTRY.0 as usize] = Some(Vec::new());
+        let mut work = vec![Cfg::ENTRY];
+        while let Some(b) = work.pop() {
+            let mut sc = scopes[b.0 as usize].clone().unwrap_or_default();
+            let data = &cfg.blocks[b.0 as usize];
+            for (i, s) in data.stmts.iter().enumerate() {
+                let dest = if let StmtKind::Assign(d, _) = &s.kind { Some(d) } else { None };
+                self.scope_step(Some((b.0, i as u32)), Some(&s.kind), dest, &mut sc);
+            }
+            let Some((term, _)) = &data.term else { continue };
+            if let Term::Call { dest, .. } = term {
+                self.scope_step(None, None, Some(dest), &mut sc);
+            }
+            for t in term.successors() {
+                let e = &mut scopes[t.0 as usize];
+                let changed = match e {
+                    None => {
+                        *e = Some(sc.clone());
+                        true
+                    }
+                    Some(v) => {
+                        let mut c = false;
+                        for &l in &sc {
+                            c |= union_into(v, &vec![l]);
+                        }
+                        c
+                    }
+                };
+                if changed {
+                    work.push(t);
+                }
+            }
+        }
+        scopes
+    }
+
     fn report(mut self, solver: &mut Solver<'_, '_>) -> Vec<Raw> {
         let cfg = self.cfg;
         let nl = cfg.locals.len();
@@ -2191,10 +2351,13 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 eprintln!("loan {i}: {:?} {:?} ignored={} at bb{}#{}", l.mutbl, (l.place.local, &l.place.proj), l.ignored, l.block, l.idx);
             }
         }
+        let polonius = self.cx.polonius.get(cfg.krate as usize).copied().unwrap_or(false);
+        let scopes = if polonius || cfg.closure.is_some() || self.const_mode { Vec::new() } else { self.compute_sticky() };
         for b in cfg.reachable() {
             let Some(mut st) = self.entry[b.0 as usize].clone() else { continue };
             let data = &cfg.blocks[b.0 as usize];
             let Some((term, term_node)) = &data.term else { continue };
+            self.scope = scopes.get(b.0 as usize).cloned().flatten().unwrap_or_default();
             // What is live before each statement.
             let n = data.stmts.len();
             let mut live = vec![Bits::new(2 * nl); n + 2];
@@ -2225,7 +2388,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 let own = own.filter(|&l| match &s.kind {
                     StmtKind::Assign(d, _) => {
                         let nl = self.cfg.locals.len() as u32;
-                        !st.held.iter().any(|(&h, slots)| h != d.local.0 && (live[i].get(nl + h) || live[i].get(h)) && slots.iter().any(|sl| sl.contains(&l)))
+                        !self.scope.contains(&l) && !st.held.iter().any(|(&h, slots)| h != d.local.0 && (live[i].get(nl + h) || live[i].get(h)) && slots.iter().any(|sl| sl.contains(&l)))
                     }
                     _ => true,
                 });
@@ -2269,6 +2432,12 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 }
                 let env_before = self.env_holds(&st);
                 self.transfer_stmt(b.0, i as u32, s, &mut st);
+                if !self.sticky.is_empty() {
+                    let mut sc = std::mem::take(&mut self.scope);
+                    let dest = if let StmtKind::Assign(d, _) = &s.kind { Some(d) } else { None };
+                    self.scope_step(Some((b.0, i as u32)), Some(&s.kind), dest, &mut sc);
+                    self.scope = sc;
+                }
                 self.closure_env(env_before, &st, s.node);
                 self.static_params(s, &st);
                 if let StmtKind::Assign(d, _) = &s.kind
@@ -2308,8 +2477,10 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     let w = Access { place: dest.clone(), kind: Kind::Write, node: *term_node, shallow: true };
                     self.conflict(&st, &live[n + 1], &w, None, (b.0, ti), &returns);
                     if let Callee::Fn(d, targs) = func {
-                        let user = self.user_args(*term_node, *d, *targs);
-                        let regions = self.user_regions(*term_node, *d);
+                        // (`let f = S::<&'a u32>; f(&x)`: what the path says.)
+                        let at = self.cfg.call_paths.iter().find(|x| x.0 == *term_node).map_or(*term_node, |x| x.1);
+                        let user = self.user_args(at, *d, *targs);
+                        let regions = self.user_regions(at, *d);
                         self.static_requirements(*d, args, &st, *term_node, &user, &regions);
                     }
                 }
@@ -2420,6 +2591,13 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         best
     }
 
+    /// Whether local `h` is a reference to a plain value (never a closure
+    /// holding the borrow).
+    fn holds_plain_ref(&self, h: u32) -> bool {
+        let tcx = self.cx.tcx;
+        matches!(tcx.kind(self.cfg.locals[h as usize].ty), TyKind::Ref(_, i) if matches!(tcx.kind(i), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Bool | TyKind::Char | TyKind::Float(_)))
+    }
+
     /// E0373 for a closure that borrows `p` and outlives the function.
     fn e0373(&self, p: &Place) -> ErrorKind {
         let Some(n) = &self.cfg.locals[p.local.0 as usize].name else {
@@ -2510,8 +2688,9 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
     fn static_fields(&mut self, s: &Stmt, st: &State) {
         let StmtKind::Assign(_, Rvalue::Aggregate(AggKind::Adt(d, v, targs), ops)) = &s.kind else { return };
         let cx = self.cx;
-        let user = self.user_args(s.node, *d, *targs);
-        let regions = self.user_adt_regions(s.node);
+        let at = self.cfg.call_paths.iter().find(|x| x.0 == s.node).map_or(s.node, |x| x.1);
+        let user = self.user_args(at, *d, *targs);
+        let regions = self.user_adt_regions(at);
         let Some(fields) = cx.adt_fields(*d) else { return };
         let Some(fs) = fields.get(*v as usize) else { return };
         for (i, o) in ops.iter().enumerate() {
@@ -2652,6 +2831,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         let ast = &cx.crates[self.cfg.krate as usize].files[self.cfg.file as usize].ast;
         let seg = match ast.kind(at) {
             Kind::Call => ast.children(at).first().filter(|&&c| ast.kind(c) == Kind::PathExpr).and_then(|&c| ast.child(c, Kind::Path)).and_then(|p| last_segment(ast, p)),
+            Kind::PathExpr => ast.child(at, Kind::Path).and_then(|p| last_segment(ast, p)),
             Kind::StructExpr => ast.child(at, Kind::Path).and_then(|p| last_segment(ast, p)),
             Kind::MethodCall => ast.child(at, Kind::Segment),
             _ => None,
@@ -2688,6 +2868,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         let path = match ast.kind(at) {
             Kind::Call => ast.children(at).first().filter(|&&c| ast.kind(c) == Kind::PathExpr).and_then(|&c| ast.child(c, Kind::Path)),
             Kind::StructExpr => ast.child(at, Kind::Path),
+            Kind::PathExpr => ast.child(at, Kind::Path),
             _ => None,
         };
         path.map_or_else(Vec::new, |p| ast.children(p).to_vec())
@@ -3008,6 +3189,9 @@ pub struct UpvarUse {
     pub used: bool,
     /// Where the body first uses it.
     pub first: Option<NodeId>,
+    /// Captured-by-reference variables (by index) whose borrow the body
+    /// stores into this one (`|| p = &y`).
+    pub stores: Vec<usize>,
 }
 
 /// For each closure, how its body uses each captured variable.
@@ -3145,6 +3329,71 @@ pub fn closure_uses(cfgs: &[Cfg], tcx: &TyCtxt) -> FastMap<ClosureId, Vec<UpvarU
                 if let Callee::Value(Operand::Use(p)) = func {
                     visit(p, false);
                 }
+            }
+        }
+        // `*_1.i = &*_1.k` (maybe through a temporary): the borrow of `k` is
+        // stored in `i`.
+        let mut made: FastMap<Local, usize> = FastMap::default();
+        let by_ref_field = |p: &Place| -> Option<usize> {
+            if p.local != Local(1) {
+                return None;
+            }
+            match (p.proj.first(), p.proj.get(1)) {
+                (Some(Proj::Field(k, _)), Some(Proj::Deref)) if p.proj.len() == 2 && cfg.upvars.get(*k as usize).is_some_and(|u| !u.1) => Some(*k as usize),
+                _ => None,
+            }
+        };
+        let mut stored: Vec<(usize, usize)> = Vec::new();
+        let mut origin: FastMap<Local, usize> = FastMap::default();
+        for b in cfg.reachable() {
+            for s in &cfg.blocks[b.0 as usize].stmts {
+                let StmtKind::Assign(d, rv) = &s.kind else { continue };
+                // A closure in this body that stores one capture's borrow in
+                // another, of what this body itself captured.
+                match rv {
+                    Rvalue::CaptureRef(q) | Rvalue::Ref(_, q) if d.proj.is_empty() && q.local == Local(1) => {
+                        if let Some(Proj::Field(k, _)) = q.proj.first() {
+                            origin.insert(d.local, *k as usize);
+                        }
+                    }
+                    Rvalue::Aggregate(AggKind::Closure(inner), ops) => {
+                        if let Some(iu) = out.get(inner) {
+                            for (i, u) in iu.iter().enumerate() {
+                                for &k in &u.stores {
+                                    if let (Some(Operand::Use(oi)), Some(Operand::Use(ok))) = (ops.get(i), ops.get(k))
+                                        && let (Some(&a), Some(&b)) = (origin.get(&oi.local), origin.get(&ok.local))
+                                        && a != b
+                                    {
+                                        stored.push((a, b));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                let src = match rv {
+                    Rvalue::Ref(_, q) => by_ref_field(q),
+                    Rvalue::Use(Operand::Use(t)) if t.proj.is_empty() => made.get(&t.local).copied(),
+                    _ => None,
+                };
+                if d.proj.is_empty() {
+                    if let Some(k) = src {
+                        made.insert(d.local, k);
+                    }
+                } else if let (Some(k), Some(Proj::Field(i, _))) = (src, d.proj.first())
+                    && d.local == Local(1)
+                    && *i as usize != k
+                {
+                    stored.push((*i as usize, k));
+                }
+            }
+        }
+        for (i, k) in stored {
+            if let Some(u) = uses.get_mut(i)
+                && !u.stores.contains(&k)
+            {
+                u.stores.push(k);
             }
         }
         out.insert(c, uses);

@@ -204,7 +204,7 @@ impl<'a, 's> Builder<'a, 's> {
             types: &cx.res.types[k as usize][file as usize],
             k,
             file,
-            cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new(), thread_locals: Vec::new(), fakes: Vec::new(), guard_locals: Vec::new(), promoted_temps: Vec::new(), cell_temps: Vec::new(), move_closures: Vec::new() },
+            cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new(), thread_locals: Vec::new(), fakes: Vec::new(), tested: Vec::new(), guard_locals: Vec::new(), promoted_temps: Vec::new(), cell_temps: Vec::new(), move_closures: Vec::new(), fn_paths: Vec::new(), call_paths: Vec::new() },
             static_pats: Vec::new(),
             cur: None,
             scopes: Vec::new(),
@@ -629,6 +629,39 @@ impl<'a, 's> Builder<'a, 's> {
         } else {
             args
         };
+        // A `Reborrow` value passed where its own type (or a `CoerceShared`
+        // target) is wanted is reborrowed: mutably, or shared for a target.
+        let args = {
+            let declared: Option<Vec<Ty>> = match &func {
+                Callee::Fn(d, _) => {
+                    let tcx = self.tcx();
+                    tcx.fn_sig.get(d.0 as usize).copied().flatten().map(|s| tcx.tys(tcx.sig_of(s).inputs))
+                }
+                _ => None,
+            };
+            let mut out = Vec::with_capacity(args.len());
+            for (i, a) in args.into_iter().enumerate() {
+                let Operand::Use(p) = &a else {
+                    out.push(a);
+                    continue;
+                };
+                let want = declared.as_ref().and_then(|d| d.get(i)).copied();
+                let is_adt = matches!(self.tcx().kind(p.ty), TyKind::Adt(..));
+                if !is_adt || want.is_none_or(|w| matches!(self.tcx().kind(w), TyKind::Param(_))) || !self.solver.implements_lang(p.ty, "reborrow") {
+                    out.push(a);
+                    continue;
+                }
+                let m = match want.map(|w| self.tcx().kind(w)) {
+                    Some(TyKind::Adt(wd, _)) if !matches!(self.tcx().kind(p.ty), TyKind::Adt(d2, _) if d2 == wd) => Mutbl::Not,
+                    _ => Mutbl::Mut,
+                };
+                let p = p.clone();
+                let tmp = self.temp(p.ty, node);
+                self.assign(&tmp, Rvalue::Ref(m, p), node);
+                out.push(Operand::Use(tmp));
+            }
+            out
+        };
         // It does not return if it is to a `!` (not only if where it goes
         // is: a diverging call's value is made `()` or anything).
         let returns_never = match &func {
@@ -975,6 +1008,11 @@ impl<'a, 's> Builder<'a, 's> {
                 t.local
             }
         };
+        // (A slice's length is read for the bounds check.)
+        if matches!(tcx.kind(base.ty), TyKind::Slice(_)) {
+            let len = self.temp(self.usize_ty(), n);
+            self.assign(&len, Rvalue::Len(base.clone()), n);
+        }
         Ok(base.project(Proj::Index(il, elem), elem))
     }
 
@@ -1695,6 +1733,16 @@ impl<'a, 's> Builder<'a, 's> {
             _ => None,
         };
         let args = self.operands(&arg_nodes)?;
+        if matches!(tcx.kind(ct), TyKind::FnDef(..)) {
+            if self.ast.kind(kids[0]) == Kind::PathExpr
+                && let Some(p) = self.ast.children(kids[0]).first().and_then(|&path| self.res(path))
+                && let Res::Local(lp) = p
+                && let Ok(pl) = self.place_of_local(*lp)
+                && let Some(&(_, pn)) = self.cfg.fn_paths.iter().find(|x| x.0 == pl.local)
+            {
+                self.cfg.call_paths.push((n, pn));
+            }
+        }
         match tcx.kind(ct) {
             TyKind::FnDef(d, l) => match self.cx.r.defs[d.0 as usize].kind {
                 DefKind::Struct => {
@@ -1866,18 +1914,52 @@ impl<'a, 's> Builder<'a, 's> {
         Ok(())
     }
 
+    /// Whether a written type has an `impl Trait` that is `'static` (written
+    /// so, or by the trait's supertrait).
+    fn impl_needs_static(&self, t: NodeId) -> bool {
+        let mut stack = vec![t];
+        while let Some(n) = stack.pop() {
+            stack.extend(self.ast.children(n).iter().copied());
+            if self.ast.kind(n) != Kind::ImplTraitType {
+                continue;
+            }
+            let Some(b) = self.ast.child(n, Kind::Bounds) else { continue };
+            let is_static = |ast: &crate::ast::Ast, b: NodeId| ast.children(b).iter().any(|&c| ast.kind(c) == Kind::Lifetime && ast.token(c).0 == "'static");
+            if is_static(self.ast, b) {
+                return true;
+            }
+            for &tb in self.ast.children(b) {
+                if self.ast.kind(tb) != Kind::TraitBound {
+                    continue;
+                }
+                let Some(p) = self.ast.child(tb, Kind::Path) else { continue };
+                if let Some(Res::Def(d)) = self.res(p) {
+                    let def = &self.cx.r.defs[d.0 as usize];
+                    let ast = &self.cx.crates[def.krate as usize].files[def.file as usize].ast;
+                    if ast.child(def.node, Kind::Bounds).is_some_and(|sb| is_static(ast, sb)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     fn let_stmt(&mut self, s: NodeId) -> R<()> {
         let sk: Vec<NodeId> = self.kids(s).into_iter().filter(|&c| self.ast.kind(c) != Kind::Keyword).collect();
         let pat = sk[0];
         let mut rest = &sk[1..];
         let mut static_ann = false;
         let mut annotated = false;
+        let mut impl_static = false;
         if rest.first().is_some_and(|&t| crate::ty::lower::is_type(self.ast.kind(t))) {
             let t = rest[0];
             annotated = true;
             static_ann = self.ast.kind(t) == Kind::RefType
                 // (A named lifetime parameter outlives the body too.)
                 && self.ast.children(t).iter().any(|&c| self.ast.kind(c) == Kind::Lifetime && self.ast.token(c).0 != "'_");
+            impl_static = self.impl_needs_static(t);
+            static_ann |= impl_static;
             rest = &rest[1..];
         }
         let Some(&init) = rest.first() else {
@@ -1915,7 +1997,7 @@ impl<'a, 's> Builder<'a, 's> {
             }
             // (`let _: &'a T = &..` asks the same of what no one holds. Of a
             // place, `_` takes nothing.)
-            if static_ann && self.ast.kind(pat) == Kind::WildPat && self.ast.kind(init) == Kind::Borrow {
+            if static_ann && self.ast.kind(pat) == Kind::WildPat && (impl_static || self.ast.kind(init) == Kind::Borrow) {
                 let t = self.ty(init)?;
                 let tmp = self.temp(t, s);
                 self.cfg.static_vars.push(tmp.local);
@@ -1930,6 +2012,18 @@ impl<'a, 's> Builder<'a, 's> {
                 let l = self.declare_var(pat)?;
                 if static_ann {
                     self.cfg.static_vars.push(l);
+                }
+                {
+                    let mut i = init;
+                    while self.ast.kind(i) == Kind::Borrow {
+                        match self.kids(i).last() {
+                            Some(&c) => i = c,
+                            None => break,
+                        }
+                    }
+                    if self.ast.kind(i) == Kind::PathExpr {
+                        self.cfg.fn_paths.push((l, i));
+                    }
                 }
                 let place = Place::local(l, self.cfg.locals[l.0 as usize].ty);
                 // `let t1 = t0;` of a `&mut` variable, with nothing to say what
@@ -1959,6 +2053,11 @@ impl<'a, 's> Builder<'a, 's> {
             self.extend = None;
             self.extending = false;
             let p = p?;
+            // `let _ = r;` of a reference still reads `r` (keeps its loan live).
+            if self.ast.kind(pat) == Kind::WildPat && matches!(self.tcx().kind(p.ty), TyKind::Ref(..)) {
+                let d = self.temp(self.usize_ty(), s);
+                self.assign(&d, Rvalue::Discriminant(p.clone()), s);
+            }
             let mark = self.binds.len();
             self.match_pat(pat, p, None)?;
             self.flush_binds(mark, s);
@@ -2042,8 +2141,9 @@ impl<'a, 's> Builder<'a, 's> {
     fn rebind(&mut self, later: Vec<(Local, Place)>, node: NodeId) {
         for (l, from) in later {
             let ty = self.cfg.locals[l.0 as usize].ty;
+            let at = self.cfg.locals[l.0 as usize].node.unwrap_or(node);
             self.emit(StmtKind::StorageLive(l), node);
-            self.assign(&Place::local(l, ty), Rvalue::Use(Operand::Use(from)), node);
+            self.assign(&Place::local(l, ty), Rvalue::Use(Operand::Use(from)), at);
         }
     }
 
@@ -2134,6 +2234,13 @@ impl<'a, 's> Builder<'a, 's> {
                 let p = self.expr_place_mut(kids[1], self.binds_mut(kids[0]))?;
                 let mark = self.binds.len();
                 self.match_pat(kids[0], p, Some(els))?;
+                // (An irrefutable pattern is not known to match.)
+                if self.cur.is_some() {
+                    let cont = self.new_block();
+                    let c = Operand::Const("<the pattern may not match>".into(), self.bool_ty());
+                    self.branch(c, cont, els, n);
+                    self.at(cont);
+                }
                 self.flush_binds(mark, n);
                 Ok(())
             }
@@ -2235,6 +2342,14 @@ impl<'a, 's> Builder<'a, 's> {
             self.push_scope(true);
             let mark = self.binds.len();
             self.match_pat(ak[0], scrut.clone(), Some(next))?;
+            // (Which arm runs is not known to the checker: any arm may be
+            // skipped, as if its pattern did not match.)
+            if self.cur.is_some() {
+                let cont = self.new_block();
+                let c = Operand::Const("<any arm may be skipped>".into(), self.bool_ty());
+                self.branch(c, cont, next, arm);
+                self.at(cont);
+            }
             let mut i = 1;
             if let Some(&g) = ak.get(1)
                 && self.ast.kind(g) == Kind::Guard
@@ -2262,11 +2377,18 @@ impl<'a, 's> Builder<'a, 's> {
                     found
                 };
                 self.in_guard = true;
-                if self.ast.kind(ak[0]) == Kind::OrPat && !binds_let {
+                if self.ast.kind(ak[0]) == Kind::OrPat && true {
                     let (again, body) = (self.new_block(), self.new_block());
+                    let n0 = self.cfg.locals.len();
                     self.cond(ge, again)?;
                     self.goto(body, arm);
                     self.at(again);
+                    // (What a `let` of the guard binds is made anew.)
+                    if binds_let {
+                        for i in n0..self.cfg.locals.len() {
+                            self.emit(StmtKind::StorageLive(Local(i as u32)), g);
+                        }
+                    }
                     self.cond(ge, next)?;
                     self.goto(body, arm);
                     self.at(body);
@@ -2460,6 +2582,7 @@ impl<'a, 's> Builder<'a, 's> {
 
     /// `p == c`, held in a temporary.
     fn test_eq(&mut self, op: &str, p: &Place, c: Operand, node: NodeId) -> Operand {
+        self.cfg.tested.push(p.clone());
         let t = self.temp(self.bool_ty(), node);
         self.assign(&t, Rvalue::Binary(op.to_string(), Operand::Use(p.clone()), c), node);
         Operand::Use(t)
@@ -2467,6 +2590,7 @@ impl<'a, 's> Builder<'a, 's> {
 
     fn test_variant(&mut self, p: &Place, v: u32, fail: Option<Block>, node: NodeId) {
         if let Some(f) = fail {
+            self.cfg.tested.push(p.clone());
             let d = self.temp(self.usize_ty(), node);
             self.assign(&d, Rvalue::Discriminant(p.clone()), node);
             let ok = self.new_block();

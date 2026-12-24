@@ -602,6 +602,26 @@ impl<'a, 's> FnCtxt<'a, 's> {
             let borrowed = matches!(self.adjustments.get(&child).and_then(|a| a.first()), Some(Adjust::Borrow(_) | Adjust::Deref | Adjust::OverloadedDeref));
             let place_use = borrowed
                 || match ast.kind(up) {
+                    // (`let P = *v`: a pattern that binds by move takes the value.)
+                    Kind::Unary
+                        if parent_of.get(&up).is_some_and(|&l| ast.kind(l) == Kind::Let && ast.children(l).last() == Some(&up) && {
+                            let mut stack = vec![ast.children(l)[0]];
+                            let mut moves = false;
+                            while let Some(q) = stack.pop() {
+                                if ast.kind(q) == Kind::IdentPat && !ast.tokens_of(q).iter().any(|t| t.0 == "ref") {
+                                    let ty = self.types.get(&q).copied().map(|t| self.infer.resolve(t));
+                                    moves |= match (ty, copy) {
+                                        (Some(t), Some(cp)) => !matches!(self.tcx.kind(t), TyKind::Ref(Mutbl::Not, _)) && !self.select(t, cp, &[], 0).holds(),
+                                        _ => false,
+                                    };
+                                }
+                                stack.extend_from_slice(ast.children(q));
+                            }
+                            moves
+                        }) =>
+                    {
+                        false
+                    }
                     Kind::Borrow | Kind::Unary => true,
                     // A method's receiver is a place only if it is
                     // borrowed (`borrowed`, from its adjustments): one taken

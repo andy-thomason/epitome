@@ -83,7 +83,6 @@ closures/2229_closure_analysis/match/match-edge-cases_2.rs: wrong diagnostics (m
 closures/2229_closure_analysis/only-inhabited-variant-stable.rs: wrong diagnostics (missing E0499@14; extra E0382@14)
 closures/2229_closure_analysis/only-inhabited-variant.rs#exhaustive_patterns: no diagnostics (missing E0499@15)
 closures/2229_closure_analysis/only-inhabited-variant.rs#normal: no diagnostics (missing E0499@15)
-closures/closure-bounds-static-cant-capture-borrowed.rs: no diagnostics (missing E0373@6)
 closures/issue-113087.rs: no diagnostics (missing E0597@7)
 coercion/coerce-overloaded-autoderef-fail.rs: wrong diagnostics (missing E0502@28 E0506@17; extra E0499@23 E0499@28)
 coercion/structural_identity_dependent_reborrows.rs: wrong diagnostics (missing ; extra E0373@8)
@@ -134,7 +133,7 @@ inline-const/dont-eval-const-block-during-promotion.rs#fail: no diagnostics (mis
 iterators/generator_capture_.rs: before borrowck: type check: call of something that is not a function
 iterators/generator_capture_fail.rs: before borrowck: type check: call of something that is not a function
 macros/return_from_external_macro.rs: no diagnostics (missing E0515@7 E0716@10)
-match/privately-uninhabited-issue-137999.rs: no diagnostics (missing E0503@25 E0503@36)
+match/privately-uninhabited-issue-137999.rs: no diagnostics (missing E0503@25)
 match/slice-move-out-error-12567.rs: no diagnostics (missing E0508@4)
 move-expr/capture-reference.rs: wrong diagnostics (missing E0597@8; extra E0373@7)
 move-expr/use-after-move.rs: wrong diagnostics (missing E0382@6; extra E0382@9)
@@ -237,14 +236,7 @@ pin-ergonomics/borrow-unpin.rs#unpin: no diagnostics (missing E0499@103 E0502@80
 pin-ergonomics/pattern-matching-deref-pattern.rs#normal: before borrowck: type check: mismatched types
 pin-ergonomics/reborrow-once.rs: no diagnostics (missing E0499@12)
 pin-macro/lifetime_errors_on_promotion_misusage.rs: no diagnostics (missing E0716@11 E0716@18)
-reborrow/custom_marker_coerce_shared_move.rs: no diagnostics (missing E0505@23)
 reborrow/custom_marker_coerce_shared_move_no_conflict.rs: no diagnostics (missing E0505@24)
-reborrow/custom_marker_place_conflict.rs: no diagnostics (missing E0502@14)
-reborrow/custom_marker_place_conflict_deref.rs: no diagnostics (missing E0502@23)
-reborrow/custom_marker_place_conflict_field.rs: no diagnostics (missing E0502@14)
-reborrow/custom_marker_place_conflict_parallel_field.rs: no diagnostics (missing E0502@19)
-reborrow/custom_mut_place_conflict.rs: no diagnostics (missing E0502@14)
-reborrow/custom_mut_place_conflict_field.rs: no diagnostics (missing E0499@14)
 regions/issue-78262.rs#base: no diagnostics (missing E0521@12)
 regions/issue-78262.rs#polonius: no diagnostics (missing E0521@12)
 regions/multiple-sources-for-outlives-requirement.rs: no diagnostics (missing E0716@5)

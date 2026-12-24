@@ -1923,6 +1923,11 @@ impl<'a, 's> Builder<'a, 's> {
             self.extend = None;
             self.extending = false;
             let p = p?;
+            // `let _ = r;` of a reference still reads `r` (keeps its loan live).
+            if self.ast.kind(pat) == Kind::WildPat && matches!(self.tcx().kind(p.ty), TyKind::Ref(..)) {
+                let d = self.temp(self.usize_ty(), s);
+                self.assign(&d, Rvalue::Discriminant(p.clone()), s);
+            }
             let mark = self.binds.len();
             self.match_pat(pat, p, None)?;
             self.flush_binds(mark, s);

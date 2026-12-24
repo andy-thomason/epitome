@@ -2742,25 +2742,6 @@ fn rvalue_places(rv: &Rvalue) -> Vec<&Place> {
     }
 }
 
-/// Whether a value of type `t` holds an `UnsafeCell` (so that it is not
-/// promoted, a union that may hold one too).
-fn has_cell(tcx: &TyCtxt, t: Ty, depth: u32) -> bool {
-    match tcx.kind(t) {
-        TyKind::Array(x, _) => has_cell(tcx, x, depth + 1),
-        TyKind::Tuple(l) => tcx.tys(l).into_iter().any(|x| has_cell(tcx, x, depth + 1)),
-        TyKind::Adt(d, l) if depth < 8 => {
-            if tcx.lang.get("unsafe_cell") == Some(&d) {
-                return true;
-            }
-            let params = tcx.all_params(d);
-            let args = tcx.tys(l);
-            params.len() == args.len()
-                && tcx.adts.get(&d).is_some_and(|a| a.variants.iter().flat_map(|v| &v.fields).any(|f| has_cell(tcx, crate::ty::collect::subst(tcx, f.ty, &params, &args), depth + 1)))
-        }
-        _ => false,
-    }
-}
-
 /// The temporaries that are constants, which a borrow of is promoted to a
 /// `'static` (`&[]`, `&0`, `&Foo { x: 1 }`): with whether it is an empty
 /// array (which `&mut` is promoted too).
@@ -2794,10 +2775,11 @@ fn promotable(cfg: &Cfg, cx: &Cx, droppy: &FastSet<u32>) -> FastMap<u32, bool> {
             if out.contains_key(l) || cfg.locals[*l as usize].kind != LocalKind::Temp || ds.len() != 1 {
                 continue;
             }
-            // (A named constant that holds a `Cell` is not promoted, whatever its
-            // value; nor is a pointer made an integer, or compared.)
+            // (A pointer made an integer, or compared, is not promoted. A named
+            // constant that holds a `Cell` is, when its value has none: that needs
+            // the constant's initialiser, not its type.)
             let ok = |o: &Operand| match o {
-                Operand::Const(_, t) => !has_cell(cx.tcx, *t, 0),
+                Operand::Const(..) => true,
                 Operand::Use(p) => {
                     out.contains_key(&p.local.0)
                         && p.proj.iter().all(|x| match x {

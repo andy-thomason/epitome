@@ -541,6 +541,25 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
                 return;
             }
             if self.is_copy(p.ty) && !matches!(self.tcx.kind(p.ty), TyKind::Closure(c, _, _) if self.fn_mut.contains(&c)) {
+                // A `&mut` that is `Copy` (by a bound that cannot hold) copied
+                // out from behind a `&`: an implicit `&mut **t`.
+                if matches!(self.tcx.kind(p.ty), TyKind::Ref(crate::ty::Mutbl::Mut, _)) && !p.proj.is_empty() && self.solver.implements_lang(p.ty, "copy") {
+                    let mut ty = self.cfg.locals[p.local.0 as usize].ty;
+                    let mut behind = false;
+                    for pr in &p.proj {
+                        match pr {
+                            Proj::Field(_, t) => ty = *t,
+                            Proj::Deref => {
+                                behind |= matches!(self.tcx.kind(ty), TyKind::Ref(crate::ty::Mutbl::Not, _));
+                                ty = self.pointee(ty).unwrap_or(ty);
+                            }
+                            _ => {}
+                        }
+                    }
+                    if behind {
+                        self.err(ErrorKind::BorrowBehindShared, p.at.unwrap_or(node), None);
+                    }
+                }
                 self.read(p, node, st);
             } else {
                 self.mov(p, node, st);

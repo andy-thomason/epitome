@@ -773,9 +773,34 @@ impl<'a, 's> Builder<'a, 's> {
         })
     }
 
+    /// Whether `DerefMut` can be used on a value of type `t`: for a `Pin<P>`,
+    /// when `P` is `DerefMut` and what it points to is `Unpin`.
+    fn can_deref_mut(&mut self, t: Ty) -> bool {
+        if !self.solver.may_implement(t, "deref_mut", &[]) {
+            return false;
+        }
+        let tcx = self.tcx();
+        if let TyKind::Adt(d, l) = tcx.kind(t)
+            && tcx.lang.get("pin") == Some(&d)
+            && let Some(&inner) = tcx.tys(l).first()
+        {
+            return match tcx.kind(inner) {
+                TyKind::Ref(Mutbl::Not, _) => false,
+                TyKind::Ref(Mutbl::Mut, x) => !self.solver.auto_trait_fails(x, "unpin"),
+                _ => true,
+            };
+        }
+        true
+    }
+
     fn adjust(&mut self, n: NodeId, mut p: Place, adj: &[Adjust]) -> R<Place> {
         let tcx = self.tcx();
         let adjusted = self.tables.adjusted.get(&n).copied();
+        // (A block's value is adjusted where its last expression is.)
+        let n = match self.ast.kind(n) {
+            Kind::Block => self.kids(n).last().copied().filter(|&k| self.ast.kind(k) == Kind::PathExpr).unwrap_or(n),
+            _ => n,
+        };
         for (i, a) in adj.iter().enumerate() {
             let last = i + 1 == adj.len();
             match a {
@@ -783,7 +808,7 @@ impl<'a, 's> Builder<'a, 's> {
                 Adjust::OverloadedDeref => {
                     // `Deref::deref(&p)` (or `deref_mut`, if what follows
                     // borrows mutably), then through what it gives.
-                    let mutable = self.mut_use && self.solver.may_implement(p.ty, "deref_mut", &[]);
+                    let mutable = self.mut_use && self.can_deref_mut(p.ty);
                     let (lang, name) = if mutable { ("deref_mut", "deref_mut") } else { ("deref", "deref") };
                     let m = self.lang_method(lang, name).ok_or("no `Deref` method")?;
                     let m_args = tcx.list(vec![p.ty]);
@@ -845,7 +870,7 @@ impl<'a, 's> Builder<'a, 's> {
                     let base = self.expr_place(kids[1])?;
                     // (Typeck says `deref`; whether it is `deref_mut` is where
                     // the result is used.)
-                    let mutable = self.mut_use && self.solver.may_implement(base.ty, "deref_mut", &[]);
+                    let mutable = self.mut_use && self.can_deref_mut(base.ty);
                     let m = if mutable { self.lang_method("deref_mut", "deref_mut").unwrap_or(m) } else { m };
                     let rm = if mutable { Mutbl::Mut } else { Mutbl::Not };
                     let recv_t = self.tcx().mk(TyKind::Ref(rm, base.ty));
@@ -2671,7 +2696,8 @@ fn build_closure_body(b: &mut Builder, owner: DefId, node: NodeId) -> R<()> {
         let ty = b.ty(cap.local)?;
         b.upvars.insert(cap.local, (i, cap.by_value, ty));
         // Declared `mut`: a `mut` among the binding's own tokens.
-        let mutable = ast.children(cap.local).iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == "mut");
+        let by_ref_self = ast.kind(cap.local) == Kind::SelfParam && ast.child(cap.local, Kind::Op).is_some_and(|o| ast.token(o).0 == "&");
+        let mutable = !by_ref_self && ast.children(cap.local).iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == "mut");
         b.cfg.upvars.push((mutable, cap.by_value, ty));
     }
     let kids = b.kids(node);

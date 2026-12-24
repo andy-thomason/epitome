@@ -2081,6 +2081,13 @@ impl<'a, 's> Builder<'a, 's> {
                 let p = self.expr_place_mut(kids[1], self.binds_mut(kids[0]))?;
                 let mark = self.binds.len();
                 self.match_pat(kids[0], p, Some(els))?;
+                // (An irrefutable pattern is not known to match.)
+                if self.cur.is_some() {
+                    let cont = self.new_block();
+                    let c = Operand::Const("<the pattern may not match>".into(), self.bool_ty());
+                    self.branch(c, cont, els, n);
+                    self.at(cont);
+                }
                 self.flush_binds(mark, n);
                 Ok(())
             }
@@ -2182,6 +2189,14 @@ impl<'a, 's> Builder<'a, 's> {
             self.push_scope(true);
             let mark = self.binds.len();
             self.match_pat(ak[0], scrut.clone(), Some(next))?;
+            // (Which arm runs is not known to the checker: any arm may be
+            // skipped, as if its pattern did not match.)
+            if self.cur.is_some() {
+                let cont = self.new_block();
+                let c = Operand::Const("<any arm may be skipped>".into(), self.bool_ty());
+                self.branch(c, cont, next, arm);
+                self.at(cont);
+            }
             let mut i = 1;
             if let Some(&g) = ak.get(1)
                 && self.ast.kind(g) == Kind::Guard

@@ -204,7 +204,7 @@ impl<'a, 's> Builder<'a, 's> {
             types: &cx.res.types[k as usize][file as usize],
             k,
             file,
-            cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new(), thread_locals: Vec::new(), fakes: Vec::new(), guard_locals: Vec::new(), promoted_temps: Vec::new(), move_closures: Vec::new() },
+            cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new(), thread_locals: Vec::new(), fakes: Vec::new(), tested: Vec::new(), guard_locals: Vec::new(), promoted_temps: Vec::new(), move_closures: Vec::new() },
             static_pats: Vec::new(),
             cur: None,
             scopes: Vec::new(),
@@ -2430,6 +2430,7 @@ impl<'a, 's> Builder<'a, 's> {
 
     /// `p == c`, held in a temporary.
     fn test_eq(&mut self, op: &str, p: &Place, c: Operand, node: NodeId) -> Operand {
+        self.cfg.tested.push(p.clone());
         let t = self.temp(self.bool_ty(), node);
         self.assign(&t, Rvalue::Binary(op.to_string(), Operand::Use(p.clone()), c), node);
         Operand::Use(t)
@@ -2437,6 +2438,7 @@ impl<'a, 's> Builder<'a, 's> {
 
     fn test_variant(&mut self, p: &Place, v: u32, fail: Option<Block>, node: NodeId) {
         if let Some(f) = fail {
+            self.cfg.tested.push(p.clone());
             let d = self.temp(self.usize_ty(), node);
             self.assign(&d, Rvalue::Discriminant(p.clone()), node);
             let ok = self.new_block();

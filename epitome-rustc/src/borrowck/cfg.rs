@@ -244,6 +244,8 @@ pub struct Cfg {
     pub thread_locals: Vec<Local>,
     /// Temporaries holding the fake borrow of a scrutinee that guards run under.
     pub fakes: Vec<Local>,
+    /// The places the patterns of matches look at.
+    pub tested: Vec<Place>,
     /// The variables the patterns of an arm with a guard bind.
     pub guard_locals: Vec<Local>,
     /// Temporaries of an inline `const { .. }` block: promoted to `'static`.

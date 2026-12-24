@@ -1974,7 +1974,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         if self.trace { eprintln!("conflict {:?} ids={:?}", acc.kind, ids); }
         for l in ids {
             let loan = &self.loans[l as usize];
-            if loan.ignored || !self.overlap(&loan.place, &acc.place, acc.shallow) {
+            if loan.ignored || !self.overlap(&loan.place, &acc.place, acc.shallow && !(acc.kind == Kind::Write && self.fake_loans.contains(&l))) {
                 continue;
             }
             // A two-phase borrow only reserves until its call: it is as a
@@ -1983,7 +1983,15 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             if self.fake_loans.contains(&l) {
                 // A shallow borrow: only what changes the place itself, or
                 // what holds it, is in its way.
-                if matches!(acc.kind, Kind::Write | Kind::MutBorrow | Kind::Reserve) && acc.place.proj.len() <= loan.place.proj.len() {
+                if matches!(acc.kind, Kind::Write | Kind::MutBorrow | Kind::Reserve)
+                    && (acc.place.proj.len() <= loan.place.proj.len()
+                        || self.cfg.tested.iter().any(|t| {
+                            t.local == loan.place.local
+                                && t.proj.starts_with(&loan.place.proj)
+                                && acc.place.proj.len() <= t.proj.len()
+                                && self.overlap(t, &acc.place, false)
+                        }))
+                {
                     self.out.push(Raw { kind: ErrorKind::MutateInGuard, node: acc.node, local: None, sub: 0, key: 0 });
                 }
                 continue;

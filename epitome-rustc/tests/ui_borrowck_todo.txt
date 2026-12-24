@@ -148,7 +148,6 @@ nll/check-normalized-sig-for-wf.rs#next: no diagnostics (missing E0521@19 E0521@
 nll/closure-access-spans.rs: wrong diagnostics (missing E0500@18; extra E0499@18)
 nll/closure-borrow-spans.rs: wrong diagnostics (missing E0501@78; extra E0499@78)
 nll/closure-requirements/escape-argument.rs: no diagnostics (missing E0597@27)
-nll/closure-requirements/escape-upvar-nested.rs: no diagnostics (missing E0597@21)
 nll/closure-requirements/propagate-approximated-shorter-to-static-comparing-against-free.rs: no diagnostics (missing E0521@22 E0597@30)
 nll/closure-requirements/propagate-approximated-shorter-to-static-no-bound.rs: no diagnostics (missing E0521@34)
 nll/closure-requirements/propagate-approximated-shorter-to-static-wrong-bound.rs: no diagnostics (missing E0521@37)

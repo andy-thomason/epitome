@@ -3173,9 +3173,34 @@ pub fn closure_uses(cfgs: &[Cfg], tcx: &TyCtxt) -> FastMap<ClosureId, Vec<UpvarU
             }
         };
         let mut stored: Vec<(usize, usize)> = Vec::new();
+        let mut origin: FastMap<Local, usize> = FastMap::default();
         for b in cfg.reachable() {
             for s in &cfg.blocks[b.0 as usize].stmts {
                 let StmtKind::Assign(d, rv) = &s.kind else { continue };
+                // A closure in this body that stores one capture's borrow in
+                // another, of what this body itself captured.
+                match rv {
+                    Rvalue::CaptureRef(q) | Rvalue::Ref(_, q) if d.proj.is_empty() && q.local == Local(1) => {
+                        if let Some(Proj::Field(k, _)) = q.proj.first() {
+                            origin.insert(d.local, *k as usize);
+                        }
+                    }
+                    Rvalue::Aggregate(AggKind::Closure(inner), ops) => {
+                        if let Some(iu) = out.get(inner) {
+                            for (i, u) in iu.iter().enumerate() {
+                                for &k in &u.stores {
+                                    if let (Some(Operand::Use(oi)), Some(Operand::Use(ok))) = (ops.get(i), ops.get(k))
+                                        && let (Some(&a), Some(&b)) = (origin.get(&oi.local), origin.get(&ok.local))
+                                        && a != b
+                                    {
+                                        stored.push((a, b));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
                 let src = match rv {
                     Rvalue::Ref(_, q) => by_ref_field(q),
                     Rvalue::Use(Operand::Use(t)) if t.proj.is_empty() => made.get(&t.local).copied(),

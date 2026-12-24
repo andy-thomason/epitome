@@ -991,7 +991,10 @@ impl<'a, 's> Builder<'a, 's> {
                 let saved = std::mem::replace(&mut self.extending, extending);
                 let p = self.expr_place_mut(e, changes);
                 self.extending = saved;
-                let p = p?;
+                let mut p = p?;
+                // An error about the borrow is at the whole `&mut x`, not at
+                // `x` (which a macro may have taken from its caller).
+                p.at = Some(n);
                 let rv = match tcx.kind(t) {
                     TyKind::Ref(m, _) => Rvalue::Ref(m, p),
                     TyKind::Ptr(m, _) => Rvalue::AddrOf(m, p),
@@ -2550,7 +2553,10 @@ fn build_fn(b: &mut Builder, owner: DefId) -> R<()> {
         }
         for (&p, &t) in ps.iter().zip(&inputs) {
             let (pat, name, mutable) = if ast.kind(p) == Kind::SelfParam {
-                (None, Some("self".to_string()), ast.children(p).iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == "mut"))
+                // (`mut self` is a `mut` binding; the `mut` of `&mut self` is
+                // the reference's, and `self` itself is not.)
+                let by_ref = ast.child(p, Kind::Op).is_some_and(|o| ast.token(o).0 == "&");
+                (None, Some("self".to_string()), !by_ref && ast.children(p).iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == "mut"))
             } else {
                 let pat = ast.children(p).iter().copied().find(|&c| is_pattern(ast.kind(c))).ok_or("a parameter without a pattern")?;
                 let simple = ast.kind(pat) == Kind::IdentPat && b.res(pat).is_none();

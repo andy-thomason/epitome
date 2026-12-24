@@ -1229,7 +1229,18 @@ impl<'a, 's> Builder<'a, 's> {
                 }
             }
             Kind::Builtin => match self.ast.token(kids[0]).0 {
-                "type_ascribe" | "wrap_binder" | "unwrap_binder" => self.expr_into(kids[1], dest)?,
+                "type_ascribe" | "wrap_binder" | "unwrap_binder" => {
+                    self.expr_into(kids[1], dest)?;
+                    // `type_ascribe!(&x, &'static T)`: what it holds must live forever.
+                    if let Some(&tn) = kids.get(2)
+                        && self.ast.kind(tn) == Kind::RefType
+                        && self.ast.children(tn).iter().any(|&c| self.ast.kind(c) == Kind::Lifetime && self.ast.token(c).0 == "'static")
+                        && dest.proj.is_empty()
+                        && !self.cfg.static_vars.contains(&dest.local)
+                    {
+                        self.cfg.static_vars.push(dest.local);
+                    }
+                }
                 // A number the layout gives.
                 "offset_of" => {
                     let t = self.ty(n)?;

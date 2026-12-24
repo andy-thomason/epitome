@@ -216,7 +216,6 @@ nll/user-annotations/method-ufcs-1.rs: no diagnostics (missing E0597@30 E0597@37
 nll/user-annotations/method-ufcs-2.rs: no diagnostics (missing E0597@30 E0597@37 E0597@51)
 nll/user-annotations/normalization.rs: no diagnostics (missing E0597@10 E0597@13)
 nll/user-annotations/promoted-annotation.rs: no diagnostics (missing E0597@6)
-nll/user-annotations/type_ascription_static_lifetime.rs: no diagnostics (missing E0597@6)
 pattern/deref-patterns/cant_move_out_of_pattern.rs: before borrowck: type check: pattern of another type
 pattern/deref-patterns/fake_borrows.rs: no diagnostics (missing E0502@8 E0502@15 E0510@25 E0510@32)
 pattern/move-ref-patterns/borrowck-move-ref-pattern.rs: no diagnostics (missing E0382@30)

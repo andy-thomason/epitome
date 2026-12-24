@@ -22,22 +22,22 @@ emulated instructions in 77 launches and 0.8 s; the 62-token one 3 s.
 
 ## How it is built
 
-- `gen_kernels.py` writes `kernels.rs` (generated, checked in): eight kernels as `asm!`.
+- `gen_kernels.py` writes `kernels.rs` (generated, checked in): seven kernels as `asm!`.
   - `gemm`, `gemm_row_bias`: `C = A·Bᵀ + bias` by 16×16 tiles on the matrix unit
     (`v_mfma_f32_16x16x4_f32`; the bias is the accumulator's start). Every linear layer, the attention
     scores (a launch for all 12 heads: `z` is the head) and the context product are this.
-  - `embed`, `layer_norm` (with the residual add), `softmax`, `gelu` (erf by Abramowitz–Stegun
+  - `embed`, `layer_norm` (with the residual add), `attention` (scores, softmax and context in one launch), `gelu` (erf by Abramowitz–Stegun
     7.1.26), `relu`: one wave a row, twelve 64-lane chunks a row of 768. A sum across lanes goes
     through memory (the description has no `v_readlane` yet): see `emu/DESIGN.md`.
 - `main.rs` reuses the CPU program's modules by `#[path]` (tokenizer, safetensors, JSON, the weights
   loader), uploads the weights once into `epitome_gpu::DeviceBuf`s, and for each sentence launches
-  about 13 kernels a layer with `epitome_gpu::launch!`.
+  about 11 launches a layer with `epitome_gpu::launch!`.
 - V is computed transposed (a row a feature) so that the context product reads it along the tokens.
   Rows are padded to 16; the padding rows hold values that no real row reads.
 
 ## Limits
 
-- At most 64 tokens (the softmax kernel takes a row of 64 scores); longer inputs are an error.
+- At most 64 tokens (the attention kernel takes a row of 64 scores); longer inputs are an error.
 - One sentence at a time; `f32` throughout; the weights are copied to the emulator once (268 MB).
 - The matrix unit's register layout is AMD's documented one and is checked against a plain matrix
   multiply, not against silicon.

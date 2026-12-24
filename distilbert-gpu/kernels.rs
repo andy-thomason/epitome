@@ -654,26 +654,119 @@ pub fn gemm_row_bias(a: u64, b: u64, c: u64, bias: u64, sam: u32, sbn: u32, ldc:
     }
 }
 
-/// Softmax of the first `n` of the 64 scores of row `x` of head `y` (scaled by 1/√64) in place; the others become 0. `s` is 12 heads of 64 rows of 64 floats, `scratch` 256 bytes a row.
+/// Attention for 16 rows of one head (block x is the row tile, y the head; one wave): the scores `q·kᵀ` over the head's 64 features, their softmax (scaled by 1/√64, columns from `n` on masked), and the context `p·v` into the head's 64 columns of `ctx`. `q`, `k`, `ctx` have rows of 768 floats, `vt` is v transposed (rows of 64 tokens), `scores` is 12 heads of 64 rows of 64 floats (the block's own rows hold the scores, then the probabilities), `scratch` 256 bytes a row; `np` is the tokens rounded up to 16.
 #[epitome::target("gfx950")]
-pub fn softmax(s: u64, scratch: u64, n: u32) {
+pub fn attention(q: u64, k: u64, vt: u64, ctx: u64, scores: u64, scratch: u64, n: u32, np: u32) {
     unsafe {
         asm!(
-            "v_lshlrev_b32_e32 v2, 2, v0",                          // lane * 4 bytes
-            "s_lshl_b32 s40, {block_id_y}, 6",
-            "s_add_u32 s40, s40, {block_id_x}",                     // head * 64 + row
-            "s_lshl_b32 s41, s40, 8",                               // its byte offset (64 floats a row)
-            "s_mov_b64 s[44:45], {s}",
-            "s_add_u32 s44, s44, s41",
+            "v_and_b32_e32 v1, 63, v0",                             // lane
+            "v_and_b32_e32 v2, 15, v1",                             // lm = lane % 16
+            "v_lshrrev_b32_e32 v3, 4, v1",                          // lg = lane / 16
+            "s_lshl_b32 s40, {block_id_x}, 4",                      // m0, the block's first row
+            "s_lshl_b32 s42, {block_id_y}, 8",                      // the head's first column, in bytes
+            "s_mov_b32 s43, 0xc00",                                 // a row of q, k, ctx in bytes
+            "s_lshl_b32 s52, {block_id_y}, 14",
+            "s_lshl_b32 s53, s40, 8",
+            "s_add_u32 s52, s52, s53",                              // this block's first row of scores and scratch, in bytes
+            "s_mov_b64 s[44:45], {q}",
+            "s_add_u32 s44, s44, s42",
             "s_addc_u32 s45, s45, 0",
-            "s_mov_b64 s[46:47], {scratch}",
-            "s_add_u32 s46, s46, s41",
+            "s_mov_b64 s[46:47], {k}",
+            "s_add_u32 s46, s46, s42",
             "s_addc_u32 s47, s47, 0",
+            "s_mov_b64 s[48:49], {scores}",
+            "s_add_u32 s48, s48, s52",
+            "s_addc_u32 s49, s49, 0",
+            "s_mov_b64 s[60:61], {scratch}",
+            "s_add_u32 s60, s60, s52",
+            "s_addc_u32 s61, s61, 0",
+            "v_lshlrev_b32_e32 v6, 2, v3",                          // 4 lg
+            "v_add_u32_e32 v4, s40, v2",
+            "v_mul_lo_u32 v4, v4, s43",
+            "v_add_u32_e32 v4, v4, v6",                             // q's byte offset of this lane's element
+            "v_mul_lo_u32 v5, v2, s43",
+            "v_add_u32_e32 v5, v5, v6",                             // k's, for the first tile of columns
+            "v_lshlrev_b32_e32 v7, 10, v3",                         // the scores' row 4 lg
+            "v_lshlrev_b32_e32 v8, 2, v2",
+            "v_add_u32_e32 v7, v7, v8",                             // and column lm
+            "s_mov_b32 s50, 0",
+            "tiles:",
+            "v_mov_b32_e32 v20, 0",
+            "v_mov_b32_e32 v21, 0",
+            "v_mov_b32_e32 v22, 0",
+            "v_mov_b32_e32 v23, 0",
+            "global_load_dword v8, v4, s[44:45]",
+            "global_load_dword v9, v4, s[44:45] offset:16",
+            "global_load_dword v10, v4, s[44:45] offset:32",
+            "global_load_dword v11, v4, s[44:45] offset:48",
+            "global_load_dword v12, v5, s[46:47]",
+            "global_load_dword v13, v5, s[46:47] offset:16",
+            "global_load_dword v14, v5, s[46:47] offset:32",
+            "global_load_dword v15, v5, s[46:47] offset:48",
+            "s_waitcnt 0",
+            "v_mfma_f32_16x16x4_f32 v[20:23], v8, v12, v[20:23]",
+            "v_mfma_f32_16x16x4_f32 v[20:23], v9, v13, v[20:23]",
+            "v_mfma_f32_16x16x4_f32 v[20:23], v10, v14, v[20:23]",
+            "v_mfma_f32_16x16x4_f32 v[20:23], v11, v15, v[20:23]",
+            "global_load_dword v8, v4, s[44:45] offset:64",
+            "global_load_dword v9, v4, s[44:45] offset:80",
+            "global_load_dword v10, v4, s[44:45] offset:96",
+            "global_load_dword v11, v4, s[44:45] offset:112",
+            "global_load_dword v12, v5, s[46:47] offset:64",
+            "global_load_dword v13, v5, s[46:47] offset:80",
+            "global_load_dword v14, v5, s[46:47] offset:96",
+            "global_load_dword v15, v5, s[46:47] offset:112",
+            "s_waitcnt 0",
+            "v_mfma_f32_16x16x4_f32 v[20:23], v8, v12, v[20:23]",
+            "v_mfma_f32_16x16x4_f32 v[20:23], v9, v13, v[20:23]",
+            "v_mfma_f32_16x16x4_f32 v[20:23], v10, v14, v[20:23]",
+            "v_mfma_f32_16x16x4_f32 v[20:23], v11, v15, v[20:23]",
+            "global_load_dword v8, v4, s[44:45] offset:128",
+            "global_load_dword v9, v4, s[44:45] offset:144",
+            "global_load_dword v10, v4, s[44:45] offset:160",
+            "global_load_dword v11, v4, s[44:45] offset:176",
+            "global_load_dword v12, v5, s[46:47] offset:128",
+            "global_load_dword v13, v5, s[46:47] offset:144",
+            "global_load_dword v14, v5, s[46:47] offset:160",
+            "global_load_dword v15, v5, s[46:47] offset:176",
+            "s_waitcnt 0",
+            "v_mfma_f32_16x16x4_f32 v[20:23], v8, v12, v[20:23]",
+            "v_mfma_f32_16x16x4_f32 v[20:23], v9, v13, v[20:23]",
+            "v_mfma_f32_16x16x4_f32 v[20:23], v10, v14, v[20:23]",
+            "v_mfma_f32_16x16x4_f32 v[20:23], v11, v15, v[20:23]",
+            "global_load_dword v8, v4, s[44:45] offset:192",
+            "global_load_dword v9, v4, s[44:45] offset:208",
+            "global_load_dword v10, v4, s[44:45] offset:224",
+            "global_load_dword v11, v4, s[44:45] offset:240",
+            "global_load_dword v12, v5, s[46:47] offset:192",
+            "global_load_dword v13, v5, s[46:47] offset:208",
+            "global_load_dword v14, v5, s[46:47] offset:224",
+            "global_load_dword v15, v5, s[46:47] offset:240",
+            "s_waitcnt 0",
+            "v_mfma_f32_16x16x4_f32 v[20:23], v8, v12, v[20:23]",
+            "v_mfma_f32_16x16x4_f32 v[20:23], v9, v13, v[20:23]",
+            "v_mfma_f32_16x16x4_f32 v[20:23], v10, v14, v[20:23]",
+            "v_mfma_f32_16x16x4_f32 v[20:23], v11, v15, v[20:23]",
+            "global_store_dword v7, v20, s[48:49]",
+            "global_store_dword v7, v21, s[48:49] offset:256",
+            "global_store_dword v7, v22, s[48:49] offset:512",
+            "global_store_dword v7, v23, s[48:49] offset:768",
+            "v_add_u32_e32 v7, 64, v7",                             // the next 16 columns
+            "v_add_u32_e32 v5, 0xc000, v5",                         // 16 rows of k on
+            "s_add_u32 s50, s50, 16",
+            "s_cmp_lt_u32 s50, {np}",
+            "s_cbranch_scc1 tiles",
+            "s_waitcnt 0",
+            "v_lshlrev_b32_e32 v2, 2, v1",                          // lane * 4 bytes
+            "v_mov_b32_e32 v7, 0xff800000",
+            "s_mov_b64 s[44:45], s[48:49]",
+            "s_mov_b64 s[46:47], s[60:61]",
+            "s_mov_b32 s54, 0",
+            "rows:",
             "global_load_dword v3, v2, s[44:45]",
             "s_waitcnt 0",
             "v_mul_f32_e32 v3, 0x3e000000, v3",                     // 1/√64
             "v_cmp_gt_u32_e32 vcc, {n}, v0",                        // lane < n
-            "v_mov_b32_e32 v7, 0xff800000",
             "v_cndmask_b32_e32 v3, v7, v3, vcc",                    // the others -inf
             "global_store_dword v2, v3, s[46:47]",                  // each lane's value into the scratch row
             "s_waitcnt 0",
@@ -882,10 +975,82 @@ pub fn softmax(s: u64, scratch: u64, n: u32) {
             "v_rcp_f32_e32 v6, v6",
             "v_mul_f32_e32 v5, v5, v6",
             "global_store_dword v2, v5, s[44:45]",
+            "s_add_u32 s44, s44, 0x100",                            // the next row
+            "s_addc_u32 s45, s45, 0",
+            "s_add_u32 s46, s46, 0x100",                            // the next row
+            "s_addc_u32 s47, s47, 0",
+            "s_add_u32 s54, s54, 1",
+            "s_cmp_lt_u32 s54, 16",
+            "s_cbranch_scc1 rows",
+            "s_waitcnt 0",
+            "s_lshl_b32 s52, {block_id_y}, 14",
+            "s_mov_b64 s[56:57], {vt}",
+            "s_add_u32 s56, s56, s52",                              // the head's rows of vt
+            "s_addc_u32 s57, s57, 0",
+            "s_mul_i32 s52, s40, s43",
+            "s_add_u32 s52, s52, s42",
+            "s_mov_b64 s[44:45], {ctx}",
+            "s_add_u32 s44, s44, s52",                              // ctx's row m0, the head's column
+            "s_addc_u32 s45, s45, 0",
+            "v_and_b32_e32 v8, 15, v1",                             // lm
+            "v_lshrrev_b32_e32 v6, 4, v1",
+            "v_lshlrev_b32_e32 v6, 2, v6",                          // 4 lg
+            "v_lshlrev_b32_e32 v24, 8, v8",
+            "v_add_u32_e32 v24, v24, v6",                           // the scores' (and vt's) byte offset of this lane's element, tile 0
+            "v_mov_b32_e32 v25, v24",
+            "v_mul_lo_u32 v26, v6, s43",
+            "v_lshlrev_b32_e32 v9, 2, v8",
+            "v_add_u32_e32 v26, v26, v9",                           // ctx's, rows 4 lg, column lm
+            "s_mov_b32 s58, 0",
+            "cols:",
+            "v_mov_b32_e32 v20, 0",
+            "v_mov_b32_e32 v21, 0",
+            "v_mov_b32_e32 v22, 0",
+            "v_mov_b32_e32 v23, 0",
+            "v_mov_b32_e32 v4, v24",
+            "v_mov_b32_e32 v5, v25",
+            "s_mov_b32 s59, 0",
+            "tokens:",
+            "global_load_dword v8, v4, s[48:49]",
+            "global_load_dword v9, v4, s[48:49] offset:16",
+            "global_load_dword v10, v4, s[48:49] offset:32",
+            "global_load_dword v11, v4, s[48:49] offset:48",
+            "global_load_dword v12, v5, s[56:57]",
+            "global_load_dword v13, v5, s[56:57] offset:16",
+            "global_load_dword v14, v5, s[56:57] offset:32",
+            "global_load_dword v15, v5, s[56:57] offset:48",
+            "s_waitcnt 0",
+            "v_mfma_f32_16x16x4_f32 v[20:23], v8, v12, v[20:23]",
+            "v_mfma_f32_16x16x4_f32 v[20:23], v9, v13, v[20:23]",
+            "v_mfma_f32_16x16x4_f32 v[20:23], v10, v14, v[20:23]",
+            "v_mfma_f32_16x16x4_f32 v[20:23], v11, v15, v[20:23]",
+            "v_add_u32_e32 v4, 64, v4",                             // 16 tokens on
+            "v_add_u32_e32 v5, 64, v5",
+            "s_add_u32 s59, s59, 16",
+            "s_cmp_lt_u32 s59, {np}",
+            "s_cbranch_scc1 tokens",
+            "v_mov_b32_e32 v27, v26",
+            "global_store_dword v27, v20, s[44:45]",
+            "v_add_u32_e32 v27, s43, v27",
+            "global_store_dword v27, v21, s[44:45]",
+            "v_add_u32_e32 v27, s43, v27",
+            "global_store_dword v27, v22, s[44:45]",
+            "v_add_u32_e32 v27, s43, v27",
+            "global_store_dword v27, v23, s[44:45]",
+            "v_add_u32_e32 v26, 64, v26",                           // the next 16 columns
+            "v_add_u32_e32 v25, 0x1000, v25",                       // and 16 rows of vt
+            "s_add_u32 s58, s58, 16",
+            "s_cmp_lt_u32 s58, 64",
+            "s_cbranch_scc1 cols",
             "s_endpgm",
-            s = in(sgpr64) s,
+            q = in(sgpr64) q,
+            k = in(sgpr64) k,
+            vt = in(sgpr64) vt,
+            ctx = in(sgpr64) ctx,
+            scores = in(sgpr64) scores,
             scratch = in(sgpr64) scratch,
             n = in(sgpr32) n,
+            np = in(sgpr32) np,
         );
     }
 }

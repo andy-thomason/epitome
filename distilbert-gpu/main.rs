@@ -186,11 +186,11 @@ impl GpuModel {
             gemm(x, l.k.w.addr(), self.k.addr(), l.k.b.addr(), d, d, d, d, z0, (d / 16, mt, 1));
             // V comes transposed (a row a feature, a column a token): the context's product reads it along the tokens.
             gemm_row_bias(l.v.w.addr(), x, self.vt.addr(), l.v.b.addr(), d, d, 64, d, (mt, d / 16, 1));
-            // Scores, a head at a time (z): q·kᵀ over the head's 64 features.
-            gemm(self.q.addr(), self.k.addr(), self.scores.addr(), self.zeros.addr(), d, d, 64, 64, [256, 256, 16384], (mt, mt, HEADS as usize));
-            epitome_gpu::launch!(kernels::softmax(self.scores.addr(), self.scratch.addr(), n as u32), grid = (n as u32, HEADS), block = 64);
-            // The context: probabilities · v, into the head's columns.
-            gemm(self.scores.addr(), self.vt.addr(), self.ctx.addr(), self.zeros.addr(), 64, 64, d, np, [16384, 16384, 256], (4, mt, HEADS as usize));
+            // Scores, softmax and context for 16 rows of a head, in one launch.
+            epitome_gpu::launch!(
+                kernels::attention(self.q.addr(), self.k.addr(), self.vt.addr(), self.ctx.addr(), self.scores.addr(), self.scratch.addr(), n as u32, np as u32),
+                grid = (mt as u32, HEADS), block = 64
+            );
             gemm(self.ctx.addr(), l.out.w.addr(), self.attn.addr(), l.out.b.addr(), d, d, d, d, z0, (d / 16, mt, 1));
             self.norm_rows(&self.sa, &self.x, &self.attn, &l.sa_norm, n);
             gemm(self.sa.addr(), l.lin1.w.addr(), self.ff.addr(), l.lin1.b.addr(), d, d, FFN, d, z0, (FFN / 16, mt, 1));

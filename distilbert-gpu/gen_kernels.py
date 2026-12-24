@@ -219,23 +219,69 @@ def layer_norm():
     return k
 
 
-def softmax():
-    k = Kernel("softmax", "Softmax of the first `n` of the 64 scores of row `x` of head `y` (scaled by 1/√64) in place; the "
-               "others become 0. `s` is 12 heads of 64 rows of 64 floats, `scratch` 256 bytes a row.",
-               [P("s", "p"), P("scratch", "p"), P("n", "u")])
-    k.a("v_lshlrev_b32_e32 v2, 2, v0", "lane * 4 bytes")
-    k.a("s_lshl_b32 s40, {block_id_y}, 6")
-    k.a("s_add_u32 s40, s40, {block_id_x}", "head * 64 + row")
-    k.a("s_lshl_b32 s41, s40, 8", "its byte offset (64 floats a row)")
-    for reg, base in ((44, "s"), (46, "scratch")):
-        k.a(f"s_mov_b64 s[{reg}:{reg + 1}], {{{base}}}")
-        k.a(f"s_add_u32 s{reg}, s{reg}, s41")
+def attention():
+    k = Kernel("attention", "Attention for 16 rows of one head (block x is the row tile, y the head; one wave): the scores "
+               "`q·kᵀ` over the head's 64 features, their softmax (scaled by 1/√64, columns from `n` on masked), and the "
+               "context `p·v` into the head's 64 columns of `ctx`. `q`, `k`, `ctx` have rows of 768 floats, `vt` is v "
+               "transposed (rows of 64 tokens), `scores` is 12 heads of 64 rows of 64 floats (the block's own rows hold "
+               "the scores, then the probabilities), `scratch` 256 bytes a row; `np` is the tokens rounded up to 16.",
+               [P("q", "p"), P("k", "p"), P("vt", "p"), P("ctx", "p"), P("scores", "p"), P("scratch", "p"), P("n", "u"), P("np", "u")])
+    k.a("v_and_b32_e32 v1, 63, v0", "lane")
+    k.a("v_and_b32_e32 v2, 15, v1", "lm = lane % 16")
+    k.a("v_lshrrev_b32_e32 v3, 4, v1", "lg = lane / 16")
+    k.a("s_lshl_b32 s40, {block_id_x}, 4", "m0, the block's first row")
+    k.a("s_lshl_b32 s42, {block_id_y}, 8", "the head's first column, in bytes")
+    k.a("s_mov_b32 s43, 0xc00", "a row of q, k, ctx in bytes")
+    k.a("s_lshl_b32 s52, {block_id_y}, 14")
+    k.a("s_lshl_b32 s53, s40, 8")
+    k.a("s_add_u32 s52, s52, s53", "this block's first row of scores and scratch, in bytes")
+    for reg, ptr, off in ((44, "q", "s42"), (46, "k", "s42"), (48, "scores", "s52"), (60, "scratch", "s52")):
+        k.a(f"s_mov_b64 s[{reg}:{reg + 1}], {{{ptr}}}")
+        k.a(f"s_add_u32 s{reg}, s{reg}, {off}")
         k.a(f"s_addc_u32 s{reg + 1}, s{reg + 1}, 0")
+    # --- scores: S[m][n] = q[m]·k[n], 16 columns n at a time, into the scores rows
+    k.a("v_lshlrev_b32_e32 v6, 2, v3", "4 lg")
+    k.a("v_add_u32_e32 v4, s40, v2")
+    k.a("v_mul_lo_u32 v4, v4, s43")
+    k.a("v_add_u32_e32 v4, v4, v6", "q's byte offset of this lane's element")
+    k.a("v_mul_lo_u32 v5, v2, s43")
+    k.a("v_add_u32_e32 v5, v5, v6", "k's, for the first tile of columns")
+    k.a("v_lshlrev_b32_e32 v7, 10, v3", "the scores' row 4 lg")
+    k.a("v_lshlrev_b32_e32 v8, 2, v2")
+    k.a("v_add_u32_e32 v7, v7, v8", "and column lm")
+    k.a("s_mov_b32 s50, 0")
+    k.label("tiles")
+    for r in range(4):
+        k.a(f"v_mov_b32_e32 v{20 + r}, 0")
+    for c in range(4):
+        for j in range(4):
+            off = 64 * c + 16 * j
+            k.a(f"global_load_dword v{8 + j}, v4, s[44:45]" + (f" offset:{off}" if off else ""))
+        for j in range(4):
+            off = 64 * c + 16 * j
+            k.a(f"global_load_dword v{12 + j}, v5, s[46:47]" + (f" offset:{off}" if off else ""))
+        k.a("s_waitcnt 0")
+        for j in range(4):
+            k.a(f"v_mfma_f32_16x16x4_f32 v[20:23], v{8 + j}, v{12 + j}, v[20:23]")
+    for r in range(4):
+        k.a(f"global_store_dword v7, v{20 + r}, s[48:49]" + (f" offset:{256 * r}" if r else ""))
+    k.a("v_add_u32_e32 v7, 64, v7", "the next 16 columns")
+    k.a("v_add_u32_e32 v5, 0xc000, v5", "16 rows of k on")
+    k.a("s_add_u32 s50, s50, 16")
+    k.a("s_cmp_lt_u32 s50, {np}")
+    k.a("s_cbranch_scc1 tiles")
+    k.a("s_waitcnt 0")
+    # --- softmax of each of the 16 rows, a lane a column
+    k.a("v_lshlrev_b32_e32 v2, 2, v1", "lane * 4 bytes")
+    k.a(f"v_mov_b32_e32 v7, {fb(float('-inf'))}")
+    k.a("s_mov_b64 s[44:45], s[48:49]")
+    k.a("s_mov_b64 s[46:47], s[60:61]")
+    k.a("s_mov_b32 s54, 0")
+    k.label("rows")
     k.a("global_load_dword v3, v2, s[44:45]")
     k.a("s_waitcnt 0")
     k.a(f"v_mul_f32_e32 v3, {fb(0.125)}, v3", "1/√64")
     k.a("v_cmp_gt_u32_e32 vcc, {n}, v0", "lane < n")
-    k.a(f"v_mov_b32_e32 v7, {fb(float('-inf'))}")
     k.a("v_cndmask_b32_e32 v3, v7, v3, vcc", "the others -inf")
     reduce(k, "v3", "v4", "max", "s[46:47]", "v2")
     k.a("v_sub_f32_e32 v5, v3, v4")
@@ -245,6 +291,62 @@ def softmax():
     k.a("v_rcp_f32_e32 v6, v6")
     k.a("v_mul_f32_e32 v5, v5, v6")
     k.a("global_store_dword v2, v5, s[44:45]")
+    for reg in (44, 46):
+        k.a(f"s_add_u32 s{reg}, s{reg}, 0x100", "the next row")
+        k.a(f"s_addc_u32 s{reg + 1}, s{reg + 1}, 0")
+    k.a("s_add_u32 s54, s54, 1")
+    k.a("s_cmp_lt_u32 s54, 16")
+    k.a("s_cbranch_scc1 rows")
+    k.a("s_waitcnt 0")
+    # --- context: ctx[m][16 nt + lm] = Σ over the tokens t of p[m][t]·vt[16 nt + lm][t], 16 columns at a time
+    k.a("s_lshl_b32 s52, {block_id_y}, 14")
+    k.a("s_mov_b64 s[56:57], {vt}")
+    k.a("s_add_u32 s56, s56, s52", "the head's rows of vt")
+    k.a("s_addc_u32 s57, s57, 0")
+    k.a("s_mul_i32 s52, s40, s43")
+    k.a("s_add_u32 s52, s52, s42")
+    k.a("s_mov_b64 s[44:45], {ctx}")
+    k.a("s_add_u32 s44, s44, s52", "ctx's row m0, the head's column")
+    k.a("s_addc_u32 s45, s45, 0")
+    k.a("v_and_b32_e32 v8, 15, v1", "lm")
+    k.a("v_lshrrev_b32_e32 v6, 4, v1")
+    k.a("v_lshlrev_b32_e32 v6, 2, v6", "4 lg")
+    k.a("v_lshlrev_b32_e32 v24, 8, v8")
+    k.a("v_add_u32_e32 v24, v24, v6", "the scores' (and vt's) byte offset of this lane's element, tile 0")
+    k.a("v_mov_b32_e32 v25, v24")
+    k.a("v_mul_lo_u32 v26, v6, s43")
+    k.a("v_lshlrev_b32_e32 v9, 2, v8")
+    k.a("v_add_u32_e32 v26, v26, v9", "ctx's, rows 4 lg, column lm")
+    k.a("s_mov_b32 s58, 0")
+    k.label("cols")
+    for r in range(4):
+        k.a(f"v_mov_b32_e32 v{20 + r}, 0")
+    k.a("v_mov_b32_e32 v4, v24")
+    k.a("v_mov_b32_e32 v5, v25")
+    k.a("s_mov_b32 s59, 0")
+    k.label("tokens")
+    for j in range(4):
+        k.a(f"global_load_dword v{8 + j}, v4, s[48:49]" + (f" offset:{16 * j}" if j else ""))
+    for j in range(4):
+        k.a(f"global_load_dword v{12 + j}, v5, s[56:57]" + (f" offset:{16 * j}" if j else ""))
+    k.a("s_waitcnt 0")
+    for j in range(4):
+        k.a(f"v_mfma_f32_16x16x4_f32 v[20:23], v{8 + j}, v{12 + j}, v[20:23]")
+    k.a("v_add_u32_e32 v4, 64, v4", "16 tokens on")
+    k.a("v_add_u32_e32 v5, 64, v5")
+    k.a("s_add_u32 s59, s59, 16")
+    k.a("s_cmp_lt_u32 s59, {np}")
+    k.a("s_cbranch_scc1 tokens")
+    k.a("v_mov_b32_e32 v27, v26")
+    for r in range(4):
+        k.a(f"global_store_dword v27, v{20 + r}, s[44:45]")
+        if r < 3:
+            k.a("v_add_u32_e32 v27, s43, v27")
+    k.a("v_add_u32_e32 v26, 64, v26", "the next 16 columns")
+    k.a("v_add_u32_e32 v25, 0x1000, v25", "and 16 rows of vt")
+    k.a("s_add_u32 s58, s58, 16")
+    k.a("s_cmp_lt_u32 s58, 64")
+    k.a("s_cbranch_scc1 cols")
     k.a("s_endpgm")
     return k
 
@@ -307,7 +409,7 @@ def relu():
 def main():
     print("//! The DistilBERT kernels for the MI355X (gfx950), generated by `gen_kernels.py`: do not edit.")
     print("use std::arch::asm;\n")
-    for k in (embed(), layer_norm(), gemm(False), gemm(True), softmax(), gelu(), relu()):
+    for k in (embed(), layer_norm(), gemm(False), gemm(True), attention(), gelu(), relu()):
         print(k.rust())
         print()
 

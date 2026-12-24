@@ -600,6 +600,13 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         for b in cfg.reachable() {
             let data = &cfg.blocks[b.0 as usize];
             for (i, s) in data.stmts.iter().enumerate() {
+                // A temporary is where it is made (`&{ .. }`: at the block, not
+                // at what the block ends with).
+                if let StmtKind::StorageLive(l) = &s.kind
+                    && cfg.locals[l.0 as usize].kind == LocalKind::Temp
+                {
+                    an.def_node.entry(l.0).or_insert(s.node);
+                }
                 if let StmtKind::Assign(d, rv) = &s.kind {
                     an.def_node.entry(d.local.0).or_insert(s.node);
                     if let Rvalue::Ref(m, p) = rv {
@@ -706,6 +713,9 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
     /// each part of a variable the closure uses, mutable if it changes it.
     fn captures(&mut self, b: u32, promoted: &FastMap<u32, bool>) {
         let cfg = self.cfg;
+        // Before 2021 a closure takes the whole variable, not the parts of it it uses.
+        let whole_var = matches!(self.cx.crates[cfg.krate as usize].edition, crate::lexer::Edition::E2015 | crate::lexer::Edition::E2018);
+        let whole: Vec<Proj> = Vec::new();
         let data = &cfg.blocks[b as usize];
         let mut defs: FastMap<u32, u32> = FastMap::default();
         for (i, s) in data.stmts.iter().enumerate() {
@@ -730,6 +740,21 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     if !kept.iter().any(|q| p.starts_with(q)) {
                         kept.push(p);
                     }
+                }
+                // (Not where it goes through a shared reference: what that holds is not
+                // the variable's to conflict with.)
+                let via_shared = kept.iter().any(|path| {
+                    let mut t = src.ty;
+                    for pr in path.iter() {
+                        if *pr == Proj::Deref && matches!(self.cx.tcx.kind(t), TyKind::Ref(Mutbl::Not, _)) {
+                            return true;
+                        }
+                        t = self.cx.after(t, pr);
+                    }
+                    false
+                });
+                if whole_var && !via_shared {
+                    kept = vec![&whole];
                 }
                 let mut ids = Vec::new();
                 for path in kept {
@@ -1818,8 +1843,12 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
 
     /// What using `p` as an operand does: a `&mut` is reborrowed (it is
     /// `&mut *p` that is borrowed), what is `Copy` is read, the rest moved.
-    fn operand_access(&mut self, solver: &mut Solver<'_, '_>, p: &Place, node: NodeId) -> Access {
+    fn operand_access(&mut self, solver: &mut Solver<'_, '_>, p: &Place, node: NodeId, moved: bool) -> Access {
         let at = p.at.unwrap_or(node);
+        // (A `&mut` variable the builder says is moved, not reborrowed.)
+        if moved && p.proj.is_empty() && matches!(self.cx.tcx.kind(p.ty), TyKind::Ref(Mutbl::Mut, _)) {
+            return Access { place: p.clone(), kind: Kind::Move, node: at, shallow: false };
+        }
         if let TyKind::Ref(Mutbl::Mut, inner) = self.cx.tcx.kind(p.ty) {
             return Access { place: p.project(Proj::Deref, inner), kind: Kind::MutBorrow, node: at, shallow: false };
         }
@@ -1840,7 +1869,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         };
         let mut op = |this: &mut Self, o: &Operand, out: &mut Vec<Access>| {
             if let Operand::Use(p) = o {
-                out.push(this.operand_access(solver, p, s.node));
+                out.push(this.operand_access(solver, p, s.node, s.moved && matches!(rv, Rvalue::Use(_))));
             }
         };
         match rv {
@@ -1875,6 +1904,30 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         (reads, writes)
     }
 
+    /// A capture that holds a variable uniquely: a closure (before the
+    /// finer captures of 2021) that changes what a `&mut` variable that is
+    /// not `mut` points to, so captures the variable itself.
+    fn is_unique(&self, loan: &Loan) -> bool {
+        let d = &self.cfg.locals[loan.place.local.0 as usize];
+        loan.capture
+            && loan.mutbl == Mutbl::Mut
+            && matches!(loan.place.proj.first(), None | Some(Proj::Deref))
+            && matches!(d.kind, LocalKind::Var | LocalKind::Arg)
+            && !d.mutable
+            && matches!(self.cx.tcx.kind(d.ty), TyKind::Ref(Mutbl::Mut, _))
+            && matches!(self.cx.crates[self.cfg.krate as usize].edition, crate::lexer::Edition::E2015 | crate::lexer::Edition::E2018)
+    }
+
+    /// Whether the statement at `pt` makes a closure that holds `place` uniquely.
+    fn unique_capture_at(&self, pt: (u32, u32), place: &Place) -> bool {
+        self.capture_loans.get(&pt).is_some_and(|ids| {
+            ids.iter().any(|&i| {
+                let l = &self.loans[i as usize];
+                l.place.local == place.local && l.place.proj == place.proj && self.is_unique(l)
+            })
+        })
+    }
+
     fn conflict(&mut self, st: &State, live: &Bits, acc: &Access, except: Option<u32>, pt: (u32, u32), returns: &Set) {
         if self.const_mode && acc.kind != Kind::Dead {
             return;
@@ -1892,6 +1945,10 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             // shared borrow to what only reads.
             let reserved = loan.reserved.contains(&pt);
             let kind: ErrorKind = match (acc.kind, loan.mutbl) {
+                // A closure that holds a `&mut` variable uniquely, made while
+                // it is borrowed; or a borrow while one holds it.
+                (Kind::MutBorrow, _) if self.unique_capture_at(pt, &acc.place) => ErrorKind::UniqueWhileBorrowed,
+                (Kind::Reserve | Kind::MutBorrow | Kind::SharedBorrow, _) if !reserved && self.is_unique(loan) => ErrorKind::BorrowWhileUnique,
                 (Kind::Read, Mutbl::Mut) if !reserved => ErrorKind::UseWhileMutBorrowed,
                 (Kind::Reserve, Mutbl::Mut) if !reserved => ErrorKind::MutBorrowTwice,
                 (Kind::SharedBorrow, Mutbl::Mut) if !reserved => ErrorKind::SharedWhileMutBorrowed,
@@ -2101,7 +2158,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     }
                     for o in ops {
                         if let Operand::Use(p) = o {
-                            reads.push(self.operand_access(solver, p, *term_node));
+                            reads.push(self.operand_access(solver, p, *term_node, false));
                         }
                     }
                     // Two-phase borrows of this call become mutable now.
@@ -2718,6 +2775,9 @@ fn promotable(cfg: &Cfg, cx: &Cx, droppy: &FastSet<u32>) -> FastMap<u32, bool> {
             if out.contains_key(l) || cfg.locals[*l as usize].kind != LocalKind::Temp || ds.len() != 1 {
                 continue;
             }
+            // (A pointer made an integer, or compared, is not promoted. A named
+            // constant that holds a `Cell` is, when its value has none: that needs
+            // the constant's initialiser, not its type.)
             let ok = |o: &Operand| match o {
                 Operand::Const(..) => true,
                 Operand::Use(p) => {
@@ -2737,9 +2797,17 @@ fn promotable(cfg: &Cfg, cx: &Cx, droppy: &FastSet<u32>) -> FastMap<u32, bool> {
                 continue;
             }
             let Some(rv) = ds[0] else { continue };
+            let ptrish = |o: &Operand| {
+                let t = match o {
+                    Operand::Const(_, t) => *t,
+                    Operand::Use(p) => p.ty,
+                };
+                matches!(cx.tcx.kind(t), TyKind::Ptr(..) | TyKind::FnPtr(_))
+            };
             let good = match rv {
-                Rvalue::Use(o) | Rvalue::Unary(_, o) | Rvalue::Cast(o, _) | Rvalue::Repeat(o, _) => ok(o),
-                Rvalue::Binary(_, a, b) => ok(a) && ok(b),
+                Rvalue::Use(o) | Rvalue::Unary(_, o) | Rvalue::Repeat(o, _) => ok(o),
+                Rvalue::Cast(o, to) => ok(o) && !(ptrish(o) && matches!(cx.tcx.kind(*to), TyKind::Int(_) | TyKind::Uint(_))),
+                Rvalue::Binary(_, a, b) => ok(a) && ok(b) && !ptrish(a) && !ptrish(b),
                 Rvalue::Aggregate(k, os) => !matches!(k, AggKind::Union(..)) && !droppy.contains(l) && os.iter().all(ok),
                 Rvalue::Ref(Mutbl::Not, p) => p.proj.is_empty() && out.contains_key(&p.local.0),
                 _ => false,

@@ -412,6 +412,10 @@ pub enum ErrorKind {
     AssignImmutable,
     UseWhileMutBorrowed,
     MutBorrowTwice,
+    /// A closure that needs unique access to a variable, made while it is borrowed (E0500).
+    UniqueWhileBorrowed,
+    /// A borrow while a closure that needs unique access holds it (E0501).
+    BorrowWhileUnique,
     SharedWhileMutBorrowed,
     MutWhileShared,
     AssignBorrowed,
@@ -562,6 +566,8 @@ impl ErrorKind {
             AssignImmutable => Code::E0594,
             UseWhileMutBorrowed => Code::E0503,
             MutBorrowTwice => Code::E0499,
+            UniqueWhileBorrowed => Code::E0500,
+            BorrowWhileUnique => Code::E0501,
             SharedWhileMutBorrowed | MutWhileShared => Code::E0502,
             AssignBorrowed => Code::E0506,
             MoveBorrowed => Code::E0505,
@@ -850,6 +856,8 @@ impl fmt::Display for ErrorKind {
             AssignImmutable => "cannot assign",
             UseWhileMutBorrowed => "cannot use a value while it is mutably borrowed",
             MutBorrowTwice => "cannot borrow as mutable more than once at a time",
+            UniqueWhileBorrowed => "closure requires unique access but it is already borrowed",
+            BorrowWhileUnique => "cannot borrow because a previous closure requires unique access",
             SharedWhileMutBorrowed => "cannot borrow as immutable because it is also borrowed as mutable",
             MutWhileShared => "cannot borrow as mutable because it is also borrowed as immutable",
             AssignBorrowed => "cannot assign to a borrowed value",

@@ -87,7 +87,7 @@ impl Session {
         only: &[u32],
     ) -> Vec<Diagnostic> {
         let built = self.cfgs(crates, r, tcx, res, only);
-        let fn_mut = mutability::mutating_closures(&built.cfgs, tcx);
+        let fn_mut = mutability::mutating_closures(&built.cfgs, tcx, &|k| !matches!(crates[k as usize].edition, crate::lexer::Edition::E2015 | crate::lexer::Edition::E2018));
         let asked = mutability::asked_kinds(&built.cfgs, tcx);
         let index = crate::typeck::Index::new(tcx, r);
         let var = self.variances(crates, r, tcx);
@@ -117,7 +117,7 @@ impl Session {
                             let order = |n: NodeId| ast.origin_of(ast.node(n).first as usize);
                             let pin_reborrow = ast.tokens.iter().take(400).any(|t| t.0 == "pin_ergonomics");
                             let mut v = moves::check(cfg, tcx, &mut solver, &once, &fn_mut, &asked, &order, pin_reborrow);
-                            v.extend(mutability::check(cfg, tcx, &fn_mut, &asked));
+                            v.extend(mutability::check(cfg, tcx, &fn_mut, &asked, !matches!(crates[cfg.krate as usize].edition, crate::lexer::Edition::E2015 | crate::lexer::Edition::E2018)));
                             if std::env::var_os("EPITOME_NO_LOANS").is_none() {
                                 v.extend(loans::check(&lcx, cfg, &mut solver, &|n| ast.is_original(n) || written_by_caller(ast, n)));
                             }

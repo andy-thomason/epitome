@@ -1818,18 +1818,52 @@ impl<'a, 's> Builder<'a, 's> {
         Ok(())
     }
 
+    /// Whether a written type has an `impl Trait` that is `'static` (written
+    /// so, or by the trait's supertrait).
+    fn impl_needs_static(&self, t: NodeId) -> bool {
+        let mut stack = vec![t];
+        while let Some(n) = stack.pop() {
+            stack.extend(self.ast.children(n).iter().copied());
+            if self.ast.kind(n) != Kind::ImplTraitType {
+                continue;
+            }
+            let Some(b) = self.ast.child(n, Kind::Bounds) else { continue };
+            let is_static = |ast: &crate::ast::Ast, b: NodeId| ast.children(b).iter().any(|&c| ast.kind(c) == Kind::Lifetime && ast.token(c).0 == "'static");
+            if is_static(self.ast, b) {
+                return true;
+            }
+            for &tb in self.ast.children(b) {
+                if self.ast.kind(tb) != Kind::TraitBound {
+                    continue;
+                }
+                let Some(p) = self.ast.child(tb, Kind::Path) else { continue };
+                if let Some(Res::Def(d)) = self.res(p) {
+                    let def = &self.cx.r.defs[d.0 as usize];
+                    let ast = &self.cx.crates[def.krate as usize].files[def.file as usize].ast;
+                    if ast.child(def.node, Kind::Bounds).is_some_and(|sb| is_static(ast, sb)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     fn let_stmt(&mut self, s: NodeId) -> R<()> {
         let sk: Vec<NodeId> = self.kids(s).into_iter().filter(|&c| self.ast.kind(c) != Kind::Keyword).collect();
         let pat = sk[0];
         let mut rest = &sk[1..];
         let mut static_ann = false;
         let mut annotated = false;
+        let mut impl_static = false;
         if rest.first().is_some_and(|&t| crate::ty::lower::is_type(self.ast.kind(t))) {
             let t = rest[0];
             annotated = true;
             static_ann = self.ast.kind(t) == Kind::RefType
                 // (A named lifetime parameter outlives the body too.)
                 && self.ast.children(t).iter().any(|&c| self.ast.kind(c) == Kind::Lifetime && self.ast.token(c).0 != "'_");
+            impl_static = self.impl_needs_static(t);
+            static_ann |= impl_static;
             rest = &rest[1..];
         }
         let Some(&init) = rest.first() else {
@@ -1867,7 +1901,7 @@ impl<'a, 's> Builder<'a, 's> {
             }
             // (`let _: &'a T = &..` asks the same of what no one holds. Of a
             // place, `_` takes nothing.)
-            if static_ann && self.ast.kind(pat) == Kind::WildPat && self.ast.kind(init) == Kind::Borrow {
+            if static_ann && self.ast.kind(pat) == Kind::WildPat && (impl_static || self.ast.kind(init) == Kind::Borrow) {
                 let t = self.ty(init)?;
                 let tmp = self.temp(t, s);
                 self.cfg.static_vars.push(tmp.local);

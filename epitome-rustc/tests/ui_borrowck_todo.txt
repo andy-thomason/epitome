@@ -27,11 +27,9 @@ borrowck/alias-liveness/gat-hide-lifetime-for-swap.rs#polonius_alpha: before bor
 borrowck/alias-liveness/gat-hide-lifetime-in-type-arg-for-swap.rs#edition2015: before borrowck: type check: type annotations needed
 borrowck/alias-liveness/gat-hide-lifetime-in-type-arg-for-swap.rs#edition2024: before borrowck: type check: type annotations needed
 borrowck/alias-liveness/gat-hide-lifetime-in-type-arg-for-swap.rs#polonius_alpha: before borrowck: type check: type annotations needed
-borrowck/alias-liveness/gat-outlives-env.rs#edition2015: no diagnostics (missing E0499@51)
-borrowck/alias-liveness/gat-outlives-env.rs#edition2024: no diagnostics (missing E0499@51)
-borrowck/alias-liveness/gat-outlives-env.rs#polonius_alpha: no diagnostics (missing E0499@51)
-borrowck/alias-liveness/gat-outlives-implied.rs#edition2024: no diagnostics (missing E0506@20)
-borrowck/alias-liveness/gat-outlives-implied.rs#polonius_alpha: no diagnostics (missing E0506@20)
+borrowck/alias-liveness/gat-outlives-env.rs#edition2015: wrong diagnostics (missing ; extra E0499@39)
+borrowck/alias-liveness/gat-outlives-env.rs#edition2024: wrong diagnostics (missing ; extra E0499@39)
+borrowck/alias-liveness/gat-outlives-env.rs#polonius_alpha: wrong diagnostics (missing ; extra E0499@39)
 borrowck/alias-liveness/higher-ranked-outlives-for-capture.rs: no diagnostics (missing E0716@13)
 borrowck/alias-liveness/rpit-hide-lifetime-for-swap.rs#edition2024: no diagnostics (missing E0515@46 E0597@62)
 borrowck/alias-liveness/rpit-hide-lifetime-for-swap.rs#polonius_alpha: no diagnostics (missing E0515@46 E0597@62)
@@ -186,9 +184,9 @@ nll/polonius/iterating-updating-cursor-issue-57165.rs#nll: no diagnostics (missi
 nll/polonius/iterating-updating-cursor-issue-57165.rs#polonius: no diagnostics (missing E0499@31 E0503@31)
 nll/polonius/iterating-updating-cursor-issue-63908.rs#nll: no diagnostics (missing E0506@44)
 nll/polonius/iterating-updating-cursor-issue-63908.rs#polonius: no diagnostics (missing E0506@44)
-nll/polonius/lending-iterator-sanity-checks.rs#legacy: no diagnostics (missing E0499@31)
-nll/polonius/lending-iterator-sanity-checks.rs#nll: no diagnostics (missing E0499@31)
-nll/polonius/lending-iterator-sanity-checks.rs#polonius: no diagnostics (missing E0499@31)
+nll/polonius/lending-iterator-sanity-checks.rs#legacy: wrong diagnostics (missing ; extra E0499@68)
+nll/polonius/lending-iterator-sanity-checks.rs#nll: wrong diagnostics (missing ; extra E0499@60 E0499@68)
+nll/polonius/lending-iterator-sanity-checks.rs#polonius: wrong diagnostics (missing ; extra E0499@60 E0499@68)
 nll/polonius/location-insensitive-constraints-issue-70044.rs#nll: no diagnostics (missing E0502@23)
 nll/polonius/nll-legacy-unnecessary-error.rs#legacy: no diagnostics (missing E0506@20)
 nll/polonius/nll-legacy-unnecessary-error.rs#nll: no diagnostics (missing E0506@20)

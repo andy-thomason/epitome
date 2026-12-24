@@ -83,7 +83,6 @@ closures/2229_closure_analysis/match/match-edge-cases_2.rs: wrong diagnostics (m
 closures/2229_closure_analysis/only-inhabited-variant-stable.rs: wrong diagnostics (missing E0499@14; extra E0382@14)
 closures/2229_closure_analysis/only-inhabited-variant.rs#exhaustive_patterns: no diagnostics (missing E0499@15)
 closures/2229_closure_analysis/only-inhabited-variant.rs#normal: no diagnostics (missing E0499@15)
-closures/closure-bounds-static-cant-capture-borrowed.rs: no diagnostics (missing E0373@6)
 closures/issue-113087.rs: no diagnostics (missing E0597@7)
 coercion/coerce-overloaded-autoderef-fail.rs: wrong diagnostics (missing E0502@28 E0506@17; extra E0499@23 E0499@28)
 coercion/structural_identity_dependent_reborrows.rs: wrong diagnostics (missing ; extra E0373@8)

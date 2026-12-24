@@ -742,7 +742,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 let (Some(&at), true) = (defs.get(&t.local.0), t.proj.is_empty()) else { continue };
                 let StmtKind::Assign(_, Rvalue::CaptureRef(src)) = &data.stmts[at as usize].kind else { continue };
                 let Some(u) = self.cx.closures.get(c).and_then(|v| v.get(k)) else { continue };
-                if !u.used {
+                if !u.used && !whole_var {
                     continue;
                 }
                 // The parts used, and not those inside another.

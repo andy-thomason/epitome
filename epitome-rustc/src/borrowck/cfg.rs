@@ -244,6 +244,9 @@ pub struct Cfg {
     pub fakes: Vec<Local>,
     /// Temporaries of an inline `const { .. }` block: promoted to `'static`.
     pub promoted_temps: Vec<Local>,
+    /// Temporaries holding a named constant whose value may hold a `Cell`:
+    /// a borrow of one is not promoted.
+    pub cell_temps: Vec<Local>,
     /// The `move` closures made here.
     pub move_closures: Vec<ClosureId>,
 }

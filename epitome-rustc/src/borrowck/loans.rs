@@ -2938,6 +2938,9 @@ fn promotable(cfg: &Cfg, cx: &Cx, droppy: &FastSet<u32>) -> FastMap<u32, bool> {
                         })
                 }
             };
+            if cfg.cell_temps.contains(&Local(*l)) {
+                continue;
+            }
             if let Some((_, cargs)) = calls.get(l) {
                 if cargs.iter().all(ok) {
                     out.insert(*l, false);

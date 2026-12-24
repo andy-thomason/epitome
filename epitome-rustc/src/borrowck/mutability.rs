@@ -352,6 +352,8 @@ impl<'a, 's> An<'a, 's> {
     fn stmt(&mut self, dest: &Place, rv: &Rvalue, node: NodeId) {
         // `&mut p`, `&raw mut p`: p must be able to change.
         if let Rvalue::Ref(Mutbl::Mut, p) | Rvalue::AddrOf(Mutbl::Mut, p) = rv
+            // (A `Reborrow` value reborrowed is a `Ref` into a non-reference.)
+            && !(matches!(rv, Rvalue::Ref(..)) && !matches!(self.tcx.kind(dest.ty), TyKind::Ref(..)))
             && !self.can_change(p)
         {
             let at = if self.through_shared(p) { self.cfg.node } else { p.at.unwrap_or(node) };

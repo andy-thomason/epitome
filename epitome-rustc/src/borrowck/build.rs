@@ -624,6 +624,39 @@ impl<'a, 's> Builder<'a, 's> {
         } else {
             args
         };
+        // A `Reborrow` value passed where its own type (or a `CoerceShared`
+        // target) is wanted is reborrowed: mutably, or shared for a target.
+        let args = {
+            let declared: Option<Vec<Ty>> = match &func {
+                Callee::Fn(d, _) => {
+                    let tcx = self.tcx();
+                    tcx.fn_sig.get(d.0 as usize).copied().flatten().map(|s| tcx.tys(tcx.sig_of(s).inputs))
+                }
+                _ => None,
+            };
+            let mut out = Vec::with_capacity(args.len());
+            for (i, a) in args.into_iter().enumerate() {
+                let Operand::Use(p) = &a else {
+                    out.push(a);
+                    continue;
+                };
+                let want = declared.as_ref().and_then(|d| d.get(i)).copied();
+                let is_adt = matches!(self.tcx().kind(p.ty), TyKind::Adt(..));
+                if !is_adt || want.is_none_or(|w| matches!(self.tcx().kind(w), TyKind::Param(_))) || !self.solver.implements_lang(p.ty, "reborrow") {
+                    out.push(a);
+                    continue;
+                }
+                let m = match want.map(|w| self.tcx().kind(w)) {
+                    Some(TyKind::Adt(wd, _)) if !matches!(self.tcx().kind(p.ty), TyKind::Adt(d2, _) if d2 == wd) => Mutbl::Not,
+                    _ => Mutbl::Mut,
+                };
+                let p = p.clone();
+                let tmp = self.temp(p.ty, node);
+                self.assign(&tmp, Rvalue::Ref(m, p), node);
+                out.push(Operand::Use(tmp));
+            }
+            out
+        };
         // It does not return if it is to a `!` (not only if where it goes
         // is: a diverging call's value is made `()` or anything).
         let returns_never = match &func {

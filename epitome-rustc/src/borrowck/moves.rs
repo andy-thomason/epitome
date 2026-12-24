@@ -217,8 +217,6 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
             TyKind::Adt(d, l) if self.pin_reborrow && self.tcx.lang.get("pin") == Some(&d) => {
                 matches!(self.tcx.tys(l).first().map(|&x| self.tcx.kind(x)), Some(TyKind::Ref(crate::ty::Mutbl::Mut, _)))
             }
-            // A type that says how it is reborrowed is.
-            TyKind::Adt(..) => self.solver.implements_lang(t, "reborrow"),
             _ => false,
         }
     }

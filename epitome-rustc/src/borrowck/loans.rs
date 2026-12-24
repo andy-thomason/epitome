@@ -1801,10 +1801,12 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     _ => p.clone(),
                 }
             };
+            let before = t;
             t = self.cx.after(t, &a.proj[k]);
             let (pa, pb) = (norm(&a.proj[k]), norm(&b.proj[k]));
+            let in_union = matches!(self.cx.tcx.kind(before), TyKind::Adt(d, _) if self.cx.tcx.adts.get(&d).is_some_and(|a| a.kind == crate::ty::AdtKind::Union));
             match (&pa, &pb) {
-                (Proj::Field(i, _), Proj::Field(j, _)) if i != j => return false,
+                (Proj::Field(i, _), Proj::Field(j, _)) if i != j && !in_union => return false,
                 (Proj::Downcast(i), Proj::Downcast(j)) if i != j => return false,
                 (Proj::ConstIndex(i, e1, _), Proj::ConstIndex(j, e2, _)) if i != j && e1 == e2 => return false,
                 // (From the start against from the end, of a length not known: a

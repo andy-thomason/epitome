@@ -2290,8 +2290,10 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     let w = Access { place: dest.clone(), kind: Kind::Write, node: *term_node, shallow: true };
                     self.conflict(&st, &live[n + 1], &w, None, (b.0, ti), &returns);
                     if let Callee::Fn(d, targs) = func {
-                        let user = self.user_args(*term_node, *d, *targs);
-                        let regions = self.user_regions(*term_node, *d);
+                        // (`let f = S::<&'a u32>; f(&x)`: what the path says.)
+                        let at = self.cfg.call_paths.iter().find(|x| x.0 == *term_node).map_or(*term_node, |x| x.1);
+                        let user = self.user_args(at, *d, *targs);
+                        let regions = self.user_regions(at, *d);
                         self.static_requirements(*d, args, &st, *term_node, &user, &regions);
                     }
                 }
@@ -2490,8 +2492,9 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
     fn static_fields(&mut self, s: &Stmt, st: &State) {
         let StmtKind::Assign(_, Rvalue::Aggregate(AggKind::Adt(d, v, targs), ops)) = &s.kind else { return };
         let cx = self.cx;
-        let user = self.user_args(s.node, *d, *targs);
-        let regions = self.user_adt_regions(s.node);
+        let at = self.cfg.call_paths.iter().find(|x| x.0 == s.node).map_or(s.node, |x| x.1);
+        let user = self.user_args(at, *d, *targs);
+        let regions = self.user_adt_regions(at);
         let Some(fields) = cx.adt_fields(*d) else { return };
         let Some(fs) = fields.get(*v as usize) else { return };
         for (i, o) in ops.iter().enumerate() {
@@ -2632,6 +2635,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         let ast = &cx.crates[self.cfg.krate as usize].files[self.cfg.file as usize].ast;
         let seg = match ast.kind(at) {
             Kind::Call => ast.children(at).first().filter(|&&c| ast.kind(c) == Kind::PathExpr).and_then(|&c| ast.child(c, Kind::Path)).and_then(|p| last_segment(ast, p)),
+            Kind::PathExpr => ast.child(at, Kind::Path).and_then(|p| last_segment(ast, p)),
             Kind::StructExpr => ast.child(at, Kind::Path).and_then(|p| last_segment(ast, p)),
             Kind::MethodCall => ast.child(at, Kind::Segment),
             _ => None,
@@ -2668,6 +2672,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         let path = match ast.kind(at) {
             Kind::Call => ast.children(at).first().filter(|&&c| ast.kind(c) == Kind::PathExpr).and_then(|&c| ast.child(c, Kind::Path)),
             Kind::StructExpr => ast.child(at, Kind::Path),
+            Kind::PathExpr => ast.child(at, Kind::Path),
             _ => None,
         };
         path.map_or_else(Vec::new, |p| ast.children(p).to_vec())

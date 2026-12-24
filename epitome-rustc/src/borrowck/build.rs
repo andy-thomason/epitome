@@ -201,7 +201,7 @@ impl<'a, 's> Builder<'a, 's> {
             types: &cx.res.types[k as usize][file as usize],
             k,
             file,
-            cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new(), thread_locals: Vec::new(), fakes: Vec::new(), promoted_temps: Vec::new(), move_closures: Vec::new() },
+            cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new(), thread_locals: Vec::new(), fakes: Vec::new(), promoted_temps: Vec::new(), move_closures: Vec::new(), fn_paths: Vec::new(), call_paths: Vec::new() },
             static_pats: Vec::new(),
             cur: None,
             scopes: Vec::new(),
@@ -1637,6 +1637,16 @@ impl<'a, 's> Builder<'a, 's> {
             _ => None,
         };
         let args = self.operands(&arg_nodes)?;
+        if matches!(tcx.kind(ct), TyKind::FnDef(..)) {
+            if self.ast.kind(kids[0]) == Kind::PathExpr
+                && let Some(p) = self.ast.children(kids[0]).first().and_then(|&path| self.res(path))
+                && let Res::Local(lp) = p
+                && let Ok(pl) = self.place_of_local(*lp)
+                && let Some(&(_, pn)) = self.cfg.fn_paths.iter().find(|x| x.0 == pl.local)
+            {
+                self.cfg.call_paths.push((n, pn));
+            }
+        }
         match tcx.kind(ct) {
             TyKind::FnDef(d, l) => match self.cx.r.defs[d.0 as usize].kind {
                 DefKind::Struct => {
@@ -1872,6 +1882,18 @@ impl<'a, 's> Builder<'a, 's> {
                 let l = self.declare_var(pat)?;
                 if static_ann {
                     self.cfg.static_vars.push(l);
+                }
+                {
+                    let mut i = init;
+                    while self.ast.kind(i) == Kind::Borrow {
+                        match self.kids(i).last() {
+                            Some(&c) => i = c,
+                            None => break,
+                        }
+                    }
+                    if self.ast.kind(i) == Kind::PathExpr {
+                        self.cfg.fn_paths.push((l, i));
+                    }
                 }
                 let place = Place::local(l, self.cfg.locals[l.0 as usize].ty);
                 // `let t1 = t0;` of a `&mut` variable, with nothing to say what

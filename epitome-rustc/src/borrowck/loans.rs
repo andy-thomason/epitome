@@ -82,7 +82,9 @@ fn cx_param_slots(cx: &Cx<'_, '_>, t: Ty, out: &mut Vec<bool>) {
             }
         }
         TyKind::Array(e, _) | TyKind::Slice(e) | TyKind::Pat(e, _, _) => cx_param_slots(cx, e, out),
-        TyKind::Param(_) | TyKind::Projection(..) => out.push(true),
+        TyKind::Param(_) => out.push(true),
+        // (A generic associated type with a lifetime may hold what is lent.)
+        TyKind::Projection(d, _) => out.push(!cx.has_lifetime_param(d)),
         _ => {}
     }
     out.resize(start + want, false);
@@ -99,6 +101,13 @@ impl<'a, 's> Cx<'a, 's> {
 
     fn adt_fields(&self, d: DefId) -> Option<Rc<Vec<Vec<RTy>>>> {
         self.fields.borrow_mut().entry(d).or_insert_with(|| sig::adt_fields(self.crates, self.r, self.tcx, d).map(Rc::new)).clone()
+    }
+
+    /// Whether the item `d` (an associated type) declares a lifetime parameter.
+    fn has_lifetime_param(&self, d: DefId) -> bool {
+        let def = &self.r.defs[d.0 as usize];
+        let ast = &self.crates[def.krate as usize].files[def.file as usize].ast;
+        ast.child(def.node, crate::ast::Kind::Generics).is_some_and(|g| ast.children(g).iter().any(|&p| ast.kind(p) == crate::ast::Kind::LifetimeParam))
     }
 
     fn lifetimes(&self, d: DefId) -> u32 {

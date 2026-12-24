@@ -67,6 +67,16 @@ fn fields(ast: &Ast, node: NodeId) -> Fields {
     }
 }
 
+/// Whether `item` has `#[repr(packed)]`.
+pub fn is_packed(ast: &Ast, item: NodeId) -> bool {
+    ast.children(item).iter().any(|&a| {
+        ast.kind(a) == Kind::Attribute && {
+            let t = ast.text(a);
+            t.contains("repr") && t.contains("packed")
+        }
+    })
+}
+
 fn shape(ast: &Ast, item: NodeId) -> Option<Shape> {
     let name = ast.token(ast.child(item, Kind::Name)?).0.to_string();
     let (mut params, mut type_params, mut args) = (Vec::new(), Vec::new(), Vec::new());

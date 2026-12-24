@@ -1046,7 +1046,13 @@ impl<'x, 's> Expander<'x, 's> {
                 },
             };
             let Some(tokens) = tokens else { continue };
-            let call_tok = file.ast.node(item).first as usize;
+            let mut call_tok = file.ast.node(item).first as usize;
+            // (A move a derive makes of a packed struct's field is at the struct.)
+            if derive::is_packed(&file.ast, item)
+                && let Some(n) = file.ast.child(item, Kind::Name)
+            {
+                call_tok = file.ast.node(n).first as usize;
+            }
             if let Some(nodes) = self.splice(file, item, call_tok, &tokens, place, name, self.edition) {
                 self.result.expanded += 1;
                 self.result.names.push(name);

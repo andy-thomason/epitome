@@ -99,6 +99,7 @@ impl Session {
                 .stack_size(512 << 20)
                 .spawn_scoped(sc, || {
                     let mut out = Vec::new();
+                    let mut at_one_place: std::collections::HashMap<(usize, usize), Vec<NodeId>> = Default::default();
                     let lcx = loans::Cx::new(tcx, r, crates, &var, &uses, &hr);
                     // (What is only asked to be `FnOnce` is no more than that.)
                     let mut once: crate::hash::FastSet<_> = asked.iter().filter(|x| *x.1 == 2).map(|x| *x.0).collect();
@@ -128,6 +129,14 @@ impl Session {
                             let mut d = self.diagnostic_at(ast, raw.node, cfg.krate, raw.kind);
                             // (Two errors at one place, for two fields, are two.)
                             d.col += raw.sub as usize;
+                            // (A derive's several moves are made at one place.)
+                            if d.code == Code::E0507 {
+                                let seen = at_one_place.entry((d.line, d.col)).or_default();
+                                if !seen.contains(&raw.node) {
+                                    d.col += seen.len();
+                                    seen.push(raw.node);
+                                }
+                            }
                             out.push(d);
                         }
                     }

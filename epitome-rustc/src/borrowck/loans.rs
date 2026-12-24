@@ -2191,11 +2191,13 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         {
             union_into(scope, &vec![l]);
         }
-        if let Some(d) = dest
-            && d.proj.is_empty()
-        {
-            let ids = self.rooted_ids(d.local);
-            scope.retain(|x| !ids.contains(x));
+        if let Some(d) = dest {
+            if d.proj.is_empty() {
+                let ids = self.rooted_ids(d.local);
+                scope.retain(|x| !ids.contains(x));
+            } else if d.proj.iter().all(|p| matches!(p, Proj::Field(..) | Proj::Deref | Proj::Downcast(_))) {
+                scope.retain(|&x| !(self.rooted_ids(d.local).contains(&x) && self.loans[x as usize].place.proj.starts_with(&d.proj)));
+            }
         }
     }
 

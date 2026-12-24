@@ -197,7 +197,6 @@ nll/polonius/location-insensitive-constraints-issue-70044.rs#nll: no diagnostics
 nll/polonius/nll-legacy-unnecessary-error.rs#legacy: no diagnostics (missing E0506@20)
 nll/polonius/nll-legacy-unnecessary-error.rs#nll: no diagnostics (missing E0506@20)
 nll/polonius/nll-problem-case-2-issue-92038.rs#nll: wrong diagnostics (missing E0499@17; extra E0505@17)
-nll/polonius/nll-problem-case-3-issue-112087.rs#nll: wrong diagnostics (missing ; extra E0499@25)
 nll/polonius/nll-problem-case-3-issue-123839.rs#nll: no diagnostics (missing E0506@38)
 nll/polonius/nll-problem-case-3-issue-124254.rs#nll: no diagnostics (missing E0503@31)
 nll/polonius/nll-problem-case-3-issue-21906.rs#nll: no diagnostics (missing E0499@65)

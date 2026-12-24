@@ -109,6 +109,9 @@ pub struct Builder<'a, 's> {
     next_two_phase: bool,
     /// The next statement borrows a variable a closure captures by value.
     next_moved: bool,
+    in_guard: bool,
+    /// An arm with a guard has been lowered in the match being built.
+    after_guard: bool,
     /// The closure expressions met, to build bodies for.
     pub closures: Vec<NodeId>,
 }
@@ -201,7 +204,7 @@ impl<'a, 's> Builder<'a, 's> {
             types: &cx.res.types[k as usize][file as usize],
             k,
             file,
-            cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new(), thread_locals: Vec::new(), fakes: Vec::new(), promoted_temps: Vec::new(), move_closures: Vec::new() },
+            cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new(), thread_locals: Vec::new(), fakes: Vec::new(), guard_locals: Vec::new(), promoted_temps: Vec::new(), move_closures: Vec::new() },
             static_pats: Vec::new(),
             cur: None,
             scopes: Vec::new(),
@@ -223,6 +226,8 @@ impl<'a, 's> Builder<'a, 's> {
             mut_use: false,
             next_two_phase: false,
             next_moved: false,
+            in_guard: false,
+            after_guard: false,
             closures: Vec::new(),
         }
     }
@@ -376,7 +381,7 @@ impl<'a, 's> Builder<'a, 's> {
             self.first_def.entry(d.local.0).or_insert(self.seq);
         }
         let two_phase = std::mem::take(&mut self.next_two_phase);
-        self.cfg.blocks[b.0 as usize].stmts.push(Stmt { kind, node, two_phase, moved: std::mem::take(&mut self.next_moved) });
+        self.cfg.blocks[b.0 as usize].stmts.push(Stmt { kind, node, two_phase, in_guard: self.in_guard, moved: std::mem::take(&mut self.next_moved) });
     }
 
     fn assign(&mut self, p: &Place, rv: Rvalue, node: NodeId) {
@@ -2031,6 +2036,9 @@ impl<'a, 's> Builder<'a, 's> {
         let binds: Vec<Bind> = self.binds.drain(from..).collect();
         for b in binds {
             let Ok(l) = self.declare_var(b.pat) else { continue };
+            if later.is_some() {
+                self.cfg.guard_locals.push(l);
+            }
             let ty = self.cfg.locals[l.0 as usize].ty;
             let place = Place::local(l, ty);
             let rv = match (b.mode, later.as_deref_mut()) {
@@ -2041,6 +2049,9 @@ impl<'a, 's> Builder<'a, 's> {
                 (BindingMode::Value, None) => {
                     // (What a pattern takes a part of is used at the pattern.)
                     let mut p = b.place;
+                    if self.after_guard {
+                        p.at = Some(b.pat);
+                    }
                     if p.proj.iter().any(|x| matches!(x, Proj::ConstIndex(..) | Proj::Subslice(..))) && !p.proj.contains(&Proj::Deref) {
                         p.at = Some(b.pat);
                     }
@@ -2187,6 +2198,7 @@ impl<'a, 's> Builder<'a, 's> {
         // (Only what a pattern looks at is held against a guard.)
         let tests = arm_pats.iter().any(|&p| self.ast.kind(p) != Kind::WildPat && !(self.ast.kind(p) == Kind::IdentPat && self.res(p).is_none()));
         let join = self.new_block();
+        let outer_after = std::mem::replace(&mut self.after_guard, false);
         for &arm in &kids[1..] {
             if self.ast.kind(arm) != Kind::MatchArm {
                 continue;
@@ -2234,6 +2246,7 @@ impl<'a, 's> Builder<'a, 's> {
                     }
                     found
                 };
+                self.in_guard = true;
                 if self.ast.kind(ak[0]) == Kind::OrPat && !binds_let {
                     let (again, body) = (self.new_block(), self.new_block());
                     self.cond(ge, again)?;
@@ -2245,6 +2258,8 @@ impl<'a, 's> Builder<'a, 's> {
                 } else {
                     self.cond(ge, next)?;
                 }
+                self.in_guard = false;
+                self.after_guard = true;
                 if let Some(fake) = fake {
                     let sink = self.temp(fake.ty, g);
                     self.assign(&sink, Rvalue::Use(Operand::Use(fake)), g);
@@ -2271,6 +2286,7 @@ impl<'a, 's> Builder<'a, 's> {
         if self.cur.is_some() {
             self.end(Term::Unreachable, n);
         }
+        self.after_guard = outer_after;
         self.at(join);
         Ok(())
     }

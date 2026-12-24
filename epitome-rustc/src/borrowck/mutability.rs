@@ -90,7 +90,71 @@ pub fn mutating_closures(cfgs: &[Cfg], tcx: &TyCtxt, precise_of: &dyn Fn(u32) ->
 /// that allows least: 0 `Fn`, 1 `FnMut`, 2 `FnOnce` (and no more).
 pub fn asked_kinds(cfgs: &[Cfg], tcx: &TyCtxt) -> FastMap<ClosureId, u8> {
     let mut out: FastMap<ClosureId, u8> = FastMap::default();
+    let kind_of = |tr: &crate::ty::TraitRef| ["fn", "fn_mut", "fn_once"].iter().position(|l| tcx.lang.get(l) == Some(&tr.def));
     for cfg in cfgs {
+        // A closure that flows into the return place of a fn returning
+        // `impl Fn()` or `Box<dyn Fn()>` is asked to be what the bound says.
+        let rt = cfg.locals[0].ty;
+        let bounds: Vec<crate::ty::TraitRef> = match tcx.kind(rt) {
+            TyKind::Opaque(o, _) => tcx.opaque(o).bounds.clone(),
+            TyKind::Adt(d, l) if tcx.lang.get("owned_box") == Some(&d) => match tcx.tys(l).first().map(|t| tcx.kind(*t)) {
+                Some(TyKind::Dyn(dy)) => tcx.dyn_of(dy).traits.clone(),
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
+        if let Some(k) = bounds.iter().filter_map(|t| kind_of(t)).min() {
+            let mut carry: FastSet<u32> = FastSet::default();
+            carry.insert(0);
+            let blocks: Vec<_> = cfg.reachable().into_iter().collect();
+            loop {
+                let n = carry.len();
+                for b in &blocks {
+                    let data = &cfg.blocks[b.0 as usize];
+                    for s in &data.stmts {
+                        let StmtKind::Assign(dest, rv) = &s.kind else { continue };
+                        if !carry.contains(&dest.local.0) {
+                            continue;
+                        }
+                        match rv {
+                            Rvalue::Use(Operand::Use(p)) | Rvalue::Cast(Operand::Use(p), _) => {
+                                carry.insert(p.local.0);
+                            }
+                            Rvalue::Aggregate(_, os) => {
+                                for o in os {
+                                    if let Operand::Use(p) = o {
+                                        carry.insert(p.local.0);
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let Some((Term::Call { args, dest, .. }, _)) = &data.term
+                        && carry.contains(&dest.local.0)
+                    {
+                        for a in args {
+                            if let Operand::Use(p) = a {
+                                carry.insert(p.local.0);
+                            }
+                        }
+                    }
+                }
+                if carry.len() == n {
+                    break;
+                }
+            }
+            for b in &blocks {
+                for s in &cfg.blocks[b.0 as usize].stmts {
+                    if let StmtKind::Assign(dest, Rvalue::Aggregate(AggKind::Closure(c), _)) = &s.kind
+                        && carry.contains(&dest.local.0)
+                    {
+                        let e = out.entry(*c).or_insert(k as u8);
+                        *e = (*e).min(k as u8);
+                    }
+                }
+            }
+        }
         for b in cfg.reachable() {
             let Some((Term::Call { func: Callee::Fn(d, targs), .. }, _)) = &cfg.blocks[b.0 as usize].term else { continue };
             let params = tcx.all_params(*d);
@@ -124,6 +188,16 @@ pub fn check(cfg: &Cfg, tcx: &TyCtxt, fn_mut: &FastSet<ClosureId>, asked: &FastM
         for s in &data.stmts {
             if let StmtKind::Assign(dest, rv) = &s.kind {
                 an.stmt(dest, rv, s.node);
+                // A closure that changes what it captures, made in a body that
+                // is asked to be `Fn`, takes it from the environment mutably.
+                if an.shared
+                    && let Rvalue::Aggregate(AggKind::Closure(c), ops) = rv
+                    && an.fn_mut.contains(c)
+                    && ops.iter().any(|o| matches!(o, Operand::Use(t) if cfg.blocks.iter().flat_map(|b| b.stmts.iter()).any(|s2| matches!(&s2.kind,
+                        StmtKind::Assign(d2, Rvalue::CaptureRef(src)) if d2.local == t.local && src.local == Local(1) && matches!(src.proj.first(), Some(Proj::Field(..)))))))
+                {
+                    an.err(ErrorKind::BorrowAsMutable, s.node);
+                }
             }
         }
         // A closure that changes what it captured, called: it is borrowed
@@ -139,7 +213,7 @@ pub fn check(cfg: &Cfg, tcx: &TyCtxt, fn_mut: &FastSet<ClosureId>, asked: &FastM
         }
     }
     let mut seen = std::collections::HashSet::new();
-    an.out.retain(|r| seen.insert((r.kind.code(), r.node)));
+    an.out.retain(|r| seen.insert((r.kind.to_string(), r.node)));
     // A variable that should have been `mut`, borrowed so more than once, is
     // one error, where it is declared.
     let mut times: FastMap<u32, u32> = FastMap::default();
@@ -251,7 +325,17 @@ impl<'a, 's> An<'a, 's> {
         rest.iter().enumerate().any(|(k, x)| *x == Proj::Deref && matches!(self.tcx.kind(self.type_after(ty, &rest[..k])), TyKind::Ref(Mutbl::Not, _)))
     }
 
-    fn never_whole(&self, p: &Place) -> bool {
+    fn never_whole(&self, p: &Place, node: NodeId) -> bool {
+        // (A union's fields are one: the first field written gives the whole
+        // its value, and it is the first only that is the error of `moves`.)
+        let mut ty = self.cfg.locals[p.local.0 as usize].ty;
+        for pr in &p.proj {
+            if matches!(pr, Proj::Field(..)) && matches!(self.tcx.kind(ty), TyKind::Adt(d, _) if self.tcx.adts.get(&d).is_some_and(|a| a.kind == crate::ty::AdtKind::Union)) {
+                let first = self.cfg.blocks.iter().flat_map(|b| b.stmts.iter()).find(|s| matches!(&s.kind, StmtKind::Assign(d, _) if d.local == p.local));
+                return first.is_some_and(|s| s.node == node);
+            }
+            ty = self.type_after(ty, std::slice::from_ref(pr));
+        }
         self.cfg.locals[p.local.0 as usize].kind == LocalKind::Var
             && !p.proj.is_empty()
             && !p.proj.contains(&Proj::Deref)
@@ -271,7 +355,16 @@ impl<'a, 's> An<'a, 's> {
             && !self.can_change(p)
         {
             let at = if self.through_shared(p) { self.cfg.node } else { p.at.unwrap_or(node) };
-            self.err(ErrorKind::BorrowAsMutable, at);
+            let d = &self.cfg.locals[p.local.0 as usize];
+            let skip = match p.proj.first() {
+                Some(Proj::Field(k, _)) if self.cfg.closure.is_some() && p.local == Local(1) => self.cfg.upvars.get(*k as usize).is_some_and(|u| !u.1) as usize,
+                _ => 0,
+            };
+            if (0..p.proj.len()).any(|i| !(skip == 1 && i == 1) && p.proj[i] == Proj::Deref && matches!(self.tcx.kind(self.type_after(d.ty, &p.proj[..i])), TyKind::Ref(Mutbl::Not, _))) {
+                self.err(ErrorKind::BorrowBehindShared, at);
+            } else {
+                self.err(ErrorKind::BorrowAsMutable, at);
+            }
             // (The variable's own fault: not what a reference lets through.)
             let d = &self.cfg.locals[p.local.0 as usize];
             if matches!(d.kind, LocalKind::Var | LocalKind::Arg)
@@ -288,7 +381,7 @@ impl<'a, 's> An<'a, 's> {
         let whole_static = dest.proj.is_empty() && self.cfg.locals[dest.local.0 as usize].kind == LocalKind::Static;
         // (Giving a part of a variable that never has a whole value is the
         // error of that, in `moves`.)
-        if (!dest.proj.is_empty() || whole_static) && !self.can_change(dest) && !self.never_whole(dest) {
+        if (!dest.proj.is_empty() || whole_static) && !self.can_change(dest) && !self.never_whole(dest, node) {
             if self.through_shared(dest) {
                 self.err(ErrorKind::BorrowAsMutable, self.cfg.node);
             } else {

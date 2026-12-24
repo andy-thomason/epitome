@@ -292,6 +292,20 @@ impl<'a, 's> Solver<'a, 's> {
         !matches!(sel, traits::Select::No)
     }
 
+    /// Whether `t` fails the auto trait `lang` (an `Unpin` of a type that
+    /// holds a `PhantomPinned`).
+    pub fn auto_trait_fails(&mut self, t: Ty, lang: &str) -> bool {
+        let tcx = self.cx.tcx;
+        let Some(&tr) = tcx.lang.get(lang) else { return false };
+        if tcx.has_error(t) || tcx.has_infer(t) {
+            return false;
+        }
+        let s = self.cx.probe();
+        let r = self.cx.auto_fails(t, tr, &mut Vec::new());
+        self.cx.rollback(s);
+        r
+    }
+
     /// Whether `t` implements the lang-item trait `lang` (taking no arguments).
     pub fn implements_lang(&mut self, t: Ty, lang: &str) -> bool {
         let tcx = self.cx.tcx;

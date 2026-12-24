@@ -628,6 +628,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         };
                         let ignored = an.behind_shared(p)
                             || (cfg.locals[p.local.0 as usize].kind == LocalKind::Static && !cfg.thread_locals.contains(&p.local))
+                            || cfg.promoted_temps.contains(&p.local)
                             || promoted.get(&p.local.0).is_some_and(|&empty_array| *m == Mutbl::Not || empty_array);
                         let id = an.loans.len() as u32;
                         an.rooted[p.local.0 as usize].push(id);
@@ -1428,7 +1429,20 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 let n = self.cx.slots(d.ty) as usize;
                 let mut vals = match rv {
                     Rvalue::Use(o) | Rvalue::Repeat(o, _) => self.operand(st, o),
-                    Rvalue::Cast(o, _) => self.operand(st, o),
+                    Rvalue::Cast(o, to) => {
+                        let mut v = self.operand(st, o);
+                        // An unsizing (`&R<T>` to `&R<dyn Tr>`) makes the
+                        // data's regions one: the reference's own stays apart.
+                        if n >= 2 && v.len() > n && matches!(self.cx.tcx.kind(*to), TyKind::Ref(..)) {
+                            let mut rest: Set = Vec::new();
+                            for s in &v[1..] {
+                                union_into(&mut rest, s);
+                            }
+                            let first = v[0].clone();
+                            v = std::iter::once(first).chain(std::iter::repeat(rest).take(n - 1)).collect();
+                        }
+                        v
+                    }
                     Rvalue::Ref(_, p) => {
                         let mut v = vec![Vec::new()];
                         if let Some(&l) = self.loan_at.get(&(b, i)) {
@@ -1799,10 +1813,12 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     _ => p.clone(),
                 }
             };
+            let before = t;
             t = self.cx.after(t, &a.proj[k]);
             let (pa, pb) = (norm(&a.proj[k]), norm(&b.proj[k]));
+            let in_union = matches!(self.cx.tcx.kind(before), TyKind::Adt(d, _) if self.cx.tcx.adts.get(&d).is_some_and(|a| a.kind == crate::ty::AdtKind::Union));
             match (&pa, &pb) {
-                (Proj::Field(i, _), Proj::Field(j, _)) if i != j => return false,
+                (Proj::Field(i, _), Proj::Field(j, _)) if i != j && !in_union => return false,
                 (Proj::Downcast(i), Proj::Downcast(j)) if i != j => return false,
                 (Proj::ConstIndex(i, e1, _), Proj::ConstIndex(j, e2, _)) if i != j && e1 == e2 => return false,
                 // (From the start against from the end, of a length not known: a
@@ -2345,7 +2361,15 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         }
         let mut seen = std::collections::HashSet::new();
         // (A closure that outlives several variables: an error for each.)
-        self.out.retain(|r| seen.insert((r.kind.code(), r.node, (r.kind.code() == Some(Code::E0373)).then(|| r.kind.clone()))));
+        self.out.retain(|r| seen.insert((r.kind.code(), r.node, (r.kind.code() == Some(Code::E0373)).then(|| match &r.kind {
+            // (Two tuple fields of one variable are one error: rustc moves
+            // the one that is not `Copy` into the closure, which we do not
+            // tell apart.)
+            ErrorKind::ClosureOutlivesFunction(Some(n)) if n.rsplit('.').next().is_some_and(|l| !l.is_empty() && l.bytes().all(|c| c.is_ascii_hexdigit() && c < b'a')) => {
+                ErrorKind::ClosureOutlivesFunction(Some(n.rsplit_once('.').map_or(n.as_str(), |x| x.0).to_string()))
+            }
+            k => k.clone(),
+        }))));
         self.out
     }
 

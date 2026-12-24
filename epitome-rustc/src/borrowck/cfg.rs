@@ -242,6 +242,8 @@ pub struct Cfg {
     pub thread_locals: Vec<Local>,
     /// Temporaries holding the fake borrow of a scrutinee that guards run under.
     pub fakes: Vec<Local>,
+    /// Temporaries of an inline `const { .. }` block: promoted to `'static`.
+    pub promoted_temps: Vec<Local>,
     /// The `move` closures made here.
     pub move_closures: Vec<ClosureId>,
 }

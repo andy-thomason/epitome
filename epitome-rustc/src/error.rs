@@ -424,6 +424,12 @@ pub enum ErrorKind {
     DoesNotLiveLongEnough,
     TemporaryDropped,
     ReturnsLocalData,
+    /// A borrow that may still be in use when a destructor runs (E0713).
+    BorrowedAtDrop,
+    /// A thread-local variable borrowed past the end of the function (E0712).
+    ThreadLocalOutlives,
+    /// A write or mutable borrow while a match guard holds the scrutinee (E0510).
+    MutateInGuard,
     /// A closure that outlives the function and borrows `place` of it.
     ClosureOutlivesFunction(Option<String>),
     ClosureOutlivesBlock,
@@ -575,6 +581,9 @@ impl ErrorKind {
             DoesNotLiveLongEnough => Code::E0597,
             TemporaryDropped => Code::E0716,
             ReturnsLocalData => Code::E0515,
+            BorrowedAtDrop => Code::E0713,
+            ThreadLocalOutlives => Code::E0712,
+            MutateInGuard => Code::E0510,
             ClosureOutlivesFunction(_) | ClosureOutlivesBlock => Code::E0373,
             EscapesClosure | EscapesFunction => Code::E0521,
             _ => return None,
@@ -867,6 +876,9 @@ impl fmt::Display for ErrorKind {
             DoesNotLiveLongEnough => "a borrowed value does not live long enough",
             TemporaryDropped => "a temporary value is dropped while borrowed",
             ReturnsLocalData => "cannot return a value referencing data owned by the current function",
+            BorrowedAtDrop => "borrow may still be in use when destructor runs",
+            ThreadLocalOutlives => "thread-local variable borrowed past end of function",
+            MutateInGuard => "cannot mutate in a match guard",
             ClosureOutlivesFunction(Some(p)) => return write!(f, "closure may outlive the current function, but it borrows `{p}`"),
             ClosureOutlivesFunction(None) => "closure may outlive the current function, but it borrows a variable",
             ClosureOutlivesBlock => "closure may outlive the current block, but it borrows a variable",

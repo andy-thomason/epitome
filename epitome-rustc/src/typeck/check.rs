@@ -1920,6 +1920,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
             }
         }
+        // `&mut T` then `&T`: both `&T`.
+        if let (TyKind::Ref(Mutbl::Mut, x), TyKind::Ref(Mutbl::Not, y)) = (self.tcx.kind(sa), self.tcx.kind(sb)) {
+            let p = self.probe();
+            if self.infer.unify(x, y) {
+                return sb;
+            }
+            self.rollback(p);
+        }
         if !self.coerce(n, b, a) {
             return self.tcx.error();
         }
@@ -1996,6 +2004,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     let n = tcx.all_params(tr).len().min(args.len());
                     if n > 1 && args[1..n].iter().any(|&a| tcx.has_infer(self.infer.resolve(a))) {
                         self.pending_traits.push((args[0], tr, tcx.list(args[1..n].to_vec())));
+                    } else if n == 1 && tcx.has_infer(self.infer.resolve(args[0])) {
+                        // `Push::push(&c, ..)`: `Self` known but for what is inside.
+                        self.pending_traits.push((args[0], tr, tcx.list(Vec::new())));
                     }
                 }
                 // `impl Trait` for a parameter: a variable, with the bounds
@@ -5227,7 +5238,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 // `&pin mut p`: through a `Pin<&mut T>`.
                 let rt = if keyword("pin") { tcx.pin(rt) } else { rt };
                 if !self.infer.unify(rt, t) {
-                    self.err(p, ErrorKind::RefPatternNotRef);
+                    // (A type-alias `impl Trait` this body defines may be this reference.)
+                    let r = self.reveal_defined(t);
+                    if r == t || !self.infer.unify(rt, r) {
+                        self.err(p, ErrorKind::RefPatternNotRef);
+                    }
                 }
                 self.pat(inner, it, Mutbl::Not, false);
             }

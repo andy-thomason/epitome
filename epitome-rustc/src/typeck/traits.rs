@@ -209,11 +209,15 @@ impl<'a, 's> FnCtxt<'a, 's> {
             TyKind::Projection(a, l) => {
                 let params = tcx.all_params(a);
                 let args = tcx.tys(l);
+                // (Compared as the arguments are known now: `Hidden<?U>`.)
+                let t = if args.iter().any(|&x| tcx.has_infer(x)) { self.infer.resolve(t) } else { t };
+                let args: Vec<Ty> = if let TyKind::Projection(_, rl) = tcx.kind(t) { tcx.tys(rl) } else { args };
                 for p in &tcx.predicates[a.0 as usize] {
                     match p {
                         Pred::Trait(pt, tr) if args.len() >= params.len() || params.len() == args.len() + tcx.generics[a.0 as usize].own.len() => {
                             let pt = subst(tcx, *pt, &params, &args);
-                            if pt == t {
+                            // (A generic associated type's own bound names it without its own arguments.)
+                            if pt == t || matches!(tcx.kind(pt), TyKind::Projection(x, pl) if x == a && tcx.tys(pl).len() < args.len()) {
                                 let tr = subst_trait_ref(tcx, tr, &params, &args);
                                 self.elaborate(t, &tr, &mut out);
                             }
@@ -1943,7 +1947,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     let rigid = args.iter().any(|&x| mentions_rigid(tcx, self.infer.resolve(x)));
                     let p = self.mk(TyKind::Projection(a, tcx.list(args)));
                     let p = self.infer.resolve(p);
-                    if rigid && !tcx.has_infer(p) && !tcx.has_error(p) {
+                    if rigid && !tcx.has_error(p) {
                         self.infer.unify(p, v);
                         self.pending.swap_remove(i);
                     } else {

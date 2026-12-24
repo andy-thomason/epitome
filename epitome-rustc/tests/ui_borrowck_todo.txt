@@ -63,7 +63,6 @@ borrowck/issue-25793.rs: wrong diagnostics (missing E0503@4; extra E0503@20)
 borrowck/issue-36082.rs: wrong diagnostics (missing E0716@9; extra E0507@9)
 borrowck/issue-81365-9.rs: no diagnostics (missing E0506@21)
 borrowck/issue-93078.rs: no diagnostics (missing E0596@11)
-borrowck/let_underscore_temporary.rs: before borrowck: type check: mismatched types
 borrowck/mut-borrow-conflict-in-closures-vec.rs: before borrowck: type check: type annotations needed
 borrowck/mut-borrow-in-loop.rs: no diagnostics (missing E0499@10 E0499@16 E0499@23)
 borrowck/promote-ref-mut-in-let-issue-46557.rs: wrong diagnostics (missing E0515@15 E0515@21; extra E0515@16 E0515@22)

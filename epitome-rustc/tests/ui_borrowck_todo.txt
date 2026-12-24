@@ -197,8 +197,6 @@ nll/polonius/nll-legacy-unnecessary-error.rs#legacy: no diagnostics (missing E05
 nll/polonius/nll-legacy-unnecessary-error.rs#nll: no diagnostics (missing E0506@20)
 nll/polonius/nll-problem-case-2-issue-92038.rs#nll: wrong diagnostics (missing E0499@17; extra E0505@17)
 nll/polonius/nll-problem-case-3-issue-123839.rs#nll: no diagnostics (missing E0506@38)
-nll/polonius/nll-problem-case-3-issue-124254.rs#nll: no diagnostics (missing E0503@31)
-nll/polonius/nll-problem-case-3-issue-51526.rs#nll: no diagnostics (missing E0502@27)
 nll/polonius/nll-problem-case-3-issue-58787.rs#nll: no diagnostics (missing E0499@36 E0499@43 E0499@52 E0499@58 E0499@67 E0503@35 E0503@42 E0503@51 E0506@74)
 nll/polonius/nll-problem-case-3-issue-68934.rs#nll: no diagnostics (missing E0505@36)
 nll/polonius/polonius-smoke-test.rs#legacy: wrong diagnostics (missing E0505@46; extra E0499@46)
@@ -275,7 +273,6 @@ suggestions/impl-on-dyn-trait-with-implicit-static-bound.rs: no diagnostics (mis
 traits/associated_type_bound/check-trait-object-bounds-3.rs: no diagnostics (missing E0597@15)
 traits/object/issue-44454-2.rs: no diagnostics (missing E0521@16)
 try-block/try-block-bad-lifetime.rs: no diagnostics (missing E0382@31 E0506@32 E0597@15)
-try-block/try-block-maybe-bad-lifetime.rs: no diagnostics (missing E0506@17)
 type-alias-impl-trait/error-tainting-issue-122904.rs: before borrowck: type check: reference pattern on a value that is not a reference
 type-alias-impl-trait/imply_bounds_from_bounds_param.rs#edition2024: no diagnostics (missing E0499@36 E0502@38 E0502@40 E0502@42)
 type-alias-impl-trait/precise-capture-155151.rs#current: no diagnostics (missing E0381@20)

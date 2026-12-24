@@ -26,7 +26,7 @@ emulated instructions in 77 launches and 0.8 s; the 62-token one 3 s.
   - `gemm`, `gemm_row_bias`: `C = A·Bᵀ + bias` by 16×16 tiles on the matrix unit
     (`v_mfma_f32_16x16x4_f32`; the bias is the accumulator's start). Every linear layer, the attention
     scores (a launch for all 12 heads: `z` is the head) and the context product are this.
-  - `embed`, `layer_norm` (with the residual add), `attention` (scores, softmax and context in one launch), `gelu` (erf by Abramowitz–Stegun
+  - `embed`, `layer_norm` (with the residual add), `attention` (flash attention: scores, online softmax and context in one launch, keys a tile of 16 at a time), `gelu` (erf by Abramowitz–Stegun
     7.1.26), `relu`: one wave a row, twelve 64-lane chunks a row of 768. A sum across lanes goes
     through memory (the description has no `v_readlane` yet): see `emu/DESIGN.md`.
 - `main.rs` reuses the CPU program's modules by `#[path]` (tokenizer, safetensors, JSON, the weights
@@ -37,7 +37,7 @@ emulated instructions in 77 launches and 0.8 s; the 62-token one 3 s.
 
 ## Limits
 
-- At most 64 tokens (the attention kernel takes a row of 64 scores); longer inputs are an error.
+- At most 512 tokens (the model's positions); longer inputs are an error. The attention kernel keeps no row of scores, so the length is not limited by it.
 - One sentence at a time; `f32` throughout; the weights are copied to the emulator once (268 MB).
 - The matrix unit's register layout is AMD's documented one and is checked against a plain matrix
   multiply, not against silicon.

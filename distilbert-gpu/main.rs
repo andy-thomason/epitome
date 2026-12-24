@@ -32,8 +32,8 @@ use model::{Config, Model, Output, probabilities};
 use tokenizer::Tokenizer;
 
 const LABELS: [&str; 2] = ["NEGATIVE", "POSITIVE"];
-/// The most tokens a sentence may have here: the attention kernels take a row of 64 scores.
-const MAX_TOKENS: usize = 64;
+/// The most tokens a sentence may have: the model's positions.
+const MAX_TOKENS: usize = 512;
 const DIM: usize = 768;
 const FFN: usize = 3072;
 const HEADS: u32 = 12;
@@ -60,7 +60,7 @@ struct GLayer {
 }
 
 /// The network in device memory, and the buffers its kernels work in (rows padded to 16: the matrix
-/// unit's tile; at most 64 rows).
+/// unit's tile; at most 512 rows).
 struct GpuModel {
     words: DeviceBuf<f32>,
     pos: DeviceBuf<f32>,
@@ -73,7 +73,6 @@ struct GpuModel {
     q: DeviceBuf<f32>,
     k: DeviceBuf<f32>,
     vt: DeviceBuf<f32>,
-    scores: DeviceBuf<f32>,
     ctx: DeviceBuf<f32>,
     attn: DeviceBuf<f32>,
     sa: DeviceBuf<f32>,
@@ -140,8 +139,7 @@ impl GpuModel {
             x: DeviceBuf::new(rows * DIM),
             q: DeviceBuf::new(rows * DIM),
             k: DeviceBuf::new(rows * DIM),
-            vt: DeviceBuf::new(DIM * 64),
-            scores: DeviceBuf::new(HEADS as usize * 64 * 64),
+            vt: DeviceBuf::new(DIM * MAX_TOKENS),
             ctx: DeviceBuf::new(rows * DIM),
             attn: DeviceBuf::new(rows * DIM),
             sa: DeviceBuf::new(rows * DIM),
@@ -149,7 +147,7 @@ impl GpuModel {
             ff2: DeviceBuf::new(rows * DIM),
             pre_out: DeviceBuf::new(16 * DIM),
             logits: DeviceBuf::new(16 * 16),
-            scratch: DeviceBuf::new(HEADS as usize * 64 * 64),
+            scratch: DeviceBuf::new(HEADS as usize * (MAX_TOKENS / 16) * 512),
             zeros: DeviceBuf::new(rows * DIM),
             invd: (1.0f32 / DIM as f32).to_bits(),
             eps: m.cfg.eps.to_bits(),
@@ -185,10 +183,10 @@ impl GpuModel {
             gemm(x, l.q.w.addr(), self.q.addr(), l.q.b.addr(), d, d, d, d, z0, (d / 16, mt, 1));
             gemm(x, l.k.w.addr(), self.k.addr(), l.k.b.addr(), d, d, d, d, z0, (d / 16, mt, 1));
             // V comes transposed (a row a feature, a column a token): the context's product reads it along the tokens.
-            gemm_row_bias(l.v.w.addr(), x, self.vt.addr(), l.v.b.addr(), d, d, 64, d, (mt, d / 16, 1));
-            // Scores, softmax and context for 16 rows of a head, in one launch.
+            gemm_row_bias(l.v.w.addr(), x, self.vt.addr(), l.v.b.addr(), d, d, np, d, (mt, d / 16, 1));
+            // Flash attention: for 16 rows of a head, the keys a tile at a time, in one launch.
             epitome_gpu::launch!(
-                kernels::attention(self.q.addr(), self.k.addr(), self.vt.addr(), self.ctx.addr(), self.scores.addr(), self.scratch.addr(), n as u32, np as u32),
+                kernels::attention(self.q.addr(), self.k.addr(), self.vt.addr(), self.ctx.addr(), self.scratch.addr(), n as u32, np as u32, np as u32),
                 grid = (mt as u32, HEADS), block = 64
             );
             gemm(self.ctx.addr(), l.out.w.addr(), self.attn.addr(), l.out.b.addr(), d, d, d, d, z0, (d / 16, mt, 1));

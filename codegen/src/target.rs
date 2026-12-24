@@ -805,7 +805,22 @@ pub const RISCV64_FILES: &[(&str, &str)] = &[
     ("80-asm.ll", include_str!("../targets/riscv64/80-asm.ll")),
 ];
 
+/// The AMD MI355X (gfx950, CDNA4) description (`codegen/targets/gfx950/`), its files in
+/// order. Together they are one module: for assembly, disassembly and `epitome-emu`.
+pub const GFX950_FILES: &[(&str, &str)] = &[
+    ("00-base.ll", include_str!("../targets/gfx950/00-base.ll")),
+    ("05-enums.ll", include_str!("../targets/gfx950/05-enums.ll")),
+    ("06-intrinsics.ll", include_str!("../targets/gfx950/06-intrinsics.ll")),
+    ("10-scalar.ll", include_str!("../targets/gfx950/10-scalar.ll")),
+    ("20-vector.ll", include_str!("../targets/gfx950/20-vector.ll")),
+    ("30-memory.ll", include_str!("../targets/gfx950/30-memory.ll")),
+];
+
 impl Target {
+    pub fn gfx950() -> Target {
+        Target::load_files(GFX950_FILES).expect("the built-in gfx950 description is valid")
+    }
+
     pub fn aarch64() -> Target {
         Target::load_files(AARCH64_FILES).expect("the built-in AArch64 description is valid")
     }

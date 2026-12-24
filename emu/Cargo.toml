@@ -1,0 +1,10 @@
+[package]
+name = "epitome-emu"
+version = "0.1.0"
+edition = "2024"
+repository = "https://github.com/andy-thomason/epitome"
+description = "Emulation of CPUs and GPUs by running the semantics in Epitome's machine descriptions"
+
+[dependencies]
+epitome-ir = { path = "../ir" }
+epitome-codegen = { path = "../codegen" }

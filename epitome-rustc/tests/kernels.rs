@@ -5,7 +5,9 @@
 //! says `//! run on: host` is built whole (optimised, and with `-O0`) and
 //! run here, its calls of kernels launching them on the RV64 interpreter
 //! compiled into it. What each prints must be what its `//! prints:` lines
-//! say (`{host_arch}` being the machine the test runs on).
+//! say (`{host_arch}` being the machine the test runs on). A program with
+//! `#[epitome::target("gfx950")]` kernels runs them on the emulated MI355X, in
+//! `libepitome_emu_launch` (the `epitome-emu-launch` crate), built here if it is not.
 
 #[path = "../../codegen/tests/riscv/emu.rs"]
 #[allow(dead_code)]
@@ -13,6 +15,24 @@ mod emu;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// The directory of `libepitome_emu_launch`, beside the compiler: built first if it is not
+/// there (`cargo build -p epitome-emu-launch`, in the profile of the test).
+fn emu_lib_dir() -> PathBuf {
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_epitome-rustc"));
+    let dir = exe.parent().unwrap().to_path_buf();
+    if !dir.join("libepitome_emu_launch.so").exists() && !dir.join("libepitome_emu_launch.dylib").exists() {
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+        let mut build = Command::new(cargo);
+        build.args(["build", "-p", "epitome-emu-launch"]);
+        if dir.file_name().is_some_and(|n| n == "release") {
+            build.arg("--release");
+        }
+        let status = build.status().expect("cargo runs");
+        assert!(status.success(), "building epitome-emu-launch");
+    }
+    dir
+}
 
 #[test]
 fn kernels_run_on_riscv() {
@@ -44,7 +64,11 @@ fn kernels_run_on_riscv() {
         let out = dir.join(&name);
         if text.contains("//! run on: host") {
             for opt in [&[][..], &["-O0"][..]] {
-                let built = Command::new(env!("CARGO_BIN_EXE_epitome-rustc")).arg("--std").args(opt).arg("-o").arg(&out).arg(p).output().unwrap();
+                let mut cmd = Command::new(env!("CARGO_BIN_EXE_epitome-rustc"));
+                if text.contains("epitome::target(\"gfx950\")") {
+                    cmd.env("EPITOME_EMU_LIB_DIR", emu_lib_dir());
+                }
+                let built = cmd.arg("--std").args(opt).arg("-o").arg(&out).arg(p).output().unwrap();
                 if !built.status.success() {
                     failed.push(format!("{name} {opt:?}: not built:\n{}", String::from_utf8_lossy(&built.stderr)));
                     continue;

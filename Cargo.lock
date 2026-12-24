@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "distilbert"
+version = "0.1.0"
+
+[[package]]
 name = "epitome"
 version = "0.1.0"
 dependencies = [
@@ -18,6 +22,22 @@ version = "0.1.0"
 dependencies = [
  "epitome-ir",
  "epitome-opt",
+]
+
+[[package]]
+name = "epitome-emu"
+version = "0.1.0"
+dependencies = [
+ "epitome-codegen",
+ "epitome-ir",
+]
+
+[[package]]
+name = "epitome-emu-launch"
+version = "0.1.0"
+dependencies = [
+ "epitome-codegen",
+ "epitome-emu",
 ]
 
 [[package]]

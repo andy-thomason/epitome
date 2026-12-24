@@ -119,6 +119,52 @@ use epitome_rustc::source::Source;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+/// The text of the program's root file and of the files it declares as modules (`mod kernels;`,
+/// with a `#[path = ".."]` before it or not), to find which machines' kernels it has before the
+/// modules are read.
+fn program_source(root: &std::path::Path) -> String {
+    fn walk(file: &std::path::Path, dir: &std::path::Path, seen: &mut Vec<std::path::PathBuf>, out: &mut String) {
+        if seen.iter().any(|f| f == file) {
+            return;
+        }
+        seen.push(file.to_path_buf());
+        let Ok(text) = std::fs::read_to_string(file) else { return };
+        out.push_str(&text);
+        out.push('\n');
+        let mut path_attr: Option<String> = None;
+        for line in text.lines() {
+            let line = line.trim();
+            if let Some(rest) = line.strip_prefix("#[path") {
+                path_attr = rest.split('"').nth(1).map(str::to_string);
+                continue;
+            }
+            let decl = line.strip_prefix("pub ").unwrap_or(line);
+            let decl = if decl.starts_with("pub(") { decl.split_once(") ").map_or(decl, |x| x.1) } else { decl };
+            if let Some(name) = decl.strip_prefix("mod ").and_then(|r| r.strip_suffix(';')) {
+                let name = name.trim();
+                match path_attr.take() {
+                    Some(p) => walk(&dir.join(p), dir, seen, out),
+                    None => {
+                        let sub = dir.join(name);
+                        let flat = dir.join(format!("{name}.rs"));
+                        if flat.exists() {
+                            walk(&flat, &sub, seen, out);
+                        } else {
+                            walk(&sub.join("mod.rs"), &sub, seen, out);
+                        }
+                    }
+                }
+            } else if !line.starts_with("#[") && !line.is_empty() {
+                path_attr = None;
+            }
+        }
+    }
+    let dir = root.parent().map(|d| if d.as_os_str().is_empty() { std::path::Path::new(".") } else { d }).unwrap_or(std::path::Path::new("."));
+    let mut out = String::new();
+    walk(root, dir, &mut Vec::new(), &mut out);
+    out
+}
+
 fn main() -> ExitCode {
     let mut edition = Edition::default();
     let mut options = Options::default();
@@ -464,17 +510,26 @@ fn main() -> ExitCode {
         && !emit_kernels
         && output.is_some()
         && let Some(last) = files.last()
-        && std::fs::read_to_string(last).is_ok_and(|t| t.contains("epitome::target"))
+        && program_source(last).contains("epitome::target")
     {
-        let text = include_str!("../runtime/rv64.rs");
-        let path = std::env::temp_dir().join(format!("epitome-launch-rv64-{:016x}.rs", epitome_rustc::hash::fnv(text.as_bytes())));
+        // The runtime of the machine the program's kernels are for (one machine's so far).
+        let source = program_source(last);
+        let gfx = source.contains("epitome::target(\"gfx950\")");
+        if gfx && source.contains("epitome::target(\"riscv64\")") {
+            eprintln!("error: kernels for gfx950 and riscv64 in one program are not supported yet (one launch runtime)");
+            return ExitCode::FAILURE;
+        }
+        let (text, machine) = if gfx { (include_str!("../runtime/gfx950.rs"), "gfx950") } else { (include_str!("../runtime/rv64.rs"), "rv64") };
+        let path = std::env::temp_dir().join(format!("epitome-launch-{machine}-{:016x}.rs", epitome_rustc::hash::fnv(text.as_bytes())));
         if std::fs::read_to_string(&path).ok().as_deref() != Some(text)
             && let Err(e) = std::fs::write(&path, text)
         {
             eprintln!("error: writing the launch runtime to {}: {e}", path.display());
             return ExitCode::FAILURE;
         }
-        runtime.push(CrateRoot::new("epitome_launch_rv64", path).edition(Edition::E2024));
+        // (The gfx950 runtime is also the program's `epitome_gpu`, with `launch!`.)
+        let crate_name = if gfx { "epitome_gpu".to_string() } else { format!("epitome_launch_{machine}") };
+        runtime.push(CrateRoot::new(crate_name, path).edition(Edition::E2024));
     }
     let runtime_names: Vec<String> = runtime.iter().map(|r| r.name.clone()).collect();
     let roots: Vec<CrateRoot> = std_roots
@@ -535,6 +590,19 @@ fn main() -> ExitCode {
             }
         }
     }
+    // A macro of the program's own that no rule fits (or that fails): said now, not as a call
+    // left for lowering to reject. (The standard library's expansion errors are not: some
+    // of what it uses is not supported yet.)
+    if !no_expand
+        && output.is_some()
+        && let Some(last) = crates.last()
+        && !last.errors.is_empty()
+    {
+        for e in &last.errors {
+            eprint!("{}", e.render_in(&session.sources));
+        }
+        return ExitCode::FAILURE;
+    }
     // `--test`: the crate's `#[test]` functions run by a `main` added to it.
     if test_mode {
         let last = crates.len() - 1;
@@ -582,8 +650,21 @@ fn main() -> ExitCode {
             machines.dedup();
             let program = files.last().expect("a crate root");
             for name in machines {
+                // A gfx950 kernel is an `asm!`: assembled, not compiled.
+                if name == "gfx950" {
+                    if !emit_kernels {
+                        match epitome_rustc::device::gfx950_image(&r, &tcx, &crates, last) {
+                            Ok(image) => images.push((name.clone(), image.encode(&name))),
+                            Err(e) => {
+                                eprintln!("error: {e}");
+                                return ExitCode::FAILURE;
+                            }
+                        }
+                    }
+                    continue;
+                }
                 let Some(machine) = epitome_rustc::device::machine(&name) else {
-                    eprintln!("error: no machine `{name}` for `#[epitome::target]` (there is `riscv64`)");
+                    eprintln!("error: no machine `{name}` for `#[epitome::target]` (there are `riscv64` and `gfx950`)");
                     return ExitCode::FAILURE;
                 };
                 let level = levels.last().cloned().unwrap_or_else(|| "2".to_string());
@@ -744,6 +825,19 @@ fn main() -> ExitCode {
                     let mut libs = session.native_libs(&crates);
                     libs.append(&mut link.libs);
                     link.libs = libs;
+                    // The gfx950 launch runtime is a shared library, beside this program's
+                    // compiler unless `EPITOME_EMU_LIB_DIR` says where.
+                    if images.iter().any(|(n, _)| n == "gfx950") {
+                        let dir = std::env::var_os("EPITOME_EMU_LIB_DIR")
+                            .map(PathBuf::from)
+                            .or_else(|| std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)));
+                        let Some(dir) = dir.filter(|d| d.join("libepitome_emu_launch.so").exists() || d.join("libepitome_emu_launch.dylib").exists()) else {
+                            eprintln!("error: libepitome_emu_launch is not beside epitome-rustc (`cargo build --release -p epitome-emu-launch`) or in EPITOME_EMU_LIB_DIR");
+                            return ExitCode::FAILURE;
+                        };
+                        link.dirs.push(dir.clone());
+                        link.args.push(format!("-Wl,-rpath,{}", dir.display()));
+                    }
                     if let Err(e) = build(&mut lowered.module, target, out, level, emit_obj, &link) {
                         eprintln!("error: {e}");
                         return ExitCode::FAILURE;

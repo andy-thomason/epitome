@@ -1,7 +1,7 @@
 # Borrowck: what is left, and where to fix it
 
-State at `borrowck-1` (commit `ad4ae18`): **759 of 1,097** borrowck UI tests pass; **338** are listed in
-`epitome-rustc/tests/ui_borrowck_todo.txt`. This note groups those 338 by the compiler part they need, so
+State at `borrowck-1` (commit `ad4ae18`): **757 of 1,097** borrowck UI tests pass; **340** are listed in
+`epitome-rustc/tests/ui_borrowck_todo.txt`. This note groups those 340 by the compiler part they need, so
 that each batch can be done in one sitting. Appendix A lists every test under its group; the groups were made
 by a script from the failure shape, the expected error codes and the test source, so a few tests are in the
 wrong group. Check the first one or two of a group before trusting it.
@@ -181,6 +181,10 @@ assigns a constant stand-in, `rebind` gives the real value after the guard. What
   arrays and aggregates of things that need drop are not promoted (`droppy`: check it covers `const impl Drop`);
   `&&(Panic, 0).1`; `static/static-reference-to-fn-2`, `inline-const/dont-eval-const-block-during-promotion#fail`,
   `pin-macro/lifetime_errors_on_promotion_misusage`.
+- `consts/control-flow/interior-mutability` and `consts/qualif-union` (`&X` of a `const` holding a `Cell` must be E0716):
+  needs value-based qualification of the constant's initialiser (does a `Cell` possibly get built on some path),
+  since `consts/promoted-storage` (same type, value `None`, accepted) shows the type alone is wrong. A type-based rule
+  was tried and reverted for that reason.
 - E0716 for a temporary passed to a call whose signature ties the argument to something that outlives the statement
   (`borrowck/issue-17545`: `bar.call((&id(()),))`; `borrowck/fn-item-check-trait-ref`;
   `regions/multiple-sources-for-outlives-requirement`; `wf/wf-in-where-clause-static`; `nll/issue-57265-return-type-wf-check`;
@@ -711,3 +715,6 @@ Group letters are those of the script; the batch that fixes each is given in bra
 - `nll/issue-27282-mutate-before-diverging-arm-1.rs`: no diagnostics (missing E0510@22)
 - `nll/issue-27282-mutate-before-diverging-arm-2.rs`: no diagnostics (missing E0510@27)
 - `nll/issue-27282-mutate-before-diverging-arm-3.rs`: no diagnostics (missing E0510@21)
+
+- `consts/control-flow/interior-mutability.rs`: no diagnostics (missing E0716@40 E0716@41 E0716@42) [batch 6, see above]
+- `consts/qualif-union.rs`: no diagnostics (missing E0716@28 E0716@29 E0716@30 E0716@31 E0716@32) [batch 6, see above]

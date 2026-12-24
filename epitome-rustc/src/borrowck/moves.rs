@@ -117,6 +117,8 @@ struct An<'a, 'b, 's> {
     copy: FastMap<Ty, bool>,
     out: Vec<Raw>,
     reporting: bool,
+    /// The statement being checked is in a match guard.
+    in_guard: bool,
     /// The closures that can be called once only (see `calls_once`).
     once: &'a FastSet<ClosureId>,
     /// The closures that change what they captured: not copies of one another,
@@ -144,7 +146,7 @@ pub fn calls_once<'b, 's>(cfg: &Cfg, tcx: &TyCtxt<'s>, solver: &mut Solver<'b, '
     if cfg.closure.is_none() {
         return false;
     }
-    let mut an = An { sub: 0, hint: 0, key: 0, to_ret: false, pin_reborrow: false, cfg, tcx, solver, paths: Vec::new(), index: FastMap::default(), copy: FastMap::default(), out: Vec::new(), reporting: false, once: &Default::default(), fn_mut: &Default::default(), repeats: false };
+    let mut an = An { sub: 0, hint: 0, key: 0, to_ret: false, pin_reborrow: false, cfg, tcx, solver, paths: Vec::new(), index: FastMap::default(), copy: FastMap::default(), out: Vec::new(), reporting: false, in_guard: false, once: &Default::default(), fn_mut: &Default::default(), repeats: false };
     let mut types = Vec::new();
     let mut take = |o: &Operand| {
         if let Operand::Use(p) = o
@@ -178,7 +180,7 @@ pub fn calls_once<'b, 's>(cfg: &Cfg, tcx: &TyCtxt<'s>, solver: &mut Solver<'b, '
 }
 
 pub fn check<'b, 's>(cfg: &Cfg, tcx: &TyCtxt<'s>, solver: &mut Solver<'b, 's>, once: &FastSet<ClosureId>, fn_mut: &FastSet<ClosureId>, asked: &FastMap<ClosureId, u8>, order: &dyn Fn(NodeId) -> u32, pin_reborrow: bool) -> Vec<Raw> {
-    let mut an = An { sub: 0, hint: 0, key: 0, to_ret: false, pin_reborrow, cfg, tcx, solver, paths: Vec::new(), index: FastMap::default(), copy: FastMap::default(), out: Vec::new(), reporting: false, once, fn_mut, repeats: cfg.closure.is_some_and(|c| asked.get(&c).is_some_and(|&k| k < 2)) };
+    let mut an = An { sub: 0, hint: 0, key: 0, to_ret: false, pin_reborrow, cfg, tcx, solver, paths: Vec::new(), index: FastMap::default(), copy: FastMap::default(), out: Vec::new(), reporting: false, in_guard: false, once, fn_mut, repeats: cfg.closure.is_some_and(|c| asked.get(&c).is_some_and(|&k| k < 2)) };
     an.run();
     let mut seen = std::collections::HashSet::new();
     an.out.retain(|r| seen.insert((r.kind.code(), r.node, r.sub)));
@@ -497,6 +499,7 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
     }
 
     fn stmt(&mut self, s: &Stmt, st: &mut State) {
+        self.in_guard = s.in_guard;
         match &s.kind {
             StmtKind::StorageLive(l) | StmtKind::StorageDead(l) => {
                 // A variable that has just come, or gone, has no value.
@@ -720,6 +723,10 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
 
     fn mov(&mut self, p: &Place, node: NodeId, st: &mut State) {
         let node = p.at.unwrap_or(node);
+        if self.in_guard && self.cfg.guard_locals.contains(&p.local) && !self.solver.may_be_copy(p.ty) {
+            self.err(ErrorKind::MoveOutOfBorrow, node, None);
+            return;
+        }
         let Some((path, mut stop)) = self.locate(p) else { return };
         let sub = self.sub_paths(p);
         match &sub {

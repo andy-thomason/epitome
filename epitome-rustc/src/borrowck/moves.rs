@@ -28,7 +28,14 @@ pub struct Raw {
     /// The variable it is about: of those that a variable has not got a value
     /// or has moved, only the first use (in the source) is reported.
     pub local: Option<Local>,
+    /// What tells two errors at one place apart (the field of a struct update).
+    pub sub: u32,
+    /// Which of what moved it is about (one error for each).
+    pub key: usize,
 }
+
+/// Where the numbers of an array's elements start (among a struct's fields).
+const ELEM: u32 = 1 << 20;
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 enum Step {
@@ -120,6 +127,10 @@ struct An<'a, 'b, 's> {
     repeats: bool,
     /// `Pin<&mut T>` is reborrowed where it is passed on (`pin_ergonomics`).
     pin_reborrow: bool,
+    sub: u32,
+    /// Which operand of an aggregate is being used (from 1), else 0.
+    hint: u32,
+    key: usize,
     /// The statement being checked gives the return place a value.
     to_ret: bool,
 }
@@ -133,7 +144,7 @@ pub fn calls_once<'b, 's>(cfg: &Cfg, tcx: &TyCtxt<'s>, solver: &mut Solver<'b, '
     if cfg.closure.is_none() {
         return false;
     }
-    let mut an = An { pin_reborrow: false, to_ret: false, cfg, tcx, solver, paths: Vec::new(), index: FastMap::default(), copy: FastMap::default(), out: Vec::new(), reporting: false, once: &Default::default(), fn_mut: &Default::default(), repeats: false };
+    let mut an = An { sub: 0, hint: 0, key: 0, to_ret: false, pin_reborrow: false, cfg, tcx, solver, paths: Vec::new(), index: FastMap::default(), copy: FastMap::default(), out: Vec::new(), reporting: false, once: &Default::default(), fn_mut: &Default::default(), repeats: false };
     let mut types = Vec::new();
     let mut take = |o: &Operand| {
         if let Operand::Use(p) = o
@@ -167,23 +178,23 @@ pub fn calls_once<'b, 's>(cfg: &Cfg, tcx: &TyCtxt<'s>, solver: &mut Solver<'b, '
 }
 
 pub fn check<'b, 's>(cfg: &Cfg, tcx: &TyCtxt<'s>, solver: &mut Solver<'b, 's>, once: &FastSet<ClosureId>, fn_mut: &FastSet<ClosureId>, asked: &FastMap<ClosureId, u8>, order: &dyn Fn(NodeId) -> u32, pin_reborrow: bool) -> Vec<Raw> {
-    let mut an = An { pin_reborrow, to_ret: false, cfg, tcx, solver, paths: Vec::new(), index: FastMap::default(), copy: FastMap::default(), out: Vec::new(), reporting: false, once, fn_mut, repeats: cfg.closure.is_some_and(|c| asked.get(&c).is_some_and(|&k| k < 2)) };
+    let mut an = An { sub: 0, hint: 0, key: 0, to_ret: false, pin_reborrow, cfg, tcx, solver, paths: Vec::new(), index: FastMap::default(), copy: FastMap::default(), out: Vec::new(), reporting: false, once, fn_mut, repeats: cfg.closure.is_some_and(|c| asked.get(&c).is_some_and(|&k| k < 2)) };
     an.run();
     let mut seen = std::collections::HashSet::new();
-    an.out.retain(|r| seen.insert((r.kind.code(), r.node)));
+    an.out.retain(|r| seen.insert((r.kind.code(), r.node, r.sub)));
     // One error for a variable that is not there (rustc does the same): the
     // first use in the source.
-    let mut first: FastMap<(Option<Code>, Local), NodeId> = FastMap::default();
+    let mut first: FastMap<(Option<Code>, Local, usize), NodeId> = FastMap::default();
     for r in &an.out {
         if let (Some(l), Some(Code::E0381 | Code::E0382)) = (r.local, r.kind.code()) {
-            let e = first.entry((r.kind.code(), l)).or_insert(r.node);
+            let e = first.entry((r.kind.code(), l, r.key)).or_insert(r.node);
             if order(r.node) < order(*e) {
                 *e = r.node;
             }
         }
     }
     an.out.retain(|r| match (r.local, r.kind.code()) {
-        (Some(l), Some(Code::E0381 | Code::E0382)) => first[&(r.kind.code(), l)] == r.node,
+        (Some(l), Some(Code::E0381 | Code::E0382)) => first[&(r.kind.code(), l, r.key)] == r.node,
         _ => true,
     });
     an.out
@@ -257,10 +268,49 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
                         return (steps, Stop::Deref);
                     }
                 }
-                Proj::Index(..) | Proj::ConstIndex(..) | Proj::Subslice(..) => return (steps, Stop::Index),
+                Proj::ConstIndex(k, from_end, e) => match self.array_len(ty) {
+                    Some(n) if *k <= n && (*from_end && *k >= 1 || !*from_end && *k < n) => {
+                        let idx = if *from_end { n - *k } else { *k };
+                        steps.push(Step::Field(None, ELEM + idx as u32));
+                        ty = *e;
+                    }
+                    _ => return (steps, Stop::Index),
+                },
+                Proj::Index(..) | Proj::Subslice(..) => return (steps, Stop::Index),
             }
         }
         (steps, Stop::No)
+    }
+
+    fn array_len(&self, t: Ty) -> Option<u64> {
+        match self.tcx.kind(t) {
+            TyKind::Array(_, c) => match self.tcx.const_of(c) {
+                crate::ty::Const::Value(v) if v < 4096 => Some(v as u64),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// For `a[from..len - to]` of an array of known length held by value: the
+    /// paths of the elements it is, and of the array.
+    fn sub_paths(&self, p: &Place) -> Option<Vec<usize>> {
+        let i = p.proj.iter().position(|x| matches!(x, Proj::Subslice(..)))?;
+        let Proj::Subslice(from, to, _, _) = p.proj[i] else { return None };
+        let mut base = p.clone();
+        base.proj.truncate(i);
+        let (mut steps, stop) = self.steps(&base);
+        if stop != Stop::No {
+            return None;
+        }
+        let n = self.array_len(self.type_before(p, i))?;
+        let mut v = Vec::new();
+        for k in from..n.saturating_sub(to) {
+            steps.push(Step::Field(None, ELEM + k as u32));
+            v.extend(self.index.get(&(p.local, steps.clone())).copied());
+            steps.pop();
+        }
+        Some(v)
     }
 
     fn ensure(&mut self, local: Local, steps: &[Step]) -> usize {
@@ -334,6 +384,20 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
         for p in &places {
             let (steps, _) = self.steps(p);
             self.ensure(p.local, &steps);
+            if let Some(i) = p.proj.iter().position(|x| matches!(x, Proj::Subslice(..)))
+                && let Proj::Subslice(from, to, _, _) = p.proj[i]
+            {
+                let mut base = p.clone();
+                base.proj.truncate(i);
+                let (mut steps, stop) = self.steps(&base);
+                if let (Stop::No, Some(n)) = (stop, self.array_len(self.type_before(p, i))) {
+                    for k in from..n.saturating_sub(to) {
+                        steps.push(Step::Field(None, ELEM + k as u32));
+                        self.ensure(p.local, &steps);
+                        steps.pop();
+                    }
+                }
+            }
         }
         // What is below each path.
         let n = self.paths.len();
@@ -410,7 +474,9 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
 
     fn err(&mut self, kind: ErrorKind, node: NodeId, local: Option<Local>) {
         if self.reporting {
-            self.out.push(Raw { kind, node, local });
+            let sub = std::mem::take(&mut self.sub);
+            let key = std::mem::take(&mut self.key);
+            self.out.push(Raw { kind, node, local, sub, key });
         }
     }
 
@@ -479,7 +545,8 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
                         }
                     }
                     Rvalue::Aggregate(kind, os) => {
-                        for o in os {
+                        for (oi, o) in os.iter().enumerate() {
+                            self.hint = oi as u32 + 1;
                             // A closure that captures a `&mut` by value has it
                             // (it is not reborrowed as an argument is).
                             match o {
@@ -493,6 +560,7 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
                                 _ => self.operand(o, s.node, st),
                             }
                         }
+                        self.hint = 0;
                     }
                     Rvalue::Ref(_, p) | Rvalue::AddrOf(_, p) | Rvalue::Discriminant(p) | Rvalue::Len(p) => self.read(p, s.node, st),
                     Rvalue::CaptureRef(p) => self.read_shallow(p, s.node, st),
@@ -543,6 +611,17 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
             if matches!(self.tcx.kind(p.ty), TyKind::Never) {
                 return;
             }
+            if let Some(Proj::Subslice(_, _, _, e)) = p.proj.last()
+                && self.sub_paths(p).is_some()
+            {
+                // (An array's part has a size: it moves unless its elements copy.)
+                if self.is_copy(*e) {
+                    self.read(p, node, st);
+                } else {
+                    self.mov(p, node, st);
+                }
+                return;
+            }
             if self.is_copy(p.ty) && !matches!(self.tcx.kind(p.ty), TyKind::Closure(c, _, _) if self.fn_mut.contains(&c)) {
                 // A `&mut` that is `Copy` (by a bound that cannot hold) copied
                 // out from behind a `&`: an implicit `&mut **t`.
@@ -572,6 +651,12 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
 
     /// Asks whether the part of `p` that is a path can be used.
     fn read(&mut self, p: &Place, node: NodeId, st: &State) {
+        if let Some(v) = self.sub_paths(p) {
+            for q in v {
+                self.check_use(q, p.at.unwrap_or(node), st);
+            }
+            return;
+        }
         let Some((path, _)) = self.locate(p) else { return };
         self.check_use(path, p.at.unwrap_or(node), st);
     }
@@ -600,7 +685,13 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
             related.push(a);
             up = self.paths[a].parent;
         }
-        if related.iter().any(|&r| st.moved.get(r)) {
+        if self.cfg.locals[local.0 as usize].kind == LocalKind::Var
+            && related.iter().any(|&r| st.moved.get(r))
+            && related.iter().any(|&r| st.uninit.get(r))
+        {
+            self.err(ErrorKind::Uninitialized, node, Some(local));
+        } else if let Some(&m) = related.iter().filter(|&&r| st.moved.get(r)).min() {
+            self.key = m;
             self.err(ErrorKind::UseOfMoved, node, Some(local));
         } else if related.iter().any(|&r| st.uninit.get(r)) {
             self.err(ErrorKind::Uninitialized, node, Some(local));
@@ -629,8 +720,17 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
 
     fn mov(&mut self, p: &Place, node: NodeId, st: &mut State) {
         let node = p.at.unwrap_or(node);
-        let Some((path, stop)) = self.locate(p) else { return };
-        self.check_use(path, node, st);
+        let Some((path, mut stop)) = self.locate(p) else { return };
+        let sub = self.sub_paths(p);
+        match &sub {
+            Some(v) => {
+                for &q in v {
+                    self.check_use(q, node, st);
+                }
+                stop = Stop::No;
+            }
+            None => self.check_use(path, node, st),
+        }
         if self.cfg.locals[p.local.0 as usize].kind == LocalKind::Static {
             self.err(ErrorKind::MoveOutOfStatic, node, None);
             return;
@@ -642,6 +742,7 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
             let base = self.type_before(p, i);
             match pr {
                 Proj::Deref if !self.is_box(base) => behind = true,
+                Proj::Subslice(..) if sub.is_some() && !behind => {}
                 Proj::Index(..) | Proj::Subslice(..) => {
                     self.err(ErrorKind::MoveOutOfIndex, node, None);
                     return;
@@ -650,7 +751,8 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
                     self.err(ErrorKind::MoveOutOfSlice, node, None);
                     return;
                 }
-                Proj::Field(..) if self.solver.has_drop_impl(base) => {
+                Proj::Field(..) if !behind && self.solver.has_drop_impl(base) => {
+                    self.sub = self.hint;
                     self.err(ErrorKind::MoveOutOfDrop, node, None);
                     return;
                 }
@@ -677,7 +779,13 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
             self.err(ErrorKind::MoveOutOfBorrow, node, None);
             return;
         }
-        if stop == Stop::No {
+        if let Some(v) = sub {
+            for q in v {
+                for &r in &self.paths[q].below.clone() {
+                    st.moved.set(r, true);
+                }
+            }
+        } else if stop == Stop::No {
             for &q in &self.paths[path].below.clone() {
                 st.moved.set(q, true);
             }
@@ -695,6 +803,15 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
         let mut up = self.paths[path].parent;
         while let Some(a) = up {
             if st.moved.get(a) {
+                let mut m = a;
+                let mut u = self.paths[a].parent;
+                while let Some(x) = u {
+                    if st.moved.get(x) {
+                        m = x;
+                    }
+                    u = self.paths[x].parent;
+                }
+                self.key = m;
                 self.err(ErrorKind::AssignToPartOfMoved, node, Some(dest.local));
                 break;
             }

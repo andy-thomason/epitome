@@ -718,3 +718,15 @@ Group letters are those of the script; the batch that fixes each is given in bra
 
 - `consts/control-flow/interior-mutability.rs`: no diagnostics (missing E0716@40 E0716@41 E0716@42) [batch 6, see above]
 - `consts/qualif-union.rs`: no diagnostics (missing E0716@28 E0716@29 E0716@30 E0716@31 E0716@32) [batch 6, see above]
+
+## Batch 4 status (branch `borrowck-b4`)
+
+Done: array element/subslice move paths (`moves.rs` `ELEM`, `sub_paths`), struct-update E0509 (one error per field),
+E0507 before E0509 behind a reference, tuple-struct destructuring assignment, or-pattern alternatives all considered,
+`x @ p` whole binding reported at the binding, derives on `repr(packed)` read fields by value, E0381 preferred over E0382
+when both hold, E0382 deduplicated per moved path (not per variable).
+Left: `slice-move-out-error-12567`, `unsized-exprs2`, `copy-overflow`, `self-coercion-block-errors`, `borrowck-in-static`,
+`moves-based-on-type-block-bad`, `borrowck-call-is-borrow-issue-12224` (each needs its own work), E0382 tests that need the
+move *site* tracked (rustc reports one error per set of moves: `hygiene/fields-move`, `nested-loop-moved-value-wrong-continue`,
+`borrowck-move-ref-pattern`, `unsafe-binders/moves`, `move-expr/use-after-move`), `const-generic-default-wont-borrowck`
+(typeck does not list the default's body), asm/TAIT/closure-capture tests.

@@ -1461,7 +1461,30 @@ impl<'a, 's> Builder<'a, 's> {
                 }
                 Ok(())
             }
-            Kind::StructExpr | Kind::Call | Kind::Array => Err("destructuring assignment of a struct or array".into()),
+            Kind::Call => {
+                let lk = self.kids(lhs);
+                let t = self.ty(lhs)?;
+                let TyKind::Adt(d, _) = self.tcx().kind(t) else { return Err("destructuring assignment of a call".into()) };
+                let v = self.variant_of_path(lk[0], d).unwrap_or(0);
+                let src = match value {
+                    Operand::Use(p) => p,
+                    Operand::Const(c, t) => {
+                        let tmp = self.temp(t, node);
+                        self.assign(&tmp, Rvalue::Use(Operand::Const(c, t)), node);
+                        tmp
+                    }
+                };
+                let elems = self.kids(lk[1]);
+                if elems.iter().any(|&e| self.ast.kind(e) == Kind::Range) {
+                    return Err("`..` in a destructuring assignment".into());
+                }
+                for (i, &e) in elems.iter().enumerate() {
+                    let fp = self.field(&src, v, i)?;
+                    self.assign_to(e, Operand::Use(fp), node)?;
+                }
+                Ok(())
+            }
+            Kind::StructExpr | Kind::Array => Err("destructuring assignment of a struct or array".into()),
             _ => {
                 let p = self.expr_place_mut(lhs, true)?;
                 self.assign(&p, Rvalue::Use(value), node);
@@ -1966,7 +1989,14 @@ impl<'a, 's> Builder<'a, 's> {
                     later.push((l, b.place));
                     Rvalue::Use(Operand::Const("<what the guard reads>".into(), ty))
                 }
-                (BindingMode::Value, None) => Rvalue::Use(Operand::Use(b.place)),
+                (BindingMode::Value, None) => {
+                    // (What a pattern takes a part of is used at the pattern.)
+                    let mut p = b.place;
+                    if p.proj.iter().any(|x| matches!(x, Proj::ConstIndex(..) | Proj::Subslice(..))) && !p.proj.contains(&Proj::Deref) {
+                        p.at = Some(b.pat);
+                    }
+                    Rvalue::Use(Operand::Use(p))
+                }
                 (BindingMode::Ref(m), _) => {
                     // (Conflicts are the binding's.)
                     let mut p = b.place;
@@ -2414,8 +2444,11 @@ impl<'a, 's> Builder<'a, 's> {
                 if let Some(res) = self.res(pat) {
                     return self.path_test(pat, pat, res.clone(), p, fail);
                 }
+                let mut p = p;
                 if let Some(&sub) = kids.iter().find(|&&c| !matches!(self.ast.kind(c), Kind::Keyword | Kind::Name)) {
                     self.match_pat(sub, p.clone(), fail)?;
+                    // (The whole, taken after its parts, is at the binding.)
+                    p.at = Some(pat);
                 }
                 let mode = self.tables.bindings.get(&pat).copied().unwrap_or(BindingMode::Value);
                 self.binds.push(Bind { pat, place: p, mode });
@@ -2512,6 +2545,16 @@ impl<'a, 's> Builder<'a, 's> {
                 for (i, &alt) in kids.iter().enumerate() {
                     let last = i + 1 == kids.len();
                     let next = if last { fail } else { Some(self.new_block()) };
+                    if let Some(nb) = next
+                        && !last
+                    {
+                        // (Every alternative counts, even one an earlier
+                        // that cannot fail makes unreachable.)
+                        let body = self.new_block();
+                        let c = Operand::Const("<which alternative>".into(), self.bool_ty());
+                        self.branch(c, body, nb, pat);
+                        self.at(body);
+                    }
                     self.match_pat(alt, p.clone(), next)?;
                     // This alternative's bindings, now it has matched.
                     self.flush_binds(mark, pat);

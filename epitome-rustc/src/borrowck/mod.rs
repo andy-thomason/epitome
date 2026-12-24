@@ -125,7 +125,10 @@ impl Session {
                         }))
                         .unwrap_or_default();
                         for raw in found {
-                            out.push(self.diagnostic_at(ast, raw.node, cfg.krate, raw.kind));
+                            let mut d = self.diagnostic_at(ast, raw.node, cfg.krate, raw.kind);
+                            // (Two errors at one place, for two fields, are two.)
+                            d.col += raw.sub as usize;
+                            out.push(d);
                         }
                     }
                     out

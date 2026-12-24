@@ -47,6 +47,9 @@ struct Shape {
     /// The item's own `where` predicates.
     preds: Vec<String>,
     body: Body,
+    /// `#[repr(packed)]`: a field is read by value (a reference to it may
+    /// not be aligned).
+    packed: bool,
 }
 
 fn fields(ast: &Ast, node: NodeId) -> Fields {
@@ -122,7 +125,13 @@ fn shape(ast: &Ast, item: NodeId) -> Option<Shape> {
         ),
         _ => return None,
     };
-    Some(Shape { name, params, type_params, args, preds, body })
+    let packed = ast.children(item).iter().any(|&a| {
+        ast.kind(a) == Kind::Attribute && {
+            let t = ast.text(a);
+            t.contains("repr") && t.contains("packed")
+        }
+    });
+    Some(Shape { name, params, type_params, args, preds, body, packed })
 }
 
 impl Shape {
@@ -168,10 +177,11 @@ fn build(path: &str, f: &Fields, values: &[String]) -> String {
 }
 
 /// `&self.a` for each field of a struct.
-fn self_fields(f: &Fields, of: &str) -> Vec<String> {
+fn self_fields(f: &Fields, of: &str, packed: bool) -> Vec<String> {
+    let r = if packed { |x: String| format!("&{{ {x} }}") } else { |x: String| format!("&{x}") };
     match f {
-        Fields::Named(names) => names.iter().map(|n| format!("&{of}.{n}")).collect(),
-        Fields::Tuple(n) => (0..*n).map(|i| format!("&{of}.{i}")).collect(),
+        Fields::Named(names) => names.iter().map(|n| r(format!("{of}.{n}"))).collect(),
+        Fields::Tuple(n) => (0..*n).map(|i| r(format!("{of}.{i}"))).collect(),
         Fields::Unit => Vec::new(),
     }
 }
@@ -267,6 +277,8 @@ fn variant_index(variants: &[(String, Fields, bool)], of: &str) -> String {
 /// none.
 pub fn derive(ast: &Ast, item: NodeId, which: &str) -> Result<String, ErrorKind> {
     let s = shape(ast, item).ok_or(ErrorKind::DeriveTarget)?;
+    // (rustc's `PartialOrd` for one is not reported.)
+    let pk = s.packed && which != "PartialOrd";
     let text = match which {
         "Copy" => s.imp("::core::marker::Copy", ""),
         "Eq" => s.imp("::core::cmp::Eq", ""),
@@ -274,7 +286,7 @@ pub fn derive(ast: &Ast, item: NodeId, which: &str) -> Result<String, ErrorKind>
             let body = match &s.body {
                 Body::Struct(f) => {
                     let vals: Vec<String> =
-                        self_fields(f, "self").iter().map(|r| format!("::core::clone::Clone::clone({r})")).collect();
+                        self_fields(f, "self", pk).iter().map(|r| format!("::core::clone::Clone::clone({r})")).collect();
                     build("Self", f, &vals)
                 }
                 Body::Union => "*self".to_string(),
@@ -296,7 +308,7 @@ pub fn derive(ast: &Ast, item: NodeId, which: &str) -> Result<String, ErrorKind>
         }
         "Debug" => {
             let body = match &s.body {
-                Body::Struct(f) => debug_expr(&s.name, f, &self_fields(f, "self")),
+                Body::Struct(f) => debug_expr(&s.name, f, &self_fields(f, "self", pk)),
                 Body::Union => return Err(ErrorKind::DeriveOnUnion("Debug".into())),
                 Body::Enum(vs) if vs.is_empty() => "match *self {}".to_string(),
                 Body::Enum(vs) => {
@@ -342,8 +354,8 @@ pub fn derive(ast: &Ast, item: NodeId, which: &str) -> Result<String, ErrorKind>
         "PartialEq" => {
             let body = match &s.body {
                 Body::Struct(f) => {
-                    let a = self_fields(f, "self");
-                    let b = self_fields(f, "other");
+                    let a = self_fields(f, "self", pk);
+                    let b = self_fields(f, "other", pk);
                     let parts: Vec<String> = a.iter().zip(&b).map(|(x, y)| format!("*{x} == *{y}")).collect();
                     if parts.is_empty() { "true".to_string() } else { parts.join(" && ") }
                 }
@@ -371,7 +383,7 @@ pub fn derive(ast: &Ast, item: NodeId, which: &str) -> Result<String, ErrorKind>
         "PartialOrd" | "Ord" => {
             let partial = which == "PartialOrd";
             let body = match &s.body {
-                Body::Struct(f) => compare_chain(&self_fields(f, "self"), &self_fields(f, "other"), partial),
+                Body::Struct(f) => compare_chain(&self_fields(f, "self", pk), &self_fields(f, "other", pk), partial),
                 Body::Union => return Err(ErrorKind::DeriveOnUnion(which.to_string())),
                 Body::Enum(vs) if vs.is_empty() => "match *self {}".to_string(),
                 Body::Enum(vs) => {
@@ -412,7 +424,7 @@ pub fn derive(ast: &Ast, item: NodeId, which: &str) -> Result<String, ErrorKind>
         "Hash" => {
             let hash = |x: &str| format!("::core::hash::Hash::hash({x}, state);");
             let body = match &s.body {
-                Body::Struct(f) => self_fields(f, "self").iter().map(|x| hash(x)).collect::<Vec<_>>().join(" "),
+                Body::Struct(f) => self_fields(f, "self", pk).iter().map(|x| hash(x)).collect::<Vec<_>>().join(" "),
                 Body::Union => return Err(ErrorKind::DeriveOnUnion("Hash".into())),
                 Body::Enum(vs) if vs.is_empty() => "match *self {}".to_string(),
                 Body::Enum(vs) => {

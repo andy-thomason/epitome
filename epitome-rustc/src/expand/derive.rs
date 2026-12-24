@@ -19,7 +19,7 @@ use crate::pretty::pretty_node;
 
 /// The derives this module writes.
 pub const BUILTIN_DERIVES: &[&str] =
-    &["Clone", "Copy", "Debug", "Default", "PartialEq", "Eq", "PartialOrd", "Ord", "Hash"];
+    &["Reborrow", "CoerceShared", "Clone", "Copy", "Debug", "Default", "PartialEq", "Eq", "PartialOrd", "Ord", "Hash"];
 
 /// A struct's or variant's fields.
 enum Fields {
@@ -291,6 +291,39 @@ pub fn derive(ast: &Ast, item: NodeId, which: &str) -> Result<String, ErrorKind>
     let pk = s.packed && which != "PartialOrd";
     let text = match which {
         "Copy" => s.imp("::core::marker::Copy", ""),
+        "Reborrow" => s.imp("::core::marker::Reborrow", ""),
+        "CoerceShared" => {
+            // The target is named by `#[coerce_shared(Target)]`.
+            let mut target = None;
+            for &a in ast.children(item) {
+                if ast.kind(a) != Kind::Attribute {
+                    continue;
+                }
+                let t = ast.text(a);
+                if let Some(i) = t.find("coerce_shared(") {
+                    let rest = &t[i + "coerce_shared(".len()..];
+                    let (mut depth, mut end) = (0i32, None);
+                    for (j, c) in rest.char_indices() {
+                        match c {
+                            '(' | '<' => depth += 1,
+                            '>' => depth -= 1,
+                            ')' if depth == 0 => {
+                                end = Some(j);
+                                break;
+                            }
+                            ')' => depth -= 1,
+                            _ => {}
+                        }
+                    }
+                    target = end.map(|e| rest[..e].trim().to_string());
+                }
+            }
+            let Some(target) = target else { return Err(ErrorKind::DeriveTarget) };
+            let generics = if s.params.is_empty() { String::new() } else { format!("<{}>", s.params.join(", ")) };
+            let args = if s.args.is_empty() { String::new() } else { format!("<{}>", s.args.join(", ")) };
+            let wh = if s.preds.is_empty() { String::new() } else { format!(" where {}", s.preds.join(", ")) };
+            format!("#[automatically_derived] impl{generics} ::core::marker::CoerceShared<{target}> for {}{args}{wh} {{}}", s.name)
+        }
         "Eq" => s.imp("::core::cmp::Eq", ""),
         "Clone" => {
             let body = match &s.body {

@@ -238,6 +238,10 @@ pub struct Cfg {
     pub upvars: Vec<(bool, bool, Ty)>,
     /// Variables whose declared type is a reference to 'static.
     pub static_vars: Vec<Local>,
+    /// Locals standing for `#[thread_local]` statics.
+    pub thread_locals: Vec<Local>,
+    /// Temporaries holding the fake borrow of a scrutinee that guards run under.
+    pub fakes: Vec<Local>,
     /// The `move` closures made here.
     pub move_closures: Vec<ClosureId>,
 }

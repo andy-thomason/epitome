@@ -199,7 +199,7 @@ impl<'a, 's> Builder<'a, 's> {
             types: &cx.res.types[k as usize][file as usize],
             k,
             file,
-            cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new(), move_closures: Vec::new() },
+            cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new(), thread_locals: Vec::new(), fakes: Vec::new(), move_closures: Vec::new() },
             static_pats: Vec::new(),
             cur: None,
             scopes: Vec::new(),
@@ -873,6 +873,9 @@ impl<'a, 's> Builder<'a, 's> {
             let sast = &self.cx.crates[def.krate as usize].files[def.file as usize].ast;
             let mutable = sast.children(def.node).iter().any(|&c| sast.kind(c) == Kind::Keyword && sast.token(c).0 == "mut");
             let l = self.new_local(t, LocalKind::Static, Some(def.name.to_string()), mutable, None);
+            if crate::session::has_attribute(sast, def.node, "thread_local") {
+                self.cfg.thread_locals.push(l);
+            }
             self.register(l, false);
             self.emit(StmtKind::StorageLive(l), n);
             let p = Place::local(l, t);
@@ -2014,6 +2017,8 @@ impl<'a, 's> Builder<'a, 's> {
             let d = self.temp(self.usize_ty(), n);
             self.assign(&d, Rvalue::Discriminant(scrut.clone()), n);
         }
+        // (Only what a pattern looks at is held against a guard.)
+        let tests = arm_pats.iter().any(|&p| self.ast.kind(p) != Kind::WildPat && !(self.ast.kind(p) == Kind::IdentPat && self.res(p).is_none()));
         let join = self.new_block();
         for &arm in &kids[1..] {
             if self.ast.kind(arm) != Kind::MatchArm {
@@ -2041,6 +2046,14 @@ impl<'a, 's> Builder<'a, 's> {
                 && self.ast.kind(g) == Kind::Guard
             {
                 let later = self.flush_binds_guarded(mark, arm);
+                // The scrutinee is borrowed (shallowly) while the guard runs.
+                let fake = tests.then(|| {
+                    let rt = self.tcx().mk(TyKind::Ref(Mutbl::Not, scrut.ty));
+                    let f = self.temp(rt, g);
+                    self.cfg.fakes.push(f.local);
+                    self.assign(&f, Rvalue::Ref(Mutbl::Not, scrut.clone()), g);
+                    f
+                });
                 let ge = self.ast.children(g)[0];
                 // A guard runs once for each alternative of an or-pattern that
                 // matches (while it fails): twice stands for those.
@@ -2064,6 +2077,10 @@ impl<'a, 's> Builder<'a, 's> {
                     self.at(body);
                 } else {
                     self.cond(ge, next)?;
+                }
+                if let Some(fake) = fake {
+                    let sink = self.temp(fake.ty, g);
+                    self.assign(&sink, Rvalue::Use(Operand::Use(fake)), g);
                 }
                 self.rebind(later, arm);
                 i = 2;

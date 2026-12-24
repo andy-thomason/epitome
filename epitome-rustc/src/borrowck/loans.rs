@@ -1694,7 +1694,12 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         }
         if let RTy::Param(p) = &sig.output
             && borrows(self.cx, dest_ty)
-            && sig.bounds.iter().any(|(t, b)| matches!(t, RTy::Param(q) if q == p) && !b.args.is_empty())
+            && (sig.bounds.iter().any(|(t, b)| matches!(t, RTy::Param(q) if q == p) && !b.args.is_empty())
+                // (`From::from(x)`, `x.into()`: the result holds what `x` does.)
+                || sig::parent_of(cx.r, d).is_some_and(|q| {
+                    let def = &cx.r.defs[q.0 as usize];
+                    def.kind == crate::resolve::DefKind::Trait && matches!(&*def.name, "From" | "Into" | "FromResidual")
+                }))
             && !proj_static
             && !opaque_static
             && !sig.inputs.iter().any(|t| matches!(t, RTy::Param(q) if q == p))

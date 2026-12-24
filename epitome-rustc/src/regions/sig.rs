@@ -198,6 +198,8 @@ struct B<'c, 's> {
     under_box: u32,
     /// The function takes `&self` (what it lends is not `Self`'s own).
     self_by_ref: bool,
+    /// In `Try`'s methods, `Self::Output` holds what `Self` does (`?`).
+    tie_output: bool,
     /// Reading an impl's header: elided lifetimes are the impl's.
     header: Option<u32>,
     /// The aliases being expanded.
@@ -475,7 +477,7 @@ impl<'c, 's> B<'c, 's> {
                 let name = last.and_then(|s| ast.children(s).first().copied()).map(|n| ast.token(n).0).unwrap_or("");
                 match *base {
                     // (An iterator's `Item` holds what the iterator does, even through `&mut self`.)
-                    _ if self.under_ref > 0 || self.self_by_ref && (name != "Item" || self.under_box > 0) || name == "Output" => {}
+                    _ if self.under_ref > 0 || self.self_by_ref && (name != "Item" || self.under_box > 0) || name == "Output" && !self.tie_output => {}
                     Res::Generic(n) => {
                         if let Some(pid) = self.tcx.param_at.get(&(self.k as u32, self.file as u32, n)).copied()
                             && !self.tcx.params[pid.0 as usize].is_const
@@ -900,9 +902,11 @@ pub fn fn_regions<'s>(crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt
         under_ref: 0,
         under_box: 0,
         self_by_ref: false,
+        tie_output: false,
         header: None,
         expanding: Vec::new(),
     };
+    b.tie_output = parent_of(r, d).is_some_and(|p| r.defs[p.0 as usize].kind == DefKind::Trait && r.defs[p.0 as usize].name == "Try");
     let mut out = FnRegions::default();
     // The impl's or trait's lifetimes (always parameters of the item), then its own.
     if let Some(p) = parent_of(r, d) {
@@ -1047,6 +1051,7 @@ pub fn adt_fields<'s>(crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt
         under_ref: 0,
         under_box: 0,
         self_by_ref: false,
+        tie_output: false,
         header: None,
         expanding: Vec::new(),
     };

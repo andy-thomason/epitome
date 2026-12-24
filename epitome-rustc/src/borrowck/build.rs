@@ -1333,6 +1333,10 @@ impl<'a, 's> Builder<'a, 's> {
         let mut stack = vec![root];
         let mut tys = Vec::new();
         while let Some(n) = stack.pop() {
+            // (Items inside the initialiser, such as the `static` a `thread_local!` makes, are not values of it.)
+            if n != root && matches!(ast.kind(n), Kind::Fn | Kind::Struct | Kind::Union | Kind::Enum | Kind::Trait | Kind::Impl | Kind::Mod | Kind::Const | Kind::Static) {
+                continue;
+            }
             stack.extend_from_slice(ast.children(n));
             if matches!(ast.kind(n), Kind::Call | Kind::MethodCall | Kind::StructExpr | Kind::Tuple | Kind::Array | Kind::ArrayRepeat)
                 && let Some(Some(t)) = types.get(n.0 as usize)

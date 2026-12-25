@@ -956,6 +956,12 @@ impl<'a, 's> Builder<'a, 's> {
                 }
             }
             Kind::Paren | Kind::AttrExpr => return self.expr_place(*kids.last().unwrap()),
+            // `unwrap_binder!(b).0`: the binder's own place, as the type inside.
+            Kind::Builtin if self.ast.token(kids[0]).0 == "unwrap_binder" && kids.len() >= 2 && self.ast.kind(kids[1]) == Kind::PathExpr => {
+                let mut p = self.expr_place(kids[1])?;
+                p.ty = self.ty(n)?;
+                return Ok(p);
+            }
             Kind::Field => {
                 let base = self.expr_place(kids[0])?;
                 let name = self.ast.token(kids[1]).0;

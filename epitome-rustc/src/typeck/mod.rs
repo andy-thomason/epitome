@@ -286,9 +286,12 @@ impl<'a, 's> Solver<'a, 's> {
             return true;
         }
         let s = self.cx.probe();
+        self.cx.select_cycle = false;
         let sel = self.cx.select(t, copy, &[], 0);
+        // (A `Copy` that needs itself overflows: rustc takes that as not `Copy`.)
+        let cycle = std::mem::take(&mut self.cx.select_cycle);
         self.cx.rollback(s);
-        !matches!(sel, traits::Select::No)
+        !matches!(sel, traits::Select::No) && !cycle
     }
 
     /// Whether `t` may implement the lang-item trait `lang` at `targs`: unless

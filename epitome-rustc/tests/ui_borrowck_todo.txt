@@ -22,7 +22,6 @@ borrowck/alias-liveness/rpitit-hide-lifetime-for-swap.rs#edition2015: no diagnos
 borrowck/alias-liveness/rpitit-hide-lifetime-for-swap.rs#polonius_alpha: no diagnostics (missing E0515@33)
 borrowck/anonymous-region-in-apit.rs: no diagnostics (missing E0521@8)
 borrowck/const-fn-ptr-borrow-annotation.rs: no diagnostics (missing E0597@11)
-borrowck/copy-overflow.rs: no diagnostics (missing E0507@12)
 borrowck/fn-item-check-trait-ref.rs: no diagnostics (missing E0716@13)
 borrowck/issue-93078.rs: no diagnostics (missing E0596@11)
 borrowck/mut-borrow-conflict-in-closures-vec.rs: no diagnostics (missing E0499@8 E0499@17)

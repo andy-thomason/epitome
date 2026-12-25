@@ -774,6 +774,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         universal: true,
                         use_node: None,
                         deref_only: false,
+                        region: None,
                     });
                     let mut slots: Vec<Set> = vec![Vec::new(); cx.slots(ty) as usize];
                     slots[1] = vec![id];

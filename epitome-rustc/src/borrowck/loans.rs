@@ -110,6 +110,13 @@ impl<'a, 's> Cx<'a, 's> {
         ast.child(def.node, crate::ast::Kind::Generics).is_some_and(|g| ast.children(g).iter().any(|&p| ast.kind(p) == crate::ast::Kind::LifetimeParam))
     }
 
+    /// Whether the associated type `d` has a lifetime parameter with bounds (`'b: 'a`).
+    fn has_bounded_lifetime_param(&self, d: DefId) -> bool {
+        let def = &self.r.defs[d.0 as usize];
+        let ast = &self.crates[def.krate as usize].files[def.file as usize].ast;
+        ast.child(def.node, crate::ast::Kind::Generics).is_some_and(|g| ast.children(g).iter().any(|&p| ast.kind(p) == crate::ast::Kind::LifetimeParam && ast.child(p, crate::ast::Kind::Bounds).is_some()))
+    }
+
     fn lifetimes(&self, d: DefId) -> u32 {
         self.var.of(d).map_or(0, |ps| ps.iter().filter(|p| p.kind == ParamKind::Lifetime).count() as u32)
     }
@@ -1119,6 +1126,8 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 }
                 TyKind::Array(e, _) | TyKind::Slice(e) => m.extend(self.drop_mask(solver, e, depth + 1).iter()),
                 TyKind::Dyn(_) => m.push(true),
+                // (A GAT's value may have a destructor that reads what it borrows.)
+                TyKind::Projection(d, _) if cx.has_bounded_lifetime_param(d) => m.push(true),
                 _ => {}
             }
         }
@@ -2015,6 +2024,10 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         let mut ids = self.live_loans(st, live);
         if !self.scope.is_empty() && !matches!(acc.kind, Kind::Dead | Kind::DropAt) {
             for &l in &self.scope {
+                // (A shallow read, such as a slice's length, is not in the way of an element's loan.)
+                if acc.shallow && self.loans[l as usize].place.proj.iter().any(|p| matches!(p, Proj::Index(..))) {
+                    continue;
+                }
                 union_into(&mut ids, &vec![l]);
             }
         }

@@ -377,6 +377,47 @@ before-borrowck typeck failures) are out of scope: about 100 of 208.
 Counts above are estimates from filename/code, to be fixed in step 0 by the
 log (c).
 
+**Step 2: reporting and opaque types (active; PARTIAL).**
+Fixed, in `solver/shadow.rs` (one new `ErrorKind::BorrowedByDestructor`, E0713, in `error.rs`):
+- E0515 is reported at the node of the edge that carries the loan into the returned value (the
+  return site), not at the loan; the search for that edge does not pass through universal regions
+  (that would join every use of `'static`). A loan that reaches the return place but is also held by a
+  `let x: &'static T` is blamed on the annotation (E0597 at the loan; the annotation adds `x: 'static`).
+- A borrow of a field of a local whose type has a `Drop` impl (not `#[may_dangle]`) gives E0713 ("borrow may
+  still be in use when destructor runs"; rustc's code, not E0597). An `impl Trait` return with a loan of a
+  non-parameter local gives E0597, as rustc does.
+- The call's argument types are well-formed: `&'r &'s T` adds `'s: 'r`. E0521 joins the codes the active
+  mode may add.
+- `impl Trait` and GAT-projection results capture invariantly: the slots of type parameters that sit in an
+  invariant place of an argument (and, from edition 2024 or in a projection, regions in such a place) are
+  tied both ways to the result's one slot; the result is then not also related to what the signature
+  names (one slot would join them). Opaque and projection slots are invariant in `inv_slots`. Only slots
+  the argument already holds invariantly are tied, a projection only to what it names (a tie to
+  everything made a false E0515 in `core::array::try_map`: dropped).
+- Dedupe: a solver error is dropped if the old checker has the same (code, line); E0597/E0713/E0521 also
+  if the old checker has that code anywhere in the body (rustc reports one per local).
+
+Entries removed from the todo list: `borrowck-fn-in-const-c` became "extra E0597@17" -> now passes with
+E0713; `ice-on-non-ref-sig-ty` (wrong -> missing E0521@13 only), `cow-into-owned-suggestion`,
+`impl-on-dyn-trait-with-implicit-static-bound-needing-more-suggestions`, `rpit-hide-lifetime-for-swap#edition2024`,
+`rpit-hide-lifetime-in-type-arg-for-swap` (2015, 2024), `rpitit-hide-lifetime-for-swap#edition2024` (the
+2015 revision passed already), and all non-polonius revisions of `gat-hide-lifetime-for-swap` and
+`gat-hide-lifetime-in-type-arg-for-swap`. The `polonius_alpha` revisions stay: the solver does not run on
+polonius crates.
+
+Not done: `ice-on-non-ref-sig-ty` E0521 (an impl method's regions are all taken as tied, so
+`'a: 'static` is not a failure; needs the impl header's implied bounds), `higher-ranked-outlives-for-capture`
+(`for<'a> Outlives<'a>` as `'static`, a known bug), `escaping-bounds-2` (the GAT's declared `'a: 'b: 'c`
+bounds), step 3 (erased `dyn` bounds; user annotations other than `let x: &'static`).
+
+Gates: std test ok (no new rejections), `check_pass_tests_are_accepted`: only the three known failures,
+timing within noise of solver off (7.6-9.7 s off, 9.3-9.5 s on, machine busy).
+Shadow table over the remaining todo list (159 entries; 14 fully fixed by the solver alone): missing found
+E0515 6/16, E0499 7/25, E0505 2/11, E0502 1/15, E0716 1/17, E0597 1/58; extras avoided E0499 3/3, E0716 6/6,
+E0505 1/1, E0521 1/1, E0597 1/14; 18 solver-only errors in the todo tests.
+Next: the impl-header implied bounds (E0521), GAT/assoc-type declared bounds, annotations and casts as
+constraints (step 3), then the pattern and closure families.
+
 ## 4. Data structures and complexity
 
 - `RegionVid(u32)`; `Universal` table (`Vec<RegionKind>`), a dense bitmatrix

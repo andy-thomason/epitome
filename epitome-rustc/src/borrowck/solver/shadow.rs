@@ -495,8 +495,8 @@ impl B<'_, '_, '_> {
                 Sym::ParAny(_) => None,
             }
         };
-        let mut inv_pm: Vec<u32> = Vec::new();
-        let late = matches!(self.cx.crates[self.cfg.krate as usize].edition, crate::lexer::Edition::E2024);
+        let mut inv_pm: Vec<(u32, Sym)> = Vec::new();
+        let late = matches!(self.cx.crates[self.cfg.krate as usize].edition, crate::lexer::Edition::E2024) || matches!(sig.output, RTy::Proj(_));
         for (a, inp) in args.iter().zip(sig.inputs.iter()) {
             let Some((p, (s, len))) = self.operand(a) else { continue };
             let mut d = Vec::new();
@@ -517,7 +517,7 @@ impl B<'_, '_, '_> {
                         self.edge(rv, s + k, node);
                         // (Before edition 2024 an `impl Trait` captures only the lifetimes it names.)
                         if matches!(y, Sym::Par(..)) || (matches!(y, Sym::Reg(_)) && late) {
-                            inv_pm.push(rv);
+                            inv_pm.push((rv, y.clone()));
                         }
                     }
                 }
@@ -688,11 +688,23 @@ impl B<'_, '_, '_> {
         // An `impl Trait` result captures the type parameters of the function, invariantly: what a
         // parameter holds in an invariant place is tied to the result (what it holds elsewhere is not read).
         let mut tied = false;
-        if matches!(sig.output, RTy::Opaque(..))
+        if matches!(sig.output, RTy::Opaque(..) | RTy::Proj(_))
             && let Some((s, 1)) = self.range(dest)
         {
+            // (A projection holds only what it names; an `impl Trait` captures every type parameter.)
+            if matches!(sig.output, RTy::Proj(_)) {
+                let mut named = Vec::new();
+                crate::borrowck::loans::params(&sig.output, &mut named);
+                let mut regs = Vec::new();
+                sig.output.regions(&mut regs);
+                inv_pm.retain(|(_, y)| match y {
+                    Sym::Par(p, _) => named.contains(&Sym::ParAny(*p)),
+                    Sym::Reg(r) => regs.contains(r),
+                    Sym::ParAny(_) => false,
+                });
+            }
             tied = !inv_pm.is_empty();
-            for &v in &inv_pm {
+            for &(v, _) in &inv_pm {
                 self.edge(v, s, node);
                 self.edge(s, v, node);
             }
@@ -1605,7 +1617,7 @@ fn inv_slots(cx: &Cx<'_, '_>, t: Ty, inv: bool, out: &mut Vec<bool>) {
         }
         TyKind::Array(e, _) | TyKind::Slice(e) => inv_slots(cx, e, inv, out),
         // (An `impl Trait` is invariant in what it captures.)
-        TyKind::Opaque(..) => out.push(true),
+        TyKind::Opaque(..) | TyKind::Projection(..) => out.push(true),
         _ => {}
     }
     out.resize(start + want, false);

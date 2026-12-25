@@ -314,7 +314,7 @@ pub(crate) fn desc(cx: &Cx, t: &RTy, ty: Ty, out: &mut Vec<Vec<Sym>>) {
                     t.regions(&mut regs);
                     params(t, &mut v);
                 }
-                RArg::Const => {}
+                RArg::Const | RArg::Assoc(_) => {}
             }
         }
         v.extend(regs.into_iter().map(Sym::Reg));

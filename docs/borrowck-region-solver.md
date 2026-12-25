@@ -674,3 +674,20 @@ Table (shadow, todo list now 88 entries; 89 with errors before the table was rer
 E0506 3/13, E0521 0/13, E0716 0/9; extras avoided E0499 3/3, E0716 5/5.
 Gates: std test ok; `check_pass_tests_are_accepted` 4269 pass, only the three known failures; solver off/on alternated 3 times
 (std test): 6.79/6.82/7.35 s vs 7.29/7.42/7.92 s (+8%).
+
+*5.4 Generic associated types' declared bounds.* `RArg::Assoc(DefId)` is appended to the arguments of a `RTy::Proj` that
+names a GAT with lifetime arguments (`T::Gat<'a, '_, 'static>`); the associated type is found by name and lifetime count
+among the trait-declared associated types with only lifetime parameters (`gat_named`; none or ambiguous: nothing is
+assumed). At a call, the declared outlives bounds of that type (`type Gat<'a: 'b, 'b: 'c, 'c>`, read by `adt_bounds`,
+now also for `AssocType`) are edges between the region arguments of each such `Proj` in the callee's signature, including a
+`Bound` region of a `fn` pointer (`'_` in `fn(T::Gat<..>)`). Also: a call of a `const fn` is promoted in a fn body only if the
+callee is `#[rustc_promotable]` (before, `&String::new()` was taken as promoted, so its E0716 was never reported).
+Fixed: `borrowck/alias-liveness/escaping-bounds-2`, `higher-ranked-outlives-for-capture` (the second only by the
+promotion rule).
+Not done: `hrtb-implied-1/2/3` (`for<'a> I::Item<'a>: Debug` as "for all 'a", a known bug), `issue-74684-1`
+(normalising `F<'a> = [u8]` through the `Fun<F<'a> = [u8]>` bound), `check-trait-object-bounds-3`,
+`check-normalized-sig-for-wf` (implied bounds of normalised signatures), `local-outlives-static-via-hrtb`
+(`for<'a> G: Outlives<'a>` with a blanket `T: 'this` impl is `G: 'static`). Step (1) of the plan (typeck user substitutions
+of paths and turbofish types in the cfg) was not started.
+Gates: std ok; `check_pass_tests_are_accepted` 4269 pass, only the three known failures; std test solver off/on x3:
+6.90/6.75/8.11 vs 8.37/7.09/7.36 s (about +6%).

@@ -238,3 +238,20 @@ fn captured_after_move_used_twice() {
         take(x); //~ E0382
     });
 }
+
+fn assign_parts_of_moved() {
+    let mut t = (S(0), 0);
+    take(t);
+    t.0 = S(1); //~ E0382
+    t.1 = 2;
+    take(t.0);
+}
+
+// Errors about one moved place are told apart by where it was moved: a
+// second move after the first error is a second error.
+fn second_move_after_error() {
+    let t = (S(0), S(1));
+    let (_a, _b) = t;
+    take(t.1); //~ E0382
+    let _r = &t.1; //~ E0382
+}

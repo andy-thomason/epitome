@@ -81,6 +81,9 @@ struct State {
     uninit: Bits,
     moved: Bits,
     init: Bits,
+    /// Where each moved path was moved (those that reach here): rustc tells
+    /// errors about one path apart by these.
+    sites: std::collections::BTreeSet<(usize, NodeId)>,
 }
 
 impl State {
@@ -88,7 +91,9 @@ impl State {
         let a = self.uninit.union(&o.uninit);
         let b = self.moved.union(&o.moved);
         let c = self.init.union(&o.init);
-        a | b | c
+        let n = self.sites.len();
+        self.sites.extend(o.sites.iter().copied());
+        a | b | c | (self.sites.len() != n)
     }
 }
 
@@ -434,7 +439,7 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
         let n = self.paths.len();
         let reach = self.cfg.reachable();
         // At the start: the parameters have values, nothing else does.
-        let mut entry = State { uninit: Bits::new(n), moved: Bits::new(n), init: Bits::new(n) };
+        let mut entry = State { uninit: Bits::new(n), moved: Bits::new(n), init: Bits::new(n), sites: Default::default() };
         for (i, d) in self.cfg.locals.iter().enumerate() {
             let root = self.index[&(Local(i as u32), Vec::new())];
             let arg = d.kind == LocalKind::Arg;
@@ -443,7 +448,7 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
                 entry.init.set(p, arg);
             }
         }
-        let empty = State { uninit: Bits::new(n), moved: Bits::new(n), init: Bits::new(n) };
+        let empty = State { uninit: Bits::new(n), moved: Bits::new(n), init: Bits::new(n), sites: Default::default() };
         let mut states: Vec<Option<State>> = vec![None; self.cfg.blocks.len()];
         states[0] = Some(entry);
         let mut work: Vec<Block> = vec![Cfg::ENTRY];
@@ -711,7 +716,7 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
         {
             self.err(ErrorKind::Uninitialized, node, Some(local));
         } else if let Some(&m) = related.iter().filter(|&&r| st.moved.get(r)).min() {
-            self.key = m;
+            self.key = self.site_key(st, m);
             // (Of a closure's captured variable: which one.)
             if local == Local(1) && self.cfg.closure.is_some() {
                 let mut at = path;
@@ -830,13 +835,28 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
             for q in v {
                 for &r in &self.paths[q].below.clone() {
                     st.moved.set(r, true);
+                    st.sites.insert((r, node));
                 }
             }
         } else if stop == Stop::No {
             for &q in &self.paths[path].below.clone() {
                 st.moved.set(q, true);
+                st.sites.insert((q, node));
             }
         }
+    }
+
+    /// What errors about the moved path `m` are told apart by: where it was
+    /// moved (the set of places, as rustc has it).
+    fn site_key(&self, st: &State, m: usize) -> usize {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut any = false;
+        for (q, n) in st.sites.range((m, NodeId(0))..(m + 1, NodeId(0))) {
+            (q, n).hash(&mut h);
+            any = true;
+        }
+        if any { (h.finish() as usize) | 1 } else { m }
     }
 
     fn assign(&mut self, dest: &Place, node: NodeId, st: &mut State) {
@@ -858,7 +878,7 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
                     }
                     u = self.paths[x].parent;
                 }
-                self.key = m;
+                self.key = self.site_key(st, m);
                 self.err(ErrorKind::AssignToPartOfMoved, node, Some(dest.local));
                 break;
             }
@@ -876,6 +896,7 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
             }
         }
         for &q in &self.paths[path].below.clone() {
+            st.sites.retain(|(p, _)| *p != q);
             st.uninit.set(q, false);
             st.moved.set(q, false);
             st.init.set(q, true);

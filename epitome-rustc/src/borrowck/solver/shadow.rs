@@ -457,6 +457,15 @@ fn universals(cx: &Cx<'_, '_>, cfg: &Cfg) -> (FastMap<Region, u32>, Universals, 
             rel.add(x as usize, y as usize);
         }
     }
+    // (What an impl's header implies is not read: its regions are taken as tied.)
+    let from_impl = sig.lifetimes.iter().any(|l| l.parent) || uni.keys().any(|r| matches!(r, Region::ImplAnon(_)));
+    if from_impl {
+        for a in 0..uni.len() {
+            for b2 in 0..uni.len() {
+                rel.add(a, b2);
+            }
+        }
+    }
     rel.close();
     (uni, rel, Some(sig))
 }
@@ -552,7 +561,35 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>) -> Option<An
         cfg.locals.iter().map(|l| (cx.slots(l.ty) > 0).then(|| { n += 1; n - 1 })).collect()
     };
     let nd = dense.iter().flatten().count();
-    let drops: Vec<bool> = cfg.locals.iter().map(|l| cx.slots(l.ty) > 0 && solver.has_drop_impl(l.ty)).collect();
+    // (A local moved whole somewhere may not be dropped: that is a conditional drop, not a use.)
+    let mut moved = vec![false; nl];
+    let mut note_move = |o: &Operand, moved: &mut Vec<bool>| {
+        if let Operand::Use(p) = o
+            && p.proj.is_empty()
+        {
+            moved[p.local.0 as usize] = true;
+        }
+    };
+    for blk in &order {
+        let data = &cfg.blocks[blk.0 as usize];
+        for s in &data.stmts {
+            if let StmtKind::Assign(_, rv) = &s.kind {
+                match rv {
+                    Rvalue::Use(o) | Rvalue::Cast(o, _) | Rvalue::Unary(_, o) | Rvalue::Repeat(o, _) => note_move(o, &mut moved),
+                    Rvalue::Binary(_, a, b2) => {
+                        note_move(a, &mut moved);
+                        note_move(b2, &mut moved);
+                    }
+                    Rvalue::Aggregate(_, os) => os.iter().for_each(|o| note_move(o, &mut moved)),
+                    _ => {}
+                }
+            }
+        }
+        if let Some((Term::Call { args, .. }, _)) = &data.term {
+            args.iter().for_each(|o| note_move(o, &mut moved));
+        }
+    }
+    let drops: Vec<bool> = cfg.locals.iter().enumerate().map(|(i, l)| cx.slots(l.ty) > 0 && !moved[i] && solver.has_drop_impl(l.ty)).collect();
     let place_uses = |p: &Place, out: &mut Vec<usize>| {
         out.push(p.local.0 as usize);
         for pr in &p.proj {
@@ -782,7 +819,8 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>) -> Option<An
     let call_dests: crate::hash::FastSet<u32> = order
         .iter()
         .filter_map(|bl| match &cfg.blocks[bl.0 as usize].term {
-            Some((Term::Call { dest, .. }, _)) if dest.proj.is_empty() => Some(dest.local.0),
+            // (A call of constants only may be promoted.)
+            Some((Term::Call { dest, args, .. }, _)) if dest.proj.is_empty() && args.iter().any(|a| matches!(a, Operand::Use(p) if !cfg.fn_paths.iter().any(|f| f.0 == p.local) && !matches!(cx.tcx.kind(p.ty), TyKind::FnDef(..) | TyKind::FnPtr(..)))) => Some(dest.local.0),
             _ => None,
         })
         .collect();
@@ -825,7 +863,7 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>) -> Option<An
             (owned, sb)
         };
         let ignored = shared_behind
-            || (local.kind == LocalKind::Static && !cfg.thread_locals.contains(&p.local))
+            || local.kind == LocalKind::Static
             || cfg.promoted_temps.contains(&p.local)
             || cfg.cell_temps.contains(&p.local)
             || cfg.fakes.contains(&p.local)
@@ -938,6 +976,8 @@ fn conflicts(cx: &Cx<'_, '_>, cfg: &Cfg, l: &Place, a: &Place, k: Acc) -> bool {
         match (&l.proj[i], &a.proj[i]) {
             (Proj::Field(x, _), Proj::Field(y, _)) if x != y => return false,
             (Proj::Downcast(x), Proj::Downcast(y)) if x != y => return false,
+            // (The parts of a slice pattern are taken as apart.)
+            (Proj::ConstIndex(..) | Proj::Subslice(..), Proj::ConstIndex(..) | Proj::Subslice(..)) if l.proj[i] != a.proj[i] => return false,
             _ => {}
         }
     }

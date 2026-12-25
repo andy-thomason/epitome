@@ -425,6 +425,8 @@ pub enum ErrorKind {
     DoesNotLiveLongEnough,
     TemporaryDropped,
     ReturnsLocalData,
+    /// A borrow of a field of a value with a destructor, still in use when it runs.
+    BorrowedByDestructor,
     /// A borrow that may still be in use when a destructor runs (E0713).
     BorrowedAtDrop,
     /// A thread-local variable borrowed past the end of the function (E0712).
@@ -583,6 +585,7 @@ impl ErrorKind {
             DoesNotLiveLongEnough => Code::E0597,
             TemporaryDropped => Code::E0716,
             ReturnsLocalData => Code::E0515,
+            BorrowedByDestructor => Code::E0713,
             BorrowedAtDrop => Code::E0713,
             ThreadLocalOutlives => Code::E0712,
             MutateInGuard => Code::E0510,
@@ -879,6 +882,7 @@ impl fmt::Display for ErrorKind {
             DoesNotLiveLongEnough => "a borrowed value does not live long enough",
             TemporaryDropped => "a temporary value is dropped while borrowed",
             ReturnsLocalData => "cannot return a value referencing data owned by the current function",
+            BorrowedByDestructor => "borrow may still be in use when destructor runs",
             BorrowedAtDrop => "borrow may still be in use when destructor runs",
             ThreadLocalOutlives => "thread-local variable borrowed past end of function",
             MutateInGuard => "cannot mutate in a match guard",

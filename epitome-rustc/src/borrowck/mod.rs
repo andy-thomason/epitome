@@ -101,6 +101,7 @@ impl Session {
                 .spawn_scoped(sc, || {
                     let mut out = Vec::new();
                     let mut at_one_place: std::collections::HashMap<(usize, usize), Vec<NodeId>> = Default::default();
+                    let mut moved_upvars: std::collections::HashMap<crate::ty::ClosureId, Vec<u32>> = Default::default();
                     let mut at_one_place_keys: std::collections::HashMap<(usize, usize), Vec<usize>> = Default::default();
                     let mut lcx = loans::Cx::new(tcx, r, crates, &var, &uses, &hr, &hr_tys);
                     lcx.ties = loans::closure_ties(&built.cfgs);
@@ -145,6 +146,44 @@ impl Session {
                             v
                         }))
                         .unwrap_or_default();
+                        // (A closure's body that uses a captured variable it has moved is the
+                        // error: not also where the closure captures a variable already moved.)
+                        if let Some(c) = cfg.closure {
+                            for raw in &found {
+                                if raw.kind == ErrorKind::UseOfMoved
+                                    && let Some(i) = raw.upvar
+                                {
+                                    moved_upvars.entry(c).or_default().push(i);
+                                }
+                            }
+                        }
+                        let mut found = found;
+                        if !moved_upvars.is_empty() {
+                            let mut sites: Vec<(NodeId, cfg::Local)> = Vec::new();
+                            for b in cfg.reachable() {
+                                let mut defs: crate::hash::FastMap<cfg::Local, cfg::Local> = Default::default();
+                                for st in &cfg.blocks[b.0 as usize].stmts {
+                                    let cfg::StmtKind::Assign(d, rv) = &st.kind else { continue };
+                                    if let cfg::Rvalue::CaptureRef(src) = rv
+                                        && d.proj.is_empty()
+                                    {
+                                        defs.insert(d.local, src.local);
+                                    }
+                                    if let cfg::Rvalue::Aggregate(cfg::AggKind::Closure(c), ops) = rv
+                                        && let Some(ups) = moved_upvars.get(c)
+                                    {
+                                        for &i in ups {
+                                            if let Some(cfg::Operand::Use(t)) = ops.get(i as usize)
+                                            {
+                                                // (A capture by value is the variable itself.)
+                                                sites.push((st.node, defs.get(&t.local).copied().unwrap_or(t.local)));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            found.retain(|raw| !(raw.kind == ErrorKind::UseOfMoved && raw.local.is_some_and(|l| sites.contains(&(raw.node, l)))));
+                        }
                         for raw in found {
                             let mut d = self.diagnostic_at(ast, raw.node, cfg.krate, raw.kind);
                             // (Two errors at one place, for two fields, are two.)

@@ -428,3 +428,14 @@ fn guard_field_reborrow() {
     let val: &_ = make_ref_guard(&mut r).r; //~ E0716
     use_ref(val);
 }
+
+// A borrow stored through a parameter's reference outlives the function.
+struct Holder<'h> {
+    f: &'h u32,
+}
+fn store_in_param(s: &mut Holder, v: &mut &u32) {
+    let x = 3;
+    s.f = &x; //~ E0597
+    *v = &x; //~ E0597
+    s.f = &3;
+}

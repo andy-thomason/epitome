@@ -596,6 +596,8 @@ pub fn check<'b, 's>(cx: &Cx<'_, 's>, cfg: &Cfg, solver: &mut Solver<'b, 's>, or
     an.drops(solver);
     an.liveness();
     an.flow();
+    let stored = std::mem::take(&mut *an.stored.borrow_mut());
+    an.flag_static(&stored, cfg.node);
     an.report(solver)
 }
 
@@ -619,6 +621,9 @@ struct An<'a, 'c, 's> {
     /// What the calls of a closure the call site gave no signature (`|y| y`)
     /// were given: one region, so it comes out of every call of it.
     tied: std::cell::RefCell<FastMap<ClosureId, Set>>,
+    /// Loans stored through a parameter's reference: what the caller sees, so
+    /// they must outlive the function.
+    stored: std::cell::RefCell<Vec<u32>>,
     /// Loans a conflict check leaves out (the later ones activated by the same call).
     skip: Vec<u32>,
     cx: &'a Cx<'c, 's>,
@@ -675,6 +680,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             skip: Vec::new(),
             trace: std::env::var_os("EPITOME_LOANS_TRACE").is_some_and(|f| cfg.name.contains(f.to_str().unwrap_or(""))),
             tied: Default::default(),
+            stored: Default::default(),
             cx,
             cfg,
             loans: Vec::new(),
@@ -1145,6 +1151,15 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             for l in outer {
                 let loan = &self.loans[l as usize];
                 if loan.universal {
+                    // What is stored in the caller's data lasts beyond the body.
+                    let mut st_ids = self.stored.borrow_mut();
+                    for v in &vals {
+                        for &x in v {
+                            if !self.loans[x as usize].universal && !st_ids.contains(&x) {
+                                st_ids.push(x);
+                            }
+                        }
+                    }
                     continue;
                 }
                 let mut proj = loan.place.proj.clone();

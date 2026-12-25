@@ -192,6 +192,57 @@ impl<'a, 's> Cx<'a, 's> {
         out.resize(start + want, false);
     }
 
+    /// Which of `d`'s lifetime and type parameters its `Drop` says
+    /// `#[may_dangle]` of, in the order of its type's arguments.
+    pub(crate) fn may_dangle(&self, d: DefId) -> (Vec<bool>, Vec<bool>) {
+        use crate::ast::Kind;
+        let cx = self;
+        for i in &cx.tcx.impls {
+            let is_drop = i.trait_ref.as_ref().is_some_and(|tr| cx.tcx.lang.get("drop") == Some(&tr.def));
+            if !is_drop || !matches!(cx.tcx.kind(i.self_ty), TyKind::Adt(a, _) if a == d) {
+                continue;
+            }
+            let def = &cx.r.defs[i.def.0 as usize];
+            let ast = &cx.crates[def.krate as usize].files[def.file as usize].ast;
+            let Some(g) = ast.child(def.node, Kind::Generics) else { break };
+            // The names of the parameters marked.
+            let mut marked: Vec<&str> = Vec::new();
+            for &p in ast.children(g) {
+                let kids = ast.children(p);
+                if !kids.iter().any(|&c| ast.kind(c) == Kind::Attribute && ast.text(c).contains("may_dangle")) {
+                    continue;
+                }
+                if let Some(&n) = kids.iter().find(|&&c| matches!(ast.kind(c), Kind::Lifetime | Kind::Name)) {
+                    marked.push(ast.token(n).0);
+                }
+            }
+            if marked.is_empty() {
+                break;
+            }
+            let self_ty = ast.children(def.node).iter().rev().copied().find(|&c| ast.kind(c) == Kind::PathType);
+            let args: Vec<NodeId> = self_ty
+                .and_then(|t| ast.child(t, Kind::Path))
+                .and_then(|p| last_segment(ast, p))
+                .and_then(|s| ast.child(s, Kind::GenericArgs))
+                .map(|g| ast.children(g).to_vec())
+                .unwrap_or_default();
+            let (mut lts, mut tys) = (Vec::new(), Vec::new());
+            for a in args {
+                match ast.kind(a) {
+                    Kind::Lifetime => lts.push(marked.contains(&ast.token(a).0)),
+                    Kind::AssocConstraint => {}
+                    Kind::PathType => {
+                        let simple = ast.child(a, Kind::Path).filter(|&p| ast.children(p).len() == 1).and_then(|p| last_segment(ast, p)).filter(|&s| ast.children(s).len() == 1);
+                        tys.push(simple.is_some_and(|s| marked.contains(&ast.token(ast.children(s)[0]).0)));
+                    }
+                    _ => tys.push(false),
+                }
+            }
+            return (lts, tys);
+        }
+        (Vec::new(), Vec::new())
+    }
+
     pub(crate) fn is_box(&self, t: Ty) -> bool {
         matches!(self.tcx.kind(t), TyKind::Adt(d, _) if self.tcx.lang.get("owned_box") == Some(&d))
     }
@@ -339,7 +390,7 @@ pub(crate) fn desc(cx: &Cx, t: &RTy, ty: Ty, out: &mut Vec<Vec<Sym>>) {
     out.resize(start + want, Vec::new());
 }
 
-fn params(t: &RTy, out: &mut Vec<Sym>) {
+pub(crate) fn params(t: &RTy, out: &mut Vec<Sym>) {
     let args = |a: &[RArg], out: &mut Vec<Sym>| {
         for x in a {
             if let RArg::Ty(t) = x {
@@ -1229,7 +1280,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     let targs = cx.tcx.tys(args);
                     let has_drop = (user || nl > 0) && solver.has_drop_impl(t);
                     if has_drop {
-                        let (dl, dt) = self.may_dangle(d);
+                        let (dl, dt) = self.cx.may_dangle(d);
                         for i in 0..nl {
                             m.push(!dl.get(i).copied().unwrap_or(false));
                         }
@@ -1295,57 +1346,6 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         {
             st.set(p.local.0, false);
         }
-    }
-
-    /// Which of `d`'s lifetime and type parameters its `Drop` says
-    /// `#[may_dangle]` of, in the order of its type's arguments.
-    fn may_dangle(&self, d: DefId) -> (Vec<bool>, Vec<bool>) {
-        use crate::ast::Kind;
-        let cx = self.cx;
-        for i in &cx.tcx.impls {
-            let is_drop = i.trait_ref.as_ref().is_some_and(|tr| cx.tcx.lang.get("drop") == Some(&tr.def));
-            if !is_drop || !matches!(cx.tcx.kind(i.self_ty), TyKind::Adt(a, _) if a == d) {
-                continue;
-            }
-            let def = &cx.r.defs[i.def.0 as usize];
-            let ast = &cx.crates[def.krate as usize].files[def.file as usize].ast;
-            let Some(g) = ast.child(def.node, Kind::Generics) else { break };
-            // The names of the parameters marked.
-            let mut marked: Vec<&str> = Vec::new();
-            for &p in ast.children(g) {
-                let kids = ast.children(p);
-                if !kids.iter().any(|&c| ast.kind(c) == Kind::Attribute && ast.text(c).contains("may_dangle")) {
-                    continue;
-                }
-                if let Some(&n) = kids.iter().find(|&&c| matches!(ast.kind(c), Kind::Lifetime | Kind::Name)) {
-                    marked.push(ast.token(n).0);
-                }
-            }
-            if marked.is_empty() {
-                break;
-            }
-            let self_ty = ast.children(def.node).iter().rev().copied().find(|&c| ast.kind(c) == Kind::PathType);
-            let args: Vec<NodeId> = self_ty
-                .and_then(|t| ast.child(t, Kind::Path))
-                .and_then(|p| last_segment(ast, p))
-                .and_then(|s| ast.child(s, Kind::GenericArgs))
-                .map(|g| ast.children(g).to_vec())
-                .unwrap_or_default();
-            let (mut lts, mut tys) = (Vec::new(), Vec::new());
-            for a in args {
-                match ast.kind(a) {
-                    Kind::Lifetime => lts.push(marked.contains(&ast.token(a).0)),
-                    Kind::AssocConstraint => {}
-                    Kind::PathType => {
-                        let simple = ast.child(a, Kind::Path).filter(|&p| ast.children(p).len() == 1).and_then(|p| last_segment(ast, p)).filter(|&s| ast.children(s).len() == 1);
-                        tys.push(simple.is_some_and(|s| marked.contains(&ast.token(ast.children(s)[0]).0)));
-                    }
-                    _ => tys.push(false),
-                }
-            }
-            return (lts, tys);
-        }
-        (Vec::new(), Vec::new())
     }
 
     /// The drops whose value may be set and that read what it borrows.

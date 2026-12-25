@@ -2182,8 +2182,12 @@ impl<'a, 's> Builder<'a, 's> {
                 self.extending = false;
                 return r;
             }
-            self.extend = Some(block_scope);
-            self.extending = true;
+            // (`let _ = f(..);`: the result is dropped at the end of the statement.)
+            let ends_here = self.ast.kind(pat) == Kind::WildPat && matches!(self.ast.kind(init), Kind::Call | Kind::MethodCall);
+            if !ends_here {
+                self.extend = Some(block_scope);
+                self.extending = true;
+            }
             let p = self.expr_place_mut(init, self.binds_mut(pat));
             self.extend = None;
             self.extending = false;

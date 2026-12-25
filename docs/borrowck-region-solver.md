@@ -491,3 +491,30 @@ Not done (next): ADT where-clause implied bounds, GAT/assoc-type declared bounds
 (`escaping-bounds-2`), erased `dyn`/cast/annotation constraints (the step 3 target list), and
 `Callee::Value` calls. The other E0521 todo entries (apit, coroutine, hrtb-implied, check-normalized-sig)
 need those.
+
+**Step 3b: ADT where-clauses, E0716 (active; PARTIAL).**
+Done (`solver/shadow.rs`, `regions/sig.rs::adt_bounds`, `Cx::adt_bounds` cache in `loans.rs`):
+- (a) An ADT's declared `T: 'a` / `T: 'static` (generics and `where`) is read from its declaration and, at every call,
+  applied to the ADT types in the callee's instantiated inputs and output (`struct S<T: 'static>`: `S<&'a T>`
+  in the result gives `'a: 'static` at the call site; the same edges as the `&'r T` rule). Parameters are matched by position
+  in `tcx.all_params`, lifetimes by position among the region arguments.
+- E0716 joins the active codes (same dedupe as E0597). The temporaries rule changed: a call's result temporary counts when
+  the callee is not a `const fn` (constant arguments only make a promotable call for a `const fn`; `to_string("hello")`
+  is not promoted), else as before (some non-constant argument).
+- Entries removed from the todo file: `borrowck/issue-17545`, `wf/wf-in-where-clause-static` (`#current`, `#next`);
+  `nll/issue-57265-return-type-wf-check` now has only the extra E0521@11.
+Table after (151 entries; 17 fully fixed, was 14): E0716 4/17 (was 1/17), E0515 6/16, E0597 1/58, E0521 0/13, E0499 7/25.
+Gates: std test ok, small run ok, `check_pass_tests_are_accepted` only the three known failures (4269 pass, 29 todo fail).
+Std test, solver off/on alternated 3 times on a busy machine: 8.97/10.32/9.28 s vs 9.94/12.03/12.33 s (mean +20%).
+
+Not done, with the reason:
+- (b) GAT declared bounds (`escaping-bounds-2`): `RTy::Proj` keeps only the arguments it mentions, not the associated
+  type's `DefId` (resolution of `T::Gat` through the bounds of `T` is not done in `sig.rs`), so the declared `'a: 'b: 'c`
+  cannot be found. Needs `Proj` to carry the resolved assoc type.
+- (c) erased `dyn` bounds, casts, turbofish lifetimes (`multiple-sources-for-outlives-requirement` needs the explicit
+  `'b` of `outlives_indir::<'_, 'b, _>`; `any_static` and `issue-44454-2` need the `dyn Any + 'static` of annotations/casts):
+  `Callee::Fn` carries type arguments only, and cast targets are erased in the cfg. Needs the typeck results' user types
+  (and explicit region arguments) copied into the cfg.
+- (d) `Callee::Value`: the callee's signature lives in the type of a closure/fn-pointer/`dyn Fn` value, which is `Ty` (regions
+  erased) in the cfg, and in a static's declaration (`issue-69114-static-ty`); needs an `RTy` of a value's declared type.
+Next: carry `DefId` in `RTy::Proj`; record explicit lifetime arguments and cast/annotation `RTy`s in the cfg; then `Callee::Value`.

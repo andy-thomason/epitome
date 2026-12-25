@@ -2893,7 +2893,14 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
     /// What a closure's own parameters stand for must not reach what it
     /// captured (it lives longer than any call).
     fn env_holds(&self, st: &State) -> bool {
-        self.cfg.closure.is_some() && st.held.get(&1).is_some_and(|slots| slots.iter().flatten().any(|&l| self.loans[l as usize].universal))
+        self.cfg.closure.is_some() && st.held.get(&1).is_some_and(|slots| slots.iter().flatten().any(|&l| self.loans[l as usize].universal || self.own_env_loan(l)))
+    }
+
+    /// A borrow of a variable the closure owns (a by-move capture), which
+    /// ends with the call.
+    fn own_env_loan(&self, l: u32) -> bool {
+        let loan = &self.loans[l as usize];
+        !loan.ignored && !loan.capture && loan.place.local == Local(1) && matches!(loan.place.proj.as_slice(), [Proj::Field(..)])
     }
 
     fn closure_env(&mut self, before: bool, st: &State, at: NodeId) {

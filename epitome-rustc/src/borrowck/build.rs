@@ -1860,7 +1860,20 @@ impl<'a, 's> Builder<'a, 's> {
                     // is dropped, is not copied into the sink: it would be
                     // held by it after what it points to is gone.)
                     let saved = self.discard.replace(sink.local);
-                    let r = self.expr_into(e, &sink);
+                    // (`s;` of a `&mut` variable moves it: nothing asks for a reborrow.)
+                    let r = if self.ast.kind(e) == Kind::PathExpr
+                        && !self.tables.adjustments.get(&e).is_some_and(|a| !a.is_empty())
+                        && matches!(self.tcx().kind(t), TyKind::Ref(Mutbl::Mut, _))
+                    {
+                        let o = self.expr_operand(e)?;
+                        if matches!(&o, Operand::Use(p) if p.proj.is_empty()) {
+                            self.next_moved = true;
+                        }
+                        self.assign(&sink, Rvalue::Use(o), e);
+                        Ok(())
+                    } else {
+                        self.expr_into(e, &sink)
+                    };
                     self.discard = saved;
                     r?;
                     self.pop_scope(s);

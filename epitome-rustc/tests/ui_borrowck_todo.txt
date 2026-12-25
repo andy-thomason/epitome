@@ -158,8 +158,6 @@ nll/polonius/nll-legacy-unnecessary-error.rs#nll: no diagnostics (missing E0506@
 nll/polonius/nll-problem-case-2-issue-92038.rs#nll: wrong diagnostics (missing E0499@17; extra E0505@17)
 nll/polonius/nll-problem-case-3-issue-58787.rs#nll: no diagnostics (missing E0499@36 E0499@43 E0499@52 E0499@58 E0499@67 E0503@35 E0503@42 E0503@51 E0506@74)
 nll/polonius/nll-problem-case-3-issue-68934.rs#nll: no diagnostics (missing E0505@36)
-nll/polonius/polonius-smoke-test.rs#legacy: wrong diagnostics (missing E0505@46; extra E0499@46)
-nll/polonius/polonius-smoke-test.rs#polonius: wrong diagnostics (missing E0505@46; extra E0499@46)
 nll/promoted-bounds.rs: no diagnostics (missing E0597@19)
 nll/promoted-closure-pair.rs: no diagnostics (missing E0515@7)
 nll/relate_tys/var-appears-twice.rs: no diagnostics (missing E0597@20)

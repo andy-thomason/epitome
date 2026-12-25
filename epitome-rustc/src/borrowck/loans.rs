@@ -601,6 +601,9 @@ struct An<'a, 'c, 's> {
     /// Whether a node is written in the file (not made by a macro).
     original: Option<&'a dyn Fn(NodeId) -> bool>,
     trace: bool,
+    /// What the calls of a closure the call site gave no signature (`|y| y`)
+    /// were given: one region, so it comes out of every call of it.
+    tied: std::cell::RefCell<FastMap<ClosureId, Set>>,
     cx: &'a Cx<'c, 's>,
     cfg: &'a Cfg,
     loans: Vec<Loan>,
@@ -653,6 +656,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
 
             original: None,
             trace: std::env::var_os("EPITOME_LOANS_TRACE").is_some_and(|f| cfg.name.contains(f.to_str().unwrap_or(""))),
+            tied: Default::default(),
             cx,
             cfg,
             loans: Vec::new(),
@@ -1709,6 +1713,32 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 };
                 if !own {
                     all.retain(|&l| !self.loans[l as usize].capture);
+                }
+                // A closure given no signature by its use has one region for
+                // its arguments and its result.
+                let behind = |t: Ty| match self.cx.tcx.kind(t) {
+                    TyKind::Ref(_, i) => i,
+                    _ => t,
+                };
+                if let Operand::Use(p) = o
+                    && let TyKind::Closure(c, _, _) = self.cx.tcx.kind(behind(p.ty))
+                    && !self.cx.hr.contains_key(&c)
+                    && matches!(self.cx.tcx.kind(dest.ty), TyKind::Ref(Mutbl::Not, _))
+                {
+                    let mut t = self.tied.borrow_mut();
+                    let e = t.entry(c).or_default();
+                    for (a, av) in args.iter().zip(&argv) {
+                        let aty = match a {
+                            Operand::Use(p) => p.ty,
+                            Operand::Const(_, t) => *t,
+                        };
+                        if matches!(self.cx.tcx.kind(aty), TyKind::Ref(Mutbl::Not, _)) {
+                            for sl in av {
+                                union_into(e, sl);
+                            }
+                        }
+                    }
+                    union_into(&mut all, e);
                 }
                 result = vec![all; n];
                 // A closure whose declared signature ties a lifetime of what

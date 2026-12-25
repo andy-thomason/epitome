@@ -69,3 +69,18 @@ fn union_cycle() {
     let v: Wrap<Cc> = Wrap::new(Cc(Cell::new(None)));
     v.0.set(Some(&v)); //~ E0597
 }
+
+// A guard's by-ref bindings are made eagerly, before the by-value ones: the
+// first alternative of an or-pattern decides which.
+struct Gs<T>(T);
+impl<T> Drop for Gs<T> { fn drop(&mut self) {} }
+fn guard_ref_bindings(res: &Result<u8, &u8>) {
+    match (Gs(&&0), 1) {
+        (mut long2, ref short2) if true => long2.0 = &short2,
+        _ => unreachable!(),
+    }
+    match (Gs(&&0), res) {
+        (mut long4, &Err(short4) | Ok(short4)) if true => long4.0 = &short4, //~ E0597
+        _ => unreachable!(),
+    }
+}

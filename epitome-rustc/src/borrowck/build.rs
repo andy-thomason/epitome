@@ -109,6 +109,8 @@ pub struct Builder<'a, 's> {
     /// When each local first got a value (a count of what was emitted): what
     /// is dropped is dropped in reverse of this, as rustc's temporaries are.
     first_def: FastMap<u32, u32>,
+    /// How the first alternative binds each variable.
+    bind_modes: FastMap<u32, BindingMode>,
     seq: u32,
     /// How deep in expressions: a guard against runaway recursion.
     depth: u32,
@@ -250,6 +252,7 @@ impl<'a, 's> Builder<'a, 's> {
             tail_outer: None,
             block_adjusted: false,
             first_def: FastMap::default(),
+            bind_modes: FastMap::default(),
             seq: 0,
             depth: 0,
             mut_use: false,
@@ -2347,6 +2350,7 @@ impl<'a, 's> Builder<'a, 's> {
         let binds: Vec<Bind> = self.binds.drain(from..).collect();
         for b in binds {
             let Ok(l) = self.declare_var(b.pat) else { continue };
+            self.bind_modes.entry(l.0).or_insert(b.mode);
             if later.is_some() {
                 self.cfg.guard_locals.push(l);
             }
@@ -2552,6 +2556,20 @@ impl<'a, 's> Builder<'a, 's> {
                 && self.ast.kind(g) == Kind::Guard
             {
                 let later = self.flush_binds_guarded(mark, arm);
+                // By-ref bindings are made eagerly for the guard, before the
+                // by-value ones (which the first alternative of an
+                // or-pattern decides): the latter are dropped first.
+                if let Some(top) = self.scopes.last() {
+                    let mut locals = top.locals.clone();
+                    let key = |me: &Self, l: &Local| match (me.bind_modes.get(&l.0), me.cfg.locals[l.0 as usize].node) {
+                        (Some(BindingMode::Value), Some(p)) => (1, p),
+                        _ => (0, NodeId(0)),
+                    };
+                    locals.sort_by_key(|l| key(self, l));
+                    if let Some(top) = self.scopes.last_mut() {
+                        top.locals = locals;
+                    }
+                }
                 // The scrutinee is borrowed (shallowly) while the guard runs.
                 // (A deref pattern of a smart pointer other than `Box` calls
                 // `Deref::deref`: a real borrow, E0502, not a fake one.)

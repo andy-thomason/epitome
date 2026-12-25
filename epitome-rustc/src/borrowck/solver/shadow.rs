@@ -1293,6 +1293,53 @@ fn impl_header_parts(cx: &Cx<'_, '_>, owner: crate::resolve::DefId, sig: &crate:
 }
 
 /// The universal regions of a signature and what is known of them.
+// An ADT's declared `T: 'r` bounds are implied by its appearance in the signature
+// (`-> S<&'a T>` with `struct S<T: 'static>` implies `'a: 'static`).
+pub(crate) fn adt_implied(cx: &Cx<'_, '_>, t: &RTy, out: &mut Vec<(Region, Region)>) {
+    match t {
+        RTy::Ref(_, _, i) | RTy::Ptr(_, i) | RTy::Slice(i) | RTy::Array(i) => adt_implied(cx, i, out),
+        RTy::Tuple(ts) => ts.iter().for_each(|t| adt_implied(cx, t, out)),
+        RTy::Adt(d, a) => {
+            a.iter().for_each(|x| if let RArg::Ty(t) = x { adt_implied(cx, t, out) });
+            if let Some(bs) = cx.adt_bounds(*d)
+                && !bs.ty_outlives.is_empty()
+            {
+                let regs: Vec<Region> = a.iter().filter_map(|x| if let RArg::Region(r) = x { Some(*r) } else { None }).collect();
+                let others: Vec<&RArg> = a.iter().filter(|x| !matches!(x, RArg::Region(_))).collect();
+                let ps: Vec<_> = cx.tcx.all_params(*d);
+                for (subj, r) in &bs.ty_outlives {
+                    let r = match r {
+                        Region::Static => Region::Static,
+                        Region::Param(i) => match regs.get(*i as usize) {
+                            Some(r) => *r,
+                            None => continue,
+                        },
+                        _ => continue,
+                    };
+                    if let RTy::Param(p) = subj
+                        && let Some(ix) = ps.iter().position(|q| q == p)
+                        && let Some(RArg::Ty(t)) = others.get(ix).copied()
+                    {
+                        let mut inner = Vec::new();
+                        t.regions(&mut inner);
+                        out.extend(inner.into_iter().map(|x| (x, r)));
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Does the signature imply that some region outlives `'static` (`-> S<&'a T>`, `struct S<T: 'static>`)?
+pub(crate) fn sig_implies_static(cx: &Cx<'_, '_>, sig: &crate::regions::sig::FnRegions) -> bool {
+    let mut v = Vec::new();
+    for t in sig.inputs.iter().chain(std::iter::once(&sig.output)) {
+        adt_implied(cx, t, &mut v);
+    }
+    v.iter().any(|(_, r)| *r == Region::Static)
+}
+
 fn universals(cx: &Cx<'_, '_>, cfg: &Cfg) -> (FastMap<Region, u32>, Universals, Option<std::rc::Rc<crate::regions::sig::FnRegions>>) {
     let mut uni: FastMap<Region, u32> = FastMap::default();
     uni.insert(Region::Static, 0);
@@ -1379,6 +1426,9 @@ fn universals(cx: &Cx<'_, '_>, cfg: &Cfg) -> (FastMap<Region, u32>, Universals, 
     }
     for t in sig.inputs.iter().chain(std::iter::once(&sig.output)) {
         implied(t, &mut pairs);
+    }
+    for t in sig.inputs.iter().chain(std::iter::once(&sig.output)) {
+        adt_implied(cx, t, &mut pairs);
     }
     for (a, b) in pairs {
         if let (Some(&x), Some(&y)) = (uni.get(&a), uni.get(&b)) {

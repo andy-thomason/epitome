@@ -67,7 +67,6 @@ nll/closure-requirements/propagate-multiple-requirements.rs: no diagnostics (mis
 nll/coroutine-upvar-mutability.rs: no diagnostics (missing E0594@10)
 nll/issue-46589.rs#polonius: no diagnostics (missing E0499@26)
 nll/issue-55511.rs: no diagnostics (missing E0597@12)
-nll/issue-57265-return-type-wf-check.rs: wrong diagnostics (missing ; extra E0521@11)
 nll/local-outlives-static-via-hrtb.rs: no diagnostics (missing E0597@24 E0597@25)
 nll/match-guards-partially-borrow.rs: no diagnostics (missing E0506@223 E0506@233 E0510@195 E0510@211 E0510@312 E0510@323)
 nll/polonius/boring-local-liveness.rs#polonius_next: no diagnostics (missing E0506@22 E0506@32)

@@ -1370,14 +1370,33 @@ impl<'a, 's> Builder<'a, 's> {
         };
         let mut stack = vec![root];
         let mut tys = Vec::new();
+        let mut looped = false;
+        let mut assigned: Vec<(String, Ty)> = Vec::new();
         while let Some(n) = stack.pop() {
             // (Items inside the initialiser, such as the `static` a `thread_local!` makes, are not values of it.)
             if n != root && matches!(ast.kind(n), Kind::Fn | Kind::Struct | Kind::Union | Kind::Enum | Kind::Trait | Kind::Impl | Kind::Mod | Kind::Const | Kind::Static) {
                 continue;
             }
-            // (Control flow makes the value hard to know: accept.)
+            // (Control flow makes the value hard to know: accept, unless a
+            // loop assigns a cell to the variable the constant ends with.)
             if matches!(ast.kind(n), Kind::Loop | Kind::While | Kind::For) {
-                return false;
+                looped = true;
+            }
+            if let kids = ast.children(n)
+                && ast.kind(n) == Kind::Binary
+                && kids.len() == 3
+                && ast.text(kids[1]) == "="
+                && ast.kind(kids[0]) == Kind::PathExpr
+            {
+                let mut st = vec![kids[2]];
+                while let Some(m) = st.pop() {
+                    st.extend_from_slice(ast.children(m));
+                    if matches!(ast.kind(m), Kind::Call | Kind::MethodCall | Kind::StructExpr | Kind::Tuple | Kind::Array)
+                        && let Some(Some(t)) = types.get(m.0 as usize)
+                    {
+                        assigned.push((ast.text(kids[0]), *t));
+                    }
+                }
             }
             stack.extend_from_slice(ast.children(n));
             if matches!(ast.kind(n), Kind::Call | Kind::MethodCall | Kind::StructExpr | Kind::Tuple | Kind::Array | Kind::ArrayRepeat)
@@ -1385,6 +1404,11 @@ impl<'a, 's> Builder<'a, 's> {
             {
                 tys.push(*t);
             }
+        }
+        if looped {
+            let tail = ast.children(root).iter().find(|&&c| ast.kind(c) == Kind::Block).and_then(|&b| ast.children(b).last().copied());
+            let Some(tail) = tail.filter(|&t| ast.kind(t) == Kind::PathExpr).map(|t| ast.text(t)) else { return false };
+            return assigned.into_iter().any(|(v, t)| v == tail && self.has_interior(t, 0));
         }
         tys.into_iter().any(|t| self.has_interior(t, 0))
     }

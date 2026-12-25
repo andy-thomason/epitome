@@ -76,7 +76,6 @@ coercion/coerce-overloaded-autoderef-fail.rs: wrong diagnostics (missing ; extra
 coercion/structural_identity_dependent_reborrows.rs: wrong diagnostics (missing ; extra E0373@8)
 collections/btreemap/btreemap_dropck.rs: no diagnostics (missing E0505@15)
 const-generics/const-generic-default-wont-borrowck.rs: no diagnostics (missing E0381@3)
-consts/control-flow/interior-mutability.rs: no diagnostics (missing E0716@42)
 coroutine/borrowing.rs: no diagnostics (missing E0597@9 E0597@16)
 coroutine/dropck-resume.rs: no diagnostics (missing E0502@26)
 coroutine/dropck.rs: no diagnostics (missing E0597@11 E0597@17)

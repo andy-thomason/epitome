@@ -522,13 +522,46 @@ pub fn check<'b, 's>(cx: &Cx<'_, 's>, cfg: &Cfg, solver: &mut Solver<'b, 's>, or
         let mut seen: FastMap<Ty, bool> = FastMap::default();
         for b in cfg.reachable() {
             for st in &cfg.blocks[b.0 as usize].stmts {
-                if let StmtKind::Assign(d, Rvalue::Aggregate(AggKind::Adt(..), _)) = &st.kind
+                if let StmtKind::Assign(d, Rvalue::Aggregate(k, ops)) = &st.kind
                     && d.proj.is_empty()
                 {
-                    let t = d.ty;
-                    let has = *seen.entry(t).or_insert_with(|| solver.has_drop_impl(t));
-                    if has {
+                    let mut tys = vec![d.ty];
+                    if matches!(k, AggKind::Array | AggKind::Tuple) {
+                        tys = ops.iter().map(|o| match o { Operand::Use(p) => p.ty, Operand::Const(_, t) => *t }).collect();
+                    }
+                    let mut has = false;
+                    for t in tys {
+                        has |= *seen.entry(t).or_insert_with(|| {
+                            let mut stack = vec![t];
+                            let mut any = false;
+                            while let Some(t) = stack.pop() {
+                                match cx.tcx.kind(t) {
+                                    TyKind::Tuple(l) => stack.extend(cx.tcx.tys(l)),
+                                    TyKind::Array(e, _) => stack.push(e),
+                                    _ => any |= solver.has_drop_impl(t),
+                                }
+                            }
+                            any
+                        });
+                    }
+                    // (In a constant, an array of such is promoted: `Foo(&[Bar])`.)
+                    if has && !(const_mode && matches!(k, AggKind::Array)) {
                         droppy.insert(d.local.0);
+                    }
+                }
+            }
+        }
+    }
+    // (In a constant, a borrow of what has a `Drop` impl is promoted too.)
+    if const_mode {
+        // (An element of an array in a constant is promoted with it.)
+        for b in cfg.reachable() {
+            for st in &cfg.blocks[b.0 as usize].stmts {
+                if let StmtKind::Assign(_, Rvalue::Aggregate(AggKind::Array, ops)) = &st.kind {
+                    for o in ops {
+                        if let Operand::Use(q) = o {
+                            droppy.remove(&q.local.0);
+                        }
                     }
                 }
             }
@@ -632,6 +665,16 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             drop_live: Default::default(),
         };
         let promoted = promotable(cfg, cx, droppy);
+        let mut call_args: FastSet<u32> = FastSet::default();
+        for bd in &cfg.blocks {
+            if let Some((Term::Call { args, .. }, _)) = &bd.term {
+                for o in args {
+                    if let Operand::Use(q) = o {
+                        call_args.insert(q.local.0);
+                    }
+                }
+            }
+        }
         for b in cfg.reachable() {
             let data = &cfg.blocks[b.0 as usize];
             for (i, s) in data.stmts.iter().enumerate() {
@@ -656,6 +699,8 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         let ignored = (an.behind_shared(p) && !fake)
                             || (cfg.locals[p.local.0 as usize].kind == LocalKind::Static && !cfg.thread_locals.contains(&p.local))
                             || cfg.promoted_temps.contains(&p.local)
+                            // (A `Cell` constant borrowed for a call, `A.borrow()`, is not kept.)
+                            || (cfg.cell_temps.contains(&p.local) && cfg.locals[d.local.0 as usize].kind == LocalKind::Temp && call_args.contains(&d.local.0))
                             || promoted.get(&p.local.0).is_some_and(|&empty_array| *m == Mutbl::Not || empty_array);
                         let id = an.loans.len() as u32;
                         an.rooted[p.local.0 as usize].push(id);
@@ -2626,9 +2671,11 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
     /// the function's own data.
     fn static_annotation(&mut self, v: Local, st: &State, at: NodeId) {
         let Some(slots) = st.held.get(&v.0) else { return };
-        let Some(first) = slots.first() else { return };
-        let ids = first.clone();
+        // (`&'static T` is well-formed only when `T: 'static`: what `T` holds too.)
+        let ids: Vec<u32> = slots.iter().flatten().copied().collect();
+        let cm = std::mem::replace(&mut self.const_mode, false);
         self.flag_static(&ids, at);
+        self.const_mode = cm;
     }
 
     /// Loans of the function's own data that must outlive `'static`.
@@ -3097,6 +3144,9 @@ fn promotable(cfg: &Cfg, cx: &Cx, droppy: &FastSet<u32>) -> FastMap<u32, bool> {
                         })
                 }
             };
+            if cfg.cell_temps.contains(&Local(*l)) {
+                continue;
+            }
             if let Some((_, cargs)) = calls.get(l) {
                 if cargs.iter().all(ok) {
                     out.insert(*l, false);

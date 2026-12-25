@@ -641,3 +641,36 @@ something else first, plus the use-site node (`upvar` of `Raw`); then these summ
 `anonymous-region-in-apit` additionally needs the closure parameters' higher-ranked-ness (annotation
 `|baz: &str|` is higher-ranked, `closure_hr` does not read annotations) and the owner's `impl Trait`
 bound for a captured `impl Foo<&str>` (an `RTy::Opaque` input, matched to the captured parameter).
+
+**Step 5.3/5.4 (PARTIAL: two pieces of 5.3 done; 5.4 not started).**
+
+*5.3a ADT where-clauses are implied bounds of the signature.* `-> S<&'a T>` with `struct S<T: 'static>` implies `'a: 'static`
+(`adt_implied` in `solver/shadow.rs`, used by `universals` for the universal-region relation, and by
+`static_requirements` in `loans.rs` through `sig_implies_static`: a universal loan is no longer an E0521 there when
+the caller's own signature implies a `'static`; this hides, never adds, errors). Fixed: `nll/issue-57265-return-type-wf-check`
+(the extra E0521@11 came from the old `static_requirements`; the solver already agreed).
+
+*5.3b `let` annotations as constraints.* `Cfg::local_annots` (`Local`, type node; one push in `build.rs::let_stmt`, one new
+`Cfg {..}` field) and `regions::sig::annot_ty` (the written type lowered with the function's lifetimes in scope; elided
+regions are `Unknown`, i.e. inferred, and left alone). In `analyze`, each slot of the variable whose annotation region is
+`'static` or a named lifetime of the function is tied both ways to that universal region (as parameters are), so
+`let m: Machine<'static, S> = ..` makes what flows into it escape. Bodies of closures are skipped. Fixed:
+`rfcs/rfc-2528-type-changing-struct-update/lifetime-update`.
+
+Not done, with the reason (all looked at):
+- `any/any_static`, `any/static_method_bound`: the solver now reports E0597@18 where rustc says E0521. rustc's error comes
+  from `try_as_dyn::<'a, T: 'a, U: TryAsDynCompatible<'a>>` with `U = dyn Any + 'static`: the *turbofish type argument*
+  (erased in `Callee::Fn`) fixes `'a = 'static` through the impl of `TryAsDynCompatible<'a>`. Needs explicit type
+  arguments as `RTy` in the cfg and impl-selection for that bound; E0597 vs E0521 is then the "universal reached first" rule.
+- `nll/user-annotations/method-ufcs-*`, `normalization`, `nll/issue-55511`, `relate_tys/var-appears-twice`: user types of
+  *paths* (`<&'static u32 as Bazoom<_>>::method`, a pattern const `<() as Foo<'static>>::C`, a type alias with a repeated
+  parameter whose `_` must be a shared inference region, normalisation of `<() as Foo>::Out`). They need the typeck user
+  substitutions copied into the cfg per expression node (not just `let` types) and alias arguments that are inference
+  variables (here `Unknown`, which is dropped, so the repeated `A` is not tied).
+- `local-outlives-static-via-hrtb`, `issue-44454-2` (`for<'a>` bounds read as `'static`, a `dyn for<'a> Trait<&'a str>` alias): same family.
+- 5.4: `RTy::Proj` still carries only the arguments it mentions; not started.
+
+Table (shadow, todo list now 88 entries; 89 with errors before the table was rerun): E0597 1/31, E0515 6/14, E0499 3/14,
+E0506 3/13, E0521 0/13, E0716 0/9; extras avoided E0499 3/3, E0716 5/5.
+Gates: std test ok; `check_pass_tests_are_accepted` 4269 pass, only the three known failures; solver off/on alternated 3 times
+(std test): 6.79/6.82/7.35 s vs 7.29/7.42/7.92 s (+8%).

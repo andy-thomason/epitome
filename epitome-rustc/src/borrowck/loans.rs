@@ -3740,6 +3740,8 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 }
             }
         }
+        // (The caller's own signature may imply `'a: 'static`: `-> S<&'a T>` with `struct S<T: 'static>`.)
+        let implies_static = cx.sig(self.cfg.owner).is_some_and(|s| super::solver::shadow::sig_implies_static(cx, &s));
         for (j, t) in sig.inputs.iter().enumerate() {
             let aty = match &args[j] {
                 Operand::Use(p) => p.ty,
@@ -3768,6 +3770,9 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 for &l in &slots[k] {
                     let loan = &self.loans[l as usize];
                     if loan.universal && user_only {
+                        continue;
+                    }
+                    if loan.universal && implies_static {
                         continue;
                     }
                     if loan.universal {

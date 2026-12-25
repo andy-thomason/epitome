@@ -244,6 +244,8 @@ pub struct Cfg {
     pub thread_locals: Vec<Local>,
     /// The static item each `LocalKind::Static` local stands for.
     pub static_defs: Vec<(Local, DefId)>,
+    /// Variables declared with a type (`let x: T = ..`): the type's syntax node.
+    pub local_annots: Vec<(Local, NodeId)>,
     /// The `const` item each constant operand (by its text) names.
     pub const_defs: Vec<(String, DefId)>,
     /// Temporaries holding the fake borrow of a scrutinee that guards run under.

@@ -109,6 +109,8 @@ pub struct Builder<'a, 's> {
     next_two_phase: bool,
     /// The next statement borrows a variable a closure captures by value.
     next_moved: bool,
+    /// The async block whose body is being built (its own `async` is not a new block).
+    async_body: Option<NodeId>,
     in_guard: bool,
     /// An arm with a guard has been lowered in the match being built.
     after_guard: bool,
@@ -204,7 +206,7 @@ impl<'a, 's> Builder<'a, 's> {
             types: &cx.res.types[k as usize][file as usize],
             k,
             file,
-            cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new(), thread_locals: Vec::new(), fakes: Vec::new(), tested: Vec::new(), guard_locals: Vec::new(), promoted_temps: Vec::new(), cell_temps: Vec::new(), move_closures: Vec::new(), fn_paths: Vec::new(), call_paths: Vec::new() },
+            cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new(), thread_locals: Vec::new(), fakes: Vec::new(), tested: Vec::new(), guard_locals: Vec::new(), promoted_temps: Vec::new(), cell_temps: Vec::new(), move_closures: Vec::new(), async_blocks: Vec::new(), fn_paths: Vec::new(), call_paths: Vec::new() },
             static_pats: Vec::new(),
             cur: None,
             scopes: Vec::new(),
@@ -226,6 +228,7 @@ impl<'a, 's> Builder<'a, 's> {
             mut_use: false,
             next_two_phase: false,
             next_moved: false,
+            async_body: None,
             in_guard: false,
             after_guard: false,
             closures: Vec::new(),
@@ -1821,8 +1824,12 @@ impl<'a, 's> Builder<'a, 's> {
 
     fn block_into(&mut self, n: NodeId, dest: &Place) -> R<()> {
         let kids = self.kids(n);
-        if kids.iter().any(|&c| self.ast.kind(c) == Kind::Keyword && matches!(self.ast.token(c).0, "async" | "gen")) {
-            return Err("an `async` or `gen` block".into());
+        let kw = |s: &Self, w: &str| kids.iter().any(|&c| s.ast.kind(c) == Kind::Keyword && s.ast.token(c).0 == w);
+        if kw(self, "gen") {
+            return Err("a `gen` block".into());
+        }
+        if kw(self, "async") && self.async_body != Some(n) {
+            return self.async_block_into(n, dest);
         }
         if kids.iter().any(|&c| self.ast.kind(c) == Kind::Keyword && self.ast.token(c).0 == "try") {
             return self.try_block(n, &kids, dest);
@@ -2617,6 +2624,36 @@ impl<'a, 's> Builder<'a, 's> {
         Ok(())
     }
 
+    /// `async [move] { .. }`: a value holding what the block captures, as a
+    /// closure's does; its body is checked as a closure's is.
+    fn async_block_into(&mut self, n: NodeId, dest: &Place) -> R<()> {
+        let tcx = self.tcx();
+        let t = self.ty(n)?;
+        let TyKind::AsyncBlock(c, _, _) = tcx.kind(t) else { return Err("async block of no async type".into()) };
+        let caps = self.cx.res.captures.get(&c).cloned().unwrap_or_default();
+        let precise = !matches!(self.cx.crates[self.cfg.krate as usize].edition, crate::lexer::Edition::E2015 | crate::lexer::Edition::E2018);
+        let mut ops = Vec::new();
+        for cap in &caps {
+            let src = self.place_of_local(cap.local)?;
+            if cap.by_value && (!precise || !self.only_fields_used(n, cap.local)) {
+                ops.push(Operand::Use(src));
+            } else {
+                let rt = self.tcx().mk(TyKind::Ref(Mutbl::Not, src.ty));
+                let t = self.temp(rt, n);
+                self.next_moved = cap.by_value;
+                self.assign(&t, Rvalue::CaptureRef(src), n);
+                ops.push(Operand::Use(t));
+            }
+        }
+        if self.kids(n).iter().any(|&k| self.ast.kind(k) == Kind::Keyword && self.ast.token(k).0 == "move") {
+            self.cfg.move_closures.push(c);
+        }
+        self.cfg.async_blocks.push(c);
+        self.closures.push(n);
+        self.assign(dest, Rvalue::Aggregate(AggKind::Closure(c), ops), n);
+        Ok(())
+    }
+
     /// Whether the closure `n` uses the captured variable `local` only through
     /// fields (`p.x`): a capture of the whole variable stands for one of those
     /// fields, whose move leaves the rest of the variable as it was.
@@ -3086,10 +3123,16 @@ fn build_closure_body(b: &mut Builder, owner: DefId, node: NodeId) -> R<()> {
     let tcx = b.tcx();
     let ast = b.ast;
     let t = b.ty(node)?;
-    let TyKind::Closure(c, sig, _) = tcx.kind(t) else { return Err("closure of no closure type".into()) };
+    let (c, output, inputs) = match tcx.kind(t) {
+        TyKind::Closure(c, sig, _) => {
+            let sig = tcx.sig_of(sig);
+            (c, sig.output, tcx.tys(sig.inputs))
+        }
+        TyKind::AsyncBlock(c, out, _) if ast.kind(node) == Kind::Block => (c, out, Vec::new()),
+        _ => return Err("closure of no closure type".into()),
+    };
     b.cfg.closure = Some(c);
-    let sig = tcx.sig_of(sig);
-    b.new_local(sig.output, LocalKind::Return, None, true, None);
+    b.new_local(output, LocalKind::Return, None, true, None);
     let entry = b.new_block();
     b.at(entry);
     b.push_scope(true);
@@ -3107,8 +3150,10 @@ fn build_closure_body(b: &mut Builder, owner: DefId, node: NodeId) -> R<()> {
     }
     let kids = b.kids(node);
     let params = kids.iter().copied().find(|&c| ast.kind(c) == Kind::ClosureParams);
-    let inputs = tcx.tys(sig.inputs);
     let mut pats = Vec::new();
+    if ast.kind(node) == Kind::Block {
+        b.async_body = Some(node);
+    }
     let nodes: Vec<NodeId> = params.map(|p| ast.children(p).to_vec()).unwrap_or_default();
     if nodes.len() != inputs.len() {
         return Err("closure parameters and signature differ".into());
@@ -3133,8 +3178,8 @@ fn build_closure_body(b: &mut Builder, owner: DefId, node: NodeId) -> R<()> {
         b.match_pat(pat, place, None)?;
         b.flush_binds(mark, pat);
     }
-    let body = *kids.last().ok_or("a closure without a body")?;
-    let ret = Place::local(Local(0), sig.output);
+    let body = if ast.kind(node) == Kind::Block { node } else { *kids.last().ok_or("a closure without a body")? };
+    let ret = Place::local(Local(0), output);
     b.expr_into(body, &ret)?;
     b.exit_to(0, body);
     b.end(Term::Return, body);

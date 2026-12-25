@@ -46,7 +46,6 @@ borrowck/borrowck-match-already-borrowed.rs: wrong diagnostics (missing E0503@12
 borrowck/borrowck-multiple-captures.rs: wrong diagnostics (missing E0382@27 E0505@12; extra E0382@49)
 borrowck/borrowck-slice-pattern-element-loan-slice.rs: no diagnostics (missing E0502@22 E0502@25 E0502@28 E0502@33 E0502@36 E0502@39)
 borrowck/borrowck-vec-pattern-nesting.rs: no diagnostics (missing E0506@9)
-borrowck/borrowed-data-escapes-closure-148392.rs: no diagnostics (missing E0521@11)
 borrowck/buffer-reuse-pattern-issue-147694.rs: no diagnostics (missing E0597@11 E0597@32 E0597@49)
 borrowck/cannot-return-ref-to-fn-param-in-filter-map.rs: no diagnostics (missing E0515@6)
 borrowck/cannot-return-ref-to-temporary-format-args.rs: no diagnostics (missing E0515@16)
@@ -127,7 +126,6 @@ moves/nested-loop-moved-value-wrong-continue.rs: wrong diagnostics (missing E038
 moves/suggest-borrow-for-generic-arg.rs: before borrowck: type check: type annotations needed
 nll/check-normalized-sig-for-wf.rs#current: no diagnostics (missing E0521@19 E0521@27 E0597@11)
 nll/check-normalized-sig-for-wf.rs#next: no diagnostics (missing E0521@19 E0521@27 E0597@11)
-nll/closure-requirements/escape-argument.rs: no diagnostics (missing E0597@27)
 nll/closure-requirements/propagate-approximated-shorter-to-static-comparing-against-free.rs: no diagnostics (missing E0521@22 E0597@30)
 nll/closure-requirements/propagate-approximated-shorter-to-static-no-bound.rs: no diagnostics (missing E0521@34)
 nll/closure-requirements/propagate-approximated-shorter-to-static-wrong-bound.rs: no diagnostics (missing E0521@37)

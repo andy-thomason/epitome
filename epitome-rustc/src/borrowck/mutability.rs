@@ -167,7 +167,9 @@ pub fn asked_kinds(cfgs: &[Cfg], tcx: &TyCtxt) -> FastMap<ClosureId, u8> {
                         if !matches!(tcx.kind(*s), TyKind::Param(q) if q == p) {
                             continue;
                         }
-                        let Some(k) = ["fn", "fn_mut", "fn_once"].iter().position(|l| tcx.lang.get(l) == Some(&tr.def)) else { continue };
+                        // (An `async` closure is asked by `AsyncFn` and `AsyncFnMut` the same way; `AsyncFnOnce` asks nothing of how it is used.)
+                        let Some(k) = ["fn", "fn_mut", "fn_once"].iter().chain(["async_fn", "async_fn_mut"].iter().filter(|_| cfg.async_closures.contains(&c))).position(|l| tcx.lang.get(l) == Some(&tr.def)) else { continue };
+                        let k = k % 3;
                         let e = out.entry(c).or_insert(k as u8);
                         *e = (*e).min(k as u8);
                     }
@@ -261,7 +263,7 @@ impl<'a, 's> An<'a, 's> {
             ty = match pr {
                 Proj::Field(_, t) => *t,
                 Proj::Deref => self.pointee(ty).unwrap_or(ty),
-                Proj::Index(_, e) | Proj::ConstIndex(_, _, e) => *e,
+                Proj::Index(_, e) | Proj::ConstIndex(_, _, e, _) => *e,
                 Proj::Subslice(_, _, _, e) => self.tcx.mk(TyKind::Slice(*e)),
                 Proj::Downcast(_) => ty,
             };
@@ -356,7 +358,7 @@ impl<'a, 's> An<'a, 's> {
     }
 
     fn err(&mut self, kind: ErrorKind, node: NodeId) {
-        self.out.push(Raw { kind, node, local: None, sub: 0, key: 0 });
+        self.out.push(Raw { kind, node, local: None, sub: 0, key: 0, upvar: None });
     }
 
     fn stmt(&mut self, dest: &Place, rv: &Rvalue, node: NodeId, in_guard: bool) {

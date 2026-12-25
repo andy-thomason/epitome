@@ -137,7 +137,7 @@ pub fn active_errors(sess: &Session, ast: &Ast<'_>, cx: &Cx<'_, '_>, cfg: &Cfg, 
         if !matches!(c, Code::E0597 | Code::E0515 | Code::E0713 | Code::E0521) || have.contains(&(c, l)) || (c != Code::E0515 && have.iter().any(|h| h.0 == c)) || out.iter().any(|r| at(&r.kind, r.node) == (c, l)) {
             continue;
         }
-        out.push(Raw { kind: k, node: n, local: None, sub: 0, key: 0 });
+        out.push(Raw { kind: k, node: n, local: None, sub: 0, key: 0, upvar: None });
     }
     out
 }
@@ -276,7 +276,7 @@ impl B<'_, '_, '_> {
                         _ => None,
                     }
                 }
-                Proj::Index(_, e) | Proj::ConstIndex(_, _, e) | Proj::Subslice(_, _, _, e) => {
+                Proj::Index(_, e) | Proj::ConstIndex(_, _, e, _) | Proj::Subslice(_, _, _, e) => {
                     cur = cur.map(|c| (c.0, self.slots(*e)));
                 }
             }

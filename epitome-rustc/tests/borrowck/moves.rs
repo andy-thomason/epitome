@@ -227,3 +227,31 @@ fn subarray_out_of_a_ref(a: &[S; 4]) -> [S; 2] {
     let [_, s @ .., _] = *a; //~ E0508
     s
 }
+
+// A closure that captures a moved variable and uses it twice: the second use
+// is the error, not the capture.
+fn captured_after_move_used_twice() {
+    let x = S(1);
+    take(x);
+    call_once(move || {
+        take(x);
+        take(x); //~ E0382
+    });
+}
+
+fn assign_parts_of_moved() {
+    let mut t = (S(0), 0);
+    take(t);
+    t.0 = S(1); //~ E0382
+    t.1 = 2;
+    take(t.0);
+}
+
+// Errors about one moved place are told apart by where it was moved: a
+// second move after the first error is a second error.
+fn second_move_after_error() {
+    let t = (S(0), S(1));
+    let (_a, _b) = t;
+    take(t.1); //~ E0382
+    let _r = &t.1; //~ E0382
+}

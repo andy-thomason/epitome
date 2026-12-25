@@ -463,3 +463,59 @@ fn store_in_param(s: &mut ParamHolder, v: &mut &u32) {
     *v = &x; //~ E0597
     s.f = &3;
 }
+
+// A closure that matches an enum with several variants captures the whole
+// enum, not the fields of one variant.
+enum CaptureEnum {
+    A((u32, u32)),
+    B,
+}
+fn closure_pattern_captures_enum() {
+    let mut r = CaptureEnum::A((0, 0));
+    let mut f = || {
+        match r {
+            CaptureEnum::A((ref mut a, _)) => *a = 1,
+            CaptureEnum::B => {}
+        }
+    };
+    let mut g = || { //~ E0499
+        match r {
+            CaptureEnum::A((_, ref mut b)) => *b = 2,
+            CaptureEnum::B => {}
+        }
+    };
+    f();
+    g();
+}
+
+// A single-variant enum matched in a closure is not captured: it has no
+// discriminant to read.
+enum SingleVariant {
+    A,
+}
+fn single_variant_with_guard() {
+    let sv = SingleVariant::A;
+    let condition = true;
+    let _a = || {
+        match sv {
+            SingleVariant::A if condition => (),
+            _ => (),
+        }
+    };
+    let _moved = sv;
+    _a();
+}
+
+// Slice patterns of two matches: an element from the start and one from the
+// end may be the same one, if the slice is short.
+fn slice_start_against_end(s: &mut [i32]) {
+    if let [.., _, ref from_end2, _] = *s {
+        if let [_, ref mut from_begin1, ..] = *s { //~ E0502
+            let _ = (from_end2, from_begin1);
+        }
+        // (Two from the end are different elements.)
+        if let [.., ref mut last] = *s {
+            let _ = (from_end2, last);
+        }
+    }
+}

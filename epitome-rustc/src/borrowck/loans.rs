@@ -263,7 +263,7 @@ impl<'a, 's> Cx<'a, 's> {
             },
             Proj::Downcast(_) => t,
             Proj::Field(_, f) => *f,
-            Proj::Index(_, e) | Proj::ConstIndex(_, _, e) | Proj::Subslice(_, _, _, e) => *e,
+            Proj::Index(_, e) | Proj::ConstIndex(_, _, e, _) | Proj::Subslice(_, _, _, e) => *e,
         }
     }
 }
@@ -2118,7 +2118,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             };
             let norm = |p: &Proj| -> Proj {
                 match (p, len) {
-                    (Proj::ConstIndex(i, true, e), Some(l)) if *i <= l => Proj::ConstIndex(l - *i, false, *e),
+                    (Proj::ConstIndex(i, true, e, _), Some(l)) if *i <= l => Proj::ConstIndex(l - *i, false, *e, 0),
                     (Proj::Subslice(f, to, true, e), Some(l)) if *to <= l => Proj::Subslice(*f, l - *to, false, *e),
                     _ => p.clone(),
                 }
@@ -2130,12 +2130,12 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             match (&pa, &pb) {
                 (Proj::Field(i, _), Proj::Field(j, _)) if i != j && !in_union => return false,
                 (Proj::Downcast(i), Proj::Downcast(j)) if i != j => return false,
-                (Proj::ConstIndex(i, e1, _), Proj::ConstIndex(j, e2, _)) if i != j && e1 == e2 => return false,
+                (Proj::ConstIndex(i, e1, _, _), Proj::ConstIndex(j, e2, _, _)) if i != j && e1 == e2 => return false,
                 // (From the start against from the end, of a length not known: a
                 // pattern that has both asks for a length that tells them apart.)
-                (Proj::ConstIndex(_, e1, _), Proj::ConstIndex(_, e2, _)) if e1 != e2 => return false,
+                (Proj::ConstIndex(i, e1, _, m1), Proj::ConstIndex(j, e2, _, m2)) if e1 != e2 && { let (s, e) = if *e1 { (*j, *i) } else { (*i, *j) }; s + e < (*m1).max(*m2) } => return false,
                 (Proj::Subslice(f1, t1, false, _), Proj::Subslice(f2, t2, false, _)) if t1 <= f2 || t2 <= f1 => return false,
-                (Proj::ConstIndex(i, ie, _), Proj::Subslice(from, to, se, _)) | (Proj::Subslice(from, to, se, _), Proj::ConstIndex(i, ie, _))
+                (Proj::ConstIndex(i, ie, _, _), Proj::Subslice(from, to, se, _)) | (Proj::Subslice(from, to, se, _), Proj::ConstIndex(i, ie, _, _))
                     if parts_disjoint(*i, *ie, *from, *to, *se) =>
                 {
                     return false;
@@ -2314,7 +2314,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                                 && self.overlap(t, &acc.place, false)
                         }))
                 {
-                    self.out.push(Raw { kind: ErrorKind::MutateInGuard, node: acc.node, local: None, sub: 0, key: 0 });
+                    self.out.push(Raw { kind: ErrorKind::MutateInGuard, node: acc.node, local: None, sub: 0, key: 0, upvar: None });
                 }
                 continue;
             }
@@ -2406,7 +2406,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             };
             // (`&&x` returned: the local and the temporary holding `&x` are each reported.)
             let key = if matches!(code, Some(Code::E0515 | Code::E0505)) { loan.place.local.0 as usize + 1 } else { 0 };
-            self.out.push(Raw { kind, node, local: None, sub: 0, key });
+            self.out.push(Raw { kind, node, local: None, sub: 0, key, upvar: None });
             // (One error for what dies, at the first borrow of it.)
             // (A closure's captures of different parts are each reported.)
             if acc.kind == Kind::Dead && code != Some(Code::E0373) {
@@ -2458,7 +2458,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     }
                     _ => {}
                 },
-                Proj::Index(_, e) | Proj::ConstIndex(_, _, e) => ty = *e,
+                Proj::Index(_, e) | Proj::ConstIndex(_, _, e, _) => ty = *e,
                 Proj::Subslice(_, _, _, e) => ty = tcx.mk(TyKind::Slice(*e)),
                 Proj::Downcast(_) => {}
             }
@@ -2698,7 +2698,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     && matches!(self.cx.tcx.kind(p.ty), TyKind::Ref(Mutbl::Mut, _))
                     && self.drop_field(solver, p).is_some()
                 {
-                    self.out.push(Raw { kind: ErrorKind::BorrowedAtDrop, node: p.at.unwrap_or(s.node), local: None, sub: 0, key: 0 });
+                    self.out.push(Raw { kind: ErrorKind::BorrowedAtDrop, node: p.at.unwrap_or(s.node), local: None, sub: 0, key: 0, upvar: None });
                 }
                 let env_before = self.env_holds(&st);
                 self.transfer_stmt(b.0, i as u32, s, &mut st);
@@ -2796,7 +2796,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                                 let loan = &self.loans[l as usize];
                                 if loan.place.local == Local(1) && !loan.universal && matches!(loan.place.proj.as_slice(), [Proj::Field(..), Proj::Deref]) {
                                     let node = loan.node;
-                                    self.out.push(Raw { kind: ErrorKind::DoesNotLiveLongEnough, node, local: None, sub: 0, key: 0 });
+                                    self.out.push(Raw { kind: ErrorKind::DoesNotLiveLongEnough, node, local: None, sub: 0, key: 0, upvar: None });
                                 }
                             }
                         }
@@ -2813,7 +2813,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                                     && orig(n)
                                 {
                                     let node = loan.node;
-                                    self.out.push(Raw { kind: ErrorKind::DoesNotLiveLongEnough, node, local: None, sub: 0, key: 0 });
+                                    self.out.push(Raw { kind: ErrorKind::DoesNotLiveLongEnough, node, local: None, sub: 0, key: 0, upvar: None });
                                 }
                                 continue;
                             }
@@ -2844,7 +2844,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                                 _ => node,
                             };
                             let key = if kind.code() == Some(Code::E0515) { loan.place.local.0 as usize + 1 } else { 0 };
-                            self.out.push(Raw { kind, node, local: None, sub: 0, key });
+                            self.out.push(Raw { kind, node, local: None, sub: 0, key, upvar: None });
                         }
                     }
                 }
@@ -3130,7 +3130,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             if alts.is_empty() {
                 // `'x: 'a` for a `for<'x>` and a free `'a`: nothing can show it.
                 if free(m) {
-                    self.out.push(Raw { kind: ErrorKind::EscapesClosure, node: at, local: None, sub: 0, key: 0 });
+                    self.out.push(Raw { kind: ErrorKind::EscapesClosure, node: at, local: None, sub: 0, key: 0, upvar: None });
                 }
                 continue;
             }
@@ -3200,7 +3200,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 }
                 for ids in failing {
                     if ids.iter().any(|&l| self.loans[l as usize].universal) {
-                        self.out.push(Raw { kind: ErrorKind::EscapesFunction, node: req.node, local: None, sub: 0, key: 0 });
+                        self.out.push(Raw { kind: ErrorKind::EscapesFunction, node: req.node, local: None, sub: 0, key: 0, upvar: None });
                     }
                     let locals: Set = ids.into_iter().filter(|&l| !self.loans[l as usize].universal).collect();
                     self.flag_static(&locals, req.node);
@@ -3234,7 +3234,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             let (kind, node) = if self.cfg.thread_locals.contains(&local) {
                 (ErrorKind::ThreadLocalOutlives, loan.node)
             } else if temp { (ErrorKind::TemporaryDropped, self.def_node.get(&local.0).copied().unwrap_or(loan.node)) } else { (ErrorKind::DoesNotLiveLongEnough, loan.node) };
-            self.out.push(Raw { kind, node, local: None, sub: 0, key: 0 });
+            self.out.push(Raw { kind, node, local: None, sub: 0, key: 0, upvar: None });
         }
     }
 
@@ -3347,7 +3347,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
 
     fn closure_env(&mut self, before: bool, st: &State, at: NodeId) {
         if !before && self.env_holds(st) {
-            self.out.push(Raw { kind: ErrorKind::EscapesClosure, node: at, local: None, sub: 0, key: 0 });
+            self.out.push(Raw { kind: ErrorKind::EscapesClosure, node: at, local: None, sub: 0, key: 0, upvar: None });
         }
     }
 
@@ -3444,7 +3444,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                             Operand::Use(p) => p.at.unwrap_or(at),
                             Operand::Const(..) => at,
                         };
-                        self.out.push(Raw { kind: ErrorKind::EscapesFunction, node, local: None, sub: 0, key: 0 });
+                        self.out.push(Raw { kind: ErrorKind::EscapesFunction, node, local: None, sub: 0, key: 0, upvar: None });
                         continue;
                     }
                     if loan.ignored || self.through_ref(&loan.place) {
@@ -3466,7 +3466,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     } else {
                         (ErrorKind::DoesNotLiveLongEnough, loan.node)
                     };
-                    self.out.push(Raw { kind, node, local: None, sub: 0, key: 0 });
+                    self.out.push(Raw { kind, node, local: None, sub: 0, key: 0, upvar: None });
                 }
             }
         }
@@ -4118,7 +4118,7 @@ pub fn closure_uses(cfgs: &[Cfg], tcx: &TyCtxt) -> FastMap<ClosureId, Vec<UpvarU
             let Some(&(_, by_value, _)) = cfg.upvars.get(*i as usize) else { return };
             let start = if by_value { 1 } else { 2 };
             let rest = p.proj.get(start..).unwrap_or(&[]);
-            let path: Vec<Proj> = rest.iter().take_while(|x| matches!(x, Proj::Field(..) | Proj::Deref | Proj::Downcast(_))).cloned().collect();
+            let path: Vec<Proj> = rest.iter().take_while(|x| matches!(x, Proj::Field(..) | Proj::Deref)).cloned().collect();
             let u = &mut uses[*i as usize];
             u.used = true;
             if u.first.is_none() {

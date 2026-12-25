@@ -601,6 +601,8 @@ struct An<'a, 'c, 's> {
     /// Whether a node is written in the file (not made by a macro).
     original: Option<&'a dyn Fn(NodeId) -> bool>,
     trace: bool,
+    /// Loans a conflict check leaves out (the later ones activated by the same call).
+    skip: Vec<u32>,
     cx: &'a Cx<'c, 's>,
     cfg: &'a Cfg,
     loans: Vec<Loan>,
@@ -652,6 +654,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             hidden_return: cfg.closure.is_none() && owner_sig.as_ref().is_some_and(|s| hidden_opaque(&s.output)),
 
             original: None,
+            skip: Vec::new(),
             trace: std::env::var_os("EPITOME_LOANS_TRACE").is_some_and(|f| cfg.name.contains(f.to_str().unwrap_or(""))),
             cx,
             cfg,
@@ -2176,7 +2179,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             ids.retain(|&l| !self.loans[l as usize].place.proj.iter().any(|p| matches!(p, Proj::Index(..))));
         }
         // What an assignment overwrites is not in the way of its own loan.
-        ids.retain(|&l| Some(l) != except);
+        ids.retain(|&l| Some(l) != except && !self.skip.contains(&l));
         ids.sort_unstable();
         if self.trace { eprintln!("conflict {:?} ids={:?}", acc.kind, ids); }
         for l in ids {
@@ -2618,7 +2621,10 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         let place = self.loans[l as usize].place.clone();
                         let node = self.loans[l as usize].node;
                         let a = Access { place, kind: Kind::MutBorrow, node, shallow: false };
+                        // (Two borrows made for one call: the later one is the one at fault.)
+                        self.skip = (0..self.loans.len() as u32).filter(|&o| o > l && self.loans[o as usize].act == Some((b.0, ti))).collect();
                         self.conflict(&st, &live[n], &a, Some(l), (b.0, ti), &returns);
+                        self.skip.clear();
                     }
                     for a in &reads {
                         self.conflict(&st, &live[n], a, None, (b.0, ti), &returns);

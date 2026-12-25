@@ -130,7 +130,7 @@ impl Session {
                                 let mut stack = vec![cfg.node];
                                 while let Some(x) = stack.pop() {
                                     if ast.kind(x) == crate::ast::Kind::TypeofType {
-                                        v.push(moves::Raw { kind: ErrorKind::TypeofReserved, node: x, local: None, sub: 0, key: 0 });
+                                        v.push(moves::Raw { kind: ErrorKind::TypeofReserved, node: x, local: None, sub: 0, key: 0, upvar: None });
                                     }
                                     stack.extend(ast.children(x).iter().copied());
                                 }

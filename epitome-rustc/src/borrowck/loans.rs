@@ -58,6 +58,8 @@ pub struct Cx<'a, 's> {
     pub polonius: Vec<bool>,
     /// Closures whose result may come from one of their arguments.
     pub ties: FastSet<ClosureId>,
+    /// The requirements each closure body derived (docs/borrowck-closure-requirements.md).
+    reqs: RefCell<FastMap<ClosureId, Vec<Req>>>,
     sigs: RefCell<FastMap<DefId, Option<Rc<FnRegions>>>>,
     fields: RefCell<FastMap<DefId, Option<Rc<Vec<Vec<RTy>>>>>>,
     counts: RefCell<FastMap<Ty, u32>>,
@@ -96,7 +98,7 @@ fn cx_param_slots(cx: &Cx<'_, '_>, t: Ty, out: &mut Vec<bool>) {
 
 impl<'a, 's> Cx<'a, 's> {
     pub fn new(tcx: &'a TyCtxt<'s>, r: &'a Resolver<'s>, crates: &'a [ParsedCrate<'s>], var: &'a Variances, closures: &'a FastMap<ClosureId, Vec<UpvarUse>>, hr: &'a FastMap<ClosureId, Vec<bool>>, hr_tys: &'a FastMap<ClosureId, Vec<RTy>>) -> Self {
-        Cx { tcx, r, crates, var, closures, hr, hr_tys, polonius: Vec::new(), ties: FastSet::default(), sigs: Default::default(), fields: Default::default(), counts: Default::default() }
+        Cx { tcx, r, crates, var, closures, hr, hr_tys, polonius: Vec::new(), ties: FastSet::default(), reqs: Default::default(), sigs: Default::default(), fields: Default::default(), counts: Default::default() }
     }
 
     fn sig(&self, d: DefId) -> Option<Rc<FnRegions>> {
@@ -459,6 +461,17 @@ struct Loan {
     use_node: Option<NodeId>,
     /// For a capture: the closure only goes through the variable's reference (`*x = 0`), never changes `x`.
     deref_only: bool,
+    /// For a closure's parameter: the region of its declared type that this
+    /// loan stands for (a `for<'x>` one, or one the closure's callee names).
+    region: Option<Region>,
+}
+
+/// What a closure body needs of the regions it does not control, in the
+/// creator's terms: one of `alts` must outlive `'static` (any one proves it).
+#[derive(Clone, Debug)]
+pub struct Req {
+    alts: Vec<Region>,
+    node: NodeId,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -606,6 +619,8 @@ struct An<'a, 'c, 's> {
     /// What the calls of a closure the call site gave no signature (`|y| y`)
     /// were given: one region, so it comes out of every call of it.
     tied: std::cell::RefCell<FastMap<ClosureId, Set>>,
+    /// Loans a conflict check leaves out (the later ones activated by the same call).
+    skip: Vec<u32>,
     cx: &'a Cx<'c, 's>,
     cfg: &'a Cfg,
     loans: Vec<Loan>,
@@ -657,6 +672,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             hidden_return: cfg.closure.is_none() && owner_sig.as_ref().is_some_and(|s| hidden_opaque(&s.output)),
 
             original: None,
+            skip: Vec::new(),
             trace: std::env::var_os("EPITOME_LOANS_TRACE").is_some_and(|f| cfg.name.contains(f.to_str().unwrap_or(""))),
             tied: Default::default(),
             cx,
@@ -714,7 +730,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                             || promoted.get(&p.local.0).is_some_and(|&empty_array| *m == Mutbl::Not || empty_array);
                         let id = an.loans.len() as u32;
                         an.rooted[p.local.0 as usize].push(id);
-                        an.loans.push(Loan { place: p.clone(), mutbl: *m, node: p.at.unwrap_or(s.node), block: b.0, idx: i as u32, act, reserved, ignored, capture: false, universal: false, use_node: None, deref_only: false });
+                        an.loans.push(Loan { place: p.clone(), mutbl: *m, node: p.at.unwrap_or(s.node), block: b.0, idx: i as u32, act, reserved, ignored, capture: false, universal: false, use_node: None, deref_only: false, region: None });
                         if cfg.fakes.contains(&d.local) {
                             an.fake_loans.insert(id);
                         }
@@ -728,6 +744,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             an.captures(b.0, &promoted);
         }
         an.universals();
+        an.closure_regions();
         an
     }
 
@@ -740,7 +757,40 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         }
         if let Some(c) = cfg.closure {
             // A closure's parameters the caller does not name: any lifetime.
-            let Some(hr) = cx.hr.get(&c) else { return };
+            let Some(hr) = cx.hr.get(&c) else {
+                // (A closure no function bounds: its `&dyn Trait` parameters, written,
+                // have the object bound of the reference.)
+                let ast = &cx.crates[cfg.krate as usize].files[cfg.file as usize].ast;
+                let Some(ps) = ast.child(cfg.node, crate::ast::Kind::ClosureParams) else { return };
+                for (i, &p) in ast.children(ps).iter().enumerate() {
+                    let a = 2 + i;
+                    let Some(&tn) = ast.children(p).iter().skip(1).find(|&&c| ast.kind(c) == crate::ast::Kind::RefType) else { continue };
+                    if a > cfg.arg_count || cx.slots(cfg.locals[a].ty) < 2 || !sig::elided_object_ref(cx.crates, cx.r, cx.tcx, cfg.krate as usize, cfg.file as usize, tn) {
+                        continue;
+                    }
+                    let ty = cfg.locals[a].ty;
+                    let id = self.loans.len() as u32;
+                    self.loans.push(Loan {
+                        place: Place::local(Local(a as u32), ty),
+                        mutbl: Mutbl::Not,
+                        node: cfg.locals[a].node.unwrap_or(cfg.node),
+                        block: 0,
+                        idx: 0,
+                        act: None,
+                        reserved: Default::default(),
+                        ignored: true,
+                        capture: false,
+                        universal: true,
+                        use_node: None,
+                        deref_only: false,
+                        region: None,
+                    });
+                    let mut slots: Vec<Set> = vec![Vec::new(); cx.slots(ty) as usize];
+                    slots[1] = vec![id];
+                    self.init.held.insert(a as u32, slots);
+                }
+                return;
+            };
             for (i, &is_hr) in hr.iter().enumerate() {
                 let a = 2 + i;
                 if !is_hr || a > cfg.arg_count || cx.slots(cfg.locals[a].ty) == 0 || !matches!(cx.tcx.kind(cfg.locals[a].ty), TyKind::Ref(..)) {
@@ -761,6 +811,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     universal: true,
                     use_node: None,
                     deref_only: false,
+                    region: None,
                 });
                 let mut slots: Vec<Set> = vec![Vec::new(); cx.slots(ty) as usize];
                 slots[0] = vec![id];
@@ -797,6 +848,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     universal: true,
                     use_node: None,
                     deref_only: false,
+                    region: None,
                 });
                 slots[k] = vec![id];
             }
@@ -827,6 +879,12 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 let StmtKind::Assign(_, Rvalue::CaptureRef(src)) = &data.stmts[at as usize].kind else { continue };
                 let Some(u) = self.cx.closures.get(c).and_then(|v| v.get(k)) else { continue };
                 if !u.used && !whole_var {
+                    continue;
+                }
+                // An `async` block that only copies a shared reference takes a
+                // reborrow of what it points to (rustc reborrows at the call), which
+                // does not borrow the variable.
+                if !whole_var && cfg.async_blocks.contains(c) && matches!(self.cx.tcx.kind(src.ty), TyKind::Ref(Mutbl::Not, _)) && !u.mutated {
                     continue;
                 }
                 // The parts used, and not those inside another.
@@ -878,6 +936,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         universal: false,
                         use_node,
                         deref_only: !u.paths.is_empty() && u.paths.iter().all(|p| p.first() == Some(&Proj::Deref)),
+                        region: None,
                     });
                     ids.push(id);
                 }
@@ -2209,7 +2268,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             ids.retain(|&l| !self.loans[l as usize].place.proj.iter().any(|p| matches!(p, Proj::Index(..))));
         }
         // What an assignment overwrites is not in the way of its own loan.
-        ids.retain(|&l| Some(l) != except);
+        ids.retain(|&l| Some(l) != except && !self.skip.contains(&l));
         ids.sort_unstable();
         if self.trace { eprintln!("conflict {:?} ids={:?}", acc.kind, ids); }
         for l in ids {
@@ -2315,9 +2374,9 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 Some(Code::E0716) => self.def_node.get(&loan.place.local.0).copied().unwrap_or(loan.node),
                 _ => acc.node,
             };
-            // (`&&x`: the reference to the temporary and the one to `x` are two.)
-            let key = if code == Some(Code::E0515) && self.cfg.locals[loan.place.local.0 as usize].kind == LocalKind::Temp { loan.place.local.0 } else { 0 };
-            self.out.push(Raw { kind, node, local: None, sub: key, key: 0 });
+            // (`&&x` returned: the local and the temporary holding `&x` are each reported.)
+            let key = if code == Some(Code::E0515) { loan.place.local.0 as usize + 1 } else { 0 };
+            self.out.push(Raw { kind, node, local: None, sub: 0, key });
             // (One error for what dies, at the first borrow of it.)
             // (A closure's captures of different parts are each reported.)
             if acc.kind == Kind::Dead && code != Some(Code::E0373) {
@@ -2528,6 +2587,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         }
         let polonius = self.cx.polonius.get(cfg.krate as usize).copied().unwrap_or(false);
         let scopes = if polonius || cfg.closure.is_some() || self.const_mode { Vec::new() } else { self.compute_sticky() };
+        let annots = self.annotated_locals();
         for b in cfg.reachable() {
             let Some(mut st) = self.entry[b.0 as usize].clone() else { continue };
             let data = &cfg.blocks[b.0 as usize];
@@ -2652,7 +2712,10 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         let place = self.loans[l as usize].place.clone();
                         let node = self.loans[l as usize].node;
                         let a = Access { place, kind: Kind::MutBorrow, node, shallow: false };
+                        // (Two borrows made for one call: the later one is the one at fault.)
+                        self.skip = (0..self.loans.len() as u32).filter(|&o| o > l && self.loans[o as usize].act == Some((b.0, ti))).collect();
                         self.conflict(&st, &live[n], &a, Some(l), (b.0, ti), &returns);
+                        self.skip.clear();
                     }
                     for a in &reads {
                         self.conflict(&st, &live[n], a, None, (b.0, ti), &returns);
@@ -2664,7 +2727,24 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         let at = self.cfg.call_paths.iter().find(|x| x.0 == *term_node).map_or(*term_node, |x| x.1);
                         let user = self.user_args(at, *d, *targs);
                         let regions = self.user_regions(at, *d);
-                        self.static_requirements(*d, args, &st, *term_node, &user, &regions);
+                        let tys = self.cx.tcx.tys(*targs);
+                        // (A trait method: what the impl it runs says of its `Self`, as `dyn Trait + 'static`.)
+                        let tr = crate::mono::trait_of(self.cx.r, *d);
+                        let target = if tr.is_some() { solver.resolve_method(*d, &tys).map_or(*d, |x| x.0) } else { *d };
+                        // (A default method: what the impl's header says of the trait's parameters.)
+                        let header = match tr {
+                            Some(tr) if target == *d => {
+                                let ps = self.cx.tcx.all_params(tr);
+                                self.impl_static(solver, tr, &tys).into_iter().map(|(j, k)| (ps[j], k)).collect()
+                            }
+                            // (`T: Trait` where the impl for the type given is for `Box<dyn X + 'static>`.)
+                            None => self.bound_static(solver, *d, &tys),
+                            _ => Vec::new(),
+                        };
+                        self.static_requirements(target, args, &st, *term_node, &user, &regions, &header);
+                        self.shared_annotations(*d, args, &st, *term_node, &annots);
+                        self.closure_requirements(*d, args, &st, *term_node);
+                        self.check_closure_requirements(*d, args, &st);
                     }
                 }
                 Term::Switch { discr: Operand::Use(p), .. } => {
@@ -2733,7 +2813,8 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                                 Some(Code::E0716) => self.def_node.get(&loan.place.local.0).copied().unwrap_or(loan.node),
                                 _ => node,
                             };
-                            self.out.push(Raw { kind, node, local: None, sub: 0, key: 0 });
+                            let key = if kind.code() == Some(Code::E0515) { loan.place.local.0 as usize + 1 } else { 0 };
+                            self.out.push(Raw { kind, node, local: None, sub: 0, key });
                         }
                     }
                 }
@@ -2745,7 +2826,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         }
         let mut seen = std::collections::HashSet::new();
         // (A closure that outlives several variables: an error for each.)
-        self.out.retain(|r| seen.insert((r.kind.code(), r.node, r.sub, (r.kind.code() == Some(Code::E0373)).then(|| match &r.kind {
+        self.out.retain(|r| seen.insert((r.kind.code(), r.node, r.key, (r.kind.code() == Some(Code::E0373)).then(|| match &r.kind {
             // (Two tuple fields of one variable are one error: rustc moves
             // the one that is not `Copy` into the closure, which we do not
             // tell apart.)
@@ -2771,13 +2852,23 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         let decl = if ast.kind(decl) == Kind::Param { ast.children(decl).first().copied().unwrap_or(decl) } else { decl };
         let mut stack = vec![n];
         let mut best: Option<NodeId> = None;
+        // (A use of the whole variable stands for the capture over one of a part of it.)
+        let mut fielded: Vec<NodeId> = Vec::new();
+        let mut best_field = false;
         while let Some(x) = stack.pop() {
+            if ast.kind(x) == Kind::Field
+                && let Some(&b) = ast.children(x).first()
+            {
+                fielded.push(b);
+            }
             if ast.kind(x) == Kind::PathExpr
                 && let Some(path) = ast.child(x, Kind::Path)
                 && matches!(self.cx.r.res_of(k, f, path), Some(crate::resolve::Res::Local(d)) if *d == decl)
             {
-                if best.is_none_or(|b| ast.node(x).first < ast.node(b).first) {
+                let field = fielded.contains(&x);
+                if best.is_none_or(|b| (field, ast.node(x).first) < (best_field, ast.node(b).first)) {
                     best = Some(x);
+                    best_field = field;
                 }
                 continue;
             }
@@ -2816,47 +2907,6 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         ErrorKind::ClosureOutlivesFunction(Some(name))
     }
 
-    /// The function's tail `match` that the arm body `n` is the result of (rustc
-    /// points at the whole `match`), else `n`.
-    fn tail_match(&self, n: NodeId) -> NodeId {
-        use crate::ast::Kind;
-        let (k, f) = (self.cfg.krate as usize, self.cfg.file as usize);
-        let ast = &self.cx.crates[k].files[f].ast;
-        let root = self.cx.r.defs[self.cfg.owner.0 as usize].node;
-        // The chain of ancestors of `n`.
-        let mut path = vec![root];
-        fn go(ast: &crate::ast::Ast<'_>, x: NodeId, n: NodeId, path: &mut Vec<NodeId>) -> bool {
-            if x == n {
-                return true;
-            }
-            for &c in ast.children(x) {
-                path.push(c);
-                if go(ast, c, n, path) {
-                    return true;
-                }
-                path.pop();
-            }
-            false
-        }
-        if self.cfg.closure.is_some() || !go(ast, root, n, &mut path) {
-            return n;
-        }
-        let mut cur = n;
-        let mut best = n;
-        for w in path.iter().rev().skip(1) {
-            let last = ast.children(*w).last() == Some(&cur);
-            match ast.kind(*w) {
-                Kind::MatchArm => {}
-                Kind::Match => best = *w,
-                Kind::Block if last => {}
-                Kind::Fn => return best,
-                _ => return n,
-            }
-            cur = *w;
-        }
-        n
-    }
-
     fn result_def(&self, b: u32) -> (Option<NodeId>, bool) {
         let find = |data: &BlockData| {
             if let Some((Term::Call { dest, .. }, n)) = &data.term
@@ -2868,7 +2918,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             data.stmts.iter().rev().find_map(|s| match &s.kind {
                 StmtKind::Assign(d, rv) if d.local == Local(0) && d.proj.is_empty() => {
                     let from_var = matches!(rv, Rvalue::Use(Operand::Use(p)) if self.cfg.locals[p.local.0 as usize].kind == LocalKind::Var);
-                    Some((Some(self.tail_match(s.node)), from_var))
+                    Some((Some(s.node), from_var))
                 }
                 _ => None,
             })
@@ -2888,6 +2938,245 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         let cm = std::mem::replace(&mut self.const_mode, false);
         self.flag_static(&ids, at);
         self.const_mode = cm;
+    }
+
+
+    /// A closure's parameters: each region of its declared type, that the
+    /// callee names or that is `for<'x>`, is held on entry by a loan that
+    /// stands for it (`region`), so that flows between them can be seen.
+    fn closure_regions(&mut self) {
+        let (cx, cfg) = (self.cx, self.cfg);
+        let Some(c) = cfg.closure else { return };
+        let Some(tys) = cx.hr_tys.get(&c) else { return };
+        if self.const_mode {
+            return;
+        }
+        for (i, t) in tys.iter().enumerate() {
+            let a = 2 + i;
+            if a > cfg.arg_count {
+                continue;
+            }
+            let ty = cfg.locals[a].ty;
+            let mut ds = Vec::new();
+            desc(cx, t, ty, &mut ds);
+            if ds.len() != cx.slots(ty) as usize {
+                continue;
+            }
+            let mut slots = self.init.held.get(&(a as u32)).cloned().unwrap_or_else(|| vec![Vec::new(); ds.len()]);
+            for (k, syms) in ds.iter().enumerate() {
+                let [Sym::Reg(r @ (Region::Bound(_) | Region::Param(_)))] = syms.as_slice() else { continue };
+                if let Some(&l) = slots[k].first() {
+                    if self.loans[l as usize].universal {
+                        self.loans[l as usize].region = Some(*r);
+                    }
+                    continue;
+                }
+                let id = self.loans.len() as u32;
+                self.loans.push(Loan {
+                    place: Place::local(Local(a as u32), ty),
+                    mutbl: Mutbl::Not,
+                    node: cfg.locals[a].node.unwrap_or(cfg.node),
+                    block: 0,
+                    idx: 0,
+                    act: None,
+                    reserved: Default::default(),
+                    ignored: true,
+                    capture: false,
+                    universal: false,
+                    use_node: None,
+                    deref_only: false,
+                    region: Some(*r),
+                });
+                slots[k] = vec![id];
+            }
+            self.init.held.insert(a as u32, slots);
+        }
+    }
+
+    /// In a closure body: a call that stores a value holding one parameter
+    /// region into a place invariant in another (`cell_a.set(cell_x.get())`)
+    /// needs the first to outlive the second. What the declared parameter
+    /// types do not give is a requirement of the creator: a `for<'x>`
+    /// region on the longer side stands for any region, so only the free
+    /// regions known to be shorter than it can be required to outlive
+    /// `'static` (the shorter side, if `for<>`, is approximated by `'static`).
+    fn closure_requirements(&mut self, d: DefId, args: &[Operand], st: &State, at: NodeId) {
+        let cx = self.cx;
+        let Some(c) = self.cfg.closure else { return };
+        let Some(tys) = cx.hr_tys.get(&c) else { return };
+        let Some(sig) = cx.sig(d) else { return };
+        if sig.inputs.len() != args.len() {
+            return;
+        }
+        let mut info = Vec::new();
+        for (j, t) in sig.inputs.iter().enumerate() {
+            let aty = match &args[j] {
+                Operand::Use(p) => p.ty,
+                Operand::Const(_, t) => *t,
+            };
+            let mut ds = Vec::new();
+            desc(cx, t, aty, &mut ds);
+            let slots = self.operand(st, &args[j]);
+            let mut inv = Vec::new();
+            cx.invariant_slots(aty, false, &mut inv);
+            info.push((ds.len() == slots.len() && inv.len() == slots.len()).then_some((ds, inv, slots)));
+        }
+        let regions_of = |set: &Set| -> Vec<Region> {
+            let mut v: Vec<Region> = set.iter().filter_map(|&l| self.loans[l as usize].region).collect();
+            v.dedup();
+            v
+        };
+        let mut found: Vec<(Region, Region)> = Vec::new();
+        for (i, a) in info.iter().enumerate() {
+            let Some((dsi, invi, sli)) = a else { continue };
+            for s in 0..dsi.len() {
+                let ms = regions_of(&sli[s]);
+                let [m] = ms.as_slice() else { continue };
+                if !invi[s] {
+                    continue;
+                }
+                for (j, b) in info.iter().enumerate() {
+                    let Some((dsj, _, slj)) = b else { continue };
+                    for t in 0..dsj.len() {
+                        if (i == j && s == t) || !dsi[s].iter().any(|x| dsj[t].iter().any(|y| x.ties(y))) {
+                            continue;
+                        }
+                        for l in regions_of(&slj[t]) {
+                            found.push((l, *m));
+                        }
+                    }
+                }
+            }
+        }
+        if found.is_empty() {
+            return;
+        }
+        // What the declared types say: `&'r T` holds what `T` mentions, longer than `'r`.
+        fn facts(t: &RTy, out: &mut Vec<(Region, Region)>) {
+            match t {
+                RTy::Ref(r, _, i) => {
+                    let mut gs = Vec::new();
+                    i.regions(&mut gs);
+                    out.extend(gs.into_iter().map(|g| (g, *r)));
+                    facts(i, out);
+                }
+                RTy::Ptr(_, i) | RTy::Slice(i) | RTy::Array(i) => facts(i, out),
+                RTy::Tuple(ts) => ts.iter().for_each(|x| facts(x, out)),
+                RTy::Adt(_, a) => {
+                    for x in a {
+                        if let RArg::Ty(t) = x {
+                            facts(t, out);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut fs: Vec<(Region, Region)> = Vec::new();
+        tys.iter().for_each(|t| facts(t, &mut fs));
+        // Transitively.
+        loop {
+            let mut grew = false;
+            for (a, b) in fs.clone() {
+                for (c2, d2) in fs.clone() {
+                    if b == c2 && a != d2 && !fs.contains(&(a, d2)) {
+                        fs.push((a, d2));
+                        grew = true;
+                    }
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
+        let free = |r: Region| matches!(r, Region::Param(_));
+        let bound = |r: Region| matches!(r, Region::Bound(_));
+        for (l, m) in found {
+            if l == m || l == Region::Static || fs.contains(&(l, m)) {
+                continue;
+            }
+            let m2 = if bound(m) { Region::Static } else { m };
+            let alts: Vec<Region> = if bound(l) { fs.iter().filter(|(a, g)| *a == l && free(*g)).map(|x| x.1).collect() } else { vec![l] };
+            if alts.is_empty() {
+                // `'x: 'a` for a `for<'x>` and a free `'a`: nothing can show it.
+                if free(m) {
+                    self.out.push(Raw { kind: ErrorKind::EscapesClosure, node: at, local: None, sub: 0, key: 0 });
+                }
+                continue;
+            }
+            // (Between two free regions the creator would need their relation: not kept.)
+            if m2 == Region::Static && free(alts[0]) {
+                let mut r = cx.reqs.borrow_mut();
+                let v = r.entry(c).or_default();
+                if !v.iter().any(|q| q.node == at && q.alts == alts) {
+                    v.push(Req { alts, node: at });
+                }
+            }
+        }
+    }
+
+    /// In the function that passes a closure to a call: what the closure
+    /// requires of the callee's regions, with the regions the call is given.
+    fn check_closure_requirements(&mut self, d: DefId, args: &[Operand], st: &State) {
+        let cx = self.cx;
+        let Some(sig) = cx.sig(d) else { return };
+        if sig.inputs.len() != args.len() {
+            return;
+        }
+        for a in args {
+            let Operand::Use(p) = a else { continue };
+            let TyKind::Closure(c, _, _) = cx.tcx.kind(p.ty) else { continue };
+            let Some(reqs) = cx.reqs.borrow().get(&c).cloned() else { continue };
+            let mut given: Vec<(Region, Set)> = Vec::new();
+            for (j, t) in sig.inputs.iter().enumerate() {
+                let aty = match &args[j] {
+                    Operand::Use(p) => p.ty,
+                    Operand::Const(_, t) => *t,
+                };
+                if matches!(cx.tcx.kind(aty), TyKind::Closure(..)) {
+                    continue;
+                }
+                let mut ds = Vec::new();
+                desc(cx, t, aty, &mut ds);
+                let slots = self.operand(st, &args[j]);
+                if ds.len() != slots.len() {
+                    continue;
+                }
+                for (k, syms) in ds.iter().enumerate() {
+                    if let [Sym::Reg(r @ Region::Param(_))] = syms.as_slice() {
+                        given.push((*r, slots[k].clone()));
+                    }
+                }
+            }
+            for req in reqs {
+                // Each alternative that is not shown to fail makes it hold.
+                let mut failing: Vec<Set> = Vec::new();
+                let mut ok = false;
+                for alt in &req.alts {
+                    let mut ids: Set = Vec::new();
+                    for (r, s) in &given {
+                        if r == alt {
+                            union_into(&mut ids, s);
+                        }
+                    }
+                    let bad = ids.iter().any(|&l| {
+                        let loan = &self.loans[l as usize];
+                        loan.universal || !(loan.ignored || self.through_ref(&loan.place))
+                    });
+                    if bad { failing.push(ids) } else { ok = true }
+                }
+                if ok {
+                    continue;
+                }
+                for ids in failing {
+                    if ids.iter().any(|&l| self.loans[l as usize].universal) {
+                        self.out.push(Raw { kind: ErrorKind::EscapesFunction, node: req.node, local: None, sub: 0, key: 0 });
+                    }
+                    let locals: Set = ids.into_iter().filter(|&l| !self.loans[l as usize].universal).collect();
+                    self.flag_static(&locals, req.node);
+                }
+            }
+        }
     }
 
     /// Loans of the function's own data that must outlive `'static`.
@@ -3032,9 +3321,58 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         }
     }
 
+    /// The slots of a trait's parameters that the header of the impl a call
+    /// of its method runs names `'static` (`impl DebugWith<dyn Ctx> for Foo`).
+    fn impl_static(&self, solver: &mut Solver<'_, '_>, tr: DefId, tys: &[Ty]) -> Vec<(usize, u32)> {
+        use crate::typeck::ImplSource;
+        let cx = self.cx;
+        let params = cx.tcx.all_params(tr);
+        if tys.len() < params.len() || params.is_empty() {
+            return Vec::new();
+        }
+        let Some(ImplSource::Impl(i, _)) = solver.select(tys[0], tr, &tys[1..params.len()]) else { return Vec::new() };
+        let Some(h) = sig::impl_header(cx.crates, cx.r, cx.tcx, cx.tcx.impls[i].def) else { return Vec::new() };
+        let mut out = Vec::new();
+        for (j, (a, &ty)) in h.iter().zip(tys).enumerate() {
+            if let RArg::Ty(t) = a {
+                let mut ds = Vec::new();
+                desc(cx, t, ty, &mut ds);
+                if ds.len() as u32 != cx.slots(ty) {
+                    continue;
+                }
+                for (k, syms) in ds.iter().enumerate() {
+                    if syms.iter().any(|s| matches!(s, Sym::Reg(Region::Static))) {
+                        out.push((j, k as u32));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The slots of a function's type parameters whose bounds (`T: Trait`) are
+    /// met by an impl whose header names `'static` there.
+    fn bound_static(&self, solver: &mut Solver<'_, '_>, d: DefId, tys: &[Ty]) -> Vec<(ParamId, u32)> {
+        let cx = self.cx;
+        let Some(sig) = cx.sig(d) else { return Vec::new() };
+        let params = cx.tcx.all_params(d);
+        let mut out = Vec::new();
+        for (t, b) in &sig.bounds {
+            let RTy::Param(p) = t else { continue };
+            let Some(j) = params.iter().position(|q| q == p) else { continue };
+            if !b.args.is_empty() || j >= tys.len() || cx.tcx.params[p.0 as usize].is_const {
+                continue;
+            }
+            for (_, k) in self.impl_static(solver, b.trait_def, &tys[j..j + 1]) {
+                out.push((*p, k));
+            }
+        }
+        out
+    }
+
     /// A call whose signature wants `'static` (`&'static T`, `F: 'static`) of
     /// an argument that holds a borrow of the function's own data.
-    fn static_requirements(&mut self, d: DefId, args: &[Operand], st: &State, at: NodeId, user: &[(ParamId, Vec<bool>)], regions: &[Region]) {
+    fn static_requirements(&mut self, d: DefId, args: &[Operand], st: &State, at: NodeId, user: &[(ParamId, Vec<bool>)], regions: &[Region], header: &[(ParamId, u32)]) {
         let cx = self.cx;
         let Some(sig) = cx.sig(d) else { return };
         if sig.inputs.len() != args.len() {
@@ -3057,7 +3395,8 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     Sym::Reg(Region::Static) => true,
                     // (`'a: 'static`.)
                     Sym::Reg(r) => sig.outlives.iter().any(|(x, y)| x == r && *y == Region::Static),
-                    Sym::Par(p, _) | Sym::ParAny(p) => statics.contains(p),
+                    Sym::Par(p, k) => statics.contains(p) || header.contains(&(*p, *k)),
+                    Sym::ParAny(p) => statics.contains(p),
                 });
                 // (What the source's own type arguments name: a parameter's
                 // borrow may be the very lifetime it names.)
@@ -3103,6 +3442,86 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         }
     }
 
+    /// The temporaries a path with written type arguments builds
+    /// (`Enum::V::<Cell<&'static u32>>`): which of their slots the source
+    /// fixes to `'static` or a named lifetime.
+    fn annotated_locals(&self) -> std::collections::HashMap<u32, Vec<bool>> {
+        let cx = self.cx;
+        let mut out = std::collections::HashMap::new();
+        for blk in &self.cfg.blocks {
+            for s in &blk.stmts {
+                let StmtKind::Assign(d, Rvalue::Aggregate(AggKind::Adt(ad, _, targs), _)) = &s.kind else { continue };
+                if !d.proj.is_empty() || self.cfg.locals[d.local.0 as usize].kind != LocalKind::Temp {
+                    continue;
+                }
+                let at = self.cfg.call_paths.iter().find(|x| x.0 == s.node).map_or(s.node, |x| x.1);
+                let user = self.user_args(at, *ad, *targs);
+                if user.is_empty() {
+                    continue;
+                }
+                let Some(gs) = cx.tcx.generics.get(ad.0 as usize) else { continue };
+                let mut v: Vec<bool> = vec![false; cx.lifetimes(*ad) as usize];
+                for (&pid, ti) in gs.own.iter().zip(cx.tcx.tys(*targs)) {
+                    match user.iter().find(|x| x.0 == pid) {
+                        Some((_, bits)) if bits.len() == cx.slots(ti) as usize => v.extend(bits),
+                        _ => v.extend(std::iter::repeat_n(false, cx.slots(ti) as usize)),
+                    }
+                }
+                if v.len() == cx.slots(d.ty) as usize {
+                    out.insert(d.local.0, v);
+                }
+            }
+        }
+        out
+    }
+
+    /// An argument written with a `'static` (or named) lifetime in a type
+    /// argument fixes that type for the call: what the other arguments of
+    /// the same signature type hold there must outlive it.
+    fn shared_annotations(&mut self, d: DefId, args: &[Operand], st: &State, at: NodeId, annots: &std::collections::HashMap<u32, Vec<bool>>) {
+        if annots.is_empty() {
+            return;
+        }
+        let cx = self.cx;
+        let Some(sig) = cx.sig(d) else { return };
+        if sig.inputs.len() != args.len() {
+            return;
+        }
+        let mut dss: Vec<Vec<Vec<Sym>>> = Vec::new();
+        for (j, t) in sig.inputs.iter().enumerate() {
+            let aty = match &args[j] {
+                Operand::Use(p) => p.ty,
+                Operand::Const(_, t) => *t,
+            };
+            let mut ds = Vec::new();
+            desc(cx, t, aty, &mut ds);
+            dss.push(ds);
+        }
+        for (j, a) in args.iter().enumerate() {
+            let Operand::Use(p) = a else { continue };
+            let Some(bits) = annots.get(&p.local.0).filter(|_| p.proj.is_empty()) else { continue };
+            // (A bare `T`'s slots are the argument's own, one for one.)
+            if !matches!(sig.inputs[j], RTy::Param(_)) || dss[j].len() != bits.len() {
+                continue;
+            }
+            for (k, _) in bits.iter().enumerate().filter(|x| *x.1) {
+                for (j2, a2) in args.iter().enumerate() {
+                    if j2 == j || dss[j2].len() != dss[j].len() || !matches!(sig.inputs[j2], RTy::Param(_)) {
+                        continue;
+                    }
+                    if annots.get(&match a2 { Operand::Use(q) => q.local.0, _ => u32::MAX }).is_some_and(|b| b.get(k) == Some(&true)) {
+                        continue;
+                    }
+                    if dss[j2][k].iter().any(|x| dss[j][k].iter().any(|y| x.ties(y))) {
+                        let slots = self.operand(st, a2);
+                        let ids = slots.get(k).cloned().unwrap_or_default();
+                        self.flag_static(&ids, at);
+                    }
+                }
+            }
+        }
+    }
+
     /// The explicit type arguments the source gives a call, a method call or
     /// a struct expression at `at` (`f::<&'static u32>(..)`,
     /// `S::<&'a u32> { .. }`): for each of `d`'s own type parameters given
@@ -3124,11 +3543,49 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             Some(s) if ast.children(s).first().is_some_and(|&n| ast.token(n).0 == "Self") => self.impl_self_segment().or(Some(s)),
             s => s,
         };
-        let Some(g) = seg.and_then(|s| ast.child(s, Kind::GenericArgs)) else { return Vec::new() };
-        let given: Vec<NodeId> = ast.children(g).iter().copied().filter(|&c| !matches!(ast.kind(c), Kind::Lifetime | Kind::AssocConstraint)).collect();
-        let Some(gs) = cx.tcx.generics.get(d.0 as usize) else { return Vec::new() };
-        let tys = cx.tcx.tys(targs);
         let mut out = Vec::new();
+        // `<&'static u32 as Trait<&'a u8>>::f`: the written types are the
+        // trait's `Self` and its parameters.
+        let qself = self.path_segments(at).into_iter().find(|&s| ast.kind(s) == Kind::QSelf);
+        if let Some(q) = qself
+            && let Some(parent) = cx.tcx.generics.get(d.0 as usize).and_then(|g| g.parent)
+            && cx.r.defs[parent.0 as usize].kind == crate::resolve::DefKind::Trait
+            && let Some(pg) = cx.tcx.generics.get(parent.0 as usize)
+        {
+            let tys = cx.tcx.tys(targs);
+            let kids = ast.children(q).to_vec();
+            let mut own = pg.own.iter().copied().filter(|p| !cx.tcx.params[p.0 as usize].is_const);
+            if let Some(selfp) = own.next()
+                && cx.tcx.params[selfp.0 as usize].name == "Self"
+                && let Some(&t) = tys.get(cx.tcx.params[selfp.0 as usize].index as usize)
+                && let Some(&sn) = kids.first()
+            {
+                let mut v = Vec::new();
+                self.user_slots(ast, sn, t, &mut v);
+                if v.iter().any(|&x| x) {
+                    out.push((selfp, v));
+                }
+                let targs_written: Vec<NodeId> = kids
+                    .get(1)
+                    .and_then(|&tr| ast.child(tr, Kind::Path))
+                    .and_then(|p| last_segment(ast, p))
+                    .and_then(|s| ast.child(s, Kind::GenericArgs))
+                    .map(|g| ast.children(g).iter().copied().filter(|&c| !matches!(ast.kind(c), Kind::Lifetime | Kind::AssocConstraint)).collect())
+                    .unwrap_or_default();
+                for (pid, &n) in own.zip(&targs_written) {
+                    let Some(&t) = tys.get(cx.tcx.params[pid.0 as usize].index as usize) else { continue };
+                    let mut v = Vec::new();
+                    self.user_slots(ast, n, t, &mut v);
+                    if v.iter().any(|&x| x) {
+                        out.push((pid, v));
+                    }
+                }
+            }
+        }
+        let Some(g) = seg.and_then(|s| ast.child(s, Kind::GenericArgs)) else { return out };
+        let given: Vec<NodeId> = ast.children(g).iter().copied().filter(|&c| !matches!(ast.kind(c), Kind::Lifetime | Kind::AssocConstraint)).collect();
+        let Some(gs) = cx.tcx.generics.get(d.0 as usize) else { return out };
+        let tys = cx.tcx.tys(targs);
         for (&pid, &n) in gs.own.iter().zip(&given) {
             let par = &cx.tcx.params[pid.0 as usize];
             if par.is_const {

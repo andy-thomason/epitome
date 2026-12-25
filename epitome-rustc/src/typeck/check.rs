@@ -632,6 +632,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     // consumes it (`FnOnce::call_once`).
                     Kind::Call => first && !self.methods.iter().any(|m| m.0 == up && self.r.defs[m.1.0 as usize].name == "call_once"),
                     Kind::Let => !first,
+                    // `_ = v` names a place and takes nothing.
+                    Kind::Binary if !first && ast.kind(ast.children(up)[0]) == Kind::Underscore && ast.children(up).get(1).is_some_and(|&o| ast.text(o) == "=") => true,
                     Kind::Binary => first && ast.children(up).get(1).is_some_and(|&o| ast.text(o).ends_with('=') && !matches!(ast.text(o).as_str(), "==" | "!=" | "<=" | ">=")),
                     _ => false,
                 };

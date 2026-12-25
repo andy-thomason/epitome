@@ -100,6 +100,7 @@ impl Session {
                 .spawn_scoped(sc, || {
                     let mut out = Vec::new();
                     let mut at_one_place: std::collections::HashMap<(usize, usize), Vec<NodeId>> = Default::default();
+                    let mut at_one_place_keys: std::collections::HashMap<(usize, usize), Vec<usize>> = Default::default();
                     let mut lcx = loans::Cx::new(tcx, r, crates, &var, &uses, &hr, &hr_tys);
                     lcx.ties = loans::closure_ties(&built.cfgs);
                     lcx.polonius = (0..crates.len()).map(|k| self.cfg_of(k).is_some_and(|c| c.is_set("epitome_polonius"))).collect();
@@ -113,7 +114,8 @@ impl Session {
                             }
                         }
                     }
-                    for cfg in &built.cfgs {
+                    // (A closure first: what its body requires is checked where it is passed.)
+                    for cfg in built.cfgs.iter().filter(|c| c.closure.is_some()).chain(built.cfgs.iter().filter(|c| c.closure.is_none())) {
                         let ast = &crates[cfg.krate as usize].files[cfg.file as usize].ast;
                         let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             let mut solver = crate::typeck::Solver::for_owner(tcx, r, crates, &index, cfg.owner);
@@ -137,6 +139,14 @@ impl Session {
                                 if !seen.contains(&raw.node) {
                                     d.col += seen.len();
                                     seen.push(raw.node);
+                                }
+                            }
+                            // (`&&x` returned: the local and the temporary are two errors at one place.)
+                            if d.code == Code::E0515 && raw.key != 0 {
+                                let seen = at_one_place_keys.entry((d.line, d.col)).or_default();
+                                if !seen.contains(&raw.key) {
+                                    d.col += seen.len();
+                                    seen.push(raw.key);
                                 }
                             }
                             out.push(d);

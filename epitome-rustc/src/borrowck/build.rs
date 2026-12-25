@@ -109,6 +109,8 @@ pub struct Builder<'a, 's> {
     next_two_phase: bool,
     /// The next statement borrows a variable a closure captures by value.
     next_moved: bool,
+    /// The async block whose body is being built (its own `async` is not a new block).
+    async_body: Option<NodeId>,
     in_guard: bool,
     /// An arm with a guard has been lowered in the match being built.
     after_guard: bool,
@@ -204,7 +206,7 @@ impl<'a, 's> Builder<'a, 's> {
             types: &cx.res.types[k as usize][file as usize],
             k,
             file,
-            cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new(), thread_locals: Vec::new(), fakes: Vec::new(), tested: Vec::new(), guard_locals: Vec::new(), promoted_temps: Vec::new(), cell_temps: Vec::new(), move_closures: Vec::new(), fn_paths: Vec::new(), call_paths: Vec::new() },
+            cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new(), thread_locals: Vec::new(), fakes: Vec::new(), tested: Vec::new(), guard_locals: Vec::new(), promoted_temps: Vec::new(), cell_temps: Vec::new(), move_closures: Vec::new(), async_blocks: Vec::new(), fn_paths: Vec::new(), call_paths: Vec::new() },
             static_pats: Vec::new(),
             cur: None,
             scopes: Vec::new(),
@@ -226,6 +228,7 @@ impl<'a, 's> Builder<'a, 's> {
             mut_use: false,
             next_two_phase: false,
             next_moved: false,
+            async_body: None,
             in_guard: false,
             after_guard: false,
             closures: Vec::new(),
@@ -1479,6 +1482,10 @@ impl<'a, 's> Builder<'a, 's> {
                 self.goto(join, n);
                 self.at(join);
             }
+            // `_ = v;` names the place without using it: nothing moves.
+            "=" if self.ast.kind(kids[0]) == Kind::Underscore && self.ast.kind(kids[2]) == Kind::PathExpr && matches!(self.res(self.kids(kids[2])[0]), Some(Res::Local(_))) => {
+                self.assign(dest, Rvalue::Aggregate(AggKind::Tuple, Vec::new()), n);
+            }
             "=" => {
                 let rhs = self.expr_operand(kids[2])?;
                 // (Read before the place assigned to is made: `v[0] = v[1]`.)
@@ -1705,6 +1712,21 @@ impl<'a, 's> Builder<'a, 's> {
     fn call_expr(&mut self, n: NodeId, kids: &[NodeId], dest: &Place) -> R<()> {
         let tcx = self.tcx();
         let arg_nodes = self.kids(kids[1]);
+        // (`let f = &drop::<&'a T>; f(..)`: a call of the function, with what the path says.)
+        if let Ok(ct) = self.ty(kids[0])
+            && let TyKind::Ref(_, inner) = tcx.kind(ct)
+            && let TyKind::FnDef(d, l) = tcx.kind(inner)
+            && self.cx.r.defs[d.0 as usize].kind == DefKind::Fn
+            && self.ast.kind(kids[0]) == Kind::PathExpr
+            && let Some(Res::Local(lp)) = self.ast.children(kids[0]).first().and_then(|&path| self.res(path))
+            && let Ok(pl) = self.place_of_local(*lp)
+            && let Some(&(_, pn)) = self.cfg.fn_paths.iter().find(|x| x.0 == pl.local)
+        {
+            let args = self.operands(&arg_nodes)?;
+            self.cfg.call_paths.push((n, pn));
+            self.call_into(Callee::Fn(d, l), args, dest, n);
+            return Ok(());
+        }
         if let Some(&(m, margs)) = self.tables.methods.get(&n) {
             // Through the `Fn` traits: `f(a, b)` is `Fn::call(&f, (a, b))`.
             let mut name = self.cx.r.defs[m.0 as usize].name;
@@ -1773,6 +1795,26 @@ impl<'a, 's> Builder<'a, 's> {
                 && let Some(&(_, pn)) = self.cfg.fn_paths.iter().find(|x| x.0 == pl.local)
             {
                 self.cfg.call_paths.push((n, pn));
+            } else if self.ast.kind(kids[0]) == Kind::PathExpr
+                && self.cfg.closure.is_some()
+                && let Some(p) = self.ast.children(kids[0]).first().and_then(|&path| self.res(path))
+                && let Res::Local(lp) = p
+                && let Some(&decl) = {
+                    let k = self.canon(*lp);
+                    self.upvars.get(&k).map(|_| lp)
+                }
+            {
+                // (A `let f = S::<&'a u32>;` of the enclosing body, called here.)
+                let ast = self.ast;
+                let init = (0..ast.nodes.len() as u32).map(NodeId).find_map(|x| {
+                    let c = ast.children(x);
+                    (ast.kind(x) == Kind::LetStmt && c.first() == Some(&decl) && c.len() >= 2).then(|| *c.last().unwrap())
+                });
+                if let Some(i) = init
+                    && ast.kind(i) == Kind::PathExpr
+                {
+                    self.cfg.call_paths.push((n, i));
+                }
             }
         }
         match tcx.kind(ct) {
@@ -1806,8 +1848,12 @@ impl<'a, 's> Builder<'a, 's> {
 
     fn block_into(&mut self, n: NodeId, dest: &Place) -> R<()> {
         let kids = self.kids(n);
-        if kids.iter().any(|&c| self.ast.kind(c) == Kind::Keyword && matches!(self.ast.token(c).0, "async" | "gen")) {
-            return Err("an `async` or `gen` block".into());
+        let kw = |s: &Self, w: &str| kids.iter().any(|&c| s.ast.kind(c) == Kind::Keyword && s.ast.token(c).0 == w);
+        if kw(self, "gen") {
+            return Err("a `gen` block".into());
+        }
+        if kw(self, "async") && self.async_body != Some(n) {
+            return self.async_block_into(n, dest);
         }
         if kids.iter().any(|&c| self.ast.kind(c) == Kind::Keyword && self.ast.token(c).0 == "try") {
             return self.try_block(n, &kids, dest);
@@ -1858,7 +1904,8 @@ impl<'a, 's> Builder<'a, 's> {
     fn tail_into(&mut self, s: NodeId, dest: &Place) -> R<()> {
         if self.ast.kind(s) == Kind::PathExpr && matches!(self.tcx().kind(self.ty(s)?), TyKind::Ref(Mutbl::Mut, _)) {
             let o = self.expr_operand(s)?;
-            if matches!(&o, Operand::Use(p) if p.proj.is_empty()) {
+            // (Returned, the type is known: a reborrow.)
+            if matches!(&o, Operand::Use(p) if p.proj.is_empty()) && !(dest.local == Local(0) && dest.proj.is_empty()) {
                 self.next_moved = true;
             }
             self.assign(dest, Rvalue::Use(o), s);
@@ -1884,7 +1931,20 @@ impl<'a, 's> Builder<'a, 's> {
                     // is dropped, is not copied into the sink: it would be
                     // held by it after what it points to is gone.)
                     let saved = self.discard.replace(sink.local);
-                    let r = self.expr_into(e, &sink);
+                    // (`s;` of a `&mut` variable moves it: nothing asks for a reborrow.)
+                    let r = if self.ast.kind(e) == Kind::PathExpr
+                        && !self.tables.adjustments.get(&e).is_some_and(|a| !a.is_empty())
+                        && matches!(self.tcx().kind(t), TyKind::Ref(Mutbl::Mut, _))
+                    {
+                        let o = self.expr_operand(e)?;
+                        if matches!(&o, Operand::Use(p) if p.proj.is_empty()) {
+                            self.next_moved = true;
+                        }
+                        self.assign(&sink, Rvalue::Use(o), e);
+                        Ok(())
+                    } else {
+                        self.expr_into(e, &sink)
+                    };
                     self.discard = saved;
                     r?;
                     self.pop_scope(s);
@@ -2440,6 +2500,16 @@ impl<'a, 's> Builder<'a, 's> {
             }
             if let Some(&body) = ak.get(i) {
                 self.expr_into(body, &arm_dest)?;
+                // (A variable an arm returns is reported at the whole `match`.)
+                if self.ast.kind(body) == Kind::PathExpr
+                    && arm_dest.local == Local(0)
+                    && arm_dest.proj.is_empty()
+                    && let Some(c) = self.cur
+                    && let Some(st) = self.cfg.blocks[c.0 as usize].stmts.last_mut()
+                    && st.node == body
+                {
+                    st.node = n;
+                }
             }
             self.exit_to(depth, arm);
             if holder.is_some() && self.cur.is_some() && !(self.discard == Some(dest.local) && dest.proj.is_empty() && matches!(self.tcx().kind(dest.ty), TyKind::Ref(Mutbl::Not, _))) {
@@ -2578,6 +2648,36 @@ impl<'a, 's> Builder<'a, 's> {
         Ok(())
     }
 
+    /// `async [move] { .. }`: a value holding what the block captures, as a
+    /// closure's does; its body is checked as a closure's is.
+    fn async_block_into(&mut self, n: NodeId, dest: &Place) -> R<()> {
+        let tcx = self.tcx();
+        let t = self.ty(n)?;
+        let TyKind::AsyncBlock(c, _, _) = tcx.kind(t) else { return Err("async block of no async type".into()) };
+        let caps = self.cx.res.captures.get(&c).cloned().unwrap_or_default();
+        let precise = !matches!(self.cx.crates[self.cfg.krate as usize].edition, crate::lexer::Edition::E2015 | crate::lexer::Edition::E2018);
+        let mut ops = Vec::new();
+        for cap in &caps {
+            let src = self.place_of_local(cap.local)?;
+            if cap.by_value && (!precise || !self.only_fields_used(n, cap.local)) {
+                ops.push(Operand::Use(src));
+            } else {
+                let rt = self.tcx().mk(TyKind::Ref(Mutbl::Not, src.ty));
+                let t = self.temp(rt, n);
+                self.next_moved = cap.by_value;
+                self.assign(&t, Rvalue::CaptureRef(src), n);
+                ops.push(Operand::Use(t));
+            }
+        }
+        if self.kids(n).iter().any(|&k| self.ast.kind(k) == Kind::Keyword && self.ast.token(k).0 == "move") {
+            self.cfg.move_closures.push(c);
+        }
+        self.cfg.async_blocks.push(c);
+        self.closures.push(n);
+        self.assign(dest, Rvalue::Aggregate(AggKind::Closure(c), ops), n);
+        Ok(())
+    }
+
     /// Whether the closure `n` uses the captured variable `local` only through
     /// fields (`p.x`): a capture of the whole variable stands for one of those
     /// fields, whose move leaves the rest of the variable as it was.
@@ -2668,6 +2768,11 @@ impl<'a, 's> Builder<'a, 's> {
         for _ in 0..self.tables.pat_derefs.get(&pat).copied().unwrap_or(0) {
             p = self.deref(&p)?;
         }
+        // `deref_patterns`: a slice or constructor pattern of what a smart
+        // pointer holds matches through it (a `Deref`: nothing moves out).
+        if let Some(inner) = self.smart_deref(pat, &p) {
+            p = inner;
+        }
         match self.ast.kind(pat) {
             Kind::WildPat | Kind::RestPat => Ok(()),
             // Nothing is there to match: this way is not taken.
@@ -2687,6 +2792,11 @@ impl<'a, 's> Builder<'a, 's> {
                     p.at = Some(pat);
                 }
                 let mode = self.tables.bindings.get(&pat).copied().unwrap_or(BindingMode::Value);
+                // (What a pattern binds is used at the binding.)
+                // (Of a value that is copied, so no move error is placed there.)
+                if mode == BindingMode::Value && self.is_prim(p.ty) {
+                    p.at = Some(pat);
+                }
                 self.binds.push(Bind { pat, place: p, mode });
                 Ok(())
             }
@@ -2699,7 +2809,13 @@ impl<'a, 's> Builder<'a, 's> {
                     let inner = self.deref(&p)?;
                     self.match_pat(kids[1], inner, fail)
                 }
-                _ => Err("`deref!` through `Deref`".into()),
+                _ => {
+                    let TyKind::Adt(a, args) = tcx.kind(self.norm(p.ty)) else { return Err("`deref!` through `Deref`".into()) };
+                    let arg = tcx.tys(args).first().copied().ok_or("`deref!` through `Deref`")?;
+                    let ty = if self.cx.r.defs[a.0 as usize].name == "Vec" { tcx.mk(TyKind::Slice(arg)) } else { arg };
+                    let ty = self.norm(ty);
+                    self.match_pat(kids[1], p.project(Proj::Deref, ty), fail)
+                }
             },
             Kind::TuplePat => {
                 let n = match tcx.kind(p.ty) {
@@ -2806,6 +2922,39 @@ impl<'a, 's> Builder<'a, 's> {
             Kind::SlicePat => self.slice_pat(&kids, &p, fail, pat),
             k => Err(format!("pattern {k:?}")),
         }
+    }
+
+    /// The place a `deref_patterns` pattern looks through `p` to, if it does.
+    fn smart_deref(&mut self, pat: NodeId, p: &Place) -> Option<Place> {
+        let tcx = self.tcx();
+        let TyKind::Adt(a, args) = tcx.kind(self.norm(p.ty)) else { return None };
+        let kind = self.ast.kind(pat);
+        let needs = match kind {
+            Kind::SlicePat => true,
+            Kind::TupleStructPat | Kind::StructPat => {
+                let head = self.ast.children(pat).first().and_then(|&c| self.res(c)).and_then(|r| match *r {
+                    Res::Def(d) => match self.cx.r.defs[d.0 as usize].kind {
+                        DefKind::Variant => tcx.generics[d.0 as usize].parent,
+                        DefKind::Struct => Some(d),
+                        _ => None,
+                    },
+                    _ => None,
+                });
+                head.is_some_and(|h| h != a)
+            }
+            _ => false,
+        };
+        if !needs {
+            return None;
+        }
+        let arg = tcx.tys(args).first().copied()?;
+        let lang = |n: &str| tcx.lang.get(n) == Some(&a);
+        let ty = if lang("vec") || self.cx.r.defs[a.0 as usize].name == "Vec" {
+            tcx.mk(TyKind::Slice(arg))
+        } else {
+            arg
+        };
+        Some(p.project(Proj::Deref, self.norm(ty)))
     }
 
     /// Whether a pattern has a `ref mut` binding (what it matches is then
@@ -3042,10 +3191,16 @@ fn build_closure_body(b: &mut Builder, owner: DefId, node: NodeId) -> R<()> {
     let tcx = b.tcx();
     let ast = b.ast;
     let t = b.ty(node)?;
-    let TyKind::Closure(c, sig, _) = tcx.kind(t) else { return Err("closure of no closure type".into()) };
+    let (c, output, inputs) = match tcx.kind(t) {
+        TyKind::Closure(c, sig, _) => {
+            let sig = tcx.sig_of(sig);
+            (c, sig.output, tcx.tys(sig.inputs))
+        }
+        TyKind::AsyncBlock(c, out, _) if ast.kind(node) == Kind::Block => (c, out, Vec::new()),
+        _ => return Err("closure of no closure type".into()),
+    };
     b.cfg.closure = Some(c);
-    let sig = tcx.sig_of(sig);
-    b.new_local(sig.output, LocalKind::Return, None, true, None);
+    b.new_local(output, LocalKind::Return, None, true, None);
     let entry = b.new_block();
     b.at(entry);
     b.push_scope(true);
@@ -3063,8 +3218,10 @@ fn build_closure_body(b: &mut Builder, owner: DefId, node: NodeId) -> R<()> {
     }
     let kids = b.kids(node);
     let params = kids.iter().copied().find(|&c| ast.kind(c) == Kind::ClosureParams);
-    let inputs = tcx.tys(sig.inputs);
     let mut pats = Vec::new();
+    if ast.kind(node) == Kind::Block {
+        b.async_body = Some(node);
+    }
     let nodes: Vec<NodeId> = params.map(|p| ast.children(p).to_vec()).unwrap_or_default();
     if nodes.len() != inputs.len() {
         return Err("closure parameters and signature differ".into());
@@ -3089,8 +3246,8 @@ fn build_closure_body(b: &mut Builder, owner: DefId, node: NodeId) -> R<()> {
         b.match_pat(pat, place, None)?;
         b.flush_binds(mark, pat);
     }
-    let body = *kids.last().ok_or("a closure without a body")?;
-    let ret = Place::local(Local(0), sig.output);
+    let body = if ast.kind(node) == Kind::Block { node } else { *kids.last().ok_or("a closure without a body")? };
+    let ret = Place::local(Local(0), output);
     b.expr_into(body, &ret)?;
     b.exit_to(0, body);
     b.end(Term::Return, body);

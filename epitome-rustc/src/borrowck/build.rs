@@ -1376,7 +1376,7 @@ impl<'a, 's> Builder<'a, 's> {
                 continue;
             }
             // (Control flow makes the value hard to know: accept.)
-            if matches!(ast.kind(n), Kind::Loop | Kind::While | Kind::For | Kind::If | Kind::Match) {
+            if matches!(ast.kind(n), Kind::Loop | Kind::While | Kind::For) {
                 return false;
             }
             stack.extend_from_slice(ast.children(n));

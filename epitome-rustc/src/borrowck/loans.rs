@@ -544,7 +544,8 @@ pub fn check<'b, 's>(cx: &Cx<'_, 's>, cfg: &Cfg, solver: &mut Solver<'b, 's>, or
                             any
                         });
                     }
-                    if has {
+                    // (In a constant, an array of such is promoted: `Foo(&[Bar])`.)
+                    if has && !(const_mode && matches!(k, AggKind::Array)) {
                         droppy.insert(d.local.0);
                     }
                 }
@@ -553,7 +554,18 @@ pub fn check<'b, 's>(cx: &Cx<'_, 's>, cfg: &Cfg, solver: &mut Solver<'b, 's>, or
     }
     // (In a constant, a borrow of what has a `Drop` impl is promoted too.)
     if const_mode {
-        droppy.clear();
+        // (An element of an array in a constant is promoted with it.)
+        for b in cfg.reachable() {
+            for st in &cfg.blocks[b.0 as usize].stmts {
+                if let StmtKind::Assign(_, Rvalue::Aggregate(AggKind::Array, ops)) = &st.kind {
+                    for o in ops {
+                        if let Operand::Use(q) = o {
+                            droppy.remove(&q.local.0);
+                        }
+                    }
+                }
+            }
+        }
     }
     let mut an = An::new(cx, cfg, &droppy);
     an.const_mode = const_mode;
@@ -653,6 +665,16 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             drop_live: Default::default(),
         };
         let promoted = promotable(cfg, cx, droppy);
+        let mut call_args: FastSet<u32> = FastSet::default();
+        for bd in &cfg.blocks {
+            if let Some((Term::Call { args, .. }, _)) = &bd.term {
+                for o in args {
+                    if let Operand::Use(q) = o {
+                        call_args.insert(q.local.0);
+                    }
+                }
+            }
+        }
         for b in cfg.reachable() {
             let data = &cfg.blocks[b.0 as usize];
             for (i, s) in data.stmts.iter().enumerate() {
@@ -677,6 +699,8 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         let ignored = (an.behind_shared(p) && !fake)
                             || (cfg.locals[p.local.0 as usize].kind == LocalKind::Static && !cfg.thread_locals.contains(&p.local))
                             || cfg.promoted_temps.contains(&p.local)
+                            // (A `Cell` constant borrowed for a call, `A.borrow()`, is not kept.)
+                            || (cfg.cell_temps.contains(&p.local) && cfg.locals[d.local.0 as usize].kind == LocalKind::Temp && call_args.contains(&d.local.0))
                             || promoted.get(&p.local.0).is_some_and(|&empty_array| *m == Mutbl::Not || empty_array);
                         let id = an.loans.len() as u32;
                         an.rooted[p.local.0 as usize].push(id);

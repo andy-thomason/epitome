@@ -133,7 +133,6 @@ nll/issue-27282-reborrow-ref-mut-in-guard.rs: no diagnostics (missing E0596@13 E
 nll/issue-46589.rs#nll: no diagnostics (missing E0499@26)
 nll/issue-46589.rs#polonius: no diagnostics (missing E0499@26)
 nll/issue-48697.rs: no diagnostics (missing E0515@7)
-nll/issue-52534-1.rs: no diagnostics (missing E0515@19)
 nll/issue-54779-anon-static-lifetime.rs: no diagnostics (missing E0521@32)
 nll/issue-55511.rs: no diagnostics (missing E0597@12)
 nll/issue-57265-return-type-wf-check.rs: no diagnostics (missing E0716@20)

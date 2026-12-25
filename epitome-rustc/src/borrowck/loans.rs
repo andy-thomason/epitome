@@ -2281,7 +2281,9 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 Some(Code::E0716) => self.def_node.get(&loan.place.local.0).copied().unwrap_or(loan.node),
                 _ => acc.node,
             };
-            self.out.push(Raw { kind, node, local: None, sub: 0, key: 0 });
+            // (`&&x` returned: the local and the temporary holding `&x` are each reported.)
+            let key = if code == Some(Code::E0515) { loan.place.local.0 as usize + 1 } else { 0 };
+            self.out.push(Raw { kind, node, local: None, sub: 0, key });
             // (One error for what dies, at the first borrow of it.)
             // (A closure's captures of different parts are each reported.)
             if acc.kind == Kind::Dead && code != Some(Code::E0373) {
@@ -2697,7 +2699,8 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                                 Some(Code::E0716) => self.def_node.get(&loan.place.local.0).copied().unwrap_or(loan.node),
                                 _ => node,
                             };
-                            self.out.push(Raw { kind, node, local: None, sub: 0, key: 0 });
+                            let key = if kind.code() == Some(Code::E0515) { loan.place.local.0 as usize + 1 } else { 0 };
+                            self.out.push(Raw { kind, node, local: None, sub: 0, key });
                         }
                     }
                 }
@@ -2709,7 +2712,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         }
         let mut seen = std::collections::HashSet::new();
         // (A closure that outlives several variables: an error for each.)
-        self.out.retain(|r| seen.insert((r.kind.code(), r.node, (r.kind.code() == Some(Code::E0373)).then(|| match &r.kind {
+        self.out.retain(|r| seen.insert((r.kind.code(), r.node, r.key, (r.kind.code() == Some(Code::E0373)).then(|| match &r.kind {
             // (Two tuple fields of one variable are one error: rustc moves
             // the one that is not `Copy` into the closure, which we do not
             // tell apart.)

@@ -92,7 +92,7 @@ impl Session {
         let index = crate::typeck::Index::new(tcx, r);
         let var = self.variances(crates, r, tcx);
         let uses = loans::closure_uses(&built.cfgs, tcx);
-        let hr = loans::closure_hr(&built.cfgs, crates, r, tcx);
+        let (hr, hr_tys) = loans::closure_hr(&built.cfgs, crates, r, tcx);
         // A compiler's stack: the solver recurses deeply on some types.
         let mut out: Vec<Diagnostic> = std::thread::scope(|sc| {
             std::thread::Builder::new()
@@ -100,7 +100,7 @@ impl Session {
                 .spawn_scoped(sc, || {
                     let mut out = Vec::new();
                     let mut at_one_place: std::collections::HashMap<(usize, usize), Vec<NodeId>> = Default::default();
-                    let mut lcx = loans::Cx::new(tcx, r, crates, &var, &uses, &hr);
+                    let mut lcx = loans::Cx::new(tcx, r, crates, &var, &uses, &hr, &hr_tys);
                     lcx.polonius = (0..crates.len()).map(|k| self.cfg_of(k).is_some_and(|c| c.is_set("epitome_polonius"))).collect();
                     // (What is only asked to be `FnOnce` is no more than that.)
                     let mut once: crate::hash::FastSet<_> = asked.iter().filter(|x| *x.1 == 2).map(|x| *x.0).collect();

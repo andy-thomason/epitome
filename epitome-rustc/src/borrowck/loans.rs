@@ -51,6 +51,8 @@ pub struct Cx<'a, 's> {
     /// For each closure parameter, whether its region is one the caller
     /// does not name (`F: FnOnce(&T)`): it stands for any lifetime.
     pub hr: &'a FastMap<ClosureId, Vec<bool>>,
+    /// The declared parameter types of closures whose signature is known.
+    pub hr_tys: &'a FastMap<ClosureId, Vec<RTy>>,
     /// For each crate, whether it is checked with polonius (`-Zpolonius`),
     /// which does not keep a loan live on paths where it is not used.
     pub polonius: Vec<bool>,
@@ -91,8 +93,8 @@ fn cx_param_slots(cx: &Cx<'_, '_>, t: Ty, out: &mut Vec<bool>) {
 }
 
 impl<'a, 's> Cx<'a, 's> {
-    pub fn new(tcx: &'a TyCtxt<'s>, r: &'a Resolver<'s>, crates: &'a [ParsedCrate<'s>], var: &'a Variances, closures: &'a FastMap<ClosureId, Vec<UpvarUse>>, hr: &'a FastMap<ClosureId, Vec<bool>>) -> Self {
-        Cx { tcx, r, crates, var, closures, hr, polonius: Vec::new(), sigs: Default::default(), fields: Default::default(), counts: Default::default() }
+    pub fn new(tcx: &'a TyCtxt<'s>, r: &'a Resolver<'s>, crates: &'a [ParsedCrate<'s>], var: &'a Variances, closures: &'a FastMap<ClosureId, Vec<UpvarUse>>, hr: &'a FastMap<ClosureId, Vec<bool>>, hr_tys: &'a FastMap<ClosureId, Vec<RTy>>) -> Self {
+        Cx { tcx, r, crates, var, closures, hr, hr_tys, polonius: Vec::new(), sigs: Default::default(), fields: Default::default(), counts: Default::default() }
     }
 
     fn sig(&self, d: DefId) -> Option<Rc<FnRegions>> {
@@ -1709,6 +1711,50 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     all.retain(|&l| !self.loans[l as usize].capture);
                 }
                 result = vec![all; n];
+                // A closure whose declared signature ties a lifetime of what
+                // one `&mut` argument points to with another argument's
+                // (`for<'a, 'b> FnMut(&'a mut &'b T, &'b T)`): that argument's
+                // borrows may be stored through it.
+                if let Operand::Use(p) = o
+                    && let TyKind::Closure(c, _, _) = self.cx.tcx.kind(p.ty)
+                    && let Some(tys) = self.cx.hr_tys.get(&c)
+                    && tys.len() == args.len()
+                {
+                    let ds: Vec<Option<Vec<Vec<Sym>>>> = tys
+                        .iter()
+                        .zip(args)
+                        .enumerate()
+                        .map(|(j, (t, a))| {
+                            let aty = match a {
+                                Operand::Use(p) => p.ty,
+                                Operand::Const(_, t) => *t,
+                            };
+                            let mut d = Vec::new();
+                            desc(self.cx, t, aty, &mut d);
+                            (d.len() == argv[j].len()).then_some(d)
+                        })
+                        .collect();
+                    for (j, t) in tys.iter().enumerate() {
+                        let (RTy::Ref(_, Mutbl::Mut, _), Some(dj)) = (t, &ds[j]) else { continue };
+                        for (k, syms) in dj.iter().enumerate().skip(1) {
+                            let mut loans: Set = Vec::new();
+                            for (j2, d2) in ds.iter().enumerate() {
+                                let Some(d2) = d2 else { continue };
+                                if j2 == j {
+                                    continue;
+                                }
+                                for (k2, s2) in d2.iter().enumerate() {
+                                    if syms.iter().any(|a| matches!(a, Sym::Reg(Region::Bound(_))) && s2.iter().any(|b| a == b)) {
+                                        union_into(&mut loans, &argv[j2][k2]);
+                                    }
+                                }
+                            }
+                            if !loans.is_empty() {
+                                writes.push((j, k - 1, loans));
+                            }
+                        }
+                    }
+                }
             }
         }
         for (j, k, loans) in writes {
@@ -2893,7 +2939,14 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
     /// What a closure's own parameters stand for must not reach what it
     /// captured (it lives longer than any call).
     fn env_holds(&self, st: &State) -> bool {
-        self.cfg.closure.is_some() && st.held.get(&1).is_some_and(|slots| slots.iter().flatten().any(|&l| self.loans[l as usize].universal))
+        self.cfg.closure.is_some() && st.held.get(&1).is_some_and(|slots| slots.iter().flatten().any(|&l| self.loans[l as usize].universal || self.own_env_loan(l)))
+    }
+
+    /// A borrow of a variable the closure owns (a by-move capture), which
+    /// ends with the call.
+    fn own_env_loan(&self, l: u32) -> bool {
+        let loan = &self.loans[l as usize];
+        !loan.ignored && !loan.capture && loan.place.local == Local(1) && matches!(loan.place.proj.as_slice(), [Proj::Field(..)])
     }
 
     fn closure_env(&mut self, before: bool, st: &State, at: NodeId) {
@@ -3376,8 +3429,9 @@ fn closure_behind(cfg: &Cfg, mut l: Local, tcx: &TyCtxt) -> Option<ClosureId> {
     None
 }
 
-pub fn closure_hr<'s>(cfgs: &[Cfg], crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt<'s>) -> FastMap<ClosureId, Vec<bool>> {
+pub fn closure_hr<'s>(cfgs: &[Cfg], crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt<'s>) -> (FastMap<ClosureId, Vec<bool>>, FastMap<ClosureId, Vec<RTy>>) {
     let mut out: FastMap<ClosureId, Vec<bool>> = FastMap::default();
+    let mut tys: FastMap<ClosureId, Vec<RTy>> = FastMap::default();
     let mut sigs: FastMap<DefId, Option<FnRegions>> = FastMap::default();
     for cfg in cfgs {
         for b in &cfg.blocks {
@@ -3396,6 +3450,7 @@ pub fn closure_hr<'s>(cfgs: &[Cfg], crates: &[ParsedCrate<'s>], r: &Resolver<'s>
                                     // (The last: its result is one of those lifetimes too.)
                                     v.push(bound.assoc.iter().any(|(n, t)| n == "Output" && matches!(t, RTy::Ref(Region::Bound(_), _, _))));
                                     out.insert(c, v);
+ tys.insert(c, ts.clone());
                                 }
                             }
                         }
@@ -3410,6 +3465,7 @@ pub fn closure_hr<'s>(cfgs: &[Cfg], crates: &[ParsedCrate<'s>], r: &Resolver<'s>
                             let mut v: Vec<bool> = ts.iter().map(|t| matches!(t, RTy::Ref(Region::Bound(_), _, _))).collect();
                             v.push(bound.assoc.iter().any(|(n, t)| n == "Output" && matches!(t, RTy::Ref(Region::Bound(_), _, _))));
                             out.insert(c, v);
+ tys.insert(c, ts.clone());
                         }
                     }
                     continue;
@@ -3424,11 +3480,12 @@ pub fn closure_hr<'s>(cfgs: &[Cfg], crates: &[ParsedCrate<'s>], r: &Resolver<'s>
                                     // (The last: its result is one of those lifetimes too.)
                                     v.push(bound.assoc.iter().any(|(n, t)| n == "Output" && matches!(t, RTy::Ref(Region::Bound(_), _, _))));
                                     out.insert(c, v);
+ tys.insert(c, ts.clone());
                 }
             }
         }
     }
-    out
+    (out, tys)
 }
 
 pub fn closure_uses(cfgs: &[Cfg], tcx: &TyCtxt) -> FastMap<ClosureId, Vec<UpvarUse>> {

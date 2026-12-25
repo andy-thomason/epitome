@@ -636,7 +636,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     // A function value called: borrowed, unless the call
                     // consumes it (`FnOnce::call_once`).
                     Kind::Call => first && !self.methods.iter().any(|m| m.0 == up && self.r.defs[m.1.0 as usize].name == "call_once"),
-                    Kind::Let => !first,
+                    // (`if let P = x`: a pattern that binds by move takes the value.)
+                    Kind::Let => !first && !(ast.children(up).last() == Some(&child) && self.pat_moves(ast.children(up)[0])),
                     // `_ = v` names a place and takes nothing.
                     Kind::Binary if !first && ast.kind(ast.children(up)[0]) == Kind::Underscore && ast.children(up).get(1).is_some_and(|&o| ast.text(o) == "=") => true,
                     Kind::Binary => first && ast.children(up).get(1).is_some_and(|&o| ast.text(o).ends_with('=') && !matches!(ast.text(o).as_str(), "==" | "!=" | "<=" | ">=")),

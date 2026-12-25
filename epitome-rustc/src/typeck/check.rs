@@ -1597,6 +1597,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     {
                         self.adjust(n, vec![Adjust::Deref, Adjust::Borrow(Mutbl::Mut)], w);
                     }
+                    // A `&mut` place where a `&` is wanted is reborrowed shared (`&*x`).
+                    if m == Mutbl::Mut
+                        && m2 == Mutbl::Not
+                        && matches!(self.ast.kind(n), Kind::PathExpr | Kind::Field)
+                        && !self.adjustments.contains_key(&n)
+                    {
+                        self.adjust(n, vec![Adjust::Deref, Adjust::Borrow(Mutbl::Not)], w);
+                    }
                     return true;
                 }
                 self.rollback(p);

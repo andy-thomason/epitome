@@ -2031,6 +2031,9 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 union_into(&mut ids, &vec![l]);
             }
         }
+        if acc.shallow && acc.kind == Kind::Read {
+            ids.retain(|&l| !self.loans[l as usize].place.proj.iter().any(|p| matches!(p, Proj::Index(..))));
+        }
         // What an assignment overwrites is not in the way of its own loan.
         ids.retain(|&l| Some(l) != except);
         ids.sort_unstable();

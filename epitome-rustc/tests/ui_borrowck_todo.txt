@@ -60,7 +60,7 @@ higher-ranked/trait-bounds/hrtb-identity-fn-borrows.rs: no diagnostics (missing 
 hygiene/fields-move.rs: wrong diagnostics (missing E0382@18; extra E0382@29)
 impl-trait/in-bindings/nesting-lifetime-failure.rs: no diagnostics (missing E0597@8)
 impl-trait/precise-capturing/foreign-2021.rs: no diagnostics (missing E0502@10)
-impl-trait/precise-capturing/migration-note.rs: no diagnostics (missing E0499@67 E0502@19 E0503@145 E0505@49 E0505@97 E0505@200 E0506@117 E0506@133 E0597@29 E0597@77 E0597@161 E0597@184 E0716@172)
+impl-trait/precise-capturing/migration-note.rs: no diagnostics (missing E0499@67 E0502@19 E0503@145 E0505@49 E0505@97 E0505@200 E0506@117 E0506@133 E0597@161)
 impl-trait/rpit/precise-capture-155151.rs#current: no diagnostics (missing E0381@19)
 implied-bounds/assoc-ty-wf-used-to-get-assoc-ty.rs: no diagnostics (missing E0597@24)
 implied-bounds/implied-bounds-on-trait-hierarchy-1.rs: no diagnostics (missing E0597@34)

@@ -236,6 +236,10 @@ struct B<'a, 'c, 's> {
     env: Option<std::rc::Rc<crate::regions::sig::FnRegions>>,
     /// The declared types of some locals (`place_rty`).
     rtys: FastMap<u32, RTy>,
+    /// The callee and type arguments of the call being built (for the explicit types the source writes).
+    cur: Option<(crate::resolve::DefId, crate::ty::List)>,
+    /// The explicit type arguments of the current call, lowered: (parameter, written type, its type).
+    cur_user: Vec<(ParamId, RTy, Ty)>,
     /// Closure bodies: the slots standing for field `i` of the environment whose slot is `v`
     /// (`(v, i)`): each tied both ways to the environment's one slot (a closure type has one slot
     /// for all its captures).
@@ -776,6 +780,79 @@ impl B<'_, '_, '_> {
         }
     }
 
+    /// The explicit type arguments the source writes at the call `node` of `d`, lowered, for those that
+    /// name `'static` or a lifetime of the function.
+    fn user_types(&self, node: u32, d: crate::resolve::DefId, targs: crate::ty::List) -> Vec<(ParamId, RTy, Ty)> {
+        use crate::ast::Kind;
+        let cx = self.cx;
+        let cfg = self.cfg;
+        if cfg.closure.is_some() {
+            return Vec::new();
+        }
+        let ast = &cx.crates[cfg.krate as usize].files[cfg.file as usize].ast;
+        let at = cfg.call_paths.iter().find(|x| x.0.0 == node).map_or(NodeId(node), |x| x.1);
+        let path = match ast.kind(at) {
+            Kind::Call => ast.children(at).first().filter(|&&c| ast.kind(c) == Kind::PathExpr).and_then(|&c| ast.child(c, Kind::Path)),
+            Kind::PathExpr | Kind::StructExpr => ast.child(at, Kind::Path),
+            _ => None,
+        };
+        let seg = match ast.kind(at) {
+            Kind::MethodCall => ast.child(at, Kind::Segment),
+            _ => path.and_then(|p| ast.children(p).iter().rev().copied().find(|&s| ast.kind(s) == Kind::Segment)),
+        };
+        if seg.is_some_and(|s| ast.children(s).first().is_some_and(|&n| ast.token(n).0 == "Self")) {
+            return Vec::new();
+        }
+        let mut pairs: Vec<(ParamId, NodeId)> = Vec::new();
+        let tys = cx.tcx.tys(targs);
+        let Some(gs) = cx.tcx.generics.get(d.0 as usize) else { return Vec::new() };
+        if let Some(p) = path
+            && let Some(q) = ast.children(p).iter().copied().find(|&s| ast.kind(s) == Kind::QSelf)
+            && let Some(parent) = gs.parent
+            && cx.r.defs[parent.0 as usize].kind == crate::resolve::DefKind::Trait
+            && let Some(pg) = cx.tcx.generics.get(parent.0 as usize)
+        {
+            let kids = ast.children(q).to_vec();
+            let mut own = pg.own.iter().copied().filter(|p| !cx.tcx.params[p.0 as usize].is_const);
+            if let Some(selfp) = own.next()
+                && cx.tcx.params[selfp.0 as usize].name == "Self"
+                && let Some(&sn) = kids.first()
+            {
+                pairs.push((selfp, sn));
+                let written: Vec<NodeId> = kids
+                    .get(1)
+                    .and_then(|&tr| ast.child(tr, Kind::Path))
+                    .and_then(|p| ast.children(p).iter().rev().copied().find(|&s| ast.kind(s) == Kind::Segment))
+                    .and_then(|s| ast.child(s, Kind::GenericArgs))
+                    .map(|g| ast.children(g).iter().copied().filter(|&c| !matches!(ast.kind(c), Kind::Lifetime | Kind::AssocConstraint)).collect())
+                    .unwrap_or_default();
+                pairs.extend(own.zip(written));
+            }
+        }
+        if let Some(g) = seg.and_then(|s| ast.child(s, Kind::GenericArgs)) {
+            let given: Vec<NodeId> = ast.children(g).iter().copied().filter(|&c| !matches!(ast.kind(c), Kind::Lifetime | Kind::AssocConstraint)).collect();
+            for (&pid, &n) in gs.own.iter().zip(&given) {
+                if !cx.tcx.params[pid.0 as usize].is_const {
+                    pairs.push((pid, n));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for (pid, n) in pairs {
+            let Some(&t) = tys.get(cx.tcx.params[pid.0 as usize].index as usize) else { continue };
+            if !crate::ty::lower::is_type(ast.kind(n)) {
+                continue;
+            }
+            let Some(rty) = crate::regions::sig::annot_ty(cx.crates, cx.r, cx.tcx, cfg.owner, cfg.krate as usize, cfg.file as usize, n) else { continue };
+            let mut rs = Vec::new();
+            rty.regions(&mut rs);
+            if rs.iter().any(|r| matches!(r, Region::Static | Region::Param(_))) {
+                out.push((pid, rty, t));
+            }
+        }
+        out
+    }
+
     fn call(&mut self, def: crate::resolve::DefId, args: &[Operand], dest: &Place, node: u32) {
         let sig = self.cx.sig(def);
         self.call_sig(Some(def), sig, args, dest, node)
@@ -970,6 +1047,52 @@ impl B<'_, '_, '_> {
             }
         }
         self.apply_closure_args(&sig, args, &mut m, &mut pm, node);
+        // The types the source writes for the callee's parameters (`f::<&'static u32>`, `<&'a T as Tr>::f`, `dyn Any + 'static`).
+        if def.is_some() && self.cur.is_some_and(|c| Some(c.0) == def) {
+            for (pid, rty, ty) in self.cur_user.clone() {
+                let mut d = Vec::new();
+                desc(self.cx, &rty, ty, &mut d);
+                if d.len() != self.cx.slots(ty) as usize {
+                    continue;
+                }
+                for (j, sy) in d.iter().enumerate() {
+                    if let [Sym::Reg(r @ (Region::Static | Region::Param(_)))] = sy[..]
+                        && let Some(&u) = self.uni.get(&r)
+                    {
+                        let v = *pm.entry((pid, j as u32)).or_insert_with(|| self.fresh());
+                        self.edge(u, v, node);
+                        self.edge(v, u, node);
+                    }
+                }
+            }
+        }
+        // `T: 'r` for a type parameter: every region of the type given for `T` outlives `'r`.
+        for (t, r) in &sig.ty_outlives {
+            if let RTy::Param(p) = t
+                && !matches!(r, Region::Unknown)
+            {
+                let vs: Vec<u32> = pm.iter().filter(|((q, _), _)| q == p).map(|(_, v)| *v).collect();
+                let y = get(self, &mut m, *r);
+                for v in vs {
+                    self.edge(v, y, node);
+                }
+            }
+        }
+        // `U: TryAsDynCompatible<'a>` for `U = dyn Trait + 'd` holds only for `'a == 'd` (a built-in impl).
+        if mode() >= 3 && def.is_some_and(|d| self.cx.r.defs[d.0 as usize].name.starts_with("try_as")) {
+            emit(format!("bounds {:?}", sig.bounds));
+        }
+        for (subj, b) in &sig.bounds {
+            if let RTy::Param(pid) = subj
+                && self.cx.r.defs[b.trait_def.0 as usize].name == "TryAsDynCompatible"
+                && let [RArg::Region(ra)] = &b.args[..]
+                && let Some(&v) = pm.get(&(*pid, 0))
+            {
+                let x = get(self, &mut m, *ra);
+                self.edge(x, v, node);
+                self.edge(v, x, node);
+            }
+        }
         // The instantiated argument types are well-formed: `&'r &'s T` needs `'s: 'r`.
         fn nested(t: &RTy, out: &mut Vec<(Region, Region)>) {
             if let RTy::Ref(r, _, i) = t {
@@ -1575,7 +1698,7 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
             v
         })
         .collect();
-    let mut b = B { cx, cfg, uni, nu, start, nv, edges: Vec::new(), base, np, inv, loans: Vec::new(), contra: Default::default(), env: sig.clone(), rtys: Default::default(), envf: Default::default(), env_scan: Default::default(), env_n: Default::default(), env_pending: Default::default() };
+    let mut b = B { cx, cfg, uni, nu, start, nv, edges: Vec::new(), base, np, inv, loans: Vec::new(), contra: Default::default(), env: sig.clone(), rtys: Default::default(), cur: None, cur_user: Vec::new(), envf: Default::default(), env_scan: Default::default(), env_n: Default::default(), env_pending: Default::default() };
     // Parameters are their declared regions; the result must fit the declared one.
     if let Some(sig) = &sig
         && sig.inputs.len() == cfg.arg_count
@@ -1674,11 +1797,18 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
             } else {
                 *def
             };
+            b.cur = Some((*def, *targs));
+            b.cur_user = b.user_types(node.0, *def, *targs);
             if let Some(sg) = b.dyn_call_sig(*def, args) {
                 b.call_sig(None, Some(sg), args, dest, node.0);
+            } else if !b.cur_user.is_empty() && target != *def {
+                // (Explicit types are written for the trait method's parameters.)
+                b.call(*def, args, dest, node.0);
             } else {
                 b.call(target, args, dest, node.0);
             }
+            b.cur = None;
+            b.cur_user.clear();
         } else if let Some((Term::Call { func: Callee::Value(o), args, dest, .. }, node)) = &data.term
             && let Some(sg) = b.value_sig(o)
         {

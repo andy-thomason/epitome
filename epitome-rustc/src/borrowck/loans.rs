@@ -1189,8 +1189,9 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
 
     /// A move of all of a local leaves it without a value.
     fn move_out(&mut self, solver: &mut Solver<'_, '_>, st: &mut Bits, o: &Operand) {
-        // (A part moved out is as the whole: what is left is not for us to say.)
+        // (A part moved out leaves the rest to be dropped: still set.)
         if let Operand::Use(p) = o
+            && !(!p.proj.is_empty() && p.proj.iter().all(|x| matches!(x, Proj::Field(..))) && matches!(self.cfg.locals[p.local.0 as usize].kind, LocalKind::Var | LocalKind::Arg) && matches!(self.cx.tcx.kind(self.cfg.locals[p.local.0 as usize].ty), TyKind::Adt(..)))
             && !self.is_copy(solver, p.ty)
         {
             st.set(p.local.0, false);

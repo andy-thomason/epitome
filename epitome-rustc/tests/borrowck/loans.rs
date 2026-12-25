@@ -408,3 +408,58 @@ fn ref_to_annotated_fn<'a>() {
     let f = &drop::<&'a i32>;
     f(&x); //~ E0597
 }
+
+// A field of a temporary guard, reborrowed by a coercion (not a written `&`):
+// the temporary is not extended.
+struct Inner<'g> {
+    r: &'g mut u32,
+}
+struct RefGuard<'g>(Inner<'g>);
+impl<'g> Drop for RefGuard<'g> {
+    fn drop(&mut self) {}
+}
+impl<'g> core::ops::Deref for RefGuard<'g> {
+    type Target = Inner<'g>;
+    fn deref(&self) -> &Inner<'g> { &self.0 }
+}
+fn make_ref_guard<'g>(_: &'g mut u32) -> RefGuard<'g> { loop {} }
+fn guard_field_reborrow() {
+    let mut r = 0;
+    let val: &_ = make_ref_guard(&mut r).r; //~ E0716
+    use_ref(val);
+}
+
+// An error in `$this.width` is in the macro's body, not at the argument.
+macro_rules! width_of {
+    ($this:expr) => {
+        $this.width.unwrap() //~ E0503
+    };
+}
+struct Sized1 {
+    width: Option<usize>,
+}
+impl Sized1 {
+    fn size(&mut self, n: usize) -> usize { n }
+    fn other(&mut self) -> usize {
+        let r = &mut *self;
+        r.size(width_of!(self))
+    }
+}
+
+// The future an `async` closure's call makes, returned: it references the
+// local (E0515); the closure itself is not what is returned.
+fn async_closure_future_returned() -> impl core::future::Future<Output = u32> {
+    let x = 0u32;
+    (async || x)() //~ E0515
+}
+
+// A borrow stored through a parameter's reference outlives the function.
+struct ParamHolder<'h> {
+    f: &'h u32,
+}
+fn store_in_param(s: &mut ParamHolder, v: &mut &u32) {
+    let x = 3;
+    s.f = &x; //~ E0597
+    *v = &x; //~ E0597
+    s.f = &3;
+}

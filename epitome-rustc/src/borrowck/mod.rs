@@ -127,6 +127,10 @@ impl Session {
                             if std::env::var_os("EPITOME_NO_LOANS").is_none() {
                                 v.extend(loans::check(&lcx, cfg, &mut solver, &|n| ast.is_original(n) || written_by_caller(ast, n)));
                                 solver::shadow::observe(self, ast, &lcx, cfg, &mut solver, &v);
+                                if solver::shadow::active() {
+                                    let extra = solver::shadow::active_errors(self, ast, &lcx, cfg, &mut solver, &v);
+                                    v.extend(extra);
+                                }
                             }
                             v
                         }))
@@ -144,11 +148,17 @@ impl Session {
                                 }
                             }
                             // (`&&x` returned: the local and the temporary are two errors at one place.)
-                            if matches!(d.code, Code::E0515 | Code::E0508) && raw.key != 0 {
+                            // (A closure that captures two variables, each in error: two.)
+                            let who = match d.code {
+                                Code::E0515 | Code::E0505 | Code::E0508 if raw.key != 0 => Some(raw.key),
+                                Code::E0382 => raw.local.map(|l| l.0 as usize + 1),
+                                _ => None,
+                            };
+                            if let Some(who) = who {
                                 let seen = at_one_place_keys.entry((d.line, d.col)).or_default();
-                                if !seen.contains(&raw.key) {
+                                if !seen.contains(&who) {
                                     d.col += seen.len();
-                                    seen.push(raw.key);
+                                    seen.push(who);
                                 }
                             }
                             out.push(d);
@@ -181,7 +191,12 @@ impl Session {
         let given = matches!(code, Code::E0277 | Code::E0425 | Code::E0599)
             .then(|| (i..n.end as usize).find_map(|j| passed_in(ast, j)))
             .flatten();
-        let tok = given.or_else(|| ast.tokens.get(i).map(|t| t.0)).filter(|t| source.is_some_and(|s| s.contains(t))).unwrap_or(call);
+        // (An expression that starts with what was passed in but goes on in
+        // the macro's body (`$this.width`) is where that body is.)
+        let own = (code == Code::E0503 && passed_in(ast, i).is_some())
+            .then(|| (i + 1..n.end as usize).find(|&j| passed_in(ast, j).is_none()).and_then(|j| ast.tokens.get(j).map(|t| t.0)))
+            .flatten();
+        let tok = given.or(own).or_else(|| ast.tokens.get(i).map(|t| t.0)).filter(|t| source.is_some_and(|s| s.contains(t))).unwrap_or(call);
         let at = source.map(|s| s.locate(tok));
         let (file, line, col) = at.map_or((String::new(), 0, 0), |l| (l.name, l.line, l.col));
         Diagnostic { krate, file, line, col, code, kind }

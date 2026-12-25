@@ -173,6 +173,42 @@ fn out_of_a_drop_type(d: D) -> u32 {
     n
 }
 
+// A closure that captures two moved variables: an error for each.
+fn call_once<F: FnOnce()>(f: F) { f() }
+fn two_captures_moved() {
+    let a = S(1);
+    let b = S(2);
+    take(a);
+    take(b);
+    call_once(move || { //~ E0382 E0382
+        take(a);
+        take(b);
+    });
+}
+
+// A value moved in an inner loop and used where the loop is left (and again
+// by the loop's next turn): the one error is where the loop is left.
+fn moved_in_inner_loop(xs: [S; 1], flags: [bool; 2]) {
+    for x in xs {
+        for f in flags {
+            if f {
+                take(x);
+                continue;
+            }
+        }
+        read(&x); //~ E0382
+    }
+}
+
+// An `async` closure called more than once that moves out of what it
+// captured: the error is at the closure.
+fn call_mut<F: FnMut()>(mut f: F) { f() }
+fn async_closure_moves_capture(a: S) {
+    call_mut(async || { //~ E0507
+        take(a);
+    });
+}
+
 fn unreachable_after_never() {
     let x: u32;
     loop {}

@@ -647,6 +647,8 @@ pub fn check<'b, 's>(cx: &Cx<'_, 's>, cfg: &Cfg, solver: &mut Solver<'b, 's>, or
     an.drops(solver);
     an.liveness();
     an.flow();
+    let stored = std::mem::take(&mut *an.stored.borrow_mut());
+    an.flag_static(&stored, cfg.node);
     an.report(solver)
 }
 
@@ -670,6 +672,12 @@ struct An<'a, 'c, 's> {
     /// What the calls of a closure the call site gave no signature (`|y| y`)
     /// were given: one region, so it comes out of every call of it.
     tied: std::cell::RefCell<FastMap<ClosureId, Set>>,
+    /// Loans stored through a parameter's reference: what the caller sees, so
+    /// they must outlive the function.
+    stored: std::cell::RefCell<Vec<u32>>,
+    /// Loans made by the captures of an `async` closure: what a call of it
+    /// returns (its future) holds them, not the closure.
+    async_loans: FastSet<u32>,
     /// Loans a conflict check leaves out (the later ones activated by the same call).
     skip: Vec<u32>,
     cx: &'a Cx<'c, 's>,
@@ -726,6 +734,8 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             skip: Vec::new(),
             trace: std::env::var_os("EPITOME_LOANS_TRACE").is_some_and(|f| cfg.name.contains(f.to_str().unwrap_or(""))),
             tied: Default::default(),
+            stored: Default::default(),
+            async_loans: Default::default(),
             cx,
             cfg,
             loans: Vec::new(),
@@ -990,6 +1000,9 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         region: None,
                     });
                     ids.push(id);
+                    if cfg.async_closures.contains(c) {
+                        self.async_loans.insert(id);
+                    }
                 }
                 self.capture_loans.insert((b, at), ids);
             }
@@ -1196,6 +1209,15 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             for l in outer {
                 let loan = &self.loans[l as usize];
                 if loan.universal {
+                    // What is stored in the caller's data lasts beyond the body.
+                    let mut st_ids = self.stored.borrow_mut();
+                    for v in &vals {
+                        for &x in v {
+                            if !self.loans[x as usize].universal && !st_ids.contains(&x) {
+                                st_ids.push(x);
+                            }
+                        }
+                    }
                     continue;
                 }
                 let mut proj = loan.place.proj.clone();
@@ -2343,12 +2365,20 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         ErrorKind::DoesNotLiveLongEnough
                     } else if loan.capture && returns.binary_search(&l).is_ok() && self.hidden_return && self.result_def(pt.0).1 {
                         ErrorKind::DoesNotLiveLongEnough
+                    } else if loan.capture && returns.binary_search(&l).is_ok() && self.async_loans.contains(&l) {
+                        ErrorKind::ReturnsLocalData
                     } else if loan.capture && returns.binary_search(&l).is_ok() {
                         self.e0373(&loan.place)
                     } else if returns.binary_search(&l).is_ok() && !self.hidden_return {
                         ErrorKind::ReturnsLocalData
                     } else if self.cfg.locals[local.0 as usize].kind == LocalKind::Temp {
                         ErrorKind::TemporaryDropped
+                    } else if loan.capture
+                        && self.async_loans.contains(&l)
+                        && st.held.iter().any(|(&h, slots)| h != 0 && live.get(h) && slots.iter().any(|s| s.contains(&l)) && self.cfg.locals[h as usize].kind == LocalKind::Temp && self.flows_to_return(h))
+                    {
+                        // The future an `async` closure's call makes, returned.
+                        ErrorKind::ReturnsLocalData
                     } else if loan.capture
                         && st.held.iter().any(|(&h, slots)| h != 0 && live.get(h) && slots.iter().any(|s| s.contains(&l)) && self.cfg.locals[h as usize].kind == LocalKind::Temp && self.flows_to_return(h))
                     {
@@ -2375,7 +2405,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 _ => acc.node,
             };
             // (`&&x` returned: the local and the temporary holding `&x` are each reported.)
-            let key = if code == Some(Code::E0515) { loan.place.local.0 as usize + 1 } else { 0 };
+            let key = if matches!(code, Some(Code::E0515 | Code::E0505)) { loan.place.local.0 as usize + 1 } else { 0 };
             self.out.push(Raw { kind, node, local: None, sub: 0, key });
             // (One error for what dies, at the first borrow of it.)
             // (A closure's captures of different parts are each reported.)

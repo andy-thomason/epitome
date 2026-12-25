@@ -206,7 +206,7 @@ impl<'a, 's> Builder<'a, 's> {
             types: &cx.res.types[k as usize][file as usize],
             k,
             file,
-            cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new(), thread_locals: Vec::new(), fakes: Vec::new(), tested: Vec::new(), guard_locals: Vec::new(), promoted_temps: Vec::new(), cell_temps: Vec::new(), move_closures: Vec::new(), async_blocks: Vec::new(), fn_paths: Vec::new(), call_paths: Vec::new() },
+            cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new(), thread_locals: Vec::new(), fakes: Vec::new(), tested: Vec::new(), guard_locals: Vec::new(), promoted_temps: Vec::new(), cell_temps: Vec::new(), move_closures: Vec::new(), async_blocks: Vec::new(), async_closures: Vec::new(), fn_paths: Vec::new(), call_paths: Vec::new() },
             static_pats: Vec::new(),
             cur: None,
             scopes: Vec::new(),
@@ -730,7 +730,14 @@ impl<'a, 's> Builder<'a, 's> {
         let adj = self.tables.adjustments.get(&n).cloned().unwrap_or_default();
         let needs_mut = self.mut_use || adj.iter().any(|a| matches!(a, Adjust::Borrow(Mutbl::Mut)));
         let saved = std::mem::replace(&mut self.mut_use, needs_mut);
+        // A place (`t().0`) that is adjusted (reborrowed, dereferenced) is not
+        // an operand of a `&` that is written: what it is made of is not extended.
+        let was = self.extending;
+        if !adj.is_empty() && matches!(self.ast.kind(n), Kind::Field | Kind::Index) {
+            self.extending = false;
+        }
         let r = self.unadjusted_place(n).and_then(|p| if adj.is_empty() { Ok(p) } else { self.adjust(n, p, &adj) });
+        self.extending = was;
         self.mut_use = saved;
         let mut p = r?;
         // Named by `n`, for an error to point at.
@@ -2683,6 +2690,9 @@ impl<'a, 's> Builder<'a, 's> {
         if self.ast.children(n).iter().any(|&k| self.ast.kind(k) == Kind::Keyword && self.ast.token(k).0 == "move") {
             self.cfg.move_closures.push(c);
         }
+        if self.ast.children(n).iter().any(|&k| self.ast.kind(k) == Kind::Keyword && self.ast.token(k).0 == "async") {
+            self.cfg.async_closures.push(c);
+        }
         self.closures.push(n);
         self.assign(dest, Rvalue::Aggregate(AggKind::Closure(c), ops), n);
         Ok(())
@@ -3240,6 +3250,10 @@ fn build_closure_body(b: &mut Builder, owner: DefId, node: NodeId) -> R<()> {
         _ => return Err("closure of no closure type".into()),
     };
     b.cfg.closure = Some(c);
+    // (An `async` closure's own: errors of what its body moves out of are at it.)
+    if ast.kind(node) == Kind::Closure && ast.children(node).iter().any(|&k| ast.kind(k) == Kind::Keyword && ast.token(k).0 == "async") {
+        b.cfg.async_closures.push(c);
+    }
     b.new_local(output, LocalKind::Return, None, true, None);
     let entry = b.new_block();
     b.at(entry);

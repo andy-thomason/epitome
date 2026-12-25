@@ -2851,7 +2851,33 @@ impl<'a, 's> Builder<'a, 's> {
                 Ok(())
             }
             Kind::RefPat | Kind::BoxPat => {
-                let inner = self.deref(&p)?;
+                // `&` matching a `&mut`, or eating the reference a pattern
+                // inherited (`ref_pat_eat_one_layer_2024`): what is inside is
+                // reached through a shared reborrow.
+                let pty = self.norm(p.ty);
+                if self.ast.kind(pat) == Kind::RefPat
+                    && !kids.iter().any(|&c| self.ast.kind(c) == Kind::Keyword)
+                    && self.binds_mut(*kids.last().unwrap())
+                {
+                    let target = if self.tables.pat_eats.contains(&pat) {
+                        Some(p.clone())
+                    } else {
+                        match self.tcx().kind(pty) {
+                            TyKind::Ref(Mutbl::Mut, _) => Some(self.deref(&p)?),
+                            _ => None,
+                        }
+                    };
+                    if let Some(target) = target {
+                        let st = self.tcx().mk(TyKind::Ref(Mutbl::Not, target.ty));
+                        let tmp = self.temp_outside(st, pat);
+                        self.assign(&tmp, Rvalue::Ref(Mutbl::Not, target), pat);
+                        let inner = self.deref(&tmp)?;
+                        return self.match_pat(*kids.last().unwrap(), inner, fail);
+                    }
+                }
+                // (A `&` that ate the reference a pattern inherited has no
+                // reference of its own to look through.)
+                let inner = if self.tables.pat_eats.contains(&pat) { p } else { self.deref(&p)? };
                 self.match_pat(*kids.last().unwrap(), inner, fail)
             }
             Kind::BuiltinPat => match tcx.kind(p.ty) {

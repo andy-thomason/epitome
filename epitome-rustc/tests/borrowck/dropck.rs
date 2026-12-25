@@ -69,3 +69,31 @@ fn union_cycle() {
     let v: Wrap<Cc> = Wrap::new(Cc(Cell::new(None)));
     v.0.set(Some(&v)); //~ E0597
 }
+
+// A guard's by-ref bindings are made eagerly, before the by-value ones: the
+// first alternative of an or-pattern decides which.
+struct Gs<T>(T);
+impl<T> Drop for Gs<T> { fn drop(&mut self) {} }
+fn guard_ref_bindings(res: &Result<u8, &u8>) {
+    match (Gs(&&0), 1) {
+        (mut long2, ref short2) if true => long2.0 = &short2,
+        _ => unreachable!(),
+    }
+    match (Gs(&&0), res) {
+        (mut long4, &Err(short4) | Ok(short4)) if true => long4.0 = &short4, //~ E0597
+        _ => unreachable!(),
+    }
+}
+
+// A field whose type is a projection of a type parameter that normalizes to a
+// type with a destructor.
+trait Assoc { type As; }
+impl<T> Assoc for T { type As = Sc2<T>; }
+struct Sc2<T>(T);
+impl<T> Drop for Sc2<T> { fn drop(&mut self) {} }
+struct WrapA<A: Assoc>(<A as Assoc>::As);
+fn projection_field() {
+    let (_w, bomb);
+    bomb = [0u8];
+    _w = WrapA::<&[u8]>(Sc2(&bomb)); //~ E0597
+}

@@ -1155,9 +1155,6 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         let targs = cx.tcx.tys(args);
         let mut ds = Vec::new();
         desc(cx, rty, fty, &mut ds);
-        if ds.len() != n as usize {
-            return none;
-        }
         let nl = cx.lifetimes(d);
         // Where each type argument's slots start.
         let mut starts = Vec::new();
@@ -1166,12 +1163,25 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             starts.push(at);
             at += cx.slots(a);
         }
+        if ds.len() != n as usize {
+            return none;
+        }
         ds.into_iter()
-            .map(|syms| match syms.first() {
+            .enumerate()
+            .map(|(k, syms)| match syms.first() {
                 Some(Sym::Reg(Region::Param(k))) if *k < nl => idx.get(*k as usize).copied().unwrap_or(u32::MAX),
                 Some(Sym::Par(p, k)) => {
                     let ai = cx.tcx.params[p.0 as usize].index as usize;
                     starts.get(ai).and_then(|s| idx.get((s + k) as usize)).copied().unwrap_or(u32::MAX)
+                }
+                // (A projection of a type parameter, `<A as Tr>::As`: taken to
+                // be made of its slots, in order.)
+                Some(Sym::ParAny(p)) => {
+                    let ai = cx.tcx.params[p.0 as usize].index as usize;
+                    match (starts.get(ai), targs.get(ai)) {
+                        (Some(&s), Some(&a)) if (k as u32) < cx.slots(a) => idx.get(s as usize + k).copied().unwrap_or(u32::MAX),
+                        _ => u32::MAX,
+                    }
                 }
                 _ => u32::MAX,
             })
@@ -1342,7 +1352,11 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         let params = cx.tcx.all_params(d);
                         let tys: Vec<Ty> = cx.tcx.adts.get(&d).map(|a| a.variants.iter().flat_map(|v| v.fields.iter().map(|f| f.ty)).collect()).unwrap_or_default();
                         let fields = tys.into_iter().any(|f| {
-                            let f = crate::ty::collect::subst(cx.tcx, f, &params, &targs);
+                            let mut f = crate::ty::collect::subst(cx.tcx, f, &params, &targs);
+                            // (`<A as Tr>::As` of a type that has a destructor.)
+                            if super::build::has_proj(cx.tcx, f) && !cx.tcx.has_error(f) && !cx.tcx.has_infer(f) {
+                                f = solver.normalize(f);
+                            }
                             self.drop_uses(solver, f, depth + 1)
                         });
                         if fields && !m.iter().any(|&x| x) {
@@ -3704,6 +3718,26 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             false
         };
         let named: Vec<ParamId> = sig.ty_outlives.iter().filter_map(|(t, r)| if let RTy::Param(p) = t { reaches(r).then_some(*p) } else { None }).collect();
+        // `dyn Trait<'a> + 'static` (the default of a `Box<dyn Trait<'a>>`)
+        // is made of a type that outlives `'static`, which `'a` is taken to
+        // do too.
+        let mut dyn_static: Vec<Region> = Vec::new();
+        {
+            let mut stack: Vec<&RTy> = sig.inputs.iter().collect();
+            while let Some(u) = stack.pop() {
+                match u {
+                    RTy::Ref(_, _, i) | RTy::Ptr(_, i) | RTy::Slice(i) | RTy::Array(i) => stack.push(i),
+                    RTy::Tuple(ts) => stack.extend(ts.iter()),
+                    RTy::Adt(_, a) => stack.extend(a.iter().filter_map(|x| if let RArg::Ty(t) = x { Some(t) } else { None })),
+                    RTy::Dyn(Region::Static, bs) => {
+                        for b in bs {
+                            dyn_static.extend(b.args.iter().filter_map(|x| if let RArg::Region(g @ Region::Param(_)) = x { Some(*g) } else { None }));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
         for (j, t) in sig.inputs.iter().enumerate() {
             let aty = match &args[j] {
                 Operand::Use(p) => p.ty,
@@ -3719,7 +3753,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 let needs = syms.iter().any(|s| match s {
                     Sym::Reg(Region::Static) => true,
                     // (`'a: 'static`.)
-                    Sym::Reg(r) => sig.outlives.iter().any(|(x, y)| x == r && *y == Region::Static),
+                    Sym::Reg(r) => sig.outlives.iter().any(|(x, y)| x == r && *y == Region::Static) || dyn_static.contains(r),
                     Sym::Par(p, k) => statics.contains(p) || header.contains(&(*p, *k)) || named.contains(p),
                     Sym::ParAny(p) => statics.contains(p) || named.contains(p),
                 });

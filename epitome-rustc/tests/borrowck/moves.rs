@@ -257,6 +257,22 @@ fn second_move_after_error() {
     let _r = &t.1; //~ E0382
 }
 
+// A use a macro's body makes of a field of what it was passed is at the body.
+mod macro_field {
+    struct NonCopyF(u8);
+    struct FooF { x: NonCopyF }
+    macro_rules! copy_legacy {
+        ($foo: ident) => {
+            $foo.x //~ E0382
+        }
+    }
+    fn two(_a: NonCopyF, _b: NonCopyF) {}
+    fn main_f() {
+        let foo = FooF { x: NonCopyF(1) };
+        two(foo.x, copy_legacy!(foo));
+    }
+}
+
 // A local of a type alias `impl Trait` the body defines is as `Copy` as its
 // bounds say, not as its hidden type is.
 type Hidden = impl core::fmt::Debug;

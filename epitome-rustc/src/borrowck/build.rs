@@ -105,6 +105,9 @@ pub struct Builder<'a, 's> {
     /// Before edition 2024 the temporaries of a block's tail expression live to
     /// the end of the statement the block is in: that scope.
     tail_outer: Option<(usize, usize)>,
+    /// Where a `super let` of the block being built keeps its variable: the scope a
+    /// temporary made where the block is would be in.
+    super_target: Option<usize>,
     /// The block about to be built is coerced as a whole (its tail's
     /// temporaries live until after the coercion).
     block_adjusted: bool,
@@ -235,7 +238,7 @@ impl<'a, 's> Builder<'a, 's> {
             types: &cx.res.types[k as usize][file as usize],
             k,
             file,
-            cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new(), thread_locals: Vec::new(), fakes: Vec::new(), tested: Vec::new(), guard_locals: Vec::new(), promoted_temps: Vec::new(), cell_temps: Vec::new(), move_closures: Vec::new(), async_blocks: Vec::new(), moved_caps: Vec::new(), async_closures: Vec::new(), fn_paths: Vec::new(), call_paths: Vec::new() },
+            cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new(), thread_locals: Vec::new(), fakes: Vec::new(), tested: Vec::new(), guard_locals: Vec::new(), promoted_temps: Vec::new(), super_lets: Vec::new(), cell_temps: Vec::new(), move_closures: Vec::new(), async_blocks: Vec::new(), moved_caps: Vec::new(), async_closures: Vec::new(), fn_paths: Vec::new(), call_paths: Vec::new() },
             static_pats: Vec::new(),
             cur: None,
             scopes: Vec::new(),
@@ -250,6 +253,7 @@ impl<'a, 's> Builder<'a, 's> {
             extending: false,
             discard: None,
             tail_outer: None,
+            super_target: None,
             block_adjusted: false,
             first_def: FastMap::default(),
             seq: 0,
@@ -1981,7 +1985,14 @@ impl<'a, 's> Builder<'a, 's> {
             self.loops.push(LoopCx { label: Some(l), exit, cont: None, dest: Some(dest.clone()), depth: self.scopes.len(), is_block: true });
             exit
         });
-        self.stmts(&stmts, dest, n)?;
+        let has_super = stmts.iter().any(|&c| self.ast.kind(c) == Kind::LetStmt && self.is_super_let(c));
+        let saved_super = self.super_target;
+        if has_super {
+            self.super_target = Some(self.extend.filter(|_| self.extending).or(self.tail_outer.filter(|&(_, depth)| depth == self.scopes.len()).map(|x| x.0)).unwrap_or(self.scopes.len().saturating_sub(1)));
+        }
+        let r = self.stmts(&stmts, dest, n);
+        self.super_target = saved_super;
+        r?;
         if let Some(exit) = exit {
             self.loops.pop();
             self.goto(exit, n);
@@ -2153,6 +2164,10 @@ impl<'a, 's> Builder<'a, 's> {
         false
     }
 
+    fn is_super_let(&self, s: NodeId) -> bool {
+        self.ast.children(s).iter().any(|&c| self.ast.kind(c) == Kind::Keyword && self.ast.token(c).0 == "super")
+    }
+
     fn let_stmt(&mut self, s: NodeId) -> R<()> {
         let sk: Vec<NodeId> = self.kids(s).into_iter().filter(|&c| self.ast.kind(c) != Kind::Keyword).collect();
         let pat = sk[0];
@@ -2176,7 +2191,13 @@ impl<'a, 's> Builder<'a, 's> {
             // Declared, assigned later.
             return self.declare_bindings(pat);
         };
-        let block_scope = self.scopes.iter().rposition(|x| x.vars).unwrap_or(0);
+        let mut block_scope = self.scopes.iter().rposition(|x| x.vars).unwrap_or(0);
+        // (`super let`: the variable, and what its initialiser extends, are kept where
+        // the block's value would be: a temporary there.)
+        let super_scope = if self.is_super_let(s) && self.is_simple_binding(pat) { self.super_target } else { None };
+        if let Some(t) = super_scope {
+            block_scope = t;
+        }
         // The initialiser's temporaries: its own scope, except what a
         // reference in it keeps alive (`let x = &f();`).
         self.push_scope(false);
@@ -2220,6 +2241,14 @@ impl<'a, 's> Builder<'a, 's> {
             }
             if self.is_simple_binding(pat) {
                 let l = self.declare_var(pat)?;
+                if let Some(t) = super_scope {
+                    for sc in &mut self.scopes {
+                        sc.locals.retain(|&x| x != l);
+                    }
+                    self.scopes[t].locals.push(l);
+                    self.cfg.locals[l.0 as usize].kind = LocalKind::Temp;
+                    self.cfg.super_lets.push(l);
+                }
                 // (`let x: Foo = ..` of an `impl Trait` this body defines: a `Foo`, which
                 // is `Copy` only as its bounds say.)
                 if annotated

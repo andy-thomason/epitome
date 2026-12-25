@@ -1,4 +1,4 @@
-#![feature(dropck_eyepatch)]
+#![feature(dropck_eyepatch, super_let)]
 // Loans: borrows that conflict with what is done while they are in use.
 // `//~ E0xxx` says the error that line has; there are no others.
 fn use_ref<T>(_: &T) {}
@@ -573,3 +573,14 @@ fn call_borrows_the_closure() {
         take(f);
     });
 }
+
+// A `super let` keeps its variable as a temporary where the block is, not in the block.
+fn super_let_in_an_argument() {
+    let r = identity_ref({ super let x = Holds; &x }); //~ E0716
+    take(r);
+}
+fn super_let_extended() {
+    let r = { super let x = Holds; &x };
+    take(r);
+}
+fn identity_ref<T>(x: &T) -> &T { x }

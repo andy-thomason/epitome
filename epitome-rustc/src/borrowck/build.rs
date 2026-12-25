@@ -1681,6 +1681,21 @@ impl<'a, 's> Builder<'a, 's> {
     fn call_expr(&mut self, n: NodeId, kids: &[NodeId], dest: &Place) -> R<()> {
         let tcx = self.tcx();
         let arg_nodes = self.kids(kids[1]);
+        // (`let f = &drop::<&'a T>; f(..)`: a call of the function, with what the path says.)
+        if let Ok(ct) = self.ty(kids[0])
+            && let TyKind::Ref(_, inner) = tcx.kind(ct)
+            && let TyKind::FnDef(d, l) = tcx.kind(inner)
+            && self.cx.r.defs[d.0 as usize].kind == DefKind::Fn
+            && self.ast.kind(kids[0]) == Kind::PathExpr
+            && let Some(Res::Local(lp)) = self.ast.children(kids[0]).first().and_then(|&path| self.res(path))
+            && let Ok(pl) = self.place_of_local(*lp)
+            && let Some(&(_, pn)) = self.cfg.fn_paths.iter().find(|x| x.0 == pl.local)
+        {
+            let args = self.operands(&arg_nodes)?;
+            self.cfg.call_paths.push((n, pn));
+            self.call_into(Callee::Fn(d, l), args, dest, n);
+            return Ok(());
+        }
         if let Some(&(m, margs)) = self.tables.methods.get(&n) {
             // Through the `Fn` traits: `f(a, b)` is `Fn::call(&f, (a, b))`.
             let mut name = self.cx.r.defs[m.0 as usize].name;

@@ -401,3 +401,10 @@ fn qualified_path_annotations<'a>(_d: &'a u32) {
     <&'a u32 as Tr<_>>::m(&a, b); //~ E0597
     <_ as Tr<&'a u32>>::m(a, &b); //~ E0597
 }
+
+// A reference to a function with written type arguments, called.
+fn ref_to_annotated_fn<'a>() {
+    let x = 0;
+    let f = &drop::<&'a i32>;
+    f(&x); //~ E0597
+}

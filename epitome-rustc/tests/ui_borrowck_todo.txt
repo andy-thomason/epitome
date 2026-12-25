@@ -106,7 +106,6 @@ iterators/generator_capture_.rs: before borrowck: type check: call of something 
 iterators/generator_capture_fail.rs: before borrowck: type check: call of something that is not a function
 macros/return_from_external_macro.rs: no diagnostics (missing E0515@7 E0716@10)
 match/privately-uninhabited-issue-137999.rs: no diagnostics (missing E0503@25)
-match/slice-move-out-error-12567.rs: no diagnostics (missing E0508@4)
 move-expr/capture-reference.rs: wrong diagnostics (missing E0597@8; extra E0373@7)
 move-expr/use-after-move.rs: wrong diagnostics (missing E0382@6; extra E0382@9)
 moves/move-out-of-slice-1.rs: no diagnostics (missing E0508@7)

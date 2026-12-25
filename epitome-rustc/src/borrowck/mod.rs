@@ -141,7 +141,7 @@ impl Session {
                                 }
                             }
                             // (`&&x` returned: the local and the temporary are two errors at one place.)
-                            if d.code == Code::E0515 && raw.key != 0 {
+                            if matches!(d.code, Code::E0515 | Code::E0508) && raw.key != 0 {
                                 let seen = at_one_place_keys.entry((d.line, d.col)).or_default();
                                 if !seen.contains(&raw.key) {
                                     d.col += seen.len();

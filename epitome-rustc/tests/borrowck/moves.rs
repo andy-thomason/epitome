@@ -179,6 +179,14 @@ fn unreachable_after_never() {
     x;
 }
 
+fn match_slices<'a, T>(l1: &'a [T], l2: &'a [T]) {
+    match (l1, l2) { //~ E0508 E0508
+        (&[], &[]) => {}
+        (&[], &[hd, ..]) | (&[hd, ..], &[]) => {}
+        (&[hd1, ..], &[hd2, ..]) => {}
+    }
+}
+
 fn subarray_out_of_a_ref(a: &[S; 4]) -> [S; 2] {
     let [_, s @ .., _] = *a; //~ E0508
     s

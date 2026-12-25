@@ -1415,7 +1415,9 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         for a in args {
                             self.move_out(solver, &mut st, a);
                         }
-                        if let Callee::Value(o) = func {
+                        if let Callee::Value(o) = func
+                            && !matches!(o, Operand::Use(p) if matches!(self.cx.tcx.kind(p.ty), TyKind::Closure(..)))
+                        {
                             self.move_out(solver, &mut st, o);
                         }
                         if dest.proj.is_empty() {
@@ -2911,7 +2913,12 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     }
                     for o in ops {
                         if let Operand::Use(p) = o {
-                            reads.push(self.operand_access(solver, p, *term_node, false));
+                            let mut a = self.operand_access(solver, p, *term_node, false);
+                            // (A closure called is borrowed, not moved.)
+                            if matches!(func, Callee::Value(f) if std::ptr::eq(f, o)) && a.kind == Kind::Move && matches!(self.cx.tcx.kind(p.ty), TyKind::Closure(..)) {
+                                a.kind = Kind::Read;
+                            }
+                            reads.push(a);
                             if self.is_copy(solver, p.ty) {
                                 self.static_copy(p, &st, *term_node);
                             }

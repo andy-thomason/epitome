@@ -244,6 +244,12 @@ impl<'a, 's> Solver<'a, 's> {
         self.cx.revealed = Some(h);
     }
 
+    /// Tells the solver what closures hold by value, so that one is `Copy` only
+    /// when those are (where it is checked in the body that holds it).
+    pub fn set_held_upvars(&mut self, h: std::rc::Rc<FastMap<crate::ty::ClosureId, (DefId, Vec<Ty>)>>) {
+        self.cx.held_upvars = Some(h);
+    }
+
     /// A solver for the body of `owner`: what it may assume (its `where`
     /// clauses and its parents') is known.
     pub fn for_owner(tcx: &'a TyCtxt<'s>, r: &'a Resolver<'s>, crates: &'a [ParsedCrate<'s>], index: &'a Index<'s>, owner: DefId) -> Self {

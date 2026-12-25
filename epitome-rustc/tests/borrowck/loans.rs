@@ -557,3 +557,19 @@ fn non_exhaustive_discriminant() {
     }
     drop(y);
 }
+
+// A `move` closure that holds a value that is not `Copy` is not `Copy`: it is
+// borrowed by a call of it, and an argument that moves it is in error.
+struct Holds;
+impl Holds {
+    fn len(&self) -> usize { 0 }
+}
+fn call_borrows_the_closure() {
+    let s = Holds;
+    let mut f = move |_: &dyn Fn()| {
+        let _ = s.len();
+    };
+    f(&|| { //~ E0505
+        take(f);
+    });
+}

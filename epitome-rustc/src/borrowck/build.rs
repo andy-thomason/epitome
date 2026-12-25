@@ -1886,7 +1886,21 @@ impl<'a, 's> Builder<'a, 's> {
             TyKind::Closure(..) | TyKind::Ref(..) => Some(Callee::Value(Operand::Use(self.expr_place(kids[0])?))),
             _ => None,
         };
+        // A closure variable called is borrowed while the arguments are made.
+        let held = match (&pre, tcx.kind(ct)) {
+            (Some(Callee::Value(Operand::Use(p))), TyKind::Closure(..)) if p.proj.is_empty() && !arg_nodes.is_empty() => {
+                let rt = tcx.mk(TyKind::Ref(Mutbl::Not, p.ty));
+                let r = self.temp(rt, n);
+                self.assign(&r, Rvalue::Ref(Mutbl::Not, p.clone()), n);
+                Some(r)
+            }
+            _ => None,
+        };
         let args = self.operands(&arg_nodes)?;
+        if let Some(r) = held {
+            let sink = self.temp(r.ty, n);
+            self.assign(&sink, Rvalue::Use(Operand::Use(r)), n);
+        }
         if matches!(tcx.kind(ct), TyKind::FnDef(..)) {
             if self.ast.kind(kids[0]) == Kind::PathExpr
                 && let Some(p) = self.ast.children(kids[0]).first().and_then(|&path| self.res(path))

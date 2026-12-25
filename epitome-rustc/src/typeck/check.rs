@@ -422,6 +422,8 @@ pub(super) struct FnCtxt<'a, 's> {
     hidden: Vec<(crate::ty::OpaqueId, Ty)>,
     /// The closures written in this body.
     pub(super) closures: Vec<crate::ty::ClosureId>,
+    /// For the borrow checker: what closures written in a body (the `DefId`) hold by value.
+    pub(super) held_upvars: Option<std::rc::Rc<FastMap<crate::ty::ClosureId, (DefId, Vec<Ty>)>>>,
     /// Closures coerced to function pointers, with where.
     pub(super) fn_ptr_closures: Vec<(NodeId, crate::ty::ClosureId)>,
     cast_closures: Vec<(NodeId, crate::ty::ClosureId)>,
@@ -541,6 +543,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             implicit: FastMap::default(),
             hidden: Vec::new(),
             closures: Vec::new(),
+            held_upvars: None,
             fn_ptr_closures: Vec::new(),
             cast_closures: Vec::new(),
             where_depth: 2,

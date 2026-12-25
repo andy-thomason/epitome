@@ -730,6 +730,22 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
             return if ambiguous { Select::Ambiguous } else { Select::Yes(Source::Builtin(None)) };
         }
+        if let TyKind::Closure(c, _, _) = tcx.kind(t)
+            && !self.closures.contains(&c)
+            && ["clone", "copy"].iter().any(|n| tcx.lang.get(n) == Some(&tr))
+            && let Some((owner, held)) = self.held_upvars.clone().and_then(|h| h.get(&c).cloned())
+            && owner == self.owner
+        {
+            let mut ambiguous = false;
+            for e in held {
+                match self.select(e, tr, &[], depth + 1) {
+                    Select::Yes(_) => {}
+                    Select::No => return Select::No,
+                    Select::Ambiguous => ambiguous = true,
+                }
+            }
+            return if ambiguous { Select::Ambiguous } else { Select::Yes(Source::Builtin(None)) };
+        }
         if self.is_builtin_marker(tr, t) {
             return Select::Yes(Source::Builtin(None));
         }

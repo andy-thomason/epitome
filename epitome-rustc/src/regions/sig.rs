@@ -57,6 +57,8 @@ pub enum RArg {
     Region(Region),
     Ty(RTy),
     Const,
+    /// In a `Proj`'s arguments: the generic associated type it names.
+    Assoc(DefId),
 }
 
 /// A trait bound: `subject: Trait<args, Assoc = ty>`.
@@ -102,7 +104,7 @@ impl RTy {
                 match x {
                     RArg::Region(r) => out.push(*r),
                     RArg::Ty(t) => t.regions(out),
-                    RArg::Const => {}
+                    RArg::Const | RArg::Assoc(_) => {}
                 }
             }
         };
@@ -489,6 +491,13 @@ impl<'c, 's> B<'c, 's> {
                     _ => {}
                 }
                 a.extend(self.mentioned(p));
+                // A generic associated type (`T::Gat<'a, 'b>`): which one, for its declared bounds.
+                let nl = g.map_or(0, |g| ast.children(g).iter().filter(|&&c| ast.kind(c) == Kind::Lifetime).count());
+                if nl > 0
+                    && let Some(d) = gat_named(self.r, self.crates, name, nl)
+                {
+                    a.push(RArg::Assoc(d));
+                }
                 RTy::Proj(a)
             }
             Res::Def(d) => match self.r.defs[d.0 as usize].kind {
@@ -739,6 +748,7 @@ fn rename(t: RTy, first: u32, ids: &[u32]) -> RTy {
         RArg::Region(r) => RArg::Region(reg(r)),
         RArg::Ty(t) => RArg::Ty(rename(t, first, ids)),
         RArg::Const => RArg::Const,
+        RArg::Assoc(d) => RArg::Assoc(d),
     };
     let b = |x: RBound| RBound {
         args: x.args.into_iter().map(arg).collect(),
@@ -1098,7 +1108,7 @@ impl<'c, 's> B<'c, 's> {
 /// (lifetimes are the ADT's own, numbered in order; `Param` is the ADT's own parameter).
 pub fn adt_bounds<'s>(crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt<'s>, d: DefId) -> Option<FnRegions> {
     let def = &r.defs[d.0 as usize];
-    if !matches!(def.kind, DefKind::Struct | DefKind::Enum | DefKind::Union) {
+    if !matches!(def.kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::AssocType) {
         return None;
     }
     let (k, f) = (def.krate as usize, def.file as usize);
@@ -1202,6 +1212,7 @@ impl RTy {
                     RArg::Region(g) => reg(*g),
                     RArg::Ty(t) => t.show(r, tcx, names),
                     RArg::Const => "N".to_string(),
+                    RArg::Assoc(_) => "A".to_string(),
                 })
                 .collect::<Vec<_>>()
                 .join(", ")
@@ -1339,4 +1350,38 @@ pub fn annot_ty<'s>(crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt<'
         i += 1;
     }
     Some(b.ty(n, None))
+}
+
+/// The one associated type called `name` with `nl` lifetime parameters (and no other declared
+/// parameters) in the whole program; `None` if there is none or more than one (then nothing is assumed).
+fn gat_named(r: &Resolver, crates: &[ParsedCrate], name: &str, nl: usize) -> Option<DefId> {
+    thread_local! {
+        static CACHE: std::cell::RefCell<FastMap<(usize, usize), std::rc::Rc<FastMap<String, Vec<(DefId, usize)>>>>> = Default::default();
+    }
+    let key = (r as *const Resolver as usize, r.defs.len());
+    let map = CACHE.with(|c| {
+        c.borrow_mut()
+            .entry(key)
+            .or_insert_with(|| {
+                let mut m: FastMap<String, Vec<(DefId, usize)>> = FastMap::default();
+                for (i, d) in r.defs.iter().enumerate() {
+                    if d.kind != DefKind::AssocType || !parent_of(r, DefId(i as u32)).is_some_and(|p| r.defs[p.0 as usize].kind == DefKind::Trait) {
+                        continue;
+                    }
+                    let ast = &crates[d.krate as usize].files[d.file as usize].ast;
+                    let Some(g) = ast.child(d.node, Kind::Generics) else { continue };
+                    let ps = ast.children(g);
+                    let n = ps.iter().filter(|&&p| ast.kind(p) == Kind::LifetimeParam).count();
+                    if n > 0 && n == ps.len() {
+                        m.entry(d.name.to_string()).or_default().push((DefId(i as u32), n));
+                    }
+                }
+                std::rc::Rc::new(m)
+            })
+            .clone()
+    });
+    let v = map.get(name)?;
+    let mut it = v.iter().filter(|x| x.1 == nl);
+    let first = it.next()?;
+    it.next().is_none().then_some(first.0)
 }

@@ -2256,7 +2256,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     reads.push(Access { place: loan.place.clone(), kind, node: s.node, shallow: false });
                 }
             }
-            Rvalue::Discriminant(p) if matches!(self.cx.tcx.kind(p.ty), TyKind::Adt(d, _) if self.cx.tcx.adts.get(&d).is_some_and(|a| a.variants.len() == 1)) => {}
+            Rvalue::Discriminant(p) if matches!(self.cx.tcx.kind(p.ty), TyKind::Adt(d, _) if self.cx.tcx.adts.get(&d).is_some_and(|a| a.variants.len() == 1 && { let def = &self.cx.r.defs[d.0 as usize]; !crate::session::has_attribute(&self.cx.crates[def.krate as usize].files[def.file as usize].ast, def.node, "non_exhaustive") })) => {}
             Rvalue::Discriminant(p) | Rvalue::Len(p) => reads.push(Access { place: p.clone(), kind: Kind::Read, node: p.at.unwrap_or(s.node), shallow: true }),
         }
         writes.push(Access { place: d.clone(), kind: Kind::Write, node: s.node, shallow: true });

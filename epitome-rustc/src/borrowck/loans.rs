@@ -2355,7 +2355,11 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             for (k, sl) in slots.iter().enumerate() {
                 if mask.get(k).copied().unwrap_or(false) {
                     for &l in sl {
-                        if self.loans[l as usize].place.local == acc.place.local && self.loans[l as usize].place.proj.is_empty() && !self.loans[..l as usize].iter().any(|o| o.place.local == acc.place.local && o.place.proj.is_empty() && !o.ignored) {
+                        let lo = &self.loans[l as usize];
+                        // (A part of it inside a destructor's reach is E0713, once.)
+                        let part = !lo.place.proj.is_empty() && self.drop_loans.contains_key(&l) && !selfs.iter().any(|s| self.drop_loans.contains_key(s));
+                        let whole = lo.place.proj.is_empty() && !self.loans[..l as usize].iter().enumerate().any(|(oi, o)| o.place.local == acc.place.local && o.place.proj.is_empty() && !o.ignored && st.held.iter().any(|(&h, hs)| h != acc.place.local.0 && live.get(h) && hs.iter().any(|x| x.contains(&(oi as u32)))));
+                        if lo.place.local == acc.place.local && (part || whole) {
                             union_into(&mut ids, &vec![l]);
                             selfs.push(l);
                         }

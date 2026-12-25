@@ -45,3 +45,27 @@ fn vec_cycle() {
     c1.v[0].0.set(Some(&c2)); //~ E0597
     c2.v[0].0.set(Some(&c1)); //~ E0597
 }
+
+// A borrow of an element, kept in another one, when the owner's destructor runs.
+struct Concrete<'a>(u32, Cell<Option<&'a Concrete<'a>>>);
+struct Foo<T> { data: Mv<T> }
+impl<T> Drop for Foo<T> { fn drop(&mut self) { let _ = &self.data[0]; } }
+fn element_cycle() {
+    let foo: Foo<Concrete> = Foo { data: Mv::new() };
+    foo.data[0].1.set(Some(&foo.data[1])); //~ E0713
+    foo.data[1].1.set(Some(&foo.data[0]));
+}
+
+// A union with a destructor, borrowed through `Deref`.
+use core::mem::ManuallyDrop;
+use core::ops::Deref;
+union Wrap<T> { x: ManuallyDrop<T> }
+impl<T> Drop for Wrap<T> { fn drop(&mut self) { unsafe { core::ptr::drop_in_place(&mut *self.x as *mut T); } } }
+impl<T> Wrap<T> { fn new(x: T) -> Self { Wrap { x: ManuallyDrop::new(x) } } }
+impl<T> Deref for Wrap<T> { type Target = T; fn deref(&self) -> &T { unsafe { &self.x } } }
+struct Cc<'a>(Cell<Option<&'a Cc<'a>>>);
+impl<'a> Drop for Cc<'a> { fn drop(&mut self) {} }
+fn union_cycle() {
+    let v: Wrap<Cc> = Wrap::new(Cc(Cell::new(None)));
+    v.0.set(Some(&v)); //~ E0597
+}

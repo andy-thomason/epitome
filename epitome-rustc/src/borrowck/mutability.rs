@@ -188,6 +188,16 @@ pub fn check(cfg: &Cfg, tcx: &TyCtxt, fn_mut: &FastSet<ClosureId>, asked: &FastM
         for s in &data.stmts {
             if let StmtKind::Assign(dest, rv) = &s.kind {
                 an.stmt(dest, rv, s.node, s.in_guard);
+                // A closure made in a guard that changes a variable the arm's
+                // patterns bind borrows it mutably: it is immutable there.
+                if s.in_guard
+                    && let Rvalue::Aggregate(AggKind::Closure(c), ops) = rv
+                    && fn_mut.contains(c)
+                    && ops.iter().any(|o| matches!(o, Operand::Use(t) if cfg.blocks.iter().flat_map(|b| b.stmts.iter()).any(|s2| matches!(&s2.kind,
+                        StmtKind::Assign(d2, Rvalue::CaptureRef(src)) if d2.local == t.local && !s2.moved && cfg.guard_locals.contains(&src.local)))))
+                {
+                    an.err(ErrorKind::BorrowAsMutable, s.node);
+                }
                 // A closure that changes what it captures, made in a body that
                 // is asked to be `Fn`, takes it from the environment mutably.
                 if an.shared

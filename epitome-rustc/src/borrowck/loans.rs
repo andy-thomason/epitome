@@ -2813,6 +2813,47 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         ErrorKind::ClosureOutlivesFunction(Some(name))
     }
 
+    /// The function's tail `match` that the arm body `n` is the result of (rustc
+    /// points at the whole `match`), else `n`.
+    fn tail_match(&self, n: NodeId) -> NodeId {
+        use crate::ast::Kind;
+        let (k, f) = (self.cfg.krate as usize, self.cfg.file as usize);
+        let ast = &self.cx.crates[k].files[f].ast;
+        let root = self.cx.r.defs[self.cfg.owner.0 as usize].node;
+        // The chain of ancestors of `n`.
+        let mut path = vec![root];
+        fn go(ast: &crate::ast::Ast<'_>, x: NodeId, n: NodeId, path: &mut Vec<NodeId>) -> bool {
+            if x == n {
+                return true;
+            }
+            for &c in ast.children(x) {
+                path.push(c);
+                if go(ast, c, n, path) {
+                    return true;
+                }
+                path.pop();
+            }
+            false
+        }
+        if self.cfg.closure.is_some() || !go(ast, root, n, &mut path) {
+            return n;
+        }
+        let mut cur = n;
+        let mut best = n;
+        for w in path.iter().rev().skip(1) {
+            let last = ast.children(*w).last() == Some(&cur);
+            match ast.kind(*w) {
+                Kind::MatchArm => {}
+                Kind::Match => best = *w,
+                Kind::Block if last => {}
+                Kind::Fn => return best,
+                _ => return n,
+            }
+            cur = *w;
+        }
+        n
+    }
+
     fn result_def(&self, b: u32) -> (Option<NodeId>, bool) {
         let find = |data: &BlockData| {
             if let Some((Term::Call { dest, .. }, n)) = &data.term
@@ -2824,7 +2865,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             data.stmts.iter().rev().find_map(|s| match &s.kind {
                 StmtKind::Assign(d, rv) if d.local == Local(0) && d.proj.is_empty() => {
                     let from_var = matches!(rv, Rvalue::Use(Operand::Use(p)) if self.cfg.locals[p.local.0 as usize].kind == LocalKind::Var);
-                    Some((Some(s.node), from_var))
+                    Some((Some(self.tail_match(s.node)), from_var))
                 }
                 _ => None,
             })

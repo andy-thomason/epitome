@@ -2586,6 +2586,18 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         for s in slots {
                             union_into(&mut ids, s);
                         }
+                        // A closure whose result is a lifetime of its arguments
+                        // (`F: Fn(&T) -> &T`) that returns a borrow of a variable it captured.
+                        let ret_hr = self.cfg.closure.is_some_and(|c| self.cx.hr.get(&c).is_some_and(|v| v.len() == self.cfg.arg_count && v.last() == Some(&true)));
+                        if ret_hr {
+                            for &l in &ids {
+                                let loan = &self.loans[l as usize];
+                                if loan.place.local == Local(1) && !loan.universal && matches!(loan.place.proj.as_slice(), [Proj::Field(..), Proj::Deref]) {
+                                    let node = loan.node;
+                                    self.out.push(Raw { kind: ErrorKind::DoesNotLiveLongEnough, node, local: None, sub: 0, key: 0 });
+                                }
+                            }
+                        }
                         for l in ids {
                             let loan = &self.loans[l as usize];
                             if loan.ignored || self.through_ref(&loan.place) {
@@ -3370,7 +3382,10 @@ pub fn closure_hr<'s>(cfgs: &[Cfg], crates: &[ParsedCrate<'s>], r: &Resolver<'s>
                         if let Some(c) = closure_behind(cfg, p.local, tcx) {
                             for bound in bs {
                                 if let Some(RArg::Ty(RTy::Tuple(ts))) = bound.args.first() {
-                                    out.insert(c, ts.iter().map(|t| matches!(t, RTy::Ref(Region::Bound(_), _, _))).collect());
+                                    let mut v: Vec<bool> = ts.iter().map(|t| matches!(t, RTy::Ref(Region::Bound(_), _, _))).collect();
+                                    // (The last: its result is one of those lifetimes too.)
+                                    v.push(bound.assoc.iter().any(|(n, t)| n == "Output" && matches!(t, RTy::Ref(Region::Bound(_), _, _))));
+                                    out.insert(c, v);
                                 }
                             }
                         }
@@ -3378,13 +3393,27 @@ pub fn closure_hr<'s>(cfgs: &[Cfg], crates: &[ParsedCrate<'s>], r: &Resolver<'s>
                     continue;
                 }
                 let TyKind::Closure(c, _, _) = tcx.kind(p.ty) else { continue };
+                // `impl FnOnce(&T) -> &T`.
+                if let Some(RTy::Opaque(_, bs)) = sig.inputs.get(j) {
+                    for bound in bs {
+                        if let Some(RArg::Ty(RTy::Tuple(ts))) = bound.args.first() {
+                            let mut v: Vec<bool> = ts.iter().map(|t| matches!(t, RTy::Ref(Region::Bound(_), _, _))).collect();
+                            v.push(bound.assoc.iter().any(|(n, t)| n == "Output" && matches!(t, RTy::Ref(Region::Bound(_), _, _))));
+                            out.insert(c, v);
+                        }
+                    }
+                    continue;
+                }
                 let Some(RTy::Param(pp)) = sig.inputs.get(j) else { continue };
                 for (t, bound) in &sig.bounds {
                     if !matches!(t, RTy::Param(q) if q == pp) {
                         continue;
                     }
                     let Some(RArg::Ty(RTy::Tuple(ts))) = bound.args.first() else { continue };
-                    out.insert(c, ts.iter().map(|t| matches!(t, RTy::Ref(Region::Bound(_), _, _))).collect());
+                    let mut v: Vec<bool> = ts.iter().map(|t| matches!(t, RTy::Ref(Region::Bound(_), _, _))).collect();
+                                    // (The last: its result is one of those lifetimes too.)
+                                    v.push(bound.assoc.iter().any(|(n, t)| n == "Output" && matches!(t, RTy::Ref(Region::Bound(_), _, _))));
+                                    out.insert(c, v);
                 }
             }
         }

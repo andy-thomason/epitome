@@ -2466,6 +2466,7 @@ impl<'a, 's> Builder<'a, 's> {
         }
         // (Only what a pattern looks at is held against a guard.)
         let tests = arm_pats.iter().any(|&p| self.ast.kind(p) != Kind::WildPat && !(self.ast.kind(p) == Kind::IdentPat && self.res(p).is_none()));
+        let tested0 = self.cfg.tested.len();
         let join = self.new_block();
         let outer_after = std::mem::replace(&mut self.after_guard, false);
         for &arm in &kids[1..] {
@@ -2507,7 +2508,7 @@ impl<'a, 's> Builder<'a, 's> {
                 // `Deref::deref`: a real borrow, E0502, not a fake one.)
                 let real = matches!(self.tcx().kind(self.norm(scrut.ty)), TyKind::Adt(d, _) if self.tcx().lang.get("owned_box") != Some(&d))
                     && arm_pats.iter().any(|&p| matches!(self.ast.kind(p), Kind::SlicePat | Kind::BuiltinPat));
-                let fake = tests.then(|| {
+                let fake = (tests && (real || self.cfg.tested.len() > tested0)).then(|| {
                     let rt = self.tcx().mk(TyKind::Ref(Mutbl::Not, scrut.ty));
                     let f = self.temp(rt, g);
                     if !real {
@@ -2785,6 +2786,12 @@ impl<'a, 's> Builder<'a, 's> {
     }
 
     fn test_variant(&mut self, p: &Place, v: u32, fail: Option<Block>, node: NodeId) {
+        // (An enum of one variant has no discriminant to read.)
+        if let TyKind::Adt(d, _) = self.tcx().kind(p.ty)
+            && self.tcx().adts[&d].variants.len() == 1
+        {
+            return;
+        }
         if let Some(f) = fail {
             self.cfg.tested.push(p.clone());
             let d = self.temp(self.usize_ty(), node);
@@ -3151,6 +3158,7 @@ impl<'a, 's> Builder<'a, 's> {
             self.assign(&ok, Rvalue::Binary(op.into(), Operand::Use(len), Operand::Const(fixed.to_string(), self.usize_ty())), node);
             self.require(Operand::Use(ok), fail, node);
         }
+        let min_len = fixed as u64;
         for (i, &sp) in kids.iter().enumerate() {
             let ep = match rest {
                 Some(r) if i == r => {
@@ -3163,8 +3171,8 @@ impl<'a, 's> Builder<'a, 's> {
                     }
                     continue;
                 }
-                Some(r) if i > r => p.project(Proj::ConstIndex((kids.len() - i) as u64, true, elem), elem),
-                _ => p.project(Proj::ConstIndex(i as u64, false, elem), elem),
+                Some(r) if i > r => p.project(Proj::ConstIndex((kids.len() - i) as u64, true, elem, min_len), elem),
+                _ => p.project(Proj::ConstIndex(i as u64, false, elem, min_len), elem),
             };
             self.match_pat(sp, ep, fail)?;
         }

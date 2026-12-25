@@ -65,7 +65,7 @@ pub enum Proj {
     /// `p[i]`, `i` a local; of this element type.
     Index(Local, Ty),
     /// `p[k]` or `p[len - k]` (from the end), as slice patterns make.
-    ConstIndex(u64, bool, Ty),
+    ConstIndex(u64, bool, Ty, u64),
     /// `p[from..len - to]` (`from_end`) or `p[from..to]`.
     Subslice(u64, u64, bool, Ty),
 }
@@ -391,8 +391,8 @@ impl<'a, 's> Show<'a, 's> {
                     format!("({s} as variant#{v})")
                 }
                 Proj::Index(l, _) => format!("{s}[{}]", self.local(cfg, *l)),
-                Proj::ConstIndex(k, false, _) => format!("{s}[{k}]"),
-                Proj::ConstIndex(k, true, _) => format!("{s}[len - {k}]"),
+                Proj::ConstIndex(k, false, _, _) => format!("{s}[{k}]"),
+                Proj::ConstIndex(k, true, _, _) => format!("{s}[len - {k}]"),
                 Proj::Subslice(a, b, false, _) => format!("{s}[{a}..{b}]"),
                 Proj::Subslice(a, b, true, _) => format!("{s}[{a}..len - {b}]"),
             };

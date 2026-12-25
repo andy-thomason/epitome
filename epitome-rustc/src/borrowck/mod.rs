@@ -112,7 +112,8 @@ impl Session {
                             }
                         }
                     }
-                    for cfg in &built.cfgs {
+                    // (A closure first: what its body requires is checked where it is passed.)
+                    for cfg in built.cfgs.iter().filter(|c| c.closure.is_some()).chain(built.cfgs.iter().filter(|c| c.closure.is_none())) {
                         let ast = &crates[cfg.krate as usize].files[cfg.file as usize].ast;
                         let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             let mut solver = crate::typeck::Solver::for_owner(tcx, r, crates, &index, cfg.owner);

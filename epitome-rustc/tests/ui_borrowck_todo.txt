@@ -126,9 +126,6 @@ moves/nested-loop-moved-value-wrong-continue.rs: wrong diagnostics (missing E038
 moves/suggest-borrow-for-generic-arg.rs: before borrowck: type check: type annotations needed
 nll/check-normalized-sig-for-wf.rs#current: no diagnostics (missing E0521@19 E0521@27 E0597@11)
 nll/check-normalized-sig-for-wf.rs#next: no diagnostics (missing E0521@19 E0521@27 E0597@11)
-nll/closure-requirements/propagate-approximated-shorter-to-static-comparing-against-free.rs: no diagnostics (missing E0521@22 E0597@30)
-nll/closure-requirements/propagate-approximated-shorter-to-static-no-bound.rs: no diagnostics (missing E0521@34)
-nll/closure-requirements/propagate-approximated-shorter-to-static-wrong-bound.rs: no diagnostics (missing E0521@37)
 nll/closure-requirements/propagate-multiple-requirements.rs: no diagnostics (missing E0597@15)
 nll/coroutine-upvar-mutability.rs: no diagnostics (missing E0594@10)
 nll/issue-27282-reborrow-ref-mut-in-guard.rs: no diagnostics (missing E0596@13 E0596@23)

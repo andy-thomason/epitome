@@ -614,6 +614,8 @@ struct An<'a, 'c, 's> {
     /// Whether a node is written in the file (not made by a macro).
     original: Option<&'a dyn Fn(NodeId) -> bool>,
     trace: bool,
+    /// Loans a conflict check leaves out (the later ones activated by the same call).
+    skip: Vec<u32>,
     cx: &'a Cx<'c, 's>,
     cfg: &'a Cfg,
     loans: Vec<Loan>,
@@ -665,6 +667,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             hidden_return: cfg.closure.is_none() && owner_sig.as_ref().is_some_and(|s| hidden_opaque(&s.output)),
 
             original: None,
+            skip: Vec::new(),
             trace: std::env::var_os("EPITOME_LOANS_TRACE").is_some_and(|f| cfg.name.contains(f.to_str().unwrap_or(""))),
             cx,
             cfg,
@@ -870,6 +873,12 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 let StmtKind::Assign(_, Rvalue::CaptureRef(src)) = &data.stmts[at as usize].kind else { continue };
                 let Some(u) = self.cx.closures.get(c).and_then(|v| v.get(k)) else { continue };
                 if !u.used && !whole_var {
+                    continue;
+                }
+                // An `async` block that only copies a shared reference takes a
+                // reborrow of what it points to (rustc reborrows at the call), which
+                // does not borrow the variable.
+                if !whole_var && cfg.async_blocks.contains(c) && matches!(self.cx.tcx.kind(src.ty), TyKind::Ref(Mutbl::Not, _)) && !u.mutated {
                     continue;
                 }
                 // The parts used, and not those inside another.
@@ -2226,7 +2235,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             ids.retain(|&l| !self.loans[l as usize].place.proj.iter().any(|p| matches!(p, Proj::Index(..))));
         }
         // What an assignment overwrites is not in the way of its own loan.
-        ids.retain(|&l| Some(l) != except);
+        ids.retain(|&l| Some(l) != except && !self.skip.contains(&l));
         ids.sort_unstable();
         if self.trace { eprintln!("conflict {:?} ids={:?}", acc.kind, ids); }
         for l in ids {
@@ -2331,7 +2340,9 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 Some(Code::E0716) => self.def_node.get(&loan.place.local.0).copied().unwrap_or(loan.node),
                 _ => acc.node,
             };
-            self.out.push(Raw { kind, node, local: None, sub: 0, key: 0 });
+            // (`&&x` returned: the local and the temporary holding `&x` are each reported.)
+            let key = if code == Some(Code::E0515) { loan.place.local.0 as usize + 1 } else { 0 };
+            self.out.push(Raw { kind, node, local: None, sub: 0, key });
             // (One error for what dies, at the first borrow of it.)
             // (A closure's captures of different parts are each reported.)
             if acc.kind == Kind::Dead && code != Some(Code::E0373) {
@@ -2667,7 +2678,10 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         let place = self.loans[l as usize].place.clone();
                         let node = self.loans[l as usize].node;
                         let a = Access { place, kind: Kind::MutBorrow, node, shallow: false };
+                        // (Two borrows made for one call: the later one is the one at fault.)
+                        self.skip = (0..self.loans.len() as u32).filter(|&o| o > l && self.loans[o as usize].act == Some((b.0, ti))).collect();
                         self.conflict(&st, &live[n], &a, Some(l), (b.0, ti), &returns);
+                        self.skip.clear();
                     }
                     for a in &reads {
                         self.conflict(&st, &live[n], a, None, (b.0, ti), &returns);
@@ -2765,7 +2779,8 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                                 Some(Code::E0716) => self.def_node.get(&loan.place.local.0).copied().unwrap_or(loan.node),
                                 _ => node,
                             };
-                            self.out.push(Raw { kind, node, local: None, sub: 0, key: 0 });
+                            let key = if kind.code() == Some(Code::E0515) { loan.place.local.0 as usize + 1 } else { 0 };
+                            self.out.push(Raw { kind, node, local: None, sub: 0, key });
                         }
                     }
                 }
@@ -2777,7 +2792,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         }
         let mut seen = std::collections::HashSet::new();
         // (A closure that outlives several variables: an error for each.)
-        self.out.retain(|r| seen.insert((r.kind.code(), r.node, (r.kind.code() == Some(Code::E0373)).then(|| match &r.kind {
+        self.out.retain(|r| seen.insert((r.kind.code(), r.node, r.key, (r.kind.code() == Some(Code::E0373)).then(|| match &r.kind {
             // (Two tuple fields of one variable are one error: rustc moves
             // the one that is not `Copy` into the closure, which we do not
             // tell apart.)
@@ -2803,13 +2818,23 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         let decl = if ast.kind(decl) == Kind::Param { ast.children(decl).first().copied().unwrap_or(decl) } else { decl };
         let mut stack = vec![n];
         let mut best: Option<NodeId> = None;
+        // (A use of the whole variable stands for the capture over one of a part of it.)
+        let mut fielded: Vec<NodeId> = Vec::new();
+        let mut best_field = false;
         while let Some(x) = stack.pop() {
+            if ast.kind(x) == Kind::Field
+                && let Some(&b) = ast.children(x).first()
+            {
+                fielded.push(b);
+            }
             if ast.kind(x) == Kind::PathExpr
                 && let Some(path) = ast.child(x, Kind::Path)
                 && matches!(self.cx.r.res_of(k, f, path), Some(crate::resolve::Res::Local(d)) if *d == decl)
             {
-                if best.is_none_or(|b| ast.node(x).first < ast.node(b).first) {
+                let field = fielded.contains(&x);
+                if best.is_none_or(|b| (field, ast.node(x).first) < (best_field, ast.node(b).first)) {
                     best = Some(x);
+                    best_field = field;
                 }
                 continue;
             }

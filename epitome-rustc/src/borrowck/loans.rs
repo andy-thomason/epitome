@@ -4451,10 +4451,31 @@ pub fn closure_uses(cfgs: &[Cfg], tcx: &TyCtxt) -> FastMap<ClosureId, Vec<UpvarU
                 return;
             }
             let Some(Proj::Field(i, _)) = p.proj.first() else { return };
-            let Some(&(_, by_value, _)) = cfg.upvars.get(*i as usize) else { return };
+            let Some(&(_, by_value, uty)) = cfg.upvars.get(*i as usize) else { return };
             let start = if by_value { 1 } else { 2 };
             let rest = p.proj.get(start..).unwrap_or(&[]);
-            let path: Vec<Proj> = rest.iter().take_while(|x| matches!(x, Proj::Field(..) | Proj::Deref)).cloned().collect();
+            // (The one variant of an enum is told apart from none: its fields are parts.)
+            let mut t = uty;
+            let path: Vec<Proj> = rest
+                .iter()
+                .take_while(|x| {
+                    let ok = match x {
+                        Proj::Field(..) | Proj::Deref => true,
+                        Proj::Downcast(_) => matches!(tcx.kind(t), TyKind::Adt(d, _) if tcx.adts.get(&d).is_some_and(|a| a.variants.len() == 1)),
+                        _ => false,
+                    };
+                    t = match x {
+                        Proj::Deref => match tcx.kind(t) {
+                            TyKind::Ref(_, i) | TyKind::Ptr(_, i) => i,
+                            _ => t,
+                        },
+                        Proj::Field(_, f) => *f,
+                        _ => t,
+                    };
+                    ok
+                })
+                .cloned()
+                .collect();
             let u = &mut uses[*i as usize];
             u.used = true;
             if u.first.is_none() {

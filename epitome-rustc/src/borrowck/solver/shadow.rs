@@ -51,18 +51,30 @@ const MAX_BITS: u64 = 64 << 20;
 
 const REGION_CODES: &[Code] = &[Code::E0499, Code::E0502, Code::E0503, Code::E0505, Code::E0506, Code::E0597, Code::E0716, Code::E0515, Code::E0521];
 
+/// Prints a line to stderr and, if `EPITOME_REGION_SHADOW_LOG` names a file, appends it there
+/// (a test run's children do not pass stderr on).
+fn emit(line: String) {
+    eprintln!("{line}");
+    if let Some(f) = std::env::var_os("EPITOME_REGION_SHADOW_LOG")
+        && let Ok(mut h) = std::fs::OpenOptions::new().create(true).append(true).open(f)
+    {
+        use std::io::Write;
+        let _ = writeln!(h, "{line}");
+    }
+}
+
 /// Called after the checker has found `old` for `cfg`.
 pub fn observe(sess: &Session, ast: &Ast<'_>, cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, old: &[Raw]) {
     if mode() == 0 {
         return;
     }
     let t0 = Instant::now();
-    let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| analyze(cx, cfg, solver)));
+    let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| analyze(cx, cfg, solver, &|n| ast.is_original(n))));
     let ns = t0.elapsed().as_nanos() as u64;
     let Ok(Some(a)) = found else {
         SKIPPED.fetch_add(1, Relaxed);
         if mode() >= 2 {
-            eprintln!("shadow-body: {} skipped", cfg.name);
+            emit(format!("shadow-body: {} skipped", cfg.name));
         }
         return;
     };
@@ -89,17 +101,17 @@ pub fn observe(sess: &Session, ast: &Ast<'_>, cx: &Cx<'_, '_>, cfg: &Cfg, solver
             AGREE.fetch_add(1, Relaxed);
         } else {
             NEW.fetch_add(1, Relaxed);
-            eprintln!("shadow: {} {}:{} {} new", cfg.name, e.1, e.2, e.0);
+            emit(format!("shadow: {} {}:{} {} new", cfg.name, e.1, e.2, e.0));
         }
     }
     for e in &old_set {
         if !new_set.contains(e) {
             MISSING.fetch_add(1, Relaxed);
-            eprintln!("shadow: {} {}:{} {} missing", cfg.name, e.1, e.2, e.0);
+            emit(format!("shadow: {} {}:{} {} missing", cfg.name, e.1, e.2, e.0));
         }
     }
     if mode() >= 2 {
-        eprintln!("shadow-body: {} P={} V={} E={} loans={} {}us", cfg.name, a.np, a.nv, a.edges, a.loans, ns / 1000);
+        emit(format!("shadow-body: {} P={} V={} E={} loans={} {}us", cfg.name, a.np, a.nv, a.edges, a.loans, ns / 1000));
     }
 }
 
@@ -108,7 +120,7 @@ pub fn finish() {
     if mode() == 0 {
         return;
     }
-    eprintln!(
+    emit(format!(
         "shadow-summary: bodies={} skipped={} time={}ms slowest={}ms max_PV={} vars={} points={} edges={} loans={} agree={} new={} missing={}",
         BODIES.load(Relaxed),
         SKIPPED.load(Relaxed),
@@ -122,7 +134,7 @@ pub fn finish() {
         AGREE.load(Relaxed),
         NEW.load(Relaxed),
         MISSING.load(Relaxed),
-    );
+    ));
 }
 
 struct Analysis {
@@ -164,6 +176,7 @@ struct B<'a, 'c, 's> {
     np: u32,
     inv: Vec<Vec<bool>>,
     loans: Vec<LoanF>,
+    contra: std::cell::RefCell<FastMap<Ty, bool>>,
 }
 
 impl B<'_, '_, '_> {
@@ -196,6 +209,9 @@ impl B<'_, '_, '_> {
     fn walk(&self, p: &Place) -> Option<((u32, u32), Vec<(Option<u32>, Mutbl)>)> {
         let cx = self.cx;
         let mut t = self.cfg.locals[p.local.0 as usize].ty;
+        if self.contravariant(t) {
+            return None;
+        }
         let mut cur = Some((self.start[p.local.0 as usize], self.slots(t)));
         let mut refs = Vec::new();
         for pr in &p.proj {
@@ -233,6 +249,24 @@ impl B<'_, '_, '_> {
         }
         let c = cur.filter(|c| c.1 == self.slots(p.ty))?;
         Some((c, refs))
+    }
+
+    /// Whether a type has a contravariant argument somewhere (not modelled: it is left unconstrained).
+    fn contravariant(&self, t: Ty) -> bool {
+        if let Some(&c) = self.contra.borrow().get(&t) {
+            return c;
+        }
+        let tcx = self.cx.tcx;
+        let c = match tcx.kind(t) {
+            TyKind::Ref(_, i) | TyKind::Array(i, _) | TyKind::Slice(i) | TyKind::Ptr(_, i) => self.contravariant(i),
+            TyKind::Tuple(l) => tcx.tys(l).into_iter().any(|x| self.contravariant(x)),
+            TyKind::Adt(d, args) => {
+                self.cx.var.of(d).is_some_and(|ps| ps.iter().any(|p| p.variance == crate::regions::variance::Variance::Contra)) || tcx.tys(args).into_iter().any(|x| self.contravariant(x))
+            }
+            _ => false,
+        };
+        self.contra.borrow_mut().insert(t, c);
+        c
     }
 
     fn inv_at(&self, local: u32, vid: u32) -> bool {
@@ -470,8 +504,11 @@ fn universals(cx: &Cx<'_, '_>, cfg: &Cfg) -> (FastMap<Region, u32>, Universals, 
     (uni, rel, Some(sig))
 }
 
-fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>) -> Option<Analysis> {
+fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &dyn Fn(NodeId) -> bool) -> Option<Analysis> {
     if matches!(cx.r.defs[cfg.owner.0 as usize].kind, crate::resolve::DefKind::Const | crate::resolve::DefKind::Static | crate::resolve::DefKind::AssocConst) {
+        return None;
+    }
+    if cx.polonius.get(cfg.krate as usize).copied().unwrap_or(false) {
         return None;
     }
     let order = cfg.reachable();
@@ -501,7 +538,7 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>) -> Option<An
             v
         })
         .collect();
-    let mut b = B { cx, cfg, uni, nu, start, nv, edges: Vec::new(), base, np, inv, loans: Vec::new() };
+    let mut b = B { cx, cfg, uni, nu, start, nv, edges: Vec::new(), base, np, inv, loans: Vec::new(), contra: Default::default() };
     // Parameters are their declared regions; the result must fit the declared one.
     if let Some(sig) = &sig
         && sig.inputs.len() == cfg.arg_count
@@ -751,8 +788,45 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>) -> Option<An
             v
         };
         let _ = names;
+        let weak: Vec<bool> = {
+            let mut w = vec![false; nu as usize];
+            for (r, &i) in &b.uni {
+                w[i as usize] = matches!(r, Region::Elided(_) | Region::ImplAnon(_) | Region::Bound(_));
+            }
+            if let Some(sig) = &sig {
+                fn inside(t: &RTy, in_adt: bool, out: &mut Vec<Region>) {
+                    match t {
+                        RTy::Ref(r, _, i) => {
+                            if in_adt {
+                                out.push(*r);
+                            }
+                            inside(i, in_adt, out)
+                        }
+                        RTy::Ptr(_, i) | RTy::Slice(i) | RTy::Array(i) => inside(i, in_adt, out),
+                        RTy::Tuple(ts) => ts.iter().for_each(|t| inside(t, in_adt, out)),
+                        RTy::Plain | RTy::Param(_) => {}
+                        other => {
+                            // (An argument of a type: what its where-clauses imply is not read.)
+                            let _ = in_adt;
+                            other.regions(out);
+                        }
+                    }
+                }
+                let mut v = Vec::new();
+                sig.inputs.iter().chain(std::iter::once(&sig.output)).for_each(|t| inside(t, false, &mut v));
+                for r in v {
+                    if let Some(&i) = b.uni.get(&r) {
+                        w[i as usize] = true;
+                    }
+                }
+            }
+            w
+        };
         for u in 1..nu as usize {
             for v in sol.ends(u).iter() {
+                if weak[u] || weak[v] {
+                    continue;
+                }
                 if v != u && !rel.outlives(u, v) {
                     if let Some(w) = witness(&problem, u as u32, v as u32) {
                         errors.push((ErrorKind::EscapesFunction, NodeId(w)));
@@ -796,7 +870,8 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>) -> Option<An
                     }
                     Rvalue::Aggregate(_, os) => os.iter().for_each(|o| access_op(o, s.node, out, solver)),
                     Rvalue::Ref(m, p) => out.push((p.clone(), if *m == Mutbl::Mut && !s.two_phase { Acc::Mut } else { Acc::Shared }, p.at.unwrap_or(s.node))),
-                    Rvalue::Discriminant(p) | Rvalue::Len(p) => out.push((p.clone(), Acc::Read, p.at.unwrap_or(s.node))),
+                    // (A discriminant read is not an access: a one-variant enum is not looked at.)
+                    Rvalue::Discriminant(_) => {}
                     _ => {}
                 }
                 out.push((d.clone(), Acc::Write, d.at.unwrap_or(s.node)));
@@ -867,12 +942,14 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>) -> Option<An
             || cfg.promoted_temps.contains(&p.local)
             || cfg.cell_temps.contains(&p.local)
             || cfg.fakes.contains(&p.local)
+            || matches!(cx.tcx.kind(local.ty), TyKind::Closure(..) | TyKind::AsyncBlock(..) | TyKind::Coroutine(..) | TyKind::GenBlock(..))
             || (local.kind == LocalKind::Temp && !call_dests.contains(&p.local.0));
         let two_phase_mut = {
             let (bl, i) = (l.blk, l.idx);
             cfg.blocks[bl as usize].stmts[i as usize].two_phase && l.mutbl == Mutbl::Mut
         };
-        if ignored || two_phase_mut {
+        // (What a macro made, such as `pin!`'s `super let`, is not modelled.)
+        if ignored || two_phase_mut || !original(l.node) {
             continue;
         }
         nloans += 1;
@@ -880,7 +957,8 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>) -> Option<An
         let ends = sol.ends(l.vid as usize);
         let origin = b.point(l.blk, l.idx);
         // Escapes: the loan must outlast a universal region.
-        if owned && !ends.is_empty() {
+        let escapes = owned && !ends.is_empty();
+        if escapes {
             let reach = ret_reach.get_or_insert_with(|| {
                 let mut adj = vec![Vec::new(); nvt];
                 for e in &problem.edges {
@@ -921,7 +999,7 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>) -> Option<An
             if let Some(s) = data.stmts.get(i as usize) {
                 match &s.kind {
                     StmtKind::StorageDead(x) if *x == p.local => {
-                        if owned {
+                        if owned && !escapes {
                             let kind = if local.kind == LocalKind::Temp { ErrorKind::TemporaryDropped } else { ErrorKind::DoesNotLiveLongEnough };
                             errors.push((kind, l.node));
                         }

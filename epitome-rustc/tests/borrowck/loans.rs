@@ -388,3 +388,16 @@ fn annotated_fn_across_closure<'a>(_: &'a u32) {
         f(&c); //~ E0597
     };
 }
+
+// The self type and the trait arguments of a qualified path.
+trait Tr<T>: Sized {
+    fn m(self, _a: T) {}
+}
+impl<T, U> Tr<U> for T {}
+
+fn qualified_path_annotations<'a>(_d: &'a u32) {
+    let a = 22;
+    let b = 44;
+    <&'a u32 as Tr<_>>::m(&a, b); //~ E0597
+    <_ as Tr<&'a u32>>::m(a, &b); //~ E0597
+}

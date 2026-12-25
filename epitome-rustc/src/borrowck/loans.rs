@@ -3076,11 +3076,49 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             Some(s) if ast.children(s).first().is_some_and(|&n| ast.token(n).0 == "Self") => self.impl_self_segment().or(Some(s)),
             s => s,
         };
-        let Some(g) = seg.and_then(|s| ast.child(s, Kind::GenericArgs)) else { return Vec::new() };
-        let given: Vec<NodeId> = ast.children(g).iter().copied().filter(|&c| !matches!(ast.kind(c), Kind::Lifetime | Kind::AssocConstraint)).collect();
-        let Some(gs) = cx.tcx.generics.get(d.0 as usize) else { return Vec::new() };
-        let tys = cx.tcx.tys(targs);
         let mut out = Vec::new();
+        // `<&'static u32 as Trait<&'a u8>>::f`: the written types are the
+        // trait's `Self` and its parameters.
+        let qself = self.path_segments(at).into_iter().find(|&s| ast.kind(s) == Kind::QSelf);
+        if let Some(q) = qself
+            && let Some(parent) = cx.tcx.generics.get(d.0 as usize).and_then(|g| g.parent)
+            && cx.r.defs[parent.0 as usize].kind == crate::resolve::DefKind::Trait
+            && let Some(pg) = cx.tcx.generics.get(parent.0 as usize)
+        {
+            let tys = cx.tcx.tys(targs);
+            let kids = ast.children(q).to_vec();
+            let mut own = pg.own.iter().copied().filter(|p| !cx.tcx.params[p.0 as usize].is_const);
+            if let Some(selfp) = own.next()
+                && cx.tcx.params[selfp.0 as usize].name == "Self"
+                && let Some(&t) = tys.get(cx.tcx.params[selfp.0 as usize].index as usize)
+                && let Some(&sn) = kids.first()
+            {
+                let mut v = Vec::new();
+                self.user_slots(ast, sn, t, &mut v);
+                if v.iter().any(|&x| x) {
+                    out.push((selfp, v));
+                }
+                let targs_written: Vec<NodeId> = kids
+                    .get(1)
+                    .and_then(|&tr| ast.child(tr, Kind::Path))
+                    .and_then(|p| last_segment(ast, p))
+                    .and_then(|s| ast.child(s, Kind::GenericArgs))
+                    .map(|g| ast.children(g).iter().copied().filter(|&c| !matches!(ast.kind(c), Kind::Lifetime | Kind::AssocConstraint)).collect())
+                    .unwrap_or_default();
+                for (pid, &n) in own.zip(&targs_written) {
+                    let Some(&t) = tys.get(cx.tcx.params[pid.0 as usize].index as usize) else { continue };
+                    let mut v = Vec::new();
+                    self.user_slots(ast, n, t, &mut v);
+                    if v.iter().any(|&x| x) {
+                        out.push((pid, v));
+                    }
+                }
+            }
+        }
+        let Some(g) = seg.and_then(|s| ast.child(s, Kind::GenericArgs)) else { return out };
+        let given: Vec<NodeId> = ast.children(g).iter().copied().filter(|&c| !matches!(ast.kind(c), Kind::Lifetime | Kind::AssocConstraint)).collect();
+        let Some(gs) = cx.tcx.generics.get(d.0 as usize) else { return out };
+        let tys = cx.tcx.tys(targs);
         for (&pid, &n) in gs.own.iter().zip(&given) {
             let par = &cx.tcx.params[pid.0 as usize];
             if par.is_const {

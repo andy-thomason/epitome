@@ -159,6 +159,8 @@ pub struct Tables {
     /// How many references a pattern matched through before matching
     /// (default binding modes).
     pub pat_derefs: FastMap<NodeId, u32>,
+    /// The `&` patterns that ate an inherited reference (`ref_pat_eat_one_layer_2024`).
+    pub pat_eats: FastSet<NodeId>,
     /// How each binding pattern binds.
     pub bindings: FastMap<NodeId, BindingMode>,
     /// The type of an adjusted expression after its adjustments (an
@@ -194,6 +196,7 @@ struct BodyResult {
     consts: Vec<(NodeId, DefId, List)>,
     adjustments: Vec<(NodeId, Vec<Adjust>)>,
     pat_derefs: Vec<(NodeId, u32)>,
+    pat_eats: Vec<NodeId>,
     bindings: Vec<(NodeId, BindingMode)>,
     adjusted: Vec<(NodeId, Ty)>,
     implicit: Vec<(NodeId, DefId, List)>,
@@ -758,6 +761,7 @@ impl TypeckResults {
         t.consts.extend(res.consts.into_iter().map(|(n, d, l)| (n, (d, l))));
         t.adjustments.extend(res.adjustments);
         t.pat_derefs.extend(res.pat_derefs);
+        t.pat_eats.extend(res.pat_eats);
         t.bindings.extend(res.bindings);
         t.adjusted.extend(res.adjusted);
         for (n, d, l) in res.implicit {

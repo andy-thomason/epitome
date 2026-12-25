@@ -548,7 +548,15 @@ impl<'a, 's> Builder<'a, 's> {
     }
 
     fn deref(&mut self, p: &Place) -> R<Place> {
-        let pty = self.norm(p.ty);
+        let mut pty = self.norm(p.ty);
+        // A reference pattern on a type-alias `impl Trait` looks through it
+        // to what it is (the body that defines it knows).
+        if let TyKind::Opaque(o, l) = self.tcx().kind(pty)
+            && self.tcx().tys(l).is_empty()
+            && let Some(&h) = self.cx.res.hidden.get(&o)
+        {
+            pty = self.norm(h);
+        }
         let t = self.pointee(pty).ok_or_else(|| format!("deref of {}", self.tcx().display(self.cx.r, p.ty)))?;
         let t = self.norm(t);
         Ok(p.project(Proj::Deref, t))
@@ -2495,10 +2503,16 @@ impl<'a, 's> Builder<'a, 's> {
             {
                 let later = self.flush_binds_guarded(mark, arm);
                 // The scrutinee is borrowed (shallowly) while the guard runs.
+                // (A deref pattern of a smart pointer other than `Box` calls
+                // `Deref::deref`: a real borrow, E0502, not a fake one.)
+                let real = matches!(self.tcx().kind(self.norm(scrut.ty)), TyKind::Adt(d, _) if self.tcx().lang.get("owned_box") != Some(&d))
+                    && arm_pats.iter().any(|&p| matches!(self.ast.kind(p), Kind::SlicePat | Kind::BuiltinPat));
                 let fake = tests.then(|| {
                     let rt = self.tcx().mk(TyKind::Ref(Mutbl::Not, scrut.ty));
                     let f = self.temp(rt, g);
-                    self.cfg.fakes.push(f.local);
+                    if !real {
+                        self.cfg.fakes.push(f.local);
+                    }
                     self.assign(&f, Rvalue::Ref(Mutbl::Not, scrut.clone()), g);
                     f
                 });
@@ -2851,7 +2865,33 @@ impl<'a, 's> Builder<'a, 's> {
                 Ok(())
             }
             Kind::RefPat | Kind::BoxPat => {
-                let inner = self.deref(&p)?;
+                // `&` matching a `&mut`, or eating the reference a pattern
+                // inherited (`ref_pat_eat_one_layer_2024`): what is inside is
+                // reached through a shared reborrow.
+                let pty = self.norm(p.ty);
+                if self.ast.kind(pat) == Kind::RefPat
+                    && !kids.iter().any(|&c| self.ast.kind(c) == Kind::Keyword)
+                    && self.binds_mut(*kids.last().unwrap())
+                {
+                    let target = if self.tables.pat_eats.contains(&pat) {
+                        Some(p.clone())
+                    } else {
+                        match self.tcx().kind(pty) {
+                            TyKind::Ref(Mutbl::Mut, _) => Some(self.deref(&p)?),
+                            _ => None,
+                        }
+                    };
+                    if let Some(target) = target {
+                        let st = self.tcx().mk(TyKind::Ref(Mutbl::Not, target.ty));
+                        let tmp = self.temp_outside(st, pat);
+                        self.assign(&tmp, Rvalue::Ref(Mutbl::Not, target), pat);
+                        let inner = self.deref(&tmp)?;
+                        return self.match_pat(*kids.last().unwrap(), inner, fail);
+                    }
+                }
+                // (A `&` that ate the reference a pattern inherited has no
+                // reference of its own to look through.)
+                let inner = if self.tables.pat_eats.contains(&pat) { p } else { self.deref(&p)? };
                 self.match_pat(*kids.last().unwrap(), inner, fail)
             }
             Kind::BuiltinPat => match tcx.kind(p.ty) {
@@ -3001,6 +3041,11 @@ impl<'a, 's> Builder<'a, 's> {
         let lang = |n: &str| tcx.lang.get(n) == Some(&a);
         let ty = if lang("vec") || self.cx.r.defs[a.0 as usize].name == "Vec" {
             tcx.mk(TyKind::Slice(arg))
+        } else if lang("pin")
+            && let TyKind::Ref(_, x) = tcx.kind(arg)
+        {
+            // `Pin<&mut T>` dereferences to the `T`.
+            x
         } else {
             arg
         };

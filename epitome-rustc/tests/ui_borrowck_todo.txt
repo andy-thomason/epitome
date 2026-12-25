@@ -54,7 +54,6 @@ borrowck/cannot-return-ref-to-temporary-format-args.rs: no diagnostics (missing 
 borrowck/cloning-in-async-block-121547.rs: no diagnostics (missing E0382@5)
 borrowck/const-fn-ptr-borrow-annotation.rs: no diagnostics (missing E0597@11)
 borrowck/copy-overflow.rs: no diagnostics (missing E0507@12)
-borrowck/drop-in-loop.rs: no diagnostics (missing E0506@18)
 borrowck/fn-item-check-trait-ref.rs: no diagnostics (missing E0716@13)
 borrowck/ice-on-non-ref-sig-ty.rs: no diagnostics (missing E0521@13)
 borrowck/issue-109271-pass-self-into-closure.rs: wrong diagnostics (missing E0499@25 E0499@25; extra E0505@25)

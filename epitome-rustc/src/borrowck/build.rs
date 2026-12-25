@@ -650,6 +650,20 @@ impl<'a, 's> Builder<'a, 's> {
                 };
                 let want = declared.as_ref().and_then(|d| d.get(i)).copied();
                 let is_adt = matches!(self.tcx().kind(p.ty), TyKind::Adt(..));
+                // (`pin_ergonomics`: a `Pin<&mut T>` passed where one is
+                // wanted is reborrowed, not moved.)
+                let pin_mut = is_adt
+                    && want == Some(p.ty)
+                    && matches!(self.tcx().kind(p.ty), TyKind::Adt(d, l)
+                        if self.tcx().lang.get("pin") == Some(&d) && matches!(self.tcx().tys(l).first().map(|&x| self.tcx().kind(x)), Some(TyKind::Ref(Mutbl::Mut, _))))
+                    && self.ast.tokens.iter().take(400).any(|t| t.0 == "pin_ergonomics");
+                if pin_mut {
+                    let p = p.clone();
+                    let tmp = self.temp(p.ty, node);
+                    self.assign(&tmp, Rvalue::Ref(Mutbl::Mut, p), node);
+                    out.push(Operand::Use(tmp));
+                    continue;
+                }
                 if !is_adt || want.is_none_or(|w| matches!(self.tcx().kind(w), TyKind::Param(_))) || !self.solver.implements_lang(p.ty, "reborrow") {
                     out.push(a);
                     continue;

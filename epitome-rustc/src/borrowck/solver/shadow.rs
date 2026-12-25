@@ -1942,7 +1942,12 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
     let edge_pt = std::mem::take(&mut b.edge_pt);
     let problem = Problem { nu: nu as usize, nv: nvt, np: np as usize, edges: std::mem::take(&mut b.edges), live };
     // Polonius: edges by point, and which variables are live at each point.
+    let mut adj_all: Vec<Vec<u32>> = Vec::new();
     let (pt_edges, global_edges, live_at) = if polonius {
+        adj_all = vec![Vec::new(); nvt];
+        for e in &problem.edges {
+            adj_all[e.0 as usize].push(e.1);
+        }
         let mut pe: Vec<Vec<(u32, u32)>> = vec![Vec::new(); np as usize];
         let mut ge = Vec::new();
         for (e, &q) in problem.edges.iter().zip(&edge_pt) {
@@ -2175,7 +2180,7 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
         let pol_pts;
         let pol_ends;
         let (pts, ends) = if polonius {
-            let (p, e) = polonius_scope(np, nvt, nu, &succs, origin, l.vid, &pt_edges, &global_edges, &live_at);
+            let (p, e) = polonius_scope(np, nvt, nu, &succs, origin, l.vid, &pt_edges, &global_edges, &live_at, &adj_all, &ret_vids);
             pol_pts = p;
             pol_ends = e;
             (&pol_pts, &pol_ends)
@@ -2341,7 +2346,7 @@ fn polonius_on() -> bool {
 /// loan is in scope at a point where an origin that holds it is live. Returns those points, and
 /// the universal regions (as a set) that ever hold it.
 #[allow(clippy::too_many_arguments)]
-fn polonius_scope(np: u32, nv: usize, nu: u32, succs: &dyn Fn(u32) -> Vec<u32>, origin: u32, r: u32, pt_edges: &[Vec<(u32, u32)>], global: &[(u32, u32)], live_at: &[BitSet]) -> (BitSet, BitSet) {
+fn polonius_scope(np: u32, nv: usize, nu: u32, succs: &dyn Fn(u32) -> Vec<u32>, origin: u32, r: u32, pt_edges: &[Vec<(u32, u32)>], global: &[(u32, u32)], live_at: &[BitSet], adj_all: &[Vec<u32>], ret: &[u32]) -> (BitSet, BitSet) {
     let closure = |s: &mut BitSet, q: u32| loop {
         let mut ch = false;
         for &(a, b) in global.iter().chain(pt_edges[q as usize].iter()) {
@@ -2378,10 +2383,46 @@ fn polonius_scope(np: u32, nv: usize, nu: u32, succs: &dyn Fn(u32) -> Vec<u32>, 
         closure(&mut out, q);
         flow(&out, q, &mut ins, &mut work, &mut ends);
     }
+    // A dead origin holding the loan also reaches universal regions (an escape) insensitively.
+    {
+        let mut seen = BitSet::new(nv);
+        let mut st: Vec<usize> = Vec::new();
+        for q in 0..np as usize {
+            if let Some(s) = &ins[q] {
+                st.extend(s.iter().filter(|&v| v >= nu as usize && !live_at[q].contains(v)));
+            }
+        }
+        while let Some(v) = st.pop() {
+            if !seen.insert(v) {
+                continue;
+            }
+            if v < nu as usize {
+                ends.insert(v);
+            } else {
+                st.extend(adj_all[v].iter().map(|&x| x as usize));
+            }
+        }
+    }
     let mut pts = BitSet::new(np as usize);
     for q in 0..np as usize {
         if let Some(s) = &ins[q]
-            && s.iter().any(|v| live_at[q].contains(v))
+            && (s.iter().any(|v| live_at[q].contains(v)) || {
+                // A dead origin holding the loan reaches live ones through the location-insensitive edges (not the universal ones: those are position dependent).
+                let mut seen = BitSet::new(nv);
+                let mut st: Vec<usize> = s.iter().collect();
+                let mut hit = false;
+                while let Some(v) = st.pop() {
+                    if v < nu as usize || ret.contains(&(v as u32)) || !seen.insert(v) {
+                        continue;
+                    }
+                    if live_at[q].contains(v) {
+                        hit = true;
+                        break;
+                    }
+                    st.extend(adj_all[v].iter().map(|&x| x as usize));
+                }
+                hit
+            })
         {
             pts.insert(q);
         }

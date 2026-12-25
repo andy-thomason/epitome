@@ -15,9 +15,9 @@ use crate::borrowck::loans::{desc, Cx, Sym};
 use crate::borrowck::moves::Raw;
 use crate::error::{Code, ErrorKind};
 use crate::hash::FastMap;
-use crate::regions::sig::{RTy, Region};
+use crate::regions::sig::{RArg, RTy, Region};
 use crate::session::Session;
-use crate::ty::{Mutbl, Ty, TyKind};
+use crate::ty::{Mutbl, ParamId, Ty, TyKind};
 use crate::typeck::Solver;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::OnceLock;
@@ -29,6 +29,7 @@ pub fn mode() -> u8 {
     *M.get_or_init(|| match std::env::var("EPITOME_REGION_SHADOW").as_deref() {
         Ok("1") => 1,
         Ok("2") => 2,
+        Ok("3") => 3,
         _ => 0,
     })
 }
@@ -177,6 +178,8 @@ struct B<'a, 'c, 's> {
     inv: Vec<Vec<bool>>,
     loans: Vec<LoanF>,
     contra: std::cell::RefCell<FastMap<Ty, bool>>,
+    /// The body's own signature (its where-clauses are what a call on a type parameter may rely on).
+    env: Option<std::rc::Rc<crate::regions::sig::FnRegions>>,
 }
 
 impl B<'_, '_, '_> {
@@ -214,6 +217,7 @@ impl B<'_, '_, '_> {
         }
         let mut cur = Some((self.start[p.local.0 as usize], self.slots(t)));
         let mut refs = Vec::new();
+        let mut variant = 0u32;
         for pr in &p.proj {
             match pr {
                 Proj::Deref => match cx.tcx.kind(t) {
@@ -228,10 +232,15 @@ impl B<'_, '_, '_> {
                     }
                     _ => cur = None,
                 },
-                Proj::Downcast(_) => {}
+                Proj::Downcast(v) => variant = *v,
                 Proj::Field(_, f) => {
                     cur = match (cur, cx.tcx.kind(t)) {
                         (_, _) if self.slots(*f) == 0 => cur.map(|c| (c.0, 0)),
+                        (Some(c), TyKind::Adt(d, args)) if !cx.is_box(t) => {
+                            let Proj::Field(i, _) = pr else { unreachable!() };
+                            let m = self.field_map(d, args, variant, *i, *f, c.1);
+                            contiguous(&m).map(|first| (c.0 + first, m.len() as u32))
+                        }
                         (Some(c), TyKind::Tuple(l)) => {
                             let Proj::Field(i, _) = pr else { unreachable!() };
                             let tys = cx.tcx.tys(l);
@@ -249,6 +258,47 @@ impl B<'_, '_, '_> {
         }
         let c = cur.filter(|c| c.1 == self.slots(p.ty))?;
         Some((c, refs))
+    }
+
+    /// The slots of field `i` of variant `v` of an ADT value (`n` slots), relative to the value's first slot.
+    fn field_map(&self, d: crate::resolve::DefId, args: crate::ty::List, v: u32, i: u32, fty: Ty, n: u32) -> Vec<u32> {
+        let cx = self.cx;
+        let want = self.slots(fty) as usize;
+        let none = vec![u32::MAX; want];
+        if cx.tcx.lang.get("owned_box") == Some(&d) || cx.r.defs[d.0 as usize].kind == crate::resolve::DefKind::Union {
+            return none;
+        }
+        let Some(fields) = cx.adt_fields(d) else { return none };
+        let Some(rty) = fields.get(v as usize).and_then(|f| f.get(i as usize)) else { return none };
+        let targs = cx.tcx.tys(args);
+        let mut ds = Vec::new();
+        desc(cx, rty, fty, &mut ds);
+        if ds.len() != want {
+            return none;
+        }
+        let nl = cx.lifetimes(d);
+        let mut starts = Vec::new();
+        let mut at = nl;
+        for &a in &targs {
+            starts.push(at);
+            at += cx.slots(a);
+        }
+        if at != n {
+            return none;
+        }
+        ds.into_iter()
+            .map(|syms| match syms.first() {
+                Some(Sym::Reg(Region::Param(k))) if syms.len() == 1 && *k < nl => *k,
+                Some(Sym::Par(p, k)) if syms.len() == 1 => {
+                    let ai = cx.tcx.params[p.0 as usize].index as usize;
+                    match starts.get(ai) {
+                        Some(s) if s + k < n => s + k,
+                        _ => u32::MAX,
+                    }
+                }
+                _ => u32::MAX,
+            })
+            .collect()
     }
 
     /// Whether a type has a contravariant argument somewhere (not modelled: it is left unconstrained).
@@ -331,6 +381,20 @@ impl B<'_, '_, '_> {
                     }
                 }
             }
+            Rvalue::Aggregate(AggKind::Adt(d, v, args), ops) => {
+                for (fi, o) in ops.iter().enumerate() {
+                    let Some((p, r)) = self.operand(o) else { continue };
+                    let m = self.field_map(*d, *args, *v, fi as u32, p.ty, dr.1);
+                    if m.len() != r.1 as usize {
+                        continue;
+                    }
+                    for (k, &t) in m.iter().enumerate() {
+                        if t != u32::MAX {
+                            self.relate((r.0 + k as u32, 1), (dr.0 + t, 1), dl, node);
+                        }
+                    }
+                }
+            }
             Rvalue::Aggregate(AggKind::Array, ops) => {
                 for o in ops {
                     if let Some((_, r)) = self.operand(o) {
@@ -375,11 +439,21 @@ impl B<'_, '_, '_> {
     }
 
     fn call(&mut self, def: crate::resolve::DefId, args: &[Operand], dest: &Place, node: u32) {
-        let Some(sig) = self.cx.sig(def) else { return };
+        let name = |s: &Self| s.cx.r.defs[def.0 as usize].name.to_string();
+        let Some(sig) = self.cx.sig(def) else {
+            if mode() >= 3 {
+                emit(format!("skip: no-sig {}", name(self)));
+            }
+            return;
+        };
         if sig.inputs.len() != args.len() {
+            if mode() >= 3 {
+                emit(format!("skip: arity {}", name(self)));
+            }
             return;
         }
         let mut m: FastMap<Region, u32> = FastMap::default();
+        let mut pm: FastMap<(ParamId, u32), u32> = FastMap::default();
         let get = |s: &mut Self, m: &mut FastMap<Region, u32>, r: Region| -> u32 {
             match r {
                 Region::Static => 0,
@@ -387,18 +461,29 @@ impl B<'_, '_, '_> {
                 r => *m.entry(r).or_insert_with(|| s.fresh()),
             }
         };
+        // The vid of a signature symbol: a region, or slot `j` of the type given for a parameter.
+        let symv = |s: &mut Self, m: &mut FastMap<Region, u32>, pm: &mut FastMap<(ParamId, u32), u32>, y: &Sym| -> Option<u32> {
+            match y {
+                Sym::Reg(r) => Some(get(s, m, *r)),
+                Sym::Par(p, j) => Some(*pm.entry((*p, *j)).or_insert_with(|| s.fresh())),
+                Sym::ParAny(_) => None,
+            }
+        };
         for (a, inp) in args.iter().zip(sig.inputs.iter()) {
             let Some((p, (s, len))) = self.operand(a) else { continue };
             let mut d = Vec::new();
             desc(self.cx, inp, p.ty, &mut d);
             if d.len() != len as usize {
+                if mode() >= 3 {
+                    emit(format!("skip: arg-slots {} {:?} d={} len={}", name(self), inp, d.len(), len));
+                }
                 continue;
             }
             let mut inv = Vec::new();
-            self.cx.invariant_slots(p.ty, false, &mut inv);
+            inv_slots(self.cx, p.ty, false, &mut inv);
             for k in 0..len {
-                if let [Sym::Reg(r)] = d[k as usize][..] {
-                    let rv = get(self, &mut m, r);
+                if let [y] = &d[k as usize][..] {
+                    let Some(rv) = symv(self, &mut m, &mut pm, y) else { continue };
                     self.edge(s + k, rv, node);
                     if inv.get(k as usize).copied().unwrap_or(false) || self.inv_at(p.local.0, s + k) {
                         self.edge(rv, s + k, node);
@@ -419,15 +504,158 @@ impl B<'_, '_, '_> {
                 self.edge(x, y, node);
             }
         }
+        // Every vid a symbol stands for (a parameter's slots are those the arguments gave).
+        let expand = |s: &mut Self, m: &mut FastMap<Region, u32>, pm: &FastMap<(ParamId, u32), u32>, y: &Sym| -> Vec<u32> {
+            match y {
+                Sym::Reg(r) => vec![get(s, m, *r)],
+                Sym::Par(p, j) => pm.get(&(*p, *j)).copied().into_iter().collect(),
+                Sym::ParAny(p) => pm.iter().filter(|((q, _), _)| q == p).map(|(_, v)| *v).collect(),
+            }
+        };
+        let mentions = |s: &mut Self, m: &mut FastMap<Region, u32>, pm: &FastMap<(ParamId, u32), u32>, t: &RTy| -> Vec<u32> {
+            let mut ys = Vec::new();
+            crate::borrowck::loans::params(t, &mut ys);
+            let mut rs = Vec::new();
+            t.regions(&mut rs);
+            ys.extend(rs.into_iter().map(Sym::Reg));
+            ys.iter().flat_map(|y| expand(s, m, pm, y)).collect()
+        };
+        // A method of a trait called on a type parameter of the body (`bar.call((&x,))` with
+        // `F: Fn(&'a ())`): the arguments are what the body's own bound says.
+        if let Some(env) = self.env.clone()
+            && let Some(tr) = crate::mono::trait_of(self.cx.r, def)
+            && let Some(Operand::Use(p0)) = args.first()
+        {
+            let tps = self.cx.tcx.all_params(tr);
+            let mut t0 = p0.ty;
+            while let TyKind::Ref(_, i) = self.cx.tcx.kind(t0) {
+                t0 = i;
+            }
+            if mode() >= 3 {
+                emit(format!("env-call {} self={} bounds={:?}", name(self), self.cx.tcx.display(self.cx.r, t0), env.bounds.iter().map(|(s, b)| (s.clone(), b.trait_def)).collect::<Vec<_>>()));
+            }
+            if let TyKind::Param(pp) = self.cx.tcx.kind(t0) {
+                for (subj, b) in &env.bounds {
+                    if !(matches!(subj, RTy::Param(q) if *q == pp) && b.trait_def == tr) {
+                        continue;
+                    }
+                    if mode() >= 3 {
+                        emit(format!("env-bound match trait={:?} inputs={:?} tps={:?} bargs={:?}", tr, sig.inputs, tps, b.args));
+                    }
+                    for (inp, op) in sig.inputs.iter().zip(args).skip(1) {
+                        let RTy::Param(q) = inp else { continue };
+                        let Some(ix) = tps.iter().position(|x| x == q) else { continue };
+                        let Some(RArg::Ty(bt)) = ix.checked_sub(1).and_then(|i| b.args.get(i)) else { continue };
+                        let Some((p, (st, len))) = self.operand(op) else { continue };
+                        let mut d = Vec::new();
+                        desc(self.cx, bt, p.ty, &mut d);
+                        if d.len() != len as usize {
+                            continue;
+                        }
+                        for (k, y) in d.iter().enumerate() {
+                            if let [Sym::Reg(r)] = y[..]
+                                && let Some(&u) = self.uni.get(&r)
+                            {
+                                self.edge(st + k as u32, u, node);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // The types in a where-clause are well-formed: `&'r T` there means `T: 'r`
+        // (`&'static S: Static` gives `S: 'static`).
+        fn wf(t: &RTy, out: &mut Vec<(Region, RTy)>) {
+            match t {
+                RTy::Ref(r, _, i) => {
+                    out.push((*r, (**i).clone()));
+                    wf(i, out);
+                }
+                RTy::Ptr(_, i) | RTy::Slice(i) | RTy::Array(i) => wf(i, out),
+                RTy::Tuple(ts) => ts.iter().for_each(|t| wf(t, out)),
+                RTy::Adt(_, a) => a.iter().for_each(|x| if let RArg::Ty(t) = x { wf(t, out) }),
+                _ => {}
+            }
+        }
+        for (subj, b) in &sig.bounds {
+            let mut w = Vec::new();
+            wf(subj, &mut w);
+            for a in &b.args {
+                if let RArg::Ty(t) = a {
+                    wf(t, &mut w);
+                }
+            }
+            for (r, inner) in w {
+                if matches!(r, Region::Unknown) {
+                    continue;
+                }
+                let y = get(self, &mut m, r);
+                for x in mentions(self, &mut m, &pm, &inner) {
+                    self.edge(x, y, node);
+                }
+            }
+        }
+        // `I: Iterator<Item = X>`: what `X` holds comes from `I`.
+        for (subj, b) in &sig.bounds {
+            // (Not `FnOnce::Output`: a closure's result does not hold what the closure borrows.)
+            if let RTy::Param(p) = subj
+                && matches!(&*self.cx.r.defs[b.trait_def.0 as usize].name, "Iterator" | "IntoIterator" | "DoubleEndedIterator" | "Deref" | "DerefMut" | "Index" | "IndexMut")
+            {
+                let from = expand(self, &mut m, &pm, &Sym::ParAny(*p));
+                for (_, x) in &b.assoc {
+                    for t in mentions(self, &mut m, &pm, x) {
+                        for &f in &from {
+                            self.edge(f, t, node);
+                        }
+                    }
+                }
+            }
+        }
+        // `collect::<B>()` with `B: FromIterator<Self::Item>`: the result holds what the bound's
+        // arguments do (the old checker's rule, `Vec<&T>: FromIterator<&T>`).
+        let mut from_bound: Vec<u32> = Vec::new();
+        if let RTy::Param(p) = &sig.output
+            && borrows(self.cx, dest.ty)
+            && sig.bounds.iter().any(|(t, b)| {
+                // (Only the traits that build a value out of what the arguments hold: a bound such as
+                // `Dst: TransmuteFrom<Src>` says nothing of regions.)
+                matches!(t, RTy::Param(q) if q == p)
+                    && !b.args.is_empty()
+                    && matches!(&*self.cx.r.defs[b.trait_def.0 as usize].name, "FromIterator" | "From" | "Into" | "FromResidual" | "Sum" | "Product" | "Extend")
+            })
+            && !sig.inputs.iter().any(|t| matches!(t, RTy::Param(q) if q == p))
+        {
+            for (subj, b) in &sig.bounds {
+                if matches!(subj, RTy::Param(q) if q == p) && matches!(&*self.cx.r.defs[b.trait_def.0 as usize].name, "FromIterator" | "From" | "Into" | "FromResidual" | "Sum" | "Product" | "Extend") {
+                    for a in &b.args {
+                        if let RArg::Ty(t) = a {
+                            from_bound.extend(mentions(self, &mut m, &pm, t));
+                        }
+                    }
+                }
+            }
+        }
         if let Some((s, len)) = self.range(dest) {
+            for k in 0..len {
+                for &f in &from_bound {
+                    self.edge(f, s + k, node);
+                }
+            }
             let mut d = Vec::new();
             desc(self.cx, &sig.output, dest.ty, &mut d);
             if d.len() == len as usize {
                 let mut inv = Vec::new();
-                self.cx.invariant_slots(dest.ty, false, &mut inv);
+                inv_slots(self.cx, dest.ty, false, &mut inv);
                 for k in 0..len {
-                    if let [Sym::Reg(r)] = d[k as usize][..] {
-                        let rv = get(self, &mut m, r);
+                    if d[k as usize].len() > 1 || matches!(d[k as usize][..], [Sym::ParAny(_)]) {
+                        // A projection: it holds what everything it mentions does.
+                        for y in &d[k as usize] {
+                            for v in expand(self, &mut m, &pm, y) {
+                                self.edge(v, s + k, node);
+                            }
+                        }
+                    } else if let [y] = &d[k as usize][..] {
+                        let Some(rv) = symv(self, &mut m, &mut pm, y) else { continue };
                         self.edge(rv, s + k, node);
                         if inv.get(k as usize).copied().unwrap_or(false) || self.inv_at(dest.local.0, s + k) {
                             self.edge(s + k, rv, node);
@@ -444,7 +672,27 @@ fn universals(cx: &Cx<'_, '_>, cfg: &Cfg) -> (FastMap<Region, u32>, Universals, 
     let mut uni: FastMap<Region, u32> = FastMap::default();
     uni.insert(Region::Static, 0);
     let sig = if cfg.closure.is_none() { cx.sig(cfg.owner) } else { None };
-    let Some(sig) = sig else { return (uni, Universals::new(1), None) };
+    let Some(sig) = sig else {
+        // A closure body: the regions of its result and parameters belong to its caller (a local
+        // of the body flowing into them escapes), and nothing is known of how they relate.
+        if cfg.closure.is_some() {
+            for k in 0..=cfg.arg_count.min(cfg.locals.len().saturating_sub(1)) {
+                for j in 0..cx.slots(cfg.locals[k].ty) {
+                    let n = uni.len() as u32;
+                    uni.insert(Region::Param(0x4000_0000 + (k as u32) * 4096 + j), n);
+                }
+            }
+            let mut rel = Universals::new(uni.len());
+            for a in 0..uni.len() {
+                for b2 in 0..uni.len() {
+                    rel.add(a, b2);
+                }
+            }
+            rel.close();
+            return (uni, rel, None);
+        }
+        return (uni, Universals::new(1), None);
+    };
     let mut all = Vec::new();
     sig.inputs.iter().for_each(|t| t.regions(&mut all));
     sig.output.regions(&mut all);
@@ -454,6 +702,27 @@ fn universals(cx: &Cx<'_, '_>, cfg: &Cfg) -> (FastMap<Region, u32>, Universals, 
     }
     for r in all {
         if r != Region::Unknown {
+            let n = uni.len() as u32;
+            uni.entry(r).or_insert(n);
+        }
+    }
+    // Regions only a where-clause names (`F: Fn(&'a ())`) are universal too: what the body hands
+    // to such a bound must outlive them.
+    let mut from_bounds = Vec::new();
+    for (subj, b) in &sig.bounds {
+        subj.regions(&mut from_bounds);
+        for a in &b.args {
+            if let RArg::Ty(t) = a {
+                t.regions(&mut from_bounds);
+            }
+        }
+    }
+    for (t, r) in &sig.ty_outlives {
+        t.regions(&mut from_bounds);
+        from_bounds.push(*r);
+    }
+    for r in from_bounds {
+        if matches!(r, Region::Param(_)) {
             let n = uni.len() as u32;
             uni.entry(r).or_insert(n);
         }
@@ -504,6 +773,11 @@ fn universals(cx: &Cx<'_, '_>, cfg: &Cfg) -> (FastMap<Region, u32>, Universals, 
     (uni, rel, Some(sig))
 }
 
+fn contiguous(m: &[u32]) -> Option<u32> {
+    let f = *m.first()?;
+    (f != u32::MAX && m.iter().enumerate().all(|(k, &x)| x == f + k as u32)).then_some(f)
+}
+
 fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &dyn Fn(NodeId) -> bool) -> Option<Analysis> {
     if matches!(cx.r.defs[cfg.owner.0 as usize].kind, crate::resolve::DefKind::Const | crate::resolve::DefKind::Static | crate::resolve::DefKind::AssocConst) {
         return None;
@@ -534,11 +808,11 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
         .iter()
         .map(|l| {
             let mut v = Vec::new();
-            cx.invariant_slots(l.ty, false, &mut v);
+            inv_slots(cx, l.ty, false, &mut v);
             v
         })
         .collect();
-    let mut b = B { cx, cfg, uni, nu, start, nv, edges: Vec::new(), base, np, inv, loans: Vec::new(), contra: Default::default() };
+    let mut b = B { cx, cfg, uni, nu, start, nv, edges: Vec::new(), base, np, inv, loans: Vec::new(), contra: Default::default(), env: sig.clone() };
     // Parameters are their declared regions; the result must fit the declared one.
     if let Some(sig) = &sig
         && sig.inputs.len() == cfg.arg_count
@@ -576,6 +850,21 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
             }
         }
     }
+    if cfg.closure.is_some() {
+        for k in 0..=cfg.arg_count.min(cfg.locals.len().saturating_sub(1)) {
+            for j in 0..cx.slots(cfg.locals[k].ty) {
+                if let Some(&u) = b.uni.get(&Region::Param(0x4000_0000 + (k as u32) * 4096 + j)) {
+                    let v = b.start[k] + j;
+                    if k == 0 {
+                        b.edge(v, u, 0);
+                    } else {
+                        b.edge(u, v, 0);
+                        b.edge(v, u, 0);
+                    }
+                }
+            }
+        }
+    }
     // Constraints from the statements.
     for blk in &order {
         let data = &cfg.blocks[blk.0 as usize];
@@ -587,8 +876,43 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
                 b.assign(d, rv, st, blk.0, i as u32);
             }
         }
-        if let Some((Term::Call { func: Callee::Fn(def, _), args, dest, .. }, node)) = &data.term {
-            b.call(*def, args, dest, node.0);
+        if let Some((Term::Call { func: Callee::Fn(def, targs), args, dest, .. }, node)) = &data.term {
+            // A trait method: the signature of the impl method it runs (it relates `Self` and the
+            // trait's parameters as the impl says), else the trait's.
+            let target = if crate::mono::trait_of(cx.r, *def).is_some() {
+                let tys = cx.tcx.tys(*targs);
+                solver.resolve_method(*def, &tys).map_or(*def, |x| x.0)
+            } else {
+                *def
+            };
+            b.call(target, args, dest, node.0);
+        } else if let Some((Term::Call { func, .. }, _)) = &data.term
+            && mode() >= 3
+        {
+            emit(format!("skip: callee-not-fn {}", if matches!(func, Callee::Value(..)) { "value" } else { "other" }));
+        }
+    }
+    if mode() >= 3 {
+        let who = |v: u32| -> String {
+            if v < b.nu {
+                return format!("u{v}");
+            }
+            for (i, st) in b.start.iter().enumerate() {
+                let n = cx.slots(cfg.locals[i].ty);
+                if v >= *st && v < *st + n {
+                    return format!("_{i}({})[{}]", cfg.locals[i].name.as_deref().unwrap_or("-"), v - st);
+                }
+            }
+            format!("t{v}")
+        };
+        emit(format!("dump-body {}", cx.r.defs[cfg.owner.0 as usize].name));
+        for (i, l) in cfg.locals.iter().enumerate() {
+            if cx.slots(l.ty) > 0 {
+                emit(format!("  local _{i} {} slots={} inv={:?}", cx.tcx.display(cx.r, l.ty), cx.slots(l.ty), b.inv[i]));
+            }
+        }
+        for e in &b.edges {
+            emit(format!("  edge {} -> {} @{}", who(e.0), who(e.1), e.2));
         }
     }
     // Liveness (use-live; a drop uses what has a `Drop` impl).
@@ -626,7 +950,17 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
             args.iter().for_each(|o| note_move(o, &mut moved));
         }
     }
-    let drops: Vec<bool> = cfg.locals.iter().enumerate().map(|(i, l)| cx.slots(l.ty) > 0 && !moved[i] && solver.has_drop_impl(l.ty)).collect();
+    // (A type whose `Drop` impl has `#[may_dangle]` parameters does not use what they hold: not read further.)
+    let dangles = |t: Ty| -> bool {
+        match cx.tcx.kind(t) {
+            TyKind::Adt(d, _) => {
+                let (a, b) = cx.may_dangle(d);
+                a.iter().chain(b.iter()).any(|&x| x)
+            }
+            _ => false,
+        }
+    };
+    let drops: Vec<bool> = cfg.locals.iter().enumerate().map(|(i, l)| cx.slots(l.ty) > 0 && !moved[i] && solver.has_drop_impl(l.ty) && !dangles(l.ty)).collect();
     let place_uses = |p: &Place, out: &mut Vec<usize>| {
         out.push(p.local.0 as usize);
         for pr in &p.proj {
@@ -655,9 +989,8 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
                     }
                     Rvalue::Aggregate(_, os) => os.iter().for_each(|o| op_uses(o, &mut u)),
                     Rvalue::Ref(_, p) | Rvalue::AddrOf(_, p) | Rvalue::CaptureRef(p) => {
-                        if has_deref(p) {
-                            place_uses(p, &mut u)
-                        }
+                        // (Borrowing a variable uses it.)
+                        place_uses(p, &mut u)
                     }
                     Rvalue::Discriminant(p) | Rvalue::Len(p) => place_uses(p, &mut u),
                 }
@@ -794,6 +1127,14 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
                 w[i as usize] = matches!(r, Region::Elided(_) | Region::ImplAnon(_) | Region::Bound(_));
             }
             if let Some(sig) = &sig {
+                // (A region only a where-clause names: what it implies is not read.)
+                let mut in_sig = Vec::new();
+                sig.inputs.iter().chain(std::iter::once(&sig.output)).for_each(|t| t.regions(&mut in_sig));
+                for (r, &i) in &b.uni {
+                    if !in_sig.contains(r) && *r != Region::Static {
+                        w[i as usize] = true;
+                    }
+                }
                 fn inside(t: &RTy, in_adt: bool, out: &mut Vec<Region>) {
                     match t {
                         RTy::Ref(r, _, i) => {
@@ -949,10 +1290,26 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
             cfg.blocks[bl as usize].stmts[i as usize].two_phase && l.mutbl == Mutbl::Mut
         };
         // (What a macro made, such as `pin!`'s `super let`, is not modelled.)
+        if mode() >= 3 {
+            emit(format!("  loan of _{} vid {} ignored={} two_phase={} original={} pts={} ends={:?}", p.local.0, l.vid, ignored, two_phase_mut, original(l.node), sol.points(l.vid as usize).iter().count(), sol.ends(l.vid as usize).iter().collect::<Vec<_>>()));
+        }
         if ignored || two_phase_mut || !original(l.node) {
             continue;
         }
         nloans += 1;
+        if mode() >= 3 {
+            for bl in &order {
+                for (i, st) in cfg.blocks[bl.0 as usize].stmts.iter().enumerate() {
+                    if let StmtKind::StorageDead(x) = &st.kind
+                        && *x == p.local
+                    {
+                        let q = b.point(bl.0, i as u32);
+                        let lv: Vec<u32> = problem.live.iter().filter(|(_, pt)| *pt == q).map(|(v, _)| *v).collect();
+                        emit(format!("  loan {} StorageDead at pt {q} in-pts={} live-vids={:?}", l.vid, sol.points(l.vid as usize).contains(q as usize), lv));
+                    }
+                }
+            }
+        }
         let pts = sol.points(l.vid as usize);
         let ends = sol.ends(l.vid as usize);
         let origin = b.point(l.blk, l.idx);
@@ -999,6 +1356,9 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
             if let Some(s) = data.stmts.get(i as usize) {
                 match &s.kind {
                     StmtKind::StorageDead(x) if *x == p.local => {
+                        if mode() >= 3 {
+                            emit(format!("  loan {} reaches StorageDead owned={owned} escapes={escapes}", l.vid));
+                        }
                         if owned && !escapes {
                             let kind = if local.kind == LocalKind::Temp { ErrorKind::TemporaryDropped } else { ErrorKind::DoesNotLiveLongEnough };
                             errors.push((kind, l.node));
@@ -1096,3 +1456,57 @@ fn witness(p: &Problem, u: u32, v: u32) -> Option<u32> {
 
 #[allow(dead_code)]
 fn _unused(_: &Solution) {}
+
+/// Which slots of `t` are invariant (under a `&mut`, or by an ADT's variance). Unlike
+/// `Cx::invariant_slots`, a parameter the variance table calls unused or contravariant is still
+/// invariant behind a `&mut` (`&mut HashMap<&str, V>`): the table is imprecise there, and behind
+/// `&mut` every use is invariant.
+fn inv_slots(cx: &Cx<'_, '_>, t: Ty, inv: bool, out: &mut Vec<bool>) {
+    use crate::regions::variance::{ParamKind, Variance};
+    let tcx = cx.tcx;
+    let start = out.len();
+    let want = cx.slots(t) as usize;
+    match tcx.kind(t) {
+        TyKind::Ref(m, i) => {
+            out.push(inv);
+            inv_slots(cx, i, inv || m == Mutbl::Mut, out);
+        }
+        TyKind::Adt(d, args) => {
+            if let Some(ps) = cx.var.of(d) {
+                let lts: Vec<Variance> = ps.iter().filter(|p| p.kind == ParamKind::Lifetime).map(|p| p.variance).collect();
+                let tys: Vec<Variance> = ps.iter().filter(|p| p.kind == ParamKind::Type).map(|p| p.variance).collect();
+                for v in lts {
+                    out.push(inv || v == Variance::Inv);
+                }
+                for (j, a) in tcx.tys(args).into_iter().enumerate() {
+                    match tys.get(j) {
+                        Some(Variance::Co) => inv_slots(cx, a, inv, out),
+                        Some(Variance::Inv) => inv_slots(cx, a, true, out),
+                        _ if inv => inv_slots(cx, a, true, out),
+                        _ => out.extend(std::iter::repeat_n(false, cx.slots(a) as usize)),
+                    }
+                }
+            }
+        }
+        TyKind::Tuple(l) => {
+            for a in tcx.tys(l) {
+                inv_slots(cx, a, inv, out);
+            }
+        }
+        TyKind::Array(e, _) | TyKind::Slice(e) => inv_slots(cx, e, inv, out),
+        _ => {}
+    }
+    out.resize(start + want, false);
+}
+
+/// Whether a value of type `t` can hold a borrow.
+fn borrows(cx: &Cx<'_, '_>, t: Ty) -> bool {
+    let tcx = cx.tcx;
+    match tcx.kind(t) {
+        TyKind::Ref(..) | TyKind::Opaque(..) | TyKind::Closure(..) | TyKind::AsyncBlock(..) | TyKind::Coroutine(..) | TyKind::GenBlock(..) => true,
+        TyKind::Adt(d, args) => cx.lifetimes(d) > 0 || tcx.tys(args).into_iter().any(|a| borrows(cx, a)),
+        TyKind::Tuple(l) => tcx.tys(l).into_iter().any(|a| borrows(cx, a)),
+        TyKind::Array(e, _) | TyKind::Slice(e) => borrows(cx, e),
+        _ => false,
+    }
+}

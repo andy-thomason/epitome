@@ -183,7 +183,7 @@ pub fn check<'b, 's>(cfg: &Cfg, tcx: &TyCtxt<'s>, solver: &mut Solver<'b, 's>, o
     let mut an = An { sub: 0, hint: 0, key: 0, to_ret: false, pin_reborrow, cfg, tcx, solver, paths: Vec::new(), index: FastMap::default(), copy: FastMap::default(), out: Vec::new(), reporting: false, in_guard: false, once, fn_mut, repeats: cfg.closure.is_some_and(|c| asked.get(&c).is_some_and(|&k| k < 2)) };
     an.run();
     let mut seen = std::collections::HashSet::new();
-    an.out.retain(|r| seen.insert((r.kind.code(), r.node, r.sub)));
+    an.out.retain(|r| seen.insert((r.kind.code(), r.node, r.sub, if r.kind.code() == Some(Code::E0508) { r.key } else { 0 })));
     // One error for a variable that is not there (rustc does the same): the
     // first use in the source.
     let mut first: FastMap<(Option<Code>, Local, usize), NodeId> = FastMap::default();
@@ -613,7 +613,9 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
                 return;
             }
             if let Some(Proj::Subslice(_, _, _, e)) = p.proj.last()
-                && self.sub_paths(p).is_some()
+                && (self.sub_paths(p).is_some()
+                    // (Of an array behind a reference: a move out of it.)
+                    || !self.in_closure_env(p) && p.proj.contains(&Proj::Deref) && matches!(self.tcx.kind(self.type_before(p, p.proj.len() - 1)), TyKind::Array(..)))
             {
                 // (An array's part has a size: it moves unless its elements copy.)
                 if self.is_copy(*e) {
@@ -753,6 +755,13 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
                     return;
                 }
                 Proj::ConstIndex(..) if behind || matches!(self.tcx.kind(base), TyKind::Slice(_)) => {
+                    // (One error for each place it is moved out of.)
+                    {
+                        use std::hash::{Hash, Hasher};
+                        let mut h = std::collections::hash_map::DefaultHasher::new();
+                        (p.local, &p.proj[..i]).hash(&mut h);
+                        self.key = (h.finish() as usize) | 1;
+                    }
                     self.err(ErrorKind::MoveOutOfSlice, node, None);
                     return;
                 }

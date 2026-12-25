@@ -254,6 +254,84 @@ lifetime extension (`pin!`: `self/arbitrary_self_types_pin_getref.rs`,
 Gates: (a) and (b) above are met; (c) is the table above (re-run the script, it is not a CI
 artifact yet); (d) recorded above.
 
+**Step 1a: ADT region flow (shadow only; PARTIAL, this is what was done).**
+Added to `solver/shadow.rs`: field projections of ADT places (`walk` maps a field's slots to the
+ADT's slots with `field_map`, from `adt_fields`; used only when the slots are one contiguous run,
+otherwise the place is unknown and unconstrained) and ADT aggregates (struct/enum constructors:
+per-slot edges from each operand into the destination's slots). Hooks in `loans.rs`: `adt_fields`
+and `lifetimes` made `pub(crate)`. Measured: std 0 solver-only errors, time 0.33 s over 30817
+bodies (as before); the todo table is unchanged from step 0 (entries with errors 171; fixed
+completely 5; E0499 7/25, E0597 1/64, E0515 0/22, E0521 0/14, E0716 0/21; family nll 8/57, borrowck 0/48).
+Conclusion: ADT fields alone do not find more entries, because the sampled E0597/E0515 entries need
+calls through generic trait bounds (`Vec<&[u8]>::extend(I: IntoIterator<Item = &'a [u8]>)`,
+`collect`, closures and `for_each`), i.e. projection normalisation and closure bodies, not fields.
+Not done yet (no behaviour risk, nothing switched over): implied bounds (1), variance of
+contravariant ADTs (3), `super let` (4), closure bodies (5). **No error family is ready to switch
+to the solver in step 1b**: the solver still finds no E0521/E0597/E0515/E0716 entry the checker misses.
+Next, in order: normalised projections in `call` (`desc` for `Proj` signature types), then implied bounds.
+
+**Step 1b: generics, impl methods, bounds, closure externals (shadow only; PARTIAL).**
+Added to `solver/shadow.rs` (`call` and `analyze`; hooks elsewhere: `params` `pub(crate)` in `loans.rs`, and
+one `build.rs` change, see below):
+- *Generic parameters.* `Sym::Par(p, j)` in a callee signature is now a vid per (parameter, slot), shared by
+  every argument and the result that mention it (`Vec::push(&mut Vec<T>, T)`, `id`). Before, every `T` was
+  dropped, so no generic call moved a loan.
+- *Trait methods run the impl's signature* (`Solver::resolve_method`, as `static_requirements` does), so
+  `AddAssign::add_assign(&mut Counter<'l>, Counter<'l>)` relates its two arguments as the impl says.
+- *Projections* (`Self::Item`, `I::IntoIter`, `Deref::Target`): a projection result holds everything the
+  parameters it mentions hold; `I: Iterator<Item = X>`/`IntoIterator`/`Deref`/`Index` bounds flow `I`'s
+  slots into `X`; `collect::<B>()` with `B: FromIterator<Self::Item>` flows the bound's arguments into `B`
+  (only if `B` can hold a borrow; the old checker's rule). `FnOnce::Output` is deliberately NOT flowed from the
+  closure (`a.fold(acc, &mut f)` gave false E0597 in std).
+- *Where-clauses*: the types of a bound are well-formed (`&'static S: Static` gives `S: 'static`); a trait
+  method called on a type parameter `F` of the body takes the arguments' regions from the body's own bound
+  (`F: Fn(&'a ())`: `bar.call((&tmp,))` must outlive `'a`); regions only a where-clause names are universals
+  (marked weak, so they never give E0521).
+- *Closure bodies* get externals: the slots of the result and of each parameter are universals of the
+  caller (all mutually related, never E0521): a closure-local loan reaching them is E0515/E0597.
+- *Liveness*: `&x`/`&mut x` is a use of `x` (before, only borrows through a deref were), the cause of the
+  largest group found (a `&mut acc` in a loop keeps `acc` and its regions live).
+- *Invariance*: behind a `&mut`, every ADT parameter is invariant even where the variance table says
+  unused/contravariant (`&mut HashMap<&str, V>`); own copy `inv_slots`, `Cx::invariant_slots` untouched.
+- `build.rs`: `let _ = f(..);` no longer extends the result's temporary to the block (rustc drops it at the end
+  of the statement; the solver otherwise saw `Vec<T, &A>`'s Drop as a use: `Rc::from(Vec)` false E0505).
+- Debug: `EPITOME_REGION_SHADOW=3` also prints skipped calls, each body's locals/invariance/edges and each loan's
+  reach (`dump-body`, `loan ...`).
+
+Measured (`-j6`, release): std 30817 bodies, **0 solver-only errors, 0 disagreements**; solver CPU 0.43-0.57 s
+(was 0.31-0.40 s), the test itself 5-7 s with shadow on against 4.5-6 s off (noise dominates; +25% holds).
+`check_pass_tests_are_accepted` with shadow on: **0 solver-only errors**, the same three known failures only (4268 pass, 30 todo-listed fail); the first run found 6 (a `TransmuteFrom` bound taken as flowing, `#[may_dangle]` drops counted as uses), fixed by dropping those constraints (the bound rule now only for `FromIterator`/`From`/`Into`/`FromResidual`/`Sum`/`Product`/`Extend`; `Cx::may_dangle` moved out of `An` to be shared).
+
+Agreement table over the todo list, before (step 1a) and after (step 1b):
+
+| | 1a | 1b |
+|---|---|---|
+| entries fixed completely | 5 | 11 |
+| E0597 found | 1/64 | 5/64 |
+| E0515 found | 0/22 | 1/22 |
+| E0716 found | 0/21 | 1/21 |
+| E0521 found | 0/14 | 0/14 |
+| E0499 found | 7/25 | 7/23 |
+| extras avoided | E0597 2/11 | E0597 1/11, E0716 6/6, E0499 3/3, E0521 1/1 |
+| family nll / borrowck | 8/57, 0/48 | 9/57, 5/46 |
+
+(Totals differ slightly from 1a because the script now counts only entries whose todo line parses.)
+What is still missing, from the 10 sampled E0515/E0716/E0521 entries and ~10 E0597 ones:
+(a) dyn object lifetime bounds (`Box<dyn Any + 'static>`, `S<T: 'static>`, `dyn Trait` casts): the
+`cfg` types are erased, so the solver does not know the `'static` the annotation or default gives; this is the
+largest cause of the E0521 entries (`issue-57265`, `issue-44454-2`, `any_static`) and is step 2's user
+annotations; (b) opaque types (`impl Trait + 'a` results; the `rpit/rpitit-hide-lifetime-*` family): needs
+capture rules, not constraints; (c) closure bodies as separate bodies with exported requirements (step 3:
+`propagate-*`, `resume-arg-outlives-2`, `coroutine/*`) and `Callee::Value` calls (29 in the todo files);
+(d) implied bounds from impl headers and ADT where-clauses (`S<T: 'static>`, `hrtb-implied-*`);
+(e) macro-made loans and `super let`; (f) not regions at all (moves, patterns).
+
+**Which family is ready for step 1c?** None yet. The solver finds 5/64 E0597 and 1/22 E0515 of the entries the old
+checker misses, and it has never reported an error the checker does not (0 solver-only errors on std and
+check-pass), so it is safe, but a switch means "an error is reported if either reports it": today that only adds
+the 5+1+1 entries. The first family to switch is E0597/E0515 for *locals escaping through calls* (generic and
+trait calls, which are now modelled); E0521 stays with the old checker until (a) and (d) are read.
+
 **Step 1: 'must outlive' family (target about 50 entries).**
 Universal check and loan-to-universal/`'static`: E0521 (13), E0597/E0716 where
 the borrowed value's region reaches `'static` or a universal (about 30 of the

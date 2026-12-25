@@ -924,8 +924,18 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
     /// Whether `p` goes through a shared reference or a raw pointer.
     fn behind_shared(&self, p: &Place) -> bool {
         let mut t = self.cfg.locals[p.local.0 as usize].ty;
-        for pr in &p.proj {
+        for (k, pr) in p.proj.iter().enumerate() {
             if matches!(pr, Proj::Deref) && matches!(self.cx.tcx.kind(t), TyKind::Ref(Mutbl::Not, _) | TyKind::Ptr(..)) {
+                // (What a closure captured by reference and changes is borrowed
+                // mutably: its body's borrows of it conflict.)
+                if k == 1
+                    && p.local == Local(1)
+                    && let (Some(c), Some(Proj::Field(i, _))) = (self.cfg.closure, p.proj.first())
+                    && self.cx.closures.get(&c).and_then(|u| u.get(*i as usize)).is_some_and(|u| u.mutated)
+                {
+                    t = self.cx.after(t, pr);
+                    continue;
+                }
                 return true;
             }
             t = self.cx.after(t, pr);

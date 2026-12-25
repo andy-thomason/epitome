@@ -2307,7 +2307,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     reads.push(Access { place: loan.place.clone(), kind, node: s.node, shallow: false });
                 }
             }
-            Rvalue::Discriminant(p) if matches!(self.cx.tcx.kind(p.ty), TyKind::Adt(d, _) if self.cx.tcx.adts.get(&d).is_some_and(|a| a.variants.len() == 1)) => {}
+            Rvalue::Discriminant(p) if matches!(self.cx.tcx.kind(p.ty), TyKind::Adt(d, _) if self.cx.tcx.adts.get(&d).is_some_and(|a| a.variants.len() == 1 && { let def = &self.cx.r.defs[d.0 as usize]; !crate::session::has_attribute(&self.cx.crates[def.krate as usize].files[def.file as usize].ast, def.node, "non_exhaustive") })) => {}
             Rvalue::Discriminant(p) | Rvalue::Len(p) => reads.push(Access { place: p.clone(), kind: Kind::Read, node: p.at.unwrap_or(s.node), shallow: true }),
         }
         writes.push(Access { place: d.clone(), kind: Kind::Write, node: s.node, shallow: true });
@@ -3605,6 +3605,25 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             return;
         }
         let statics: Vec<ParamId> = sig.ty_outlives.iter().filter_map(|(t, r)| if let (RTy::Param(p), Region::Static) = (t, r) { Some(*p) } else { None }).collect();
+        // (`T: 'a, 'a: 'b` with `'b` written in the call's turbofish: a
+        // lifetime of the caller, so `T` must outlive the body.)
+        let reaches = |r: &Region| {
+            let mut seen = vec![r.clone()];
+            let mut i = 0;
+            while i < seen.len() {
+                if regions.contains(&seen[i]) {
+                    return true;
+                }
+                for (x, y) in &sig.outlives {
+                    if *x == seen[i] && !seen.contains(y) {
+                        seen.push(y.clone());
+                    }
+                }
+                i += 1;
+            }
+            false
+        };
+        let named: Vec<ParamId> = sig.ty_outlives.iter().filter_map(|(t, r)| if let RTy::Param(p) = t { reaches(r).then_some(*p) } else { None }).collect();
         for (j, t) in sig.inputs.iter().enumerate() {
             let aty = match &args[j] {
                 Operand::Use(p) => p.ty,
@@ -3621,8 +3640,8 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     Sym::Reg(Region::Static) => true,
                     // (`'a: 'static`.)
                     Sym::Reg(r) => sig.outlives.iter().any(|(x, y)| x == r && *y == Region::Static),
-                    Sym::Par(p, k) => statics.contains(p) || header.contains(&(*p, *k)),
-                    Sym::ParAny(p) => statics.contains(p),
+                    Sym::Par(p, k) => statics.contains(p) || header.contains(&(*p, *k)) || named.contains(p),
+                    Sym::ParAny(p) => statics.contains(p) || named.contains(p),
                 });
                 // (What the source's own type arguments name: a parameter's
                 // borrow may be the very lifetime it names.)

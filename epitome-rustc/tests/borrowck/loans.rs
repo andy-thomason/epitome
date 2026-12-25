@@ -519,3 +519,20 @@ fn slice_start_against_end(s: &mut [i32]) {
         }
     }
 }
+
+// `.await` hands the output what the future holds.
+struct Fut<'a> {
+    bar: &'a i32,
+}
+impl<'a> Fut<'a> {
+    async fn make(_bar: &'a i32) -> Self {
+        Fut { bar: &22 }
+    }
+}
+async fn await_output_keeps_the_borrow() {
+    let x = {
+        let bar = 22;
+        Fut::make(&bar).await //~ E0597
+    };
+    drop(x);
+}

@@ -2634,7 +2634,12 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         let target = if tr.is_some() { solver.resolve_method(*d, &tys).map_or(*d, |x| x.0) } else { *d };
                         // (A default method: what the impl's header says of the trait's parameters.)
                         let header = match tr {
-                            Some(tr) if target == *d => self.impl_static(solver, tr, &tys),
+                            Some(tr) if target == *d => {
+                                let ps = self.cx.tcx.all_params(tr);
+                                self.impl_static(solver, tr, &tys).into_iter().map(|(j, k)| (ps[j], k)).collect()
+                            }
+                            // (`T: Trait` where the impl for the type given is for `Box<dyn X + 'static>`.)
+                            None => self.bound_static(solver, *d, &tys),
                             _ => Vec::new(),
                         };
                         self.static_requirements(target, args, &st, *term_node, &user, &regions, &header);
@@ -2966,7 +2971,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
 
     /// The slots of a trait's parameters that the header of the impl a call
     /// of its method runs names `'static` (`impl DebugWith<dyn Ctx> for Foo`).
-    fn impl_static(&self, solver: &mut Solver<'_, '_>, tr: DefId, tys: &[Ty]) -> Vec<(ParamId, u32)> {
+    fn impl_static(&self, solver: &mut Solver<'_, '_>, tr: DefId, tys: &[Ty]) -> Vec<(usize, u32)> {
         use crate::typeck::ImplSource;
         let cx = self.cx;
         let params = cx.tcx.all_params(tr);
@@ -2985,9 +2990,29 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 }
                 for (k, syms) in ds.iter().enumerate() {
                     if syms.iter().any(|s| matches!(s, Sym::Reg(Region::Static))) {
-                        out.push((params[j], k as u32));
+                        out.push((j, k as u32));
                     }
                 }
+            }
+        }
+        out
+    }
+
+    /// The slots of a function's type parameters whose bounds (`T: Trait`) are
+    /// met by an impl whose header names `'static` there.
+    fn bound_static(&self, solver: &mut Solver<'_, '_>, d: DefId, tys: &[Ty]) -> Vec<(ParamId, u32)> {
+        let cx = self.cx;
+        let Some(sig) = cx.sig(d) else { return Vec::new() };
+        let params = cx.tcx.all_params(d);
+        let mut out = Vec::new();
+        for (t, b) in &sig.bounds {
+            let RTy::Param(p) = t else { continue };
+            let Some(j) = params.iter().position(|q| q == p) else { continue };
+            if !b.args.is_empty() || j >= tys.len() || cx.tcx.params[p.0 as usize].is_const {
+                continue;
+            }
+            for (_, k) in self.impl_static(solver, b.trait_def, &tys[j..j + 1]) {
+                out.push((*p, k));
             }
         }
         out

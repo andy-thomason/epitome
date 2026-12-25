@@ -823,6 +823,12 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 if !u.used && !whole_var {
                     continue;
                 }
+                // An `async` block that only copies a shared reference takes a
+                // reborrow of what it points to (rustc reborrows at the call), which
+                // does not borrow the variable.
+                if !whole_var && cfg.async_blocks.contains(c) && matches!(self.cx.tcx.kind(src.ty), TyKind::Ref(Mutbl::Not, _)) && !u.mutated {
+                    continue;
+                }
                 // The parts used, and not those inside another.
                 let mut paths: Vec<&Vec<Proj>> = u.paths.iter().collect();
                 paths.sort_by_key(|p| p.len());

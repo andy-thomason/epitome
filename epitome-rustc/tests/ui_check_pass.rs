@@ -784,10 +784,6 @@ fn cfg_with(options: &[String]) -> Option<CfgSet> {
         Some(text) => CfgSet::from_print_cfg(&text),
         None => CfgSet::host(),
     };
-    // (`-Zpolonius` but not `=off`: the borrow checker is the permissive one.)
-    if options.iter().any(|c| c.strip_prefix("rustc:-Zpolonius").is_some_and(|v| v != "=off")) {
-        cfg.set("epitome_polonius");
-    }
     for c in options.iter().filter(|c| !c.starts_with("rustc:")) {
         // `--cfg r#false` sets `false`.
         let c = c.strip_prefix("r#").unwrap_or(c);

@@ -100,8 +100,7 @@ impl Session {
                 .spawn_scoped(sc, || {
                     let mut out = Vec::new();
                     let mut at_one_place: std::collections::HashMap<(usize, usize), Vec<NodeId>> = Default::default();
-                    let mut lcx = loans::Cx::new(tcx, r, crates, &var, &uses, &hr);
-                    lcx.polonius = (0..crates.len()).map(|k| self.cfg_of(k).is_some_and(|c| c.is_set("epitome_polonius"))).collect();
+                    let lcx = loans::Cx::new(tcx, r, crates, &var, &uses, &hr);
                     // (What is only asked to be `FnOnce` is no more than that.)
                     let mut once: crate::hash::FastSet<_> = asked.iter().filter(|x| *x.1 == 2).map(|x| *x.0).collect();
                     for cfg in &built.cfgs {

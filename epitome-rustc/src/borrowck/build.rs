@@ -204,7 +204,7 @@ impl<'a, 's> Builder<'a, 's> {
             types: &cx.res.types[k as usize][file as usize],
             k,
             file,
-            cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new(), thread_locals: Vec::new(), fakes: Vec::new(), tested: Vec::new(), guard_locals: Vec::new(), promoted_temps: Vec::new(), cell_temps: Vec::new(), move_closures: Vec::new(), fn_paths: Vec::new(), call_paths: Vec::new() },
+            cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new(), thread_locals: Vec::new(), fakes: Vec::new(), guard_locals: Vec::new(), promoted_temps: Vec::new(), cell_temps: Vec::new(), move_closures: Vec::new(), fn_paths: Vec::new(), call_paths: Vec::new() },
             static_pats: Vec::new(),
             cur: None,
             scopes: Vec::new(),
@@ -1008,11 +1008,6 @@ impl<'a, 's> Builder<'a, 's> {
                 t.local
             }
         };
-        // (A slice's length is read for the bounds check.)
-        if matches!(tcx.kind(base.ty), TyKind::Slice(_)) {
-            let len = self.temp(self.usize_ty(), n);
-            self.assign(&len, Rvalue::Len(base.clone()), n);
-        }
         Ok(base.project(Proj::Index(il, elem), elem))
     }
 
@@ -2141,9 +2136,8 @@ impl<'a, 's> Builder<'a, 's> {
     fn rebind(&mut self, later: Vec<(Local, Place)>, node: NodeId) {
         for (l, from) in later {
             let ty = self.cfg.locals[l.0 as usize].ty;
-            let at = self.cfg.locals[l.0 as usize].node.unwrap_or(node);
             self.emit(StmtKind::StorageLive(l), node);
-            self.assign(&Place::local(l, ty), Rvalue::Use(Operand::Use(from)), at);
+            self.assign(&Place::local(l, ty), Rvalue::Use(Operand::Use(from)), node);
         }
     }
 
@@ -2234,13 +2228,6 @@ impl<'a, 's> Builder<'a, 's> {
                 let p = self.expr_place_mut(kids[1], self.binds_mut(kids[0]))?;
                 let mark = self.binds.len();
                 self.match_pat(kids[0], p, Some(els))?;
-                // (An irrefutable pattern is not known to match.)
-                if self.cur.is_some() {
-                    let cont = self.new_block();
-                    let c = Operand::Const("<the pattern may not match>".into(), self.bool_ty());
-                    self.branch(c, cont, els, n);
-                    self.at(cont);
-                }
                 self.flush_binds(mark, n);
                 Ok(())
             }
@@ -2342,14 +2329,6 @@ impl<'a, 's> Builder<'a, 's> {
             self.push_scope(true);
             let mark = self.binds.len();
             self.match_pat(ak[0], scrut.clone(), Some(next))?;
-            // (Which arm runs is not known to the checker: any arm may be
-            // skipped, as if its pattern did not match.)
-            if self.cur.is_some() {
-                let cont = self.new_block();
-                let c = Operand::Const("<any arm may be skipped>".into(), self.bool_ty());
-                self.branch(c, cont, next, arm);
-                self.at(cont);
-            }
             let mut i = 1;
             if let Some(&g) = ak.get(1)
                 && self.ast.kind(g) == Kind::Guard
@@ -2377,18 +2356,11 @@ impl<'a, 's> Builder<'a, 's> {
                     found
                 };
                 self.in_guard = true;
-                if self.ast.kind(ak[0]) == Kind::OrPat && true {
+                if self.ast.kind(ak[0]) == Kind::OrPat && !binds_let {
                     let (again, body) = (self.new_block(), self.new_block());
-                    let n0 = self.cfg.locals.len();
                     self.cond(ge, again)?;
                     self.goto(body, arm);
                     self.at(again);
-                    // (What a `let` of the guard binds is made anew.)
-                    if binds_let {
-                        for i in n0..self.cfg.locals.len() {
-                            self.emit(StmtKind::StorageLive(Local(i as u32)), g);
-                        }
-                    }
                     self.cond(ge, next)?;
                     self.goto(body, arm);
                     self.at(body);
@@ -2582,7 +2554,6 @@ impl<'a, 's> Builder<'a, 's> {
 
     /// `p == c`, held in a temporary.
     fn test_eq(&mut self, op: &str, p: &Place, c: Operand, node: NodeId) -> Operand {
-        self.cfg.tested.push(p.clone());
         let t = self.temp(self.bool_ty(), node);
         self.assign(&t, Rvalue::Binary(op.to_string(), Operand::Use(p.clone()), c), node);
         Operand::Use(t)
@@ -2590,7 +2561,6 @@ impl<'a, 's> Builder<'a, 's> {
 
     fn test_variant(&mut self, p: &Place, v: u32, fail: Option<Block>, node: NodeId) {
         if let Some(f) = fail {
-            self.cfg.tested.push(p.clone());
             let d = self.temp(self.usize_ty(), node);
             self.assign(&d, Rvalue::Discriminant(p.clone()), node);
             let ok = self.new_block();

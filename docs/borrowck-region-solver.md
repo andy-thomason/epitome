@@ -617,3 +617,27 @@ parameter regions are single inferred regions living in the closure type, `closu
 (`closures/issue-113087`); (d) `Option<Box<dyn Fn>>` defaults (`+ 'static`, step 5.3) for
 `unboxed-closures-failed-recursive-fn-1`; the `E0597@15` of `propagate-multiple-requirements` is reported at the
 use inside the closure body, which needs the `upvar` field of `Raw`.
+
+*5.2b Closure infrastructure (inert so far; no todo entry changes).* (1) Environment: in a closure body the
+fields of the environment (`_1.f`) have blocks of slots tied both ways to the environment's one slot
+(`build_env_fields`, `envf`; only closure bodies; `walk_full` has one new arm for `Closure`-typed places).
+(2) A closure aggregate gives its one slot what every capture operand holds. (3) Summaries: after a closure
+body is built, `summary()` takes the flows (BFS over the constraint graph, not through universals, stopping at
+an external) between its externals `Env`, `Par(k,j)`, `Ret(j)`, `Static` and stores them in `Cx::exports`
+(per `ClosureId`; the only hook in `loans.rs`). `apply_closure_args` applies them at a call where the closure is
+an argument for `F: Fn*(A..) -> R` (the symbols of the bound's argument types give the callee-side vids; bound
+(`for<'x>`) regions are dropped) and `apply_closure_call` at a direct call of a closure value (only flows
+out of the parameters and captures). Gates: std ok, check-pass only the 3 known failures, time about +4%.
+Why nothing is found yet, and the measured obstacle: the creator does not make a loan for a closure's
+by-reference capture (`Rvalue::CaptureRef` is ignored by the solver), so the capture of `local_arr` in
+`propagate-multiple-requirements` never reaches the closure's slot. Making it a loan (with conflicts
+suppressed) is NOT safe as is: 11 todo/expected entries get a wrong code (a capture that must outlive
+the function is E0373 in rustc, the solver says E0597/E0515: `borrowck-escaping-closure-error-2`,
+`cannot-move-out-of-borrowed-ref-closure`, `closures/2229_closure_analysis/*`, `regions/region-borrow-params-issue-29793-*`,
+`unboxed-closure-region`, `impl-trait/does-not-live-long-enough`, ...) and the std test gets false positives. What
+that needs: a capture loan whose escape is reported as E0373 where rustc does (the loan reaches a
+universal or `'static` through the closure value itself) and E0597 only where the capture flows into
+something else first, plus the use-site node (`upvar` of `Raw`); then these summaries apply.
+`anonymous-region-in-apit` additionally needs the closure parameters' higher-ranked-ness (annotation
+`|baz: &str|` is higher-ranked, `closure_hr` does not read annotations) and the owner's `impl Trait`
+bound for a captured `impl Foo<&str>` (an `RTy::Opaque` input, matched to the captured parameter).

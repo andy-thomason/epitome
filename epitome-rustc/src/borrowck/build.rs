@@ -1598,6 +1598,10 @@ impl<'a, 's> Builder<'a, 's> {
             Kind::StructExpr | Kind::Array => Err("destructuring assignment of a struct or array".into()),
             _ => {
                 let p = self.expr_place_mut(lhs, true)?;
+                // What a variable held is dropped by the assignment.
+                if p.proj.is_empty() && self.cfg.locals[p.local.0 as usize].kind == LocalKind::Var && !trivial(self.tcx(), p.ty) {
+                    self.emit(StmtKind::Drop(p.clone()), node);
+                }
                 self.assign(&p, Rvalue::Use(value), node);
                 Ok(())
             }

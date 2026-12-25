@@ -453,6 +453,8 @@ struct Loan {
     universal: bool,
     /// For a capture: where the closure first uses the variable.
     use_node: Option<NodeId>,
+    /// For a capture: the closure only goes through the variable's reference (`*x = 0`), never changes `x`.
+    deref_only: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -704,7 +706,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                             || promoted.get(&p.local.0).is_some_and(|&empty_array| *m == Mutbl::Not || empty_array);
                         let id = an.loans.len() as u32;
                         an.rooted[p.local.0 as usize].push(id);
-                        an.loans.push(Loan { place: p.clone(), mutbl: *m, node: p.at.unwrap_or(s.node), block: b.0, idx: i as u32, act, reserved, ignored, capture: false, universal: false, use_node: None });
+                        an.loans.push(Loan { place: p.clone(), mutbl: *m, node: p.at.unwrap_or(s.node), block: b.0, idx: i as u32, act, reserved, ignored, capture: false, universal: false, use_node: None, deref_only: false });
                         if cfg.fakes.contains(&d.local) {
                             an.fake_loans.insert(id);
                         }
@@ -750,6 +752,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     capture: false,
                     universal: true,
                     use_node: None,
+                    deref_only: false,
                 });
                 let mut slots: Vec<Set> = vec![Vec::new(); cx.slots(ty) as usize];
                 slots[0] = vec![id];
@@ -785,6 +788,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     capture: false,
                     universal: true,
                     use_node: None,
+                    deref_only: false,
                 });
                 slots[k] = vec![id];
             }
@@ -865,6 +869,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         capture: true,
                         universal: false,
                         use_node,
+                        deref_only: !u.paths.is_empty() && u.paths.iter().all(|p| p.first() == Some(&Proj::Deref)),
                     });
                     ids.push(id);
                 }
@@ -919,8 +924,18 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
     /// Whether `p` goes through a shared reference or a raw pointer.
     fn behind_shared(&self, p: &Place) -> bool {
         let mut t = self.cfg.locals[p.local.0 as usize].ty;
-        for pr in &p.proj {
+        for (k, pr) in p.proj.iter().enumerate() {
             if matches!(pr, Proj::Deref) && matches!(self.cx.tcx.kind(t), TyKind::Ref(Mutbl::Not, _) | TyKind::Ptr(..)) {
+                // (What a closure captured by reference and changes is borrowed
+                // mutably: its body's borrows of it conflict.)
+                if k == 1
+                    && p.local == Local(1)
+                    && let (Some(c), Some(Proj::Field(i, _))) = (self.cfg.closure, p.proj.first())
+                    && self.cx.closures.get(&c).and_then(|u| u.get(*i as usize)).is_some_and(|u| u.mutated)
+                {
+                    t = self.cx.after(t, pr);
+                    continue;
+                }
                 return true;
             }
             t = self.cx.after(t, pr);
@@ -1066,7 +1081,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     continue;
                 }
                 let mut proj = loan.place.proj.clone();
-                proj.extend_from_slice(&p.proj[d..]);
+                proj.extend_from_slice(&p.proj[d + 1..]);
                 let target = Place { local: loan.place.local, proj, ty: p.ty, at: None };
                 self.write(st, &target, vals.clone(), false, depth + 1);
             }
@@ -1184,8 +1199,9 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
 
     /// A move of all of a local leaves it without a value.
     fn move_out(&mut self, solver: &mut Solver<'_, '_>, st: &mut Bits, o: &Operand) {
-        // (A part moved out is as the whole: what is left is not for us to say.)
+        // (A part moved out leaves the rest to be dropped: still set.)
         if let Operand::Use(p) = o
+            && !(!p.proj.is_empty() && p.proj.iter().all(|x| matches!(x, Proj::Field(..))) && matches!(self.cfg.locals[p.local.0 as usize].kind, LocalKind::Var | LocalKind::Arg) && matches!(self.cx.tcx.kind(self.cfg.locals[p.local.0 as usize].ty), TyKind::Adt(..)))
             && !self.is_copy(solver, p.ty)
         {
             st.set(p.local.0, false);
@@ -1557,7 +1573,41 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 if self.holds_nothing(d.ty) {
                     vals = vec![Vec::new(); n];
                 }
+                let agg_out = vals.clone();
                 self.write(st, d, vals, d.proj.is_empty(), 0);
+                // A `&mut` field shares a lifetime with another field
+                // (`S { p: &mut p, y: &y }`, `p: &'a mut &'b T, y: &'b T`):
+                // what is invariant is one region, so the referent holds
+                // what the other field does.
+                if let Rvalue::Aggregate(AggKind::Adt(ad, v, args), ops) = rv {
+                    let identity: Vec<u32> = (0..n as u32).collect();
+                    for (i, o) in ops.iter().enumerate() {
+                        let Operand::Use(p) = o else { continue };
+                        let TyKind::Ref(Mutbl::Mut, pointee) = self.cx.tcx.kind(p.ty) else { continue };
+                        let own = self.operand(st, o);
+                        let map = self.field_slots(*ad, *args, *v, i as u32, p.ty, &identity, own.len() as u32);
+                        let Some(outer) = own.first() else { continue };
+                        for (k, mine) in own.iter().enumerate().skip(1) {
+                            let Some(&s) = map.get(k) else { continue };
+                            let Some(all) = agg_out.get(s as usize) else { continue };
+                            if s == u32::MAX || all.iter().all(|l| mine.contains(l)) {
+                                continue;
+                            }
+                            for &l in outer {
+                                let loan = &self.loans[l as usize];
+                                if loan.universal {
+                                    continue;
+                                }
+                                let target = Place { local: loan.place.local, proj: loan.place.proj.clone(), ty: pointee, at: None };
+                                let mut vs = vec![Vec::new(); self.cx.slots(pointee) as usize];
+                                if let Some(x) = vs.get_mut(k - 1) {
+                                    *x = all.clone();
+                                }
+                                self.write(st, &target, vs, false, 0);
+                            }
+                        }
+                    }
+                }
                 // What a closure stores through one capture of the borrow
                 // it holds of another is held by the variable it borrows.
                 if let Rvalue::Aggregate(AggKind::Closure(c), ops) = rv
@@ -2047,7 +2097,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             && loan.mutbl == Mutbl::Mut
             && matches!(loan.place.proj.first(), None | Some(Proj::Deref))
             && matches!(d.kind, LocalKind::Var | LocalKind::Arg)
-            && !d.mutable
+            && (!d.mutable || loan.deref_only)
             && matches!(self.cx.tcx.kind(d.ty), TyKind::Ref(Mutbl::Mut, _))
             && matches!(self.cx.crates[self.cfg.krate as usize].edition, crate::lexer::Edition::E2015 | crate::lexer::Edition::E2018)
     }
@@ -2462,6 +2512,11 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     });
                 }
                 self.static_fields(s, &st);
+                if let StmtKind::Assign(_, Rvalue::Use(Operand::Use(p))) = &s.kind
+                    && self.is_copy(solver, p.ty)
+                {
+                    self.static_copy(p, &st, s.node);
+                }
                 // A `&mut` field of a value with a destructor, returned as it
                 // is: reborrowed for as long as the result lives.
                 if let StmtKind::Assign(d, Rvalue::Use(Operand::Use(p))) = &s.kind
@@ -2503,6 +2558,9 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     for o in ops {
                         if let Operand::Use(p) = o {
                             reads.push(self.operand_access(solver, p, *term_node, false));
+                            if self.is_copy(solver, p.ty) {
+                                self.static_copy(p, &st, *term_node);
+                            }
                         }
                     }
                     // Two-phase borrows of this call become mutable now.
@@ -2537,6 +2595,18 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         let mut ids: Set = Vec::new();
                         for s in slots {
                             union_into(&mut ids, s);
+                        }
+                        // A closure whose result is a lifetime of its arguments
+                        // (`F: Fn(&T) -> &T`) that returns a borrow of a variable it captured.
+                        let ret_hr = self.cfg.closure.is_some_and(|c| self.cx.hr.get(&c).is_some_and(|v| v.len() == self.cfg.arg_count && v.last() == Some(&true)));
+                        if ret_hr {
+                            for &l in &ids {
+                                let loan = &self.loans[l as usize];
+                                if loan.place.local == Local(1) && !loan.universal && matches!(loan.place.proj.as_slice(), [Proj::Field(..), Proj::Deref]) {
+                                    let node = loan.node;
+                                    self.out.push(Raw { kind: ErrorKind::DoesNotLiveLongEnough, node, local: None, sub: 0, key: 0 });
+                                }
+                            }
                         }
                         for l in ids {
                             let loan = &self.loans[l as usize];
@@ -2723,6 +2793,46 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 (ErrorKind::ThreadLocalOutlives, loan.node)
             } else if temp { (ErrorKind::TemporaryDropped, self.def_node.get(&local.0).copied().unwrap_or(loan.node)) } else { (ErrorKind::DoesNotLiveLongEnough, loan.node) };
             self.out.push(Raw { kind, node, local: None, sub: 0, key: 0 });
+        }
+    }
+
+    /// Which lifetime parameters of `d` its `Copy` impl fixes to `'static`
+    /// (`impl Copy for Foo<'static>`).
+    fn copy_static(&self, d: DefId) -> Vec<bool> {
+        use crate::ast::Kind;
+        let cx = self.cx;
+        let Some(copy) = cx.tcx.lang.get("copy") else { return Vec::new() };
+        for i in &cx.tcx.impls {
+            if !i.trait_ref.as_ref().is_some_and(|tr| tr.def == *copy) || !matches!(cx.tcx.kind(i.self_ty), TyKind::Adt(a, _) if a == d) {
+                continue;
+            }
+            let def = &cx.r.defs[i.def.0 as usize];
+            let ast = &cx.crates[def.krate as usize].files[def.file as usize].ast;
+            let self_ty = ast.children(def.node).iter().rev().copied().find(|&c| ast.kind(c) == Kind::PathType);
+            let args: Vec<NodeId> = self_ty
+                .and_then(|t| ast.child(t, Kind::Path))
+                .and_then(|p| last_segment(ast, p))
+                .and_then(|s| ast.child(s, Kind::GenericArgs))
+                .map(|g| ast.children(g).to_vec())
+                .unwrap_or_default();
+            return args.iter().filter(|&&a| ast.kind(a) == Kind::Lifetime).map(|&a| ast.token(a).0 == "'static").collect();
+        }
+        Vec::new()
+    }
+
+    /// A copy of a value whose type is `Copy` only for `'static`.
+    fn static_copy(&mut self, p: &Place, st: &State, at: NodeId) {
+        let TyKind::Adt(d, _) = self.cx.tcx.kind(p.ty) else { return };
+        let fixed = self.copy_static(d);
+        if !fixed.iter().any(|&x| x) {
+            return;
+        }
+        let held = self.read(st, p);
+        for (k, &f) in fixed.iter().enumerate() {
+            if f && let Some(ids) = held.get(k) {
+                let ids = ids.clone();
+                self.flag_static(&ids, at);
+            }
         }
     }
 
@@ -3282,7 +3392,10 @@ pub fn closure_hr<'s>(cfgs: &[Cfg], crates: &[ParsedCrate<'s>], r: &Resolver<'s>
                         if let Some(c) = closure_behind(cfg, p.local, tcx) {
                             for bound in bs {
                                 if let Some(RArg::Ty(RTy::Tuple(ts))) = bound.args.first() {
-                                    out.insert(c, ts.iter().map(|t| matches!(t, RTy::Ref(Region::Bound(_), _, _))).collect());
+                                    let mut v: Vec<bool> = ts.iter().map(|t| matches!(t, RTy::Ref(Region::Bound(_), _, _))).collect();
+                                    // (The last: its result is one of those lifetimes too.)
+                                    v.push(bound.assoc.iter().any(|(n, t)| n == "Output" && matches!(t, RTy::Ref(Region::Bound(_), _, _))));
+                                    out.insert(c, v);
                                 }
                             }
                         }
@@ -3290,13 +3403,27 @@ pub fn closure_hr<'s>(cfgs: &[Cfg], crates: &[ParsedCrate<'s>], r: &Resolver<'s>
                     continue;
                 }
                 let TyKind::Closure(c, _, _) = tcx.kind(p.ty) else { continue };
+                // `impl FnOnce(&T) -> &T`.
+                if let Some(RTy::Opaque(_, bs)) = sig.inputs.get(j) {
+                    for bound in bs {
+                        if let Some(RArg::Ty(RTy::Tuple(ts))) = bound.args.first() {
+                            let mut v: Vec<bool> = ts.iter().map(|t| matches!(t, RTy::Ref(Region::Bound(_), _, _))).collect();
+                            v.push(bound.assoc.iter().any(|(n, t)| n == "Output" && matches!(t, RTy::Ref(Region::Bound(_), _, _))));
+                            out.insert(c, v);
+                        }
+                    }
+                    continue;
+                }
                 let Some(RTy::Param(pp)) = sig.inputs.get(j) else { continue };
                 for (t, bound) in &sig.bounds {
                     if !matches!(t, RTy::Param(q) if q == pp) {
                         continue;
                     }
                     let Some(RArg::Ty(RTy::Tuple(ts))) = bound.args.first() else { continue };
-                    out.insert(c, ts.iter().map(|t| matches!(t, RTy::Ref(Region::Bound(_), _, _))).collect());
+                    let mut v: Vec<bool> = ts.iter().map(|t| matches!(t, RTy::Ref(Region::Bound(_), _, _))).collect();
+                                    // (The last: its result is one of those lifetimes too.)
+                                    v.push(bound.assoc.iter().any(|(n, t)| n == "Output" && matches!(t, RTy::Ref(Region::Bound(_), _, _))));
+                                    out.insert(c, v);
                 }
             }
         }

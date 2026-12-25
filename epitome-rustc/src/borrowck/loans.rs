@@ -1305,7 +1305,16 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                                 // `#[may_dangle]`: not read. Whether it is dropped
                                 // depends on what holds it (not a `ManuallyDrop<T>` or
                                 // a pointer), which is not looked at: nothing.
-                                m.extend(std::iter::repeat_n(false, cx.slots(a) as usize));
+                                // (A `PhantomData` field says it owns one: its drop runs.)
+                                let owns = cx.tcx.adts.get(&d).is_some_and(|ad| {
+                                    ad.variants.iter().any(|v| v.fields.iter().any(|f| matches!(cx.tcx.kind(f.ty), TyKind::Adt(p, _) if cx.tcx.lang.get("phantom_data") == Some(&p))))
+                                });
+                                if owns {
+                                    let inner = self.drop_mask(solver, a, depth + 1);
+                                    m.extend(inner.iter());
+                                } else {
+                                    m.extend(std::iter::repeat_n(false, cx.slots(a) as usize));
+                                }
                             } else {
                                 m.extend(std::iter::repeat_n(true, cx.slots(a) as usize));
                             }
@@ -1904,6 +1913,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 }
             }
         }
+        if self.trace { eprintln!("  writes={:?} ties={:?}", writes, ties); }
         for &(j2, k2, at) in &ties {
             if k2 != 0 {
                 continue;
@@ -2257,7 +2267,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         let StmtKind::Assign(d, rv) = &s.kind else {
             if let StmtKind::Drop(p) = &s.kind
                 && p.proj.is_empty()
-                && !self.drop_loans.is_empty()
+                && (!self.drop_loans.is_empty() || self.drop_slots.contains_key(&p.local.0))
             {
                 writes.push(Access { place: p.clone(), kind: Kind::DropAt, node: s.node, shallow: false });
             }

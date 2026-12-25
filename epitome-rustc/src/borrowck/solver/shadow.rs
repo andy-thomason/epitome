@@ -137,7 +137,7 @@ pub fn active_errors(sess: &Session, ast: &Ast<'_>, cx: &Cx<'_, '_>, cfg: &Cfg, 
         if !matches!(c, Code::E0597 | Code::E0515) || have.iter().any(|h| h.0 == c) || out.iter().any(|r| at(&r.kind, r.node) == (c, l)) {
             continue;
         }
-        out.push(Raw { kind: k, node: n, local: None, sub: 0, key: 0 });
+        out.push(Raw { kind: k, node: n, local: None, sub: 0, key: 0, upvar: None });
     }
     out
 }

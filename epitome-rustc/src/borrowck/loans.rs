@@ -2314,7 +2314,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                                 && self.overlap(t, &acc.place, false)
                         }))
                 {
-                    self.out.push(Raw { kind: ErrorKind::MutateInGuard, node: acc.node, local: None, sub: 0, key: 0 });
+                    self.out.push(Raw { kind: ErrorKind::MutateInGuard, node: acc.node, local: None, sub: 0, key: 0, upvar: None });
                 }
                 continue;
             }
@@ -2406,7 +2406,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             };
             // (`&&x` returned: the local and the temporary holding `&x` are each reported.)
             let key = if matches!(code, Some(Code::E0515 | Code::E0505)) { loan.place.local.0 as usize + 1 } else { 0 };
-            self.out.push(Raw { kind, node, local: None, sub: 0, key });
+            self.out.push(Raw { kind, node, local: None, sub: 0, key, upvar: None });
             // (One error for what dies, at the first borrow of it.)
             // (A closure's captures of different parts are each reported.)
             if acc.kind == Kind::Dead && code != Some(Code::E0373) {
@@ -2698,7 +2698,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     && matches!(self.cx.tcx.kind(p.ty), TyKind::Ref(Mutbl::Mut, _))
                     && self.drop_field(solver, p).is_some()
                 {
-                    self.out.push(Raw { kind: ErrorKind::BorrowedAtDrop, node: p.at.unwrap_or(s.node), local: None, sub: 0, key: 0 });
+                    self.out.push(Raw { kind: ErrorKind::BorrowedAtDrop, node: p.at.unwrap_or(s.node), local: None, sub: 0, key: 0, upvar: None });
                 }
                 let env_before = self.env_holds(&st);
                 self.transfer_stmt(b.0, i as u32, s, &mut st);
@@ -2796,7 +2796,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                                 let loan = &self.loans[l as usize];
                                 if loan.place.local == Local(1) && !loan.universal && matches!(loan.place.proj.as_slice(), [Proj::Field(..), Proj::Deref]) {
                                     let node = loan.node;
-                                    self.out.push(Raw { kind: ErrorKind::DoesNotLiveLongEnough, node, local: None, sub: 0, key: 0 });
+                                    self.out.push(Raw { kind: ErrorKind::DoesNotLiveLongEnough, node, local: None, sub: 0, key: 0, upvar: None });
                                 }
                             }
                         }
@@ -2813,7 +2813,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                                     && orig(n)
                                 {
                                     let node = loan.node;
-                                    self.out.push(Raw { kind: ErrorKind::DoesNotLiveLongEnough, node, local: None, sub: 0, key: 0 });
+                                    self.out.push(Raw { kind: ErrorKind::DoesNotLiveLongEnough, node, local: None, sub: 0, key: 0, upvar: None });
                                 }
                                 continue;
                             }
@@ -2844,7 +2844,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                                 _ => node,
                             };
                             let key = if kind.code() == Some(Code::E0515) { loan.place.local.0 as usize + 1 } else { 0 };
-                            self.out.push(Raw { kind, node, local: None, sub: 0, key });
+                            self.out.push(Raw { kind, node, local: None, sub: 0, key, upvar: None });
                         }
                     }
                 }
@@ -3130,7 +3130,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             if alts.is_empty() {
                 // `'x: 'a` for a `for<'x>` and a free `'a`: nothing can show it.
                 if free(m) {
-                    self.out.push(Raw { kind: ErrorKind::EscapesClosure, node: at, local: None, sub: 0, key: 0 });
+                    self.out.push(Raw { kind: ErrorKind::EscapesClosure, node: at, local: None, sub: 0, key: 0, upvar: None });
                 }
                 continue;
             }
@@ -3200,7 +3200,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 }
                 for ids in failing {
                     if ids.iter().any(|&l| self.loans[l as usize].universal) {
-                        self.out.push(Raw { kind: ErrorKind::EscapesFunction, node: req.node, local: None, sub: 0, key: 0 });
+                        self.out.push(Raw { kind: ErrorKind::EscapesFunction, node: req.node, local: None, sub: 0, key: 0, upvar: None });
                     }
                     let locals: Set = ids.into_iter().filter(|&l| !self.loans[l as usize].universal).collect();
                     self.flag_static(&locals, req.node);
@@ -3234,7 +3234,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             let (kind, node) = if self.cfg.thread_locals.contains(&local) {
                 (ErrorKind::ThreadLocalOutlives, loan.node)
             } else if temp { (ErrorKind::TemporaryDropped, self.def_node.get(&local.0).copied().unwrap_or(loan.node)) } else { (ErrorKind::DoesNotLiveLongEnough, loan.node) };
-            self.out.push(Raw { kind, node, local: None, sub: 0, key: 0 });
+            self.out.push(Raw { kind, node, local: None, sub: 0, key: 0, upvar: None });
         }
     }
 
@@ -3347,7 +3347,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
 
     fn closure_env(&mut self, before: bool, st: &State, at: NodeId) {
         if !before && self.env_holds(st) {
-            self.out.push(Raw { kind: ErrorKind::EscapesClosure, node: at, local: None, sub: 0, key: 0 });
+            self.out.push(Raw { kind: ErrorKind::EscapesClosure, node: at, local: None, sub: 0, key: 0, upvar: None });
         }
     }
 
@@ -3444,7 +3444,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                             Operand::Use(p) => p.at.unwrap_or(at),
                             Operand::Const(..) => at,
                         };
-                        self.out.push(Raw { kind: ErrorKind::EscapesFunction, node, local: None, sub: 0, key: 0 });
+                        self.out.push(Raw { kind: ErrorKind::EscapesFunction, node, local: None, sub: 0, key: 0, upvar: None });
                         continue;
                     }
                     if loan.ignored || self.through_ref(&loan.place) {
@@ -3466,7 +3466,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     } else {
                         (ErrorKind::DoesNotLiveLongEnough, loan.node)
                     };
-                    self.out.push(Raw { kind, node, local: None, sub: 0, key: 0 });
+                    self.out.push(Raw { kind, node, local: None, sub: 0, key: 0, upvar: None });
                 }
             }
         }

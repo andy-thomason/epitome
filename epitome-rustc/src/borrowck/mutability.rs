@@ -358,7 +358,7 @@ impl<'a, 's> An<'a, 's> {
     }
 
     fn err(&mut self, kind: ErrorKind, node: NodeId) {
-        self.out.push(Raw { kind, node, local: None, sub: 0, key: 0 });
+        self.out.push(Raw { kind, node, local: None, sub: 0, key: 0, upvar: None });
     }
 
     fn stmt(&mut self, dest: &Place, rv: &Rvalue, node: NodeId, in_guard: bool) {

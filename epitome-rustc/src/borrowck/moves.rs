@@ -32,6 +32,8 @@ pub struct Raw {
     pub sub: u32,
     /// Which of what moved it is about (one error for each).
     pub key: usize,
+    /// The captured variable (of a closure's environment) it is about.
+    pub upvar: Option<u32>,
 }
 
 /// Where the numbers of an array's elements start (among a struct's fields).
@@ -93,6 +95,8 @@ impl State {
 struct PathInfo {
     local: Local,
     parent: Option<usize>,
+    /// The step from the parent.
+    step: Option<Step>,
     /// Itself and everything below it.
     below: Vec<usize>,
 }
@@ -133,6 +137,8 @@ struct An<'a, 'b, 's> {
     /// Which operand of an aggregate is being used (from 1), else 0.
     hint: u32,
     key: usize,
+    /// The captured variable the error being made is about.
+    upvar: Option<u32>,
     /// The statement being checked gives the return place a value.
     to_ret: bool,
     /// Where each block is in reverse post-order, and where the errors are.
@@ -150,7 +156,7 @@ pub fn calls_once<'b, 's>(cfg: &Cfg, tcx: &TyCtxt<'s>, solver: &mut Solver<'b, '
     if cfg.closure.is_none() {
         return false;
     }
-    let mut an = An { rpo: reverse_post_order(cfg), cur: 0, at_rpo: FastMap::default(), sub: 0, hint: 0, key: 0, to_ret: false, pin_reborrow: false, cfg, tcx, solver, paths: Vec::new(), index: FastMap::default(), copy: FastMap::default(), out: Vec::new(), reporting: false, in_guard: false, once: &Default::default(), fn_mut: &Default::default(), repeats: false };
+    let mut an = An { rpo: reverse_post_order(cfg), cur: 0, at_rpo: FastMap::default(), sub: 0, hint: 0, key: 0, upvar: None, to_ret: false, pin_reborrow: false, cfg, tcx, solver, paths: Vec::new(), index: FastMap::default(), copy: FastMap::default(), out: Vec::new(), reporting: false, in_guard: false, once: &Default::default(), fn_mut: &Default::default(), repeats: false };
     let mut types = Vec::new();
     let mut take = |o: &Operand| {
         if let Operand::Use(p) = o
@@ -184,7 +190,7 @@ pub fn calls_once<'b, 's>(cfg: &Cfg, tcx: &TyCtxt<'s>, solver: &mut Solver<'b, '
 }
 
 pub fn check<'b, 's>(cfg: &Cfg, tcx: &TyCtxt<'s>, solver: &mut Solver<'b, 's>, once: &FastSet<ClosureId>, fn_mut: &FastSet<ClosureId>, asked: &FastMap<ClosureId, u8>, order: &dyn Fn(NodeId) -> u32, pin_reborrow: bool) -> Vec<Raw> {
-    let mut an = An { rpo: reverse_post_order(cfg), cur: 0, at_rpo: FastMap::default(), sub: 0, hint: 0, key: 0, to_ret: false, pin_reborrow, cfg, tcx, solver, paths: Vec::new(), index: FastMap::default(), copy: FastMap::default(), out: Vec::new(), reporting: false, in_guard: false, once, fn_mut, repeats: cfg.closure.is_some_and(|c| asked.get(&c).is_some_and(|&k| k < 2)) };
+    let mut an = An { rpo: reverse_post_order(cfg), cur: 0, at_rpo: FastMap::default(), sub: 0, hint: 0, key: 0, upvar: None, to_ret: false, pin_reborrow, cfg, tcx, solver, paths: Vec::new(), index: FastMap::default(), copy: FastMap::default(), out: Vec::new(), reporting: false, in_guard: false, once, fn_mut, repeats: cfg.closure.is_some_and(|c| asked.get(&c).is_some_and(|&k| k < 2)) };
     an.run();
     let mut seen = std::collections::HashSet::new();
     an.out.retain(|r| seen.insert((r.kind.code(), r.node, r.sub, r.local, if r.kind.code() == Some(Code::E0508) { r.key } else { 0 })));
@@ -329,7 +335,7 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
                 Some(&i) => i,
                 None => {
                     let i = self.paths.len();
-                    self.paths.push(PathInfo { local, parent, below: Vec::new() });
+                    self.paths.push(PathInfo { local, parent, step: n.checked_sub(1).map(|k| steps[k].clone()), below: Vec::new() });
                     self.index.insert(key, i);
                     i
                 }
@@ -486,7 +492,8 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
             let key = std::mem::take(&mut self.key);
             let at = self.at_rpo.entry((node, local, key)).or_insert(self.cur);
             *at = (*at).min(self.cur);
-            self.out.push(Raw { kind, node, local, sub, key });
+            let upvar = self.upvar.take();
+            self.out.push(Raw { kind, node, local, sub, key, upvar });
         }
     }
 
@@ -705,6 +712,19 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
             self.err(ErrorKind::Uninitialized, node, Some(local));
         } else if let Some(&m) = related.iter().filter(|&&r| st.moved.get(r)).min() {
             self.key = m;
+            // (Of a closure's captured variable: which one.)
+            if local == Local(1) && self.cfg.closure.is_some() {
+                let mut at = path;
+                while let Some(par) = self.paths[at].parent {
+                    if self.paths[par].parent.is_none() {
+                        break;
+                    }
+                    at = par;
+                }
+                if let Some(Step::Field(_, i)) = self.paths[at].step {
+                    self.upvar = Some(i);
+                }
+            }
             self.err(ErrorKind::UseOfMoved, node, Some(local));
         } else if related.iter().any(|&r| st.uninit.get(r)) {
             self.err(ErrorKind::Uninitialized, node, Some(local));

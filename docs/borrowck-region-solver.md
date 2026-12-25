@@ -555,3 +555,33 @@ Gates: std test ok, `check_pass_tests_are_accepted` only the three known failure
 Time (std test, solver off/on alternated): 10.21/11.43/10.41 s vs 11.80/12.17/11.12 s, mean +9%.
 Next: drop-liveness of projection/GAT results, tuple-match flow (`68934`), `get_default`; `compute_sticky` is not deleted
 (the old conflicts stay primary and the solver only adds).
+
+**Step 5 (active; PARTIAL: only 5.1 done).**
+
+*5.1 Calls of values with a declared type.* `Callee::Value` calls and `Fn::call(&*f, (args,))` calls
+where `f` has a `dyn Fn(..)` type read the signature from the callee's declared type (`RTy`) instead of
+dropping the call. The cfg's types have no regions, so the declared type is recovered where the source
+says it (`Builder::build_rtys` in `solver/shadow.rs`, `place_rty`): a parameter of the body (the body's
+`FnRegions::inputs`), a `static` (`regions::sig::item_ty`, new; elided regions are `'static`; the cfg
+records which static a `LocalKind::Static` local stands for in `Cfg::static_defs`, the one hook in
+`build.rs`), and temporaries assigned exactly once from those by a copy, move or reborrow. Derefs
+of `&` strip the reference; anything else (fields, indexing, `Box`, locals with several assignments)
+gives no type and the call stays dropped. `callable_sig` reads `dyn Fn/FnMut/FnOnce(A..) -> R`
+(binder regions become fresh vids per call, as `for<'a>` should), `fn(A..) -> R`, and a
+parameter `F: Fn(A..)` bound; `call` was split into `call` + `call_sig(def: Option<DefId>, sig, ..)`.
+Measured: the todo list has 26 (13 distinct) skipped `Callee::Value` bodies (the 29 entries of the task
+include the `dyn Fn::call` path); most are closures and `fn` items whose type the cfg erased
+(`{closure}(&i32) -> ()`, `fn(&())` constants): they need the closure signature (5.2) or the
+fn item's signature (`Callee::Value(Const)`: not read yet).
+Entries removed from the todo list: `nll/issue-69114-static-ty`.
+Table (todo list, 109 entries with errors): E0597 1/49 -> 2/49, E0521 0/13 (unchanged), E0515 6/16,
+every error found or avoided: 15 -> 16 entries; family nll 7/39 -> 8/39.
+
+Not done (next, in this order): 5.2 closure bodies as separate bodies with exported requirements
+(the creator checks `'x: 'y`; the cfg's closure types need their signatures: `Callee::Value` of a
+`Closure` type, then `Fn::call` of a closure local); 5.3 erased `dyn` bounds, casts/unsizing and user
+annotations (`Callee::Fn` carries only type args: the typeck user types and explicit region
+arguments must be copied into the cfg); 5.4 GAT declared bounds (`RTy::Proj` needs the associated
+type's DefId).
+Gates for 5.1: std test ok (solver on 10.9/11.5/14.6 s, off 10.6/12.2/11.3 s, noisy machine: about +8%);
+`check_pass_tests_are_accepted`: 4269 pass, only the three known failures; no new solver rejections.

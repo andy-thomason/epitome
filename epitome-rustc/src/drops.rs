@@ -84,7 +84,7 @@ pub fn parts(tcx: &TyCtxt, typeck: &TypeckResults, solver: &mut Solver, t: Ty) -
         TyKind::Adt(d, l) => adt_fields(tcx, typeck, solver, d, l).into_iter().flatten().collect(),
         TyKind::Closure(c, _, l) => upvar_tys(tcx, typeck, solver, c, l).unwrap_or_default(),
         // An `async` body not yet started holds what it captured (a function's parameters).
-        TyKind::AsyncBlock(c, _, l) => async_upvar_tys(tcx, typeck, solver, c, l).unwrap_or_default(),
+        TyKind::AsyncBlock(c, _, l) | TyKind::GenBlock(c, _, l, _) => async_upvar_tys(tcx, typeck, solver, c, l).unwrap_or_default(),
         _ => Vec::new(),
     }
 }

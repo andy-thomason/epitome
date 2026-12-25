@@ -405,6 +405,14 @@ impl<'a, 's> Solver<'a, 's> {
                     }
                     skip.push(i);
                 }
+                // A `gen` block has `next` of its own; the rest of `Iterator` is the trait's.
+                ImplSource::Builtin
+                    if name != "next"
+                        && matches!(tcx.kind(self_ty), crate::ty::TyKind::GenBlock(_, _, _, false))
+                        && tcx.lang.get("iterator") == Some(&tr) =>
+                {
+                    return Some((item, args.to_vec()));
+                }
                 ImplSource::Builtin => return None,
             }
         }

@@ -167,7 +167,9 @@ pub fn asked_kinds(cfgs: &[Cfg], tcx: &TyCtxt) -> FastMap<ClosureId, u8> {
                         if !matches!(tcx.kind(*s), TyKind::Param(q) if q == p) {
                             continue;
                         }
-                        let Some(k) = ["fn", "fn_mut", "fn_once"].iter().position(|l| tcx.lang.get(l) == Some(&tr.def)) else { continue };
+                        // (An `async` closure is asked by `AsyncFn` and the like the same way.)
+                        let Some(k) = ["fn", "fn_mut", "fn_once"].iter().chain(["async_fn", "async_fn_mut", "async_fn_once"].iter().filter(|_| cfg.async_closures.contains(&c))).position(|l| tcx.lang.get(l) == Some(&tr.def)) else { continue };
+                        let k = k % 3;
                         let e = out.entry(c).or_insert(k as u8);
                         *e = (*e).min(k as u8);
                     }

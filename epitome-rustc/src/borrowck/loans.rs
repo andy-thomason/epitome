@@ -2628,7 +2628,10 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         let at = self.cfg.call_paths.iter().find(|x| x.0 == *term_node).map_or(*term_node, |x| x.1);
                         let user = self.user_args(at, *d, *targs);
                         let regions = self.user_regions(at, *d);
-                        self.static_requirements(*d, args, &st, *term_node, &user, &regions);
+                        let tys = self.cx.tcx.tys(*targs);
+                        // (A trait method: what the impl it runs says of its `Self`, as `dyn Trait + 'static`.)
+                        let target = if crate::mono::trait_of(self.cx.r, *d).is_some() { solver.resolve_method(*d, &tys).map_or(*d, |x| x.0) } else { *d };
+                        self.static_requirements(target, args, &st, *term_node, &user, &regions);
                     }
                 }
                 Term::Switch { discr: Operand::Use(p), .. } => {

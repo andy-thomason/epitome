@@ -453,6 +453,8 @@ struct Loan {
     universal: bool,
     /// For a capture: where the closure first uses the variable.
     use_node: Option<NodeId>,
+    /// For a capture: the closure only goes through the variable's reference (`*x = 0`), never changes `x`.
+    deref_only: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -704,7 +706,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                             || promoted.get(&p.local.0).is_some_and(|&empty_array| *m == Mutbl::Not || empty_array);
                         let id = an.loans.len() as u32;
                         an.rooted[p.local.0 as usize].push(id);
-                        an.loans.push(Loan { place: p.clone(), mutbl: *m, node: p.at.unwrap_or(s.node), block: b.0, idx: i as u32, act, reserved, ignored, capture: false, universal: false, use_node: None });
+                        an.loans.push(Loan { place: p.clone(), mutbl: *m, node: p.at.unwrap_or(s.node), block: b.0, idx: i as u32, act, reserved, ignored, capture: false, universal: false, use_node: None, deref_only: false });
                         if cfg.fakes.contains(&d.local) {
                             an.fake_loans.insert(id);
                         }
@@ -750,6 +752,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     capture: false,
                     universal: true,
                     use_node: None,
+                    deref_only: false,
                 });
                 let mut slots: Vec<Set> = vec![Vec::new(); cx.slots(ty) as usize];
                 slots[0] = vec![id];
@@ -785,6 +788,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     capture: false,
                     universal: true,
                     use_node: None,
+                    deref_only: false,
                 });
                 slots[k] = vec![id];
             }
@@ -865,6 +869,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         capture: true,
                         universal: false,
                         use_node,
+                        deref_only: !u.paths.is_empty() && u.paths.iter().all(|p| p.first() == Some(&Proj::Deref)),
                     });
                     ids.push(id);
                 }
@@ -2047,7 +2052,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             && loan.mutbl == Mutbl::Mut
             && matches!(loan.place.proj.first(), None | Some(Proj::Deref))
             && matches!(d.kind, LocalKind::Var | LocalKind::Arg)
-            && !d.mutable
+            && (!d.mutable || loan.deref_only)
             && matches!(self.cx.tcx.kind(d.ty), TyKind::Ref(Mutbl::Mut, _))
             && matches!(self.cx.crates[self.cfg.krate as usize].edition, crate::lexer::Edition::E2015 | crate::lexer::Edition::E2018)
     }

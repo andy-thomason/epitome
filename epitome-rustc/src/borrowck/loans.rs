@@ -56,6 +56,8 @@ pub struct Cx<'a, 's> {
     /// For each crate, whether it is checked with polonius (`-Zpolonius`),
     /// which does not keep a loan live on paths where it is not used.
     pub polonius: Vec<bool>,
+    /// The requirements each closure body derived (docs/borrowck-closure-requirements.md).
+    reqs: RefCell<FastMap<ClosureId, Vec<Req>>>,
     sigs: RefCell<FastMap<DefId, Option<Rc<FnRegions>>>>,
     fields: RefCell<FastMap<DefId, Option<Rc<Vec<Vec<RTy>>>>>>,
     counts: RefCell<FastMap<Ty, u32>>,
@@ -94,7 +96,7 @@ fn cx_param_slots(cx: &Cx<'_, '_>, t: Ty, out: &mut Vec<bool>) {
 
 impl<'a, 's> Cx<'a, 's> {
     pub fn new(tcx: &'a TyCtxt<'s>, r: &'a Resolver<'s>, crates: &'a [ParsedCrate<'s>], var: &'a Variances, closures: &'a FastMap<ClosureId, Vec<UpvarUse>>, hr: &'a FastMap<ClosureId, Vec<bool>>, hr_tys: &'a FastMap<ClosureId, Vec<RTy>>) -> Self {
-        Cx { tcx, r, crates, var, closures, hr, hr_tys, polonius: Vec::new(), sigs: Default::default(), fields: Default::default(), counts: Default::default() }
+        Cx { tcx, r, crates, var, closures, hr, hr_tys, polonius: Vec::new(), reqs: Default::default(), sigs: Default::default(), fields: Default::default(), counts: Default::default() }
     }
 
     fn sig(&self, d: DefId) -> Option<Rc<FnRegions>> {
@@ -457,6 +459,17 @@ struct Loan {
     use_node: Option<NodeId>,
     /// For a capture: the closure only goes through the variable's reference (`*x = 0`), never changes `x`.
     deref_only: bool,
+    /// For a closure's parameter: the region of its declared type that this
+    /// loan stands for (a `for<'x>` one, or one the closure's callee names).
+    region: Option<Region>,
+}
+
+/// What a closure body needs of the regions it does not control, in the
+/// creator's terms: one of `alts` must outlive `'static` (any one proves it).
+#[derive(Clone, Debug)]
+pub struct Req {
+    alts: Vec<Region>,
+    node: NodeId,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -708,7 +721,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                             || promoted.get(&p.local.0).is_some_and(|&empty_array| *m == Mutbl::Not || empty_array);
                         let id = an.loans.len() as u32;
                         an.rooted[p.local.0 as usize].push(id);
-                        an.loans.push(Loan { place: p.clone(), mutbl: *m, node: p.at.unwrap_or(s.node), block: b.0, idx: i as u32, act, reserved, ignored, capture: false, universal: false, use_node: None, deref_only: false });
+                        an.loans.push(Loan { place: p.clone(), mutbl: *m, node: p.at.unwrap_or(s.node), block: b.0, idx: i as u32, act, reserved, ignored, capture: false, universal: false, use_node: None, deref_only: false, region: None });
                         if cfg.fakes.contains(&d.local) {
                             an.fake_loans.insert(id);
                         }
@@ -722,6 +735,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             an.captures(b.0, &promoted);
         }
         an.universals();
+        an.closure_regions();
         an
     }
 
@@ -787,6 +801,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     universal: true,
                     use_node: None,
                     deref_only: false,
+                    region: None,
                 });
                 let mut slots: Vec<Set> = vec![Vec::new(); cx.slots(ty) as usize];
                 slots[0] = vec![id];
@@ -823,6 +838,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     universal: true,
                     use_node: None,
                     deref_only: false,
+                    region: None,
                 });
                 slots[k] = vec![id];
             }
@@ -904,6 +920,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         universal: false,
                         use_node,
                         deref_only: !u.paths.is_empty() && u.paths.iter().all(|p| p.first() == Some(&Proj::Deref)),
+                        region: None,
                     });
                     ids.push(id);
                 }
@@ -2677,6 +2694,8 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         };
                         self.static_requirements(target, args, &st, *term_node, &user, &regions, &header);
                         self.shared_annotations(*d, args, &st, *term_node, &annots);
+                        self.closure_requirements(*d, args, &st, *term_node);
+                        self.check_closure_requirements(*d, args, &st);
                     }
                 }
                 Term::Switch { discr: Operand::Use(p), .. } => {
@@ -2859,6 +2878,245 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         let cm = std::mem::replace(&mut self.const_mode, false);
         self.flag_static(&ids, at);
         self.const_mode = cm;
+    }
+
+
+    /// A closure's parameters: each region of its declared type, that the
+    /// callee names or that is `for<'x>`, is held on entry by a loan that
+    /// stands for it (`region`), so that flows between them can be seen.
+    fn closure_regions(&mut self) {
+        let (cx, cfg) = (self.cx, self.cfg);
+        let Some(c) = cfg.closure else { return };
+        let Some(tys) = cx.hr_tys.get(&c) else { return };
+        if self.const_mode {
+            return;
+        }
+        for (i, t) in tys.iter().enumerate() {
+            let a = 2 + i;
+            if a > cfg.arg_count {
+                continue;
+            }
+            let ty = cfg.locals[a].ty;
+            let mut ds = Vec::new();
+            desc(cx, t, ty, &mut ds);
+            if ds.len() != cx.slots(ty) as usize {
+                continue;
+            }
+            let mut slots = self.init.held.get(&(a as u32)).cloned().unwrap_or_else(|| vec![Vec::new(); ds.len()]);
+            for (k, syms) in ds.iter().enumerate() {
+                let [Sym::Reg(r @ (Region::Bound(_) | Region::Param(_)))] = syms.as_slice() else { continue };
+                if let Some(&l) = slots[k].first() {
+                    if self.loans[l as usize].universal {
+                        self.loans[l as usize].region = Some(*r);
+                    }
+                    continue;
+                }
+                let id = self.loans.len() as u32;
+                self.loans.push(Loan {
+                    place: Place::local(Local(a as u32), ty),
+                    mutbl: Mutbl::Not,
+                    node: cfg.locals[a].node.unwrap_or(cfg.node),
+                    block: 0,
+                    idx: 0,
+                    act: None,
+                    reserved: Default::default(),
+                    ignored: true,
+                    capture: false,
+                    universal: false,
+                    use_node: None,
+                    deref_only: false,
+                    region: Some(*r),
+                });
+                slots[k] = vec![id];
+            }
+            self.init.held.insert(a as u32, slots);
+        }
+    }
+
+    /// In a closure body: a call that stores a value holding one parameter
+    /// region into a place invariant in another (`cell_a.set(cell_x.get())`)
+    /// needs the first to outlive the second. What the declared parameter
+    /// types do not give is a requirement of the creator: a `for<'x>`
+    /// region on the longer side stands for any region, so only the free
+    /// regions known to be shorter than it can be required to outlive
+    /// `'static` (the shorter side, if `for<>`, is approximated by `'static`).
+    fn closure_requirements(&mut self, d: DefId, args: &[Operand], st: &State, at: NodeId) {
+        let cx = self.cx;
+        let Some(c) = self.cfg.closure else { return };
+        let Some(tys) = cx.hr_tys.get(&c) else { return };
+        let Some(sig) = cx.sig(d) else { return };
+        if sig.inputs.len() != args.len() {
+            return;
+        }
+        let mut info = Vec::new();
+        for (j, t) in sig.inputs.iter().enumerate() {
+            let aty = match &args[j] {
+                Operand::Use(p) => p.ty,
+                Operand::Const(_, t) => *t,
+            };
+            let mut ds = Vec::new();
+            desc(cx, t, aty, &mut ds);
+            let slots = self.operand(st, &args[j]);
+            let mut inv = Vec::new();
+            cx.invariant_slots(aty, false, &mut inv);
+            info.push((ds.len() == slots.len() && inv.len() == slots.len()).then_some((ds, inv, slots)));
+        }
+        let regions_of = |set: &Set| -> Vec<Region> {
+            let mut v: Vec<Region> = set.iter().filter_map(|&l| self.loans[l as usize].region).collect();
+            v.dedup();
+            v
+        };
+        let mut found: Vec<(Region, Region)> = Vec::new();
+        for (i, a) in info.iter().enumerate() {
+            let Some((dsi, invi, sli)) = a else { continue };
+            for s in 0..dsi.len() {
+                let ms = regions_of(&sli[s]);
+                let [m] = ms.as_slice() else { continue };
+                if !invi[s] {
+                    continue;
+                }
+                for (j, b) in info.iter().enumerate() {
+                    let Some((dsj, _, slj)) = b else { continue };
+                    for t in 0..dsj.len() {
+                        if (i == j && s == t) || !dsi[s].iter().any(|x| dsj[t].iter().any(|y| x.ties(y))) {
+                            continue;
+                        }
+                        for l in regions_of(&slj[t]) {
+                            found.push((l, *m));
+                        }
+                    }
+                }
+            }
+        }
+        if found.is_empty() {
+            return;
+        }
+        // What the declared types say: `&'r T` holds what `T` mentions, longer than `'r`.
+        fn facts(t: &RTy, out: &mut Vec<(Region, Region)>) {
+            match t {
+                RTy::Ref(r, _, i) => {
+                    let mut gs = Vec::new();
+                    i.regions(&mut gs);
+                    out.extend(gs.into_iter().map(|g| (g, *r)));
+                    facts(i, out);
+                }
+                RTy::Ptr(_, i) | RTy::Slice(i) | RTy::Array(i) => facts(i, out),
+                RTy::Tuple(ts) => ts.iter().for_each(|x| facts(x, out)),
+                RTy::Adt(_, a) => {
+                    for x in a {
+                        if let RArg::Ty(t) = x {
+                            facts(t, out);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut fs: Vec<(Region, Region)> = Vec::new();
+        tys.iter().for_each(|t| facts(t, &mut fs));
+        // Transitively.
+        loop {
+            let mut grew = false;
+            for (a, b) in fs.clone() {
+                for (c2, d2) in fs.clone() {
+                    if b == c2 && a != d2 && !fs.contains(&(a, d2)) {
+                        fs.push((a, d2));
+                        grew = true;
+                    }
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
+        let free = |r: Region| matches!(r, Region::Param(_));
+        let bound = |r: Region| matches!(r, Region::Bound(_));
+        for (l, m) in found {
+            if l == m || l == Region::Static || fs.contains(&(l, m)) {
+                continue;
+            }
+            let m2 = if bound(m) { Region::Static } else { m };
+            let alts: Vec<Region> = if bound(l) { fs.iter().filter(|(a, g)| *a == l && free(*g)).map(|x| x.1).collect() } else { vec![l] };
+            if alts.is_empty() {
+                // `'x: 'a` for a `for<'x>` and a free `'a`: nothing can show it.
+                if free(m) {
+                    self.out.push(Raw { kind: ErrorKind::EscapesClosure, node: at, local: None, sub: 0, key: 0 });
+                }
+                continue;
+            }
+            // (Between two free regions the creator would need their relation: not kept.)
+            if m2 == Region::Static && free(alts[0]) {
+                let mut r = cx.reqs.borrow_mut();
+                let v = r.entry(c).or_default();
+                if !v.iter().any(|q| q.node == at && q.alts == alts) {
+                    v.push(Req { alts, node: at });
+                }
+            }
+        }
+    }
+
+    /// In the function that passes a closure to a call: what the closure
+    /// requires of the callee's regions, with the regions the call is given.
+    fn check_closure_requirements(&mut self, d: DefId, args: &[Operand], st: &State) {
+        let cx = self.cx;
+        let Some(sig) = cx.sig(d) else { return };
+        if sig.inputs.len() != args.len() {
+            return;
+        }
+        for a in args {
+            let Operand::Use(p) = a else { continue };
+            let TyKind::Closure(c, _, _) = cx.tcx.kind(p.ty) else { continue };
+            let Some(reqs) = cx.reqs.borrow().get(&c).cloned() else { continue };
+            let mut given: Vec<(Region, Set)> = Vec::new();
+            for (j, t) in sig.inputs.iter().enumerate() {
+                let aty = match &args[j] {
+                    Operand::Use(p) => p.ty,
+                    Operand::Const(_, t) => *t,
+                };
+                if matches!(cx.tcx.kind(aty), TyKind::Closure(..)) {
+                    continue;
+                }
+                let mut ds = Vec::new();
+                desc(cx, t, aty, &mut ds);
+                let slots = self.operand(st, &args[j]);
+                if ds.len() != slots.len() {
+                    continue;
+                }
+                for (k, syms) in ds.iter().enumerate() {
+                    if let [Sym::Reg(r @ Region::Param(_))] = syms.as_slice() {
+                        given.push((*r, slots[k].clone()));
+                    }
+                }
+            }
+            for req in reqs {
+                // Each alternative that is not shown to fail makes it hold.
+                let mut failing: Vec<Set> = Vec::new();
+                let mut ok = false;
+                for alt in &req.alts {
+                    let mut ids: Set = Vec::new();
+                    for (r, s) in &given {
+                        if r == alt {
+                            union_into(&mut ids, s);
+                        }
+                    }
+                    let bad = ids.iter().any(|&l| {
+                        let loan = &self.loans[l as usize];
+                        loan.universal || !(loan.ignored || self.through_ref(&loan.place))
+                    });
+                    if bad { failing.push(ids) } else { ok = true }
+                }
+                if ok {
+                    continue;
+                }
+                for ids in failing {
+                    if ids.iter().any(|&l| self.loans[l as usize].universal) {
+                        self.out.push(Raw { kind: ErrorKind::EscapesFunction, node: req.node, local: None, sub: 0, key: 0 });
+                    }
+                    let locals: Set = ids.into_iter().filter(|&l| !self.loans[l as usize].universal).collect();
+                    self.flag_static(&locals, req.node);
+                }
+            }
+        }
     }
 
     /// Loans of the function's own data that must outlive `'static`.

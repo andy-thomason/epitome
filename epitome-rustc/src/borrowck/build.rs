@@ -2894,12 +2894,18 @@ impl<'a, 's> Builder<'a, 's> {
             let src = self.place_of_local(cap.local)?;
             // (A `use ||` closure clones what it uses, where it can.)
             let uses = self.ast.children(n).iter().any(|&c| self.ast.kind(c) == Kind::Keyword && self.ast.token(c).0 == "use");
+            // (What is not `UseCloned` is captured as by any closure.)
+            let was_use = uses;
             // (Before 2021 a closure moves the whole variable, not the fields it uses.)
             let precise = !matches!(self.cx.crates[self.cfg.krate as usize].edition, crate::lexer::Edition::E2015 | crate::lexer::Edition::E2018);
-            if (cap.by_value || is_move) && !uses && (!precise || !self.only_fields_used(n, cap.local)) {
+            let uses = uses && (precise || !matches!(self.tcx().kind(src.ty), TyKind::Tuple(_)) || self.solver.implements_lang(src.ty, "use_cloned"));
+            // (A `use ||` closure that moves a field of a variable not `UseCloned` takes all of it.)
+            let by_field_move = !precise && was_use && !uses && self.moves_a_field(n, cap.local);
+            let by_value = cap.by_value || by_field_move;
+            if (by_value || is_move) && !uses && (!precise || !self.only_fields_used(n, cap.local)) {
                 moved.push(src.ty);
             }
-            if cap.by_value && !uses && (!precise || !self.only_fields_used(n, cap.local)) {
+            if by_value && !uses && (!precise || !self.only_fields_used(n, cap.local)) {
                 ops.push(Operand::Use(src));
             } else {
                 // (Shared: whether it is changed through is not recorded.)
@@ -2957,6 +2963,30 @@ impl<'a, 's> Builder<'a, 's> {
         self.closures.push(n);
         self.assign(dest, Rvalue::Aggregate(AggKind::Closure(c), ops), n);
         Ok(())
+    }
+
+    /// Whether the closure `n` moves a field of the variable `local`: a field
+    /// of a type that is not `Copy`, written where a value is taken.
+    fn moves_a_field(&mut self, n: NodeId, local: NodeId) -> bool {
+        let ast = self.ast;
+        let mut stack = vec![(n, n)];
+        while let Some((x, parent)) = stack.pop() {
+            if ast.kind(x) == Kind::Field
+                && ast.children(x).first().is_some_and(|&b| {
+                    ast.kind(b) == Kind::PathExpr && matches!(ast.children(b).first().and_then(|&path| self.res(path)), Some(Res::Local(p)) if *p == local)
+                })
+                && matches!(ast.kind(parent), Kind::Tuple | Kind::Call | Kind::Array | Kind::FieldInit)
+                && !self.tables.adjustments.get(&x).is_some_and(|a| !a.is_empty())
+                && let Ok(t) = self.ty(x)
+                && !self.solver.may_be_copy(t)
+            {
+                return true;
+            }
+            for &c in ast.children(x) {
+                stack.push((c, x));
+            }
+        }
+        false
     }
 
     /// Whether the closure `n` uses the captured variable `local` only through

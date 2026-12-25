@@ -96,7 +96,6 @@ pin-macro/lifetime_errors_on_promotion_misusage.rs: no diagnostics (missing E071
 reborrow/custom_marker_coerce_shared_move_no_conflict.rs: no diagnostics (missing E0505@24)
 rfcs/rfc-2528-type-changing-struct-update/lifetime-update.rs: no diagnostics (missing E0597@19)
 span/borrowck-call-is-borrow-issue-12224.rs: no diagnostics (missing E0505@55 E0507@57)
-span/dropck_misc_variants.rs: no diagnostics (missing E0597@24)
 span/wf-method-late-bound-regions.rs: no diagnostics (missing E0597@20)
 traits/associated_type_bound/check-trait-object-bounds-3.rs: no diagnostics (missing E0597@15)
 traits/object/issue-44454-2.rs: no diagnostics (missing E0521@16)

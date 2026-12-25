@@ -131,7 +131,7 @@ pub struct Builder<'a, 's> {
 }
 
 /// Whether a type has a projection in it.
-fn has_proj(tcx: &TyCtxt, t: Ty) -> bool {
+pub(super) fn has_proj(tcx: &TyCtxt, t: Ty) -> bool {
     match tcx.kind(t) {
         TyKind::Projection(..) => true,
         TyKind::Tuple(l) | TyKind::Adt(_, l) | TyKind::Opaque(_, l) => tcx.tys(l).into_iter().any(|x| has_proj(tcx, x)),

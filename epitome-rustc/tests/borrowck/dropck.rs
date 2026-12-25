@@ -84,3 +84,16 @@ fn guard_ref_bindings(res: &Result<u8, &u8>) {
         _ => unreachable!(),
     }
 }
+
+// A field whose type is a projection of a type parameter that normalizes to a
+// type with a destructor.
+trait Assoc { type As; }
+impl<T> Assoc for T { type As = Sc2<T>; }
+struct Sc2<T>(T);
+impl<T> Drop for Sc2<T> { fn drop(&mut self) {} }
+struct WrapA<A: Assoc>(<A as Assoc>::As);
+fn projection_field() {
+    let (_w, bomb);
+    bomb = [0u8];
+    _w = WrapA::<&[u8]>(Sc2(&bomb)); //~ E0597
+}

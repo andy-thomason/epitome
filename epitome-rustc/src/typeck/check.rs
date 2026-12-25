@@ -4991,6 +4991,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             self.try_blocks = saved_try;
             self.loops = saved_loops;
             let id = tcx.closure_id((self.k, self.file, n));
+            self.closures.push(id);
             return self.mk(TyKind::GenBlock(id, yields, tcx.identity_args(self.owner), keyword("async")));
         }
         self.stmts(&stmts, expect)

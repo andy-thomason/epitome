@@ -109,6 +109,8 @@ pub(crate) struct AsyncFrame {
     pub root: NodeId,
     /// Its own future (what a recursive call makes: held in a stack slot for a moment, not across a suspension).
     pub own: crate::ty::ClosureId,
+    /// A `gen` body: it yields `Some(value)` and finishes with `None`, not `Poll`.
+    pub gen_body: bool,
 }
 
 pub(crate) struct Fx<'c, 'a, 's, 'm> {
@@ -297,7 +299,7 @@ pub(crate) fn lower_fn(cx: &Cx, m: &mut Module, it: Item, decl: &Decl, owns_env:
     // An `async fn` only makes its future, which holds the parameters.
     let asyncfn = closure.is_none()
         && ast.kind(node) == Kind::Fn
-        && matches!(tcx.kind(decl.abi.output), TyKind::AsyncBlock(c, _, _) if tcx.closure_at(c).2 == node);
+        && matches!(tcx.kind(decl.abi.output), TyKind::AsyncBlock(c, _, _) | TyKind::GenBlock(c, _, _, _) if tcx.closure_at(c).2 == node);
     let mut param_slots: Vec<Place> = Vec::new();
     for (i, &p) in pnodes.iter().enumerate() {
         let t = decl.abi.inputs[i + skip];
@@ -463,10 +465,12 @@ fn lower_async(cx: &Cx, m: &mut Module, it: Item, decl: &Decl) -> R<Lowered> {
         (_, Repr::Zst) => Ret::Void,
     };
     let frame = fx.b.param(ir_param);
-    let cxp = fx.b.param(ir_param + 1);
     let fty = fx.pointee(decl.abi.inputs[0]).ok_or("poll without its future")?;
+    // (A `gen` body is given no `Context`.)
+    let cxp = if matches!(tcx.kind(fty), TyKind::GenBlock(..)) { frame } else { fx.b.param(ir_param + 1) };
     let fl = fx.layout(fty)?;
     let (state_off, lp_off, ups_off) = (fl.offset(0), fl.offset(1), fl.offset(2));
+    let gen_body = matches!(tcx.kind(fty), TyKind::GenBlock(..));
     let i32t = fx.b.module().types.int(32);
     // The dispatch: a first poll makes the room for the slots, then
     // everything enters through `enter`, which finds it and jumps to where
@@ -485,7 +489,7 @@ fn lower_async(cx: &Cx, m: &mut Module, it: Item, decl: &Decl) -> R<Lowered> {
     let lp = fx.load_imm(ptr, lp_at, 8);
     let running = fx.b.const_int(i32t, 2);
     fx.store_imm(running, at, 4);
-    fx.asy = Some(AsyncFrame { frame, cx: cxp, state_off, enter, lp, cursor: 0, awaits: Vec::new(), root: body_node, own: c });
+    fx.asy = Some(AsyncFrame { frame, cx: cxp, state_off, enter, lp, cursor: 0, awaits: Vec::new(), root: body_node, own: c, gen_body });
     let ups_ty = fx.field_ty(fty, 0, 2)?;
     let ups_addr = fx.offset(frame, ups_off);
     let ups = Place { addr: ups_addr, meta: None, ty: ups_ty };
@@ -534,6 +538,21 @@ fn lower_async(cx: &Cx, m: &mut Module, it: Item, decl: &Decl) -> R<Lowered> {
         fx.move_out(body_node, p)?;
     }
     fx.ret_value(v)?;
+    // A `gen` body resumed after it finished gives `None` again; one
+    // resumed while it was running (after a panic) panics.
+    let mut gen_cases = Vec::new();
+    if gen_body {
+        let done = fx.new_block("gen.done");
+        let poisoned = fx.new_block("gen.poisoned");
+        gen_cases.push((1i64, done));
+        gen_cases.push((2i64, poisoned));
+        fx.b.at(done);
+        fx.set_state(1);
+        let none = fx.poll_value(None)?;
+        fx.ret_operand(none, false)?;
+        fx.b.at(poisoned);
+        fx.panic_str("`gen fn` should just keep returning `None` after panicking")?;
+    }
     // The room for the slots (as many bytes as the body made), zeroed,
     // made by the first poll; and the dispatch.
     let (cursor, awaits) = {
@@ -552,6 +571,7 @@ fn lower_async(cx: &Cx, m: &mut Module, it: Item, decl: &Decl) -> R<Lowered> {
     fx.b.at(enter);
     let mut cases = vec![(0i64, start)];
     cases.extend(awaits);
+    cases.extend(gen_cases);
     fx.b.switch(st, bad, &cases);
     fx.b.at(bad);
     fx.trap();
@@ -1077,7 +1097,7 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
         let here = self.b.current_block();
         let i8t = self.i8t();
         // In an `async` body: a slot of the frame, which lasts while it waits.
-        if self.asy.as_ref().is_some_and(|a| !matches!(self.cx.tcx.kind(t), TyKind::AsyncBlock(c2, _, _) if c2 == a.own)) {
+        if self.asy.as_ref().is_some_and(|a| !matches!(self.cx.tcx.kind(t), TyKind::AsyncBlock(c2, _, _) | TyKind::GenBlock(c2, _, _, _) if c2 == a.own)) {
             let addr = self.frame_slot(l.size.max(1), l.align.max(1))?;
             return Ok(Place { addr, meta: None, ty: t });
         }
@@ -1201,6 +1221,32 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
                 self.b.unreachable();
             }
         }
+    }
+
+    /// Panics with the `&'static str` `msg` (`core::panicking::panic`); traps if there is none.
+    pub fn panic_str(&mut self, msg: &str) -> R<()> {
+        let tcx = self.cx.tcx;
+        let r = self.cx.r;
+        let f = (0..r.defs.len() as u32).map(DefId).find(|&d| r.defs[d.0 as usize].kind == DefKind::Fn && r.def_path(d) == "core::panicking::panic");
+        match f {
+            Some(d) if !self.cx.immediate_abort => {
+                let t = tcx.mk(TyKind::Ref(Mutbl::Not, tcx.mk(TyKind::Str)));
+                let init = self.b.module().const_bytes(msg.as_bytes());
+                let name = format!("{}.panic.{}", self.fname, self.strings);
+                self.strings += 1;
+                let g = epitome_ir::module::Global::builder(&name).init(init).constant().linkage(Linkage::Private).align(1).build(self.b.module());
+                let addr = self.b.module().global_value(g);
+                let l = self.usize_const(msg.len() as u64);
+                let s = self.fat(t, addr, l)?;
+                self.call_def(d, Vec::new(), vec![s], None)?;
+                if !self.terminated() {
+                    self.b.unreachable();
+                    self.dead();
+                }
+            }
+            _ => self.trap(),
+        }
+        Ok(())
     }
 
     /// `llvm.trap`, then nothing more in this block.
@@ -1505,7 +1551,7 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
                 let tys = self.cx.lcx.upvar_tys(c, l).ok_or("closure captures not known")?;
                 tys.get(i).copied().ok_or_else(|| "no such capture".into())
             }
-            TyKind::AsyncBlock(c, _, l) => {
+            TyKind::AsyncBlock(c, _, l) | TyKind::GenBlock(c, _, l, _) => {
                 let (upvars, _) = self.cx.lcx.async_parts(c, l).ok_or("async captures not known")?;
                 Ok(match i {
                     0 => tcx.mk(TyKind::Uint(crate::ty::UintTy::U32)),
@@ -1774,7 +1820,7 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
                         once.or_else(|| it.and_then(|i| cx.fns.get(&i))).map(|d| d.g)
                     }
                     // An `async` body's `poll`.
-                    TyKind::AsyncBlock(c, _, l) => cx.async_owner(c).and_then(|o| cx.fns.get(&Item::Closure(c, o, l))).map(|d| d.g),
+                    TyKind::AsyncBlock(c, _, l) | TyKind::GenBlock(c, _, l, _) => cx.async_owner(c).and_then(|o| cx.fns.get(&Item::Closure(c, o, l))).map(|d| d.g),
                     // A function item's: its shim.
                     TyKind::FnDef(..) => cx.fnshim.get(&t).map(|d| d.g),
                     _ => None,
@@ -2203,6 +2249,7 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             }
             Kind::Closure => self.closure_expr(n),
             Kind::Await => self.await_expr(n),
+            Kind::Yield => self.yield_expr(n),
             Kind::Builtin => match ast.token(kids[0]).0 {
                 "offset_of" => {
                     // The offsets of the fields along the path, added.
@@ -2244,9 +2291,11 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
         }
         let mut o = self.operand_of(v)?;
         // An `async` body returns `Poll::Ready(value)` and is finished.
-        if self.asy.is_some() {
+        if let Some(a) = &self.asy {
+            let gen_body = a.gen_body;
             self.set_state(1);
-            o = self.poll_value(Some(o))?;
+            // (A `gen` body returns `()`: `None`.)
+            o = self.poll_value(if gen_body { None } else { Some(o) })?;
         }
         self.ret_operand(o, true)
     }
@@ -2265,7 +2314,13 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
     pub fn poll_value(&mut self, ready: Option<Operand>) -> R<Operand> {
         let t = self.ret_ty;
         let p = self.temp(t)?;
-        let v = self.lang_variant(t, if ready.is_some() { "Ready" } else { "Pending" })?;
+        let gen_body = self.asy.as_ref().is_some_and(|a| a.gen_body);
+        let v = self.lang_variant(t, match (gen_body, ready.is_some()) {
+            (true, true) => "Some",
+            (true, false) => "None",
+            (false, true) => "Ready",
+            (false, false) => "Pending",
+        })?;
         if let Some(o) = ready {
             let f = self.field(p, v, 0)?;
             self.store(Operand { ty: f.ty, v: o.v }, f)?;
@@ -2429,10 +2484,11 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
     fn block(&mut self, n: NodeId) -> R<Pv> {
         let ast = self.body.ast;
         let kids = self.kids(n);
-        if kids.iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == "gen") {
-            return Err("`gen` blocks are not supported yet".into());
+        let is_gen = kids.iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == "gen");
+        if is_gen && kids.iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == "async") {
+            return Err("`async gen` blocks are not supported yet".into());
         }
-        if kids.iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == "async") && !self.asy.as_ref().is_some_and(|a| a.root == n) {
+        if kids.iter().any(|&c| ast.kind(c) == Kind::Keyword && matches!(ast.token(c).0, "async" | "gen")) && !self.asy.as_ref().is_some_and(|a| a.root == n) {
             return self.async_block_expr(n);
         }
         if kids.iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == "try") {
@@ -2836,7 +2892,7 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
     fn async_block_expr(&mut self, n: NodeId) -> R<Pv> {
         let tcx = self.cx.tcx;
         let t = self.ty(n)?;
-        let TyKind::AsyncBlock(c, _, _) = tcx.kind(t) else { return Err("`async` block of no future type".into()) };
+        let (TyKind::AsyncBlock(c, _, _) | TyKind::GenBlock(c, _, _, _)) = tcx.kind(t) else { return Err("`async` block of no future type".into()) };
         let caps = self.cx.typeck.captures.get(&c).cloned().unwrap_or_default();
         let p = self.temp(t)?;
         let state = self.field(p, 0, 0)?;
@@ -2861,6 +2917,31 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             self.store(Operand { ty: fp.ty, v: o.v }, fp)?;
         }
         Ok(Pv::Val(Operand { ty: t, v: self.load(p)?.v }))
+    }
+
+    /// `yield e` in a `gen` body: the body returns `Some(e)`, to be resumed
+    /// from here by the next call of `next`.
+    fn yield_expr(&mut self, n: NodeId) -> R<Pv> {
+        if !self.asy.as_ref().is_some_and(|a| a.gen_body) {
+            return Err("`yield` outside a `gen` body".into());
+        }
+        let kids = self.kids(n);
+        let ast = self.body.ast;
+        let v = match kids.iter().copied().find(|&c| super::pat::is_expr(ast.kind(c))) {
+            Some(e) => {
+                let o = self.expr(e)?;
+                self.operand_of(o)?
+            }
+            None => self.unit(),
+        };
+        let state = 3 + self.asy.as_ref().unwrap().awaits.len() as i64;
+        self.set_state(state);
+        let some = self.poll_value(Some(v))?;
+        self.ret_operand(some, false)?;
+        let resume = self.new_block("yield.resume");
+        self.b.at(resume);
+        self.asy.as_mut().unwrap().awaits.push((state, resume));
+        Ok(Pv::Val(self.unit()))
     }
 
     /// `e.await` in an `async` body: the future is kept in a slot of the
@@ -4375,6 +4456,18 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             let recv = Operand { ty: tcx.mk(TyKind::Ref(Mutbl::Mut, t0)), v: args[0].v };
             let g = decl.g;
             return self.emit_call(&decl.abi, |b, a| b.call(g, a), vec![recv, args[1]]);
+        }
+        // `Iterator::next` of a `gen` body: its function.
+        if name == "next"
+            && args.len() == 1
+            && let Some(&t0) = targs.first()
+            && let TyKind::GenBlock(c, _, l, false) = tcx.kind(t0)
+        {
+            let owner = self.cx.async_owner(c).ok_or("async body without an owner")?;
+            let decl = self.cx.fns.get(&Item::Closure(c, owner, l)).cloned().ok_or("async body was not declared")?;
+            let recv = Operand { ty: tcx.mk(TyKind::Ref(Mutbl::Mut, t0)), v: args[0].v };
+            let g = decl.g;
+            return self.emit_call(&decl.abi, |b, a| b.call(g, a), vec![recv]);
         }
         if matches!(name, "call" | "call_mut" | "call_once") && args.len() == 2 {
             // The arguments come as a tuple.

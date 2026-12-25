@@ -742,6 +742,60 @@ impl B<'_, '_, '_> {
     }
 }
 
+/// The regions named in each part of the header of the impl a method is in: the trait reference
+/// (before `for`) and the self type. `None` if the header cannot be read.
+fn impl_header_parts(cx: &Cx<'_, '_>, owner: crate::resolve::DefId, sig: &crate::regions::sig::FnRegions) -> Option<Vec<Vec<Region>>> {
+    let p = crate::regions::sig::parent_of(cx.r, owner)?;
+    let pd = &cx.r.defs[p.0 as usize];
+    if pd.kind != crate::resolve::DefKind::Impl {
+        return None;
+    }
+    let ast = &cx.crates[pd.krate as usize].files[pd.file as usize].ast;
+    let toks = &ast.tokens;
+    let mut i = ast.node(pd.node).first as usize;
+    let end = (ast.node(pd.node).end as usize).min(toks.len());
+    while i < end && toks[i].0 != "impl" {
+        i += 1;
+    }
+    i += 1;
+    if toks.get(i).map(|t| t.0) == Some("<") {
+        let mut depth = 0i32;
+        while i < end {
+            match toks[i].0 {
+                "<" => depth += 1,
+                ">" => depth -= 1,
+                ">>" => depth -= 2,
+                _ => {}
+            }
+            i += 1;
+            if depth <= 0 {
+                break;
+            }
+        }
+    }
+    let mut parts: Vec<Vec<Region>> = vec![Vec::new()];
+    while i < end {
+        let t = toks[i].0;
+        if t == "where" || t == "{" {
+            break;
+        }
+        if t == "for" && toks.get(i + 1).map(|t| t.0) != Some("<") {
+            parts.push(Vec::new());
+        } else if t.starts_with('\'') {
+            if t == "'static" {
+                parts.last_mut()?.push(Region::Static);
+            } else if t == "'_" {
+                return None;
+            } else {
+                let k = sig.lifetimes.iter().position(|l| l.parent && l.name.trim_start_matches('\'') == t.trim_start_matches('\''))?;
+                parts.last_mut()?.push(Region::Param(k as u32));
+            }
+        }
+        i += 1;
+    }
+    Some(parts)
+}
+
 /// The universal regions of a signature and what is known of them.
 fn universals(cx: &Cx<'_, '_>, cfg: &Cfg) -> (FastMap<Region, u32>, Universals, Option<std::rc::Rc<crate::regions::sig::FnRegions>>) {
     let mut uni: FastMap<Region, u32> = FastMap::default();
@@ -835,12 +889,33 @@ fn universals(cx: &Cx<'_, '_>, cfg: &Cfg) -> (FastMap<Region, u32>, Universals, 
             rel.add(x as usize, y as usize);
         }
     }
-    // (What an impl's header implies is not read: its regions are taken as tied.)
+    // An impl's header implies bounds: the regions written in one part of it (the trait reference,
+    // the self type) are taken as tied among themselves; those of different parts are not related.
+    // An anonymous region, or a header that cannot be read, ties everything (as before).
     let from_impl = sig.lifetimes.iter().any(|l| l.parent) || uni.keys().any(|r| matches!(r, Region::ImplAnon(_)));
     if from_impl {
-        for a in 0..uni.len() {
-            for b2 in 0..uni.len() {
-                rel.add(a, b2);
+        let mut tie_all = uni.keys().any(|r| matches!(r, Region::ImplAnon(_)));
+        if !tie_all {
+            match impl_header_parts(cx, cfg.owner, &sig) {
+                Some(parts) => {
+                    for part in parts {
+                        for &a in &part {
+                            for &b2 in &part {
+                                if let (Some(&x), Some(&y)) = (uni.get(&a), uni.get(&b2)) {
+                                    rel.add(x as usize, y as usize);
+                                }
+                            }
+                        }
+                    }
+                }
+                None => tie_all = true,
+            }
+        }
+        if tie_all {
+            for a in 0..uni.len() {
+                for b2 in 0..uni.len() {
+                    rel.add(a, b2);
+                }
             }
         }
     }

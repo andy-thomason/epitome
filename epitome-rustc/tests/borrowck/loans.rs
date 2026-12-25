@@ -463,3 +463,27 @@ fn store_in_param(s: &mut ParamHolder, v: &mut &u32) {
     *v = &x; //~ E0597
     s.f = &3;
 }
+
+// A closure that matches an enum with several variants captures the whole
+// enum, not the fields of one variant.
+enum CaptureEnum {
+    A((u32, u32)),
+    B,
+}
+fn closure_pattern_captures_enum() {
+    let mut r = CaptureEnum::A((0, 0));
+    let mut f = || {
+        match r {
+            CaptureEnum::A((ref mut a, _)) => *a = 1,
+            CaptureEnum::B => {}
+        }
+    };
+    let mut g = || { //~ E0499
+        match r {
+            CaptureEnum::A((_, ref mut b)) => *b = 2,
+            CaptureEnum::B => {}
+        }
+    };
+    f();
+    g();
+}

@@ -4118,7 +4118,7 @@ pub fn closure_uses(cfgs: &[Cfg], tcx: &TyCtxt) -> FastMap<ClosureId, Vec<UpvarU
             let Some(&(_, by_value, _)) = cfg.upvars.get(*i as usize) else { return };
             let start = if by_value { 1 } else { 2 };
             let rest = p.proj.get(start..).unwrap_or(&[]);
-            let path: Vec<Proj> = rest.iter().take_while(|x| matches!(x, Proj::Field(..) | Proj::Deref | Proj::Downcast(_))).cloned().collect();
+            let path: Vec<Proj> = rest.iter().take_while(|x| matches!(x, Proj::Field(..) | Proj::Deref)).cloned().collect();
             let u = &mut uses[*i as usize];
             u.used = true;
             if u.first.is_none() {

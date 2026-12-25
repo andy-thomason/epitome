@@ -2630,8 +2630,14 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         let regions = self.user_regions(at, *d);
                         let tys = self.cx.tcx.tys(*targs);
                         // (A trait method: what the impl it runs says of its `Self`, as `dyn Trait + 'static`.)
-                        let target = if crate::mono::trait_of(self.cx.r, *d).is_some() { solver.resolve_method(*d, &tys).map_or(*d, |x| x.0) } else { *d };
-                        self.static_requirements(target, args, &st, *term_node, &user, &regions);
+                        let tr = crate::mono::trait_of(self.cx.r, *d);
+                        let target = if tr.is_some() { solver.resolve_method(*d, &tys).map_or(*d, |x| x.0) } else { *d };
+                        // (A default method: what the impl's header says of the trait's parameters.)
+                        let header = match tr {
+                            Some(tr) if target == *d => self.impl_static(solver, tr, &tys),
+                            _ => Vec::new(),
+                        };
+                        self.static_requirements(target, args, &st, *term_node, &user, &regions, &header);
                     }
                 }
                 Term::Switch { discr: Operand::Use(p), .. } => {
@@ -2958,9 +2964,38 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         }
     }
 
+    /// The slots of a trait's parameters that the header of the impl a call
+    /// of its method runs names `'static` (`impl DebugWith<dyn Ctx> for Foo`).
+    fn impl_static(&self, solver: &mut Solver<'_, '_>, tr: DefId, tys: &[Ty]) -> Vec<(ParamId, u32)> {
+        use crate::typeck::ImplSource;
+        let cx = self.cx;
+        let params = cx.tcx.all_params(tr);
+        if tys.len() < params.len() || params.is_empty() {
+            return Vec::new();
+        }
+        let Some(ImplSource::Impl(i, _)) = solver.select(tys[0], tr, &tys[1..params.len()]) else { return Vec::new() };
+        let Some(h) = sig::impl_header(cx.crates, cx.r, cx.tcx, cx.tcx.impls[i].def) else { return Vec::new() };
+        let mut out = Vec::new();
+        for (j, (a, &ty)) in h.iter().zip(tys).enumerate() {
+            if let RArg::Ty(t) = a {
+                let mut ds = Vec::new();
+                desc(cx, t, ty, &mut ds);
+                if ds.len() as u32 != cx.slots(ty) {
+                    continue;
+                }
+                for (k, syms) in ds.iter().enumerate() {
+                    if syms.iter().any(|s| matches!(s, Sym::Reg(Region::Static))) {
+                        out.push((params[j], k as u32));
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// A call whose signature wants `'static` (`&'static T`, `F: 'static`) of
     /// an argument that holds a borrow of the function's own data.
-    fn static_requirements(&mut self, d: DefId, args: &[Operand], st: &State, at: NodeId, user: &[(ParamId, Vec<bool>)], regions: &[Region]) {
+    fn static_requirements(&mut self, d: DefId, args: &[Operand], st: &State, at: NodeId, user: &[(ParamId, Vec<bool>)], regions: &[Region], header: &[(ParamId, u32)]) {
         let cx = self.cx;
         let Some(sig) = cx.sig(d) else { return };
         if sig.inputs.len() != args.len() {
@@ -2983,7 +3018,8 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     Sym::Reg(Region::Static) => true,
                     // (`'a: 'static`.)
                     Sym::Reg(r) => sig.outlives.iter().any(|(x, y)| x == r && *y == Region::Static),
-                    Sym::Par(p, _) | Sym::ParAny(p) => statics.contains(p),
+                    Sym::Par(p, k) => statics.contains(p) || header.contains(&(*p, *k)),
+                    Sym::ParAny(p) => statics.contains(p),
                 });
                 // (What the source's own type arguments name: a parameter's
                 // borrow may be the very lifetime it names.)

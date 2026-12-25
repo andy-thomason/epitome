@@ -34,6 +34,16 @@ pub struct Cx<'a, 's> {
     pub index: &'a Index<'s>,
 }
 
+impl Cx<'_, '_> {
+    /// An enum of one variant that is not `#[non_exhaustive]`: it has no
+    /// discriminant to read.
+    pub fn no_discriminant(&self, d: DefId) -> bool {
+        let Some(adt) = self.tcx.adts.get(&d) else { return false };
+        let def = &self.r.defs[d.0 as usize];
+        adt.variants.len() == 1 && !crate::session::has_attribute(&self.crates[def.krate as usize].files[def.file as usize].ast, def.node, "non_exhaustive")
+    }
+}
+
 struct Scope {
     /// Locals declared in it, in order.
     locals: Vec<Local>,
@@ -2879,7 +2889,7 @@ impl<'a, 's> Builder<'a, 's> {
     fn test_variant(&mut self, p: &Place, v: u32, fail: Option<Block>, node: NodeId) {
         // (An enum of one variant has no discriminant to read.)
         if let TyKind::Adt(d, _) = self.tcx().kind(p.ty)
-            && self.tcx().adts[&d].variants.len() == 1
+            && self.cx.no_discriminant(d)
         {
             return;
         }

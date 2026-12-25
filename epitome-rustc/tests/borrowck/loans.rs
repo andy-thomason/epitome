@@ -536,3 +536,24 @@ async fn await_output_keeps_the_borrow() {
     };
     drop(x);
 }
+
+// `T: 'a, 'a: 'b` with `'b` written in the turbofish: the caller lifetime.
+fn outlives_indir<'a: 'b, 'b, T: 'a>(_x: T) {}
+fn outlives_written<'b>() {
+    outlives_indir::<'_, 'b, _>(&mut 1u32); //~ E0716
+}
+
+// A `#[non_exhaustive]` enum of one variant still has its discriminant read.
+#[non_exhaustive]
+enum OneVariant {
+    V(u32),
+}
+fn non_exhaustive_discriminant() {
+    let mut x = OneVariant::V(1);
+    let y = &mut x;
+    match x { //~ E0503
+        OneVariant::V(_) => {}
+        _ => {}
+    }
+    drop(y);
+}

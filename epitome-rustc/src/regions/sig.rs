@@ -1264,3 +1264,35 @@ impl FnRegions {
         s
     }
 }
+
+/// The declared type of a `static` or `const` (elided regions are `'static`).
+pub fn item_ty<'s>(crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt<'s>, d: DefId) -> Option<RTy> {
+    let def = &r.defs[d.0 as usize];
+    if !matches!(def.kind, DefKind::Static | DefKind::Const) {
+        return None;
+    }
+    let (k, f) = (def.krate as usize, def.file as usize);
+    let ast = &crates[k].files[f].ast;
+    let mut b = B {
+        r,
+        crates,
+        tcx,
+        k,
+        file: f,
+        scope: Vec::new(),
+        subst: FastMap::default(),
+        elide_to: Some(Region::Static),
+        elided: 0,
+        bound: 0,
+        seen: Vec::new(),
+        inputs: false,
+        under_ref: 0,
+        under_box: 0,
+        self_by_ref: false,
+        tie_output: false,
+        header: None,
+        expanding: Vec::new(),
+    };
+    let t = *ast.children(def.node).iter().find(|&&t| is_type(ast.kind(t)))?;
+    Some(b.ty(t, None))
+}

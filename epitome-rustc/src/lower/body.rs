@@ -3073,6 +3073,10 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
         let (poll, l) = *calls.first().ok_or("`.await` without its `poll`")?;
         let l = self.sub_list(l);
         let fut = self.expr(kids[0])?;
+        // (A place awaited is moved out of: its own drop must not run again.)
+        if let Pv::Place(p) = fut {
+            self.move_out(kids[0], p)?;
+        }
         let fut = self.operand_of(fut)?;
         let slot = self.temp(fut.ty)?;
         self.store(fut, slot)?;

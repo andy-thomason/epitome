@@ -388,6 +388,8 @@ struct Ev {
     writes: Vec<usize>,
     /// Written as a whole.
     kills: Vec<usize>,
+    /// A copy of one slot, whole, to another (destination, source): free if they share a place.
+    copy: Option<(usize, usize)>,
 }
 
 fn exact(v: &Value, size: Option<u64>, slots: &[Slot], map: &FastMap<u32, usize>) -> Option<usize> {
@@ -416,6 +418,13 @@ fn events(f: &Function, t: &Taint, info: &Info, slots: &[Slot], map: &FastMap<u3
                 e.reads = members(&t.of(&c.args[1].value));
                 e.writes = members(&t.of(&c.args[0].value));
                 e.kills.extend(exact(&c.args[0].value, info.len[i.index()], slots, map));
+                if let (Some(d), Some(sr)) = (exact(&c.args[0].value, info.len[i.index()], slots, map), exact(&c.args[1].value, info.len[i.index()], slots, map))
+                    && d != sr
+                    && slots[d].size == slots[sr].size
+                    && info.len[i.index()] == Some(slots[d].size)
+                {
+                    e.copy = Some((d, sr));
+                }
             }
             Ck::Set if !c.args.is_empty() => {
                 e.writes = members(&t.of(&c.args[0].value));
@@ -914,11 +923,30 @@ fn allocate_slots(m: &mut Module, f: &mut Function, slots: &[Slot], suspends: &[
             for &s in e.reads.iter().chain(&e.writes).chain(&e.kills) {
                 add(&mut u, s);
             }
-            let ms = members(&u);
-            if ms.len() > 1 {
-                for &s in &ms {
-                    if s < ns {
-                        or(&mut conflict[s], &u);
+            let mut cliques = Vec::new();
+            if let Some((d, sr)) = e.copy {
+                // (The two of a copy may share a place, unless the source is wanted after.)
+                let wanted_after = has(&live, sr) && has(init_a, sr);
+                u[d / 64] &= !(1u64 << (d % 64));
+                u[sr / 64] &= !(1u64 << (sr % 64));
+                let (mut ud, mut us) = (u.clone(), u.clone());
+                add(&mut ud, d);
+                add(&mut us, sr);
+                if wanted_after {
+                    add(&mut ud, sr);
+                }
+                cliques.push(ud);
+                cliques.push(us);
+            } else {
+                cliques.push(u);
+            }
+            for u in cliques {
+                let ms = members(&u);
+                if ms.len() > 1 {
+                    for &s in &ms {
+                        if s < ns {
+                            or(&mut conflict[s], &u);
+                        }
                     }
                 }
             }
@@ -936,15 +964,41 @@ fn allocate_slots(m: &mut Module, f: &mut Function, slots: &[Slot], suspends: &[
     let mut order: Vec<usize> = (0..ns).filter(|&s| in_frame[s]).collect();
     order.sort_by_key(|&s| (std::cmp::Reverse(everywhere[s]), std::cmp::Reverse(slots[s].align), std::cmp::Reverse(slots[s].size), s));
     let mut place: Vec<Option<u64>> = vec![None; ns];
+    // The copies of a whole slot to another: they share a place if they can.
+    let mut copies: Vec<(InstId, usize, usize)> = Vec::new();
+    for &b in &g.order {
+        for &i in &f.blocks[b].insts {
+            if let Some(e) = &evs[i.index()]
+                && let Some((d, sr)) = e.copy
+            {
+                copies.push((i, d, sr));
+            }
+        }
+    }
     let mut align = 1u64;
     let mut end = 0u64;
     for &s in &order {
         let a = slots[s].align;
         // The slots in the way.
+        let hard = |t: usize| everywhere[s] || everywhere[t] || has(&conflict[s], t) || has(&conflict[t], s);
+        let partners: Vec<usize> = copies.iter().filter_map(|&(_, d, sr)| if d == s { Some(sr) } else if sr == s { Some(d) } else { None }).collect();
+        // The place of a copy's other end, if nothing else is in the way there.
+        let mut shared = None;
+        for &t in &partners {
+            if let Some(off) = place[t]
+                && slots[t].size == slots[s].size
+                && off % a == 0
+                && !hard(t)
+                && !order.iter().any(|&u| u != t && place[u].is_some_and(|o| hard(u) && o < off + slots[s].size && off < o + slots[u].size))
+            {
+                shared = Some(off);
+                break;
+            }
+        }
         let mut taken: Vec<(u64, u64)> = Vec::new();
         for &t in &order {
             if let Some(off) = place[t]
-                && (everywhere[s] || everywhere[t] || has(&conflict[s], t) || has(&conflict[t], s))
+                && (hard(t) || partners.contains(&t))
             {
                 taken.push((off, off + slots[t].size));
             }
@@ -957,7 +1011,7 @@ fn allocate_slots(m: &mut Module, f: &mut Function, slots: &[Slot], suspends: &[
             }
             at = at.max(hi);
         }
-        let at = round(at, a);
+        let at = shared.unwrap_or(round(at, a));
         place[s] = Some(at);
         end = end.max(at + slots[s].size);
         align = align.max(a);
@@ -982,9 +1036,11 @@ fn allocate_slots(m: &mut Module, f: &mut Function, slots: &[Slot], suspends: &[
         f.locals[l.index()].ty = ptr;
         moved.push(d);
     }
+    // (A copy to the place it is from is no copy.)
+    let free: Vec<InstId> = copies.iter().filter(|&&(_, d, sr)| in_frame[d] && in_frame[sr] && place[d] == place[sr]).map(|c| c.0).collect();
     for b in f.layout.clone() {
         if b != enter {
-            f.blocks[b.index()].insts.retain(|i| !moved.contains(i));
+            f.blocks[b.index()].insts.retain(|i| !moved.contains(i) && !free.contains(i));
         }
     }
     let list = &mut f.blocks[enter.index()].insts;

@@ -532,6 +532,10 @@ pub fn check<'b, 's>(cx: &Cx<'_, 's>, cfg: &Cfg, solver: &mut Solver<'b, 's>, or
             }
         }
     }
+    // (In a constant, a borrow of what has a `Drop` impl is promoted too.)
+    if const_mode {
+        droppy.clear();
+    }
     let mut an = An::new(cx, cfg, &droppy);
     an.const_mode = const_mode;
     an.original = Some(original);

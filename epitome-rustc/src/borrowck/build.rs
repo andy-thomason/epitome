@@ -1370,6 +1370,10 @@ impl<'a, 's> Builder<'a, 's> {
             if n != root && matches!(ast.kind(n), Kind::Fn | Kind::Struct | Kind::Union | Kind::Enum | Kind::Trait | Kind::Impl | Kind::Mod | Kind::Const | Kind::Static) {
                 continue;
             }
+            // (Control flow makes the value hard to know: accept.)
+            if matches!(ast.kind(n), Kind::Loop | Kind::While | Kind::For | Kind::If | Kind::Match) {
+                return false;
+            }
             stack.extend_from_slice(ast.children(n));
             if matches!(ast.kind(n), Kind::Call | Kind::MethodCall | Kind::StructExpr | Kind::Tuple | Kind::Array | Kind::ArrayRepeat)
                 && let Some(Some(t)) = types.get(n.0 as usize)

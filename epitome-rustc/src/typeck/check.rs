@@ -604,24 +604,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 || match ast.kind(up) {
                     // (`let P = *v`: a pattern that binds by move takes the value.)
                     Kind::Unary
-                        if parent_of.get(&up).is_some_and(|&l| ast.kind(l) == Kind::Let && ast.children(l).last() == Some(&up) && {
-                            let mut stack = vec![ast.children(l)[0]];
-                            let mut moves = false;
-                            while let Some(q) = stack.pop() {
-                                if ast.kind(q) == Kind::IdentPat && !ast.tokens_of(q).iter().any(|t| t.0 == "ref") {
-                                    let ty = self.types.get(&q).copied().map(|t| self.infer.resolve(t));
-                                    moves |= match (ty, copy) {
-                                        (Some(t), Some(cp)) => !matches!(self.tcx.kind(t), TyKind::Ref(Mutbl::Not, _)) && !self.select(t, cp, &[], 0).holds(),
-                                        _ => false,
-                                    };
-                                }
-                                stack.extend_from_slice(ast.children(q));
-                            }
-                            moves
-                        }) =>
+                        if parent_of.get(&up).is_some_and(|&l| ast.kind(l) == Kind::Let && ast.children(l).last() == Some(&up) && self.pat_moves(ast.children(l)[0])) =>
                     {
                         false
                     }
+                    // (`let [ref a, ..] = x;`: a pattern that moves nothing
+                    // names a place.)
+                    Kind::LetStmt if !first && ast.children(up).last() == Some(&child) && !self.pat_moves(ast.children(up)[0]) => true,
                     Kind::Borrow | Kind::Unary => true,
                     // A method's receiver is a place only if it is
                     // borrowed (`borrowed`, from its adjustments): one taken
@@ -659,6 +648,25 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
         }
         out
+    }
+
+    /// Whether a pattern binds a non-`Copy` value by move.
+    fn pat_moves(&mut self, pat: NodeId) -> bool {
+        let ast = self.ast;
+        let copy = self.lang("copy");
+        let mut stack = vec![pat];
+        let mut moves = false;
+        while let Some(q) = stack.pop() {
+            if ast.kind(q) == Kind::IdentPat && !ast.tokens_of(q).iter().any(|t| t.0 == "ref") {
+                let ty = self.types.get(&q).copied().map(|t| self.infer.resolve(t));
+                moves |= match (ty, copy) {
+                    (Some(t), Some(cp)) => !matches!(self.tcx.kind(t), TyKind::Ref(Mutbl::Not, _)) && !self.select(t, cp, &[], 0).holds(),
+                    _ => false,
+                };
+            }
+            stack.extend_from_slice(ast.children(q));
+        }
+        moves
     }
 
     /// Whether `match x { .. }` (scrutinee the local `p`) moves a non-`Copy`

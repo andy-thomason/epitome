@@ -146,7 +146,7 @@ impl Session {
                             // (`&&x` returned: the local and the temporary are two errors at one place.)
                             // (A closure that captures two variables, each in error: two.)
                             let who = match d.code {
-                                Code::E0515 | Code::E0505 if raw.key != 0 => Some(raw.key),
+                                Code::E0515 | Code::E0505 | Code::E0508 if raw.key != 0 => Some(raw.key),
                                 Code::E0382 => raw.local.map(|l| l.0 as usize + 1),
                                 _ => None,
                             };

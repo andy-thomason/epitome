@@ -650,6 +650,20 @@ impl<'a, 's> Builder<'a, 's> {
                 };
                 let want = declared.as_ref().and_then(|d| d.get(i)).copied();
                 let is_adt = matches!(self.tcx().kind(p.ty), TyKind::Adt(..));
+                // (`pin_ergonomics`: a `Pin<&mut T>` passed where one is
+                // wanted is reborrowed, not moved.)
+                let pin_mut = is_adt
+                    && want == Some(p.ty)
+                    && matches!(self.tcx().kind(p.ty), TyKind::Adt(d, l)
+                        if self.tcx().lang.get("pin") == Some(&d) && matches!(self.tcx().tys(l).first().map(|&x| self.tcx().kind(x)), Some(TyKind::Ref(Mutbl::Mut, _))))
+                    && self.ast.tokens.iter().take(400).any(|t| t.0 == "pin_ergonomics");
+                if pin_mut {
+                    let p = p.clone();
+                    let tmp = self.temp(p.ty, node);
+                    self.assign(&tmp, Rvalue::Ref(Mutbl::Mut, p), node);
+                    out.push(Operand::Use(tmp));
+                    continue;
+                }
                 if !is_adt || want.is_none_or(|w| matches!(self.tcx().kind(w), TyKind::Param(_))) || !self.solver.implements_lang(p.ty, "reborrow") {
                     out.push(a);
                     continue;
@@ -1103,9 +1117,23 @@ impl<'a, 's> Builder<'a, 's> {
             Kind::Block => self.block_into(n, dest)?,
             Kind::Unary => self.unary_into(n, &kids, dest)?,
             Kind::Borrow => {
-                let t = self.ty(n)?;
+                let mut t = self.ty(n)?;
                 let e = *kids.last().unwrap();
-                let changes = matches!(tcx.kind(t), TyKind::Ref(Mutbl::Mut, _) | TyKind::Ptr(Mutbl::Mut, _));
+                // `&pin mut place`: a borrow if the place is `Unpin`, else (for
+                // now) a move of it. `&pin const place` borrows.
+                let mut pin_move = false;
+                let mut pinned = false;
+                if kids.iter().any(|&c| self.ast.kind(c) == Kind::Keyword && self.ast.token(c).0 == "pin")
+                    && let TyKind::Adt(d, l) = tcx.kind(t)
+                    && tcx.lang.get("pin") == Some(&d)
+                    && let Some(&r) = tcx.tys(l).first()
+                    && let TyKind::Ref(m, inner) = tcx.kind(r)
+                {
+                    t = r;
+                    pinned = true;
+                    pin_move = m == Mutbl::Mut && self.solver.auto_trait_fails(inner, "unpin");
+                }
+                let changes = !pin_move && matches!(tcx.kind(t), TyKind::Ref(Mutbl::Mut, _) | TyKind::Ptr(Mutbl::Mut, _));
                 // (The operand of a borrow that is extended is extended.)
                 let saved = std::mem::replace(&mut self.extending, extending);
                 let p = self.expr_place_mut(e, changes);
@@ -1115,11 +1143,19 @@ impl<'a, 's> Builder<'a, 's> {
                 // `x` (which a macro may have taken from its caller).
                 p.at = Some(n);
                 let rv = match tcx.kind(t) {
+                    _ if pin_move => Rvalue::Use(Operand::Use(p)),
                     TyKind::Ref(m, _) => Rvalue::Ref(m, p),
                     TyKind::Ptr(m, _) => Rvalue::AddrOf(m, p),
                     _ => return Err("borrow of no reference type".into()),
                 };
-                self.assign(dest, rv, n);
+                if pinned && !pin_move {
+                    // (Borrowed into a reference, which the `Pin` then holds.)
+                    let tmp = self.temp(t, n);
+                    self.assign(&tmp, rv, n);
+                    self.assign(dest, Rvalue::Use(Operand::Use(tmp)), n);
+                } else {
+                    self.assign(dest, rv, n);
+                }
             }
             Kind::Cast => {
                 let o = self.expr_operand(kids[0])?;

@@ -54,6 +54,7 @@ pub(crate) fn is_type(k: Kind) -> bool {
             | PatternType
             | NeverType
             | InferType
+            | TypeofType
             | FnPtrType
             | ImplTraitType
             | DynTraitType

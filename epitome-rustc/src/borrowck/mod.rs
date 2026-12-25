@@ -125,6 +125,16 @@ impl Session {
                             let pin_reborrow = ast.tokens.iter().take(400).any(|t| t.0 == "pin_ergonomics");
                             let mut v = moves::check(cfg, tcx, &mut solver, &once, &fn_mut, &asked, &order, pin_reborrow);
                             v.extend(mutability::check(cfg, tcx, &fn_mut, &asked, !matches!(crates[cfg.krate as usize].edition, crate::lexer::Edition::E2015 | crate::lexer::Edition::E2018)));
+                            // `typeof(e)` is a reserved type (E0516).
+                            if cfg.closure.is_none() {
+                                let mut stack = vec![cfg.node];
+                                while let Some(x) = stack.pop() {
+                                    if ast.kind(x) == crate::ast::Kind::TypeofType {
+                                        v.push(moves::Raw { kind: ErrorKind::TypeofReserved, node: x, local: None, sub: 0, key: 0, upvar: None });
+                                    }
+                                    stack.extend(ast.children(x).iter().copied());
+                                }
+                            }
                             if std::env::var_os("EPITOME_NO_LOANS").is_none() {
                                 v.extend(loans::check(&lcx, cfg, &mut solver, &|n| ast.is_original(n) || written_by_caller(ast, n)));
                                 solver::shadow::observe(self, ast, &lcx, cfg, &mut solver, &v);

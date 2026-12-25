@@ -1845,6 +1845,18 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
     }
 
+    /// Whether the only unknowns in `t` are integer or float variables.
+    fn only_numeric_infer(&self, t: Ty) -> bool {
+        let tcx = self.tcx;
+        let t = self.infer.shallow(t);
+        match tcx.kind(t) {
+            TyKind::Infer(_) => matches!(self.infer.var_kind(t), Some(VarKind::Int | VarKind::Float)),
+            TyKind::Tuple(l) | TyKind::Adt(_, l) => tcx.tys(l).into_iter().all(|x| self.only_numeric_infer(x)),
+            TyKind::Ref(_, x) | TyKind::Slice(x) | TyKind::Array(x, _) => self.only_numeric_infer(x),
+            k => !tcx.has_infer(self.infer.resolve(t)) || matches!(k, TyKind::Infer(_)),
+        }
+    }
+
     fn process_pending_once(&mut self) {
         let tcx = self.tcx;
         // Trait predicates whose arguments are variables: one impl
@@ -1870,9 +1882,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 continue;
             }
             // (An opaque or `dyn` type's bounds may settle both sides.)
+            // (Unless what is known of the arguments leaves only numbers
+            // open: `VecDeque<?T, ?A>: From<Vec<{integer}>>` has one impl.)
             if tcx.has_infer(rt)
                 && args.iter().any(|&a| tcx.has_infer(a))
                 && !matches!(tcx.kind(rt), TyKind::Opaque(..) | TyKind::Dyn(_))
+                && !args.iter().all(|&a| self.only_numeric_infer(a))
             {
                 i += 1;
                 continue;

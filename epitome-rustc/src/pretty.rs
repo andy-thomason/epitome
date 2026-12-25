@@ -75,6 +75,7 @@ fn is_type(k: Kind) -> bool {
             | PatternType
             | NeverType
             | InferType
+            | TypeofType
             | FnPtrType
             | ImplTraitType
             | DynTraitType
@@ -1140,6 +1141,11 @@ impl<'p, 'a> Printer<'p, 'a> {
                 self.node(kids[0]);
                 self.s(" is ");
                 self.node(kids[1]);
+                self.s(")");
+            }
+            TypeofType => {
+                self.s("typeof(");
+                self.node(kids[0]);
                 self.s(")");
             }
             NeverType | NeverPat => self.s("!"),

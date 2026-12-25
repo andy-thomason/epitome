@@ -2503,10 +2503,16 @@ impl<'a, 's> Builder<'a, 's> {
             {
                 let later = self.flush_binds_guarded(mark, arm);
                 // The scrutinee is borrowed (shallowly) while the guard runs.
+                // (A deref pattern of a smart pointer other than `Box` calls
+                // `Deref::deref`: a real borrow, E0502, not a fake one.)
+                let real = matches!(self.tcx().kind(self.norm(scrut.ty)), TyKind::Adt(d, _) if self.tcx().lang.get("owned_box") != Some(&d))
+                    && arm_pats.iter().any(|&p| matches!(self.ast.kind(p), Kind::SlicePat | Kind::BuiltinPat));
                 let fake = tests.then(|| {
                     let rt = self.tcx().mk(TyKind::Ref(Mutbl::Not, scrut.ty));
                     let f = self.temp(rt, g);
-                    self.cfg.fakes.push(f.local);
+                    if !real {
+                        self.cfg.fakes.push(f.local);
+                    }
                     self.assign(&f, Rvalue::Ref(Mutbl::Not, scrut.clone()), g);
                     f
                 });

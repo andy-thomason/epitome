@@ -178,6 +178,24 @@ struct Analysis {
     loans: usize,
 }
 
+/// Where a region of a closure body comes from: its environment (one slot for every capture),
+/// slot `j` of parameter `k` (0-based, after the environment), slot `j` of the result, `'static`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum Ext {
+    Env,
+    Par(u32, u32),
+    Ret(u32),
+    Static,
+}
+
+/// What a closure body requires of its regions: `(a, b)` is "what `a` holds outlives `b`" (a flow in
+/// the body's constraint graph from `a` to `b`).
+pub(crate) struct Summary {
+    pub params: Vec<Ty>,
+    pub ret: Ty,
+    pub pairs: Vec<(Ext, Ext)>,
+}
+
 struct LoanF {
     place: Place,
     mutbl: Mutbl,
@@ -185,6 +203,8 @@ struct LoanF {
     blk: u32,
     idx: u32,
     node: NodeId,
+    /// A closure's capture by reference: it escapes like any loan, but conflicts are the old checker's.
+    capture: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -216,6 +236,14 @@ struct B<'a, 'c, 's> {
     env: Option<std::rc::Rc<crate::regions::sig::FnRegions>>,
     /// The declared types of some locals (`place_rty`).
     rtys: FastMap<u32, RTy>,
+    /// Closure bodies: the slots standing for field `i` of the environment whose slot is `v`
+    /// (`(v, i)`): each tied both ways to the environment's one slot (a closure type has one slot
+    /// for all its captures).
+    envf: std::cell::RefCell<FastMap<(u32, u32), u32>>,
+    /// While true, `walk_full` only records the environment fields it meets in `env_pending`.
+    env_scan: std::cell::Cell<bool>,
+    env_n: std::cell::RefCell<FastMap<u32, u32>>,
+    env_pending: std::cell::RefCell<Vec<(u32, u32, u32)>>,
 }
 
 impl B<'_, '_, '_> {
@@ -242,6 +270,251 @@ impl B<'_, '_, '_> {
     fn range(&self, p: &Place) -> Option<(u32, u32)> {
         let walk = self.walk(p)?;
         Some(walk.0)
+    }
+
+    /// The flows between the externals of a closure body (see `Summary`).
+    fn summary(&self) -> Option<Summary> {
+        let cfg = self.cfg;
+        let tcx = self.cx.tcx;
+        let l1 = cfg.locals.get(1)?;
+        let env_v = match tcx.kind(l1.ty) {
+            TyKind::Closure(..) => self.start[1],
+            TyKind::Ref(_, i) if matches!(tcx.kind(i), TyKind::Closure(..)) => self.start[1] + 1,
+            _ => return None,
+        };
+        let mut label: FastMap<u32, Ext> = FastMap::default();
+        label.insert(env_v, Ext::Env);
+        // (Every slot of an environment field is tied to the environment's: all are `Env`.)
+        for &first in self.envf.borrow().values() {
+            let n = self.env_n.borrow().get(&first).copied().unwrap_or(1);
+            for k in 0..n {
+                label.insert(first + k, Ext::Env);
+            }
+        }
+        let mut params = Vec::new();
+        for k in 2..=cfg.arg_count {
+            let l = cfg.locals.get(k)?;
+            params.push(l.ty);
+            for j in 0..self.slots(l.ty) {
+                label.insert(self.start[k] + j, Ext::Par(k as u32 - 2, j));
+            }
+        }
+        for j in 0..self.slots(cfg.locals[0].ty) {
+            label.insert(self.start[0] + j, Ext::Ret(j));
+        }
+        if label.len() > 64 {
+            return None;
+        }
+        let mut adj: FastMap<u32, Vec<u32>> = FastMap::default();
+        for &(a, b, _) in &self.edges {
+            adj.entry(a).or_default().push(b);
+        }
+        let mut pairs: Vec<(Ext, Ext)> = Vec::new();
+        let mut srcs: FastMap<Ext, Vec<u32>> = FastMap::default();
+        for (&v, &e) in &label {
+            srcs.entry(e).or_default().push(v);
+        }
+        for (x, vs) in srcs {
+            let mut seen: std::collections::HashSet<u32> = vs.iter().copied().collect();
+            let mut work = vs;
+            while let Some(v) = work.pop() {
+                for &w in adj.get(&v).map(|v| &v[..]).unwrap_or(&[]) {
+                    if w == 0 {
+                        pairs.push((x, Ext::Static));
+                    } else if w < self.nu {
+                        continue;
+                    } else if let Some(&y) = label.get(&w) {
+                        if y != x {
+                            pairs.push((x, y));
+                        }
+                    } else if seen.insert(w) {
+                        work.push(w);
+                    }
+                }
+            }
+        }
+        pairs.sort_by_key(|p| format!("{p:?}"));
+        pairs.dedup();
+        Some(Summary { params, ret: cfg.locals[0].ty, pairs })
+    }
+
+    /// A closure passed to a callee for a parameter `F: Fn*(A..) -> R`: what its body requires, in the
+    /// callee's regions.
+    fn apply_closure_args(
+        &mut self,
+        sig: &crate::regions::sig::FnRegions,
+        args: &[Operand],
+        m: &mut FastMap<Region, u32>,
+        pm: &mut FastMap<(ParamId, u32), u32>,
+        node: u32,
+    ) {
+        use crate::regions::sig::RBound;
+        for (a_idx, a) in args.iter().enumerate() {
+            let Operand::Use(p) = a else { continue };
+            let TyKind::Closure(c, _, _) = self.cx.tcx.kind(p.ty) else { continue };
+            let Some(sm) = self.cx.exports.borrow().get(&c).cloned() else { continue };
+            let Some((_, (s, 1))) = self.operand(a) else { continue };
+            let Some(inp) = sig.inputs.get(a_idx) else { continue };
+            let bounds: Vec<&RBound> = match inp {
+                RTy::Param(q) => sig.bounds.iter().filter(|(t, _)| matches!(t, RTy::Param(x) if x == q)).map(|(_, b)| b).collect(),
+                RTy::Opaque(_, bs) => bs.iter().collect(),
+                _ => continue,
+            };
+            let Some(bd) = bounds.into_iter().find(|b| matches!(&*self.cx.r.defs[b.trait_def.0 as usize].name, "Fn" | "FnMut" | "FnOnce")) else { continue };
+            let Some(RArg::Ty(RTy::Tuple(ins))) = bd.args.first() else { continue };
+            if ins.len() != sm.params.len() {
+                continue;
+            }
+            let mut vm: FastMap<Ext, u32> = FastMap::default();
+            vm.insert(Ext::Env, s);
+            vm.insert(Ext::Static, 0);
+            let mut put = |this: &mut Self, vm: &mut FastMap<Ext, u32>, rt: &RTy, ty: Ty, mk: &dyn Fn(u32) -> Ext| {
+                let mut d = Vec::new();
+                desc(this.cx, rt, ty, &mut d);
+                if d.len() != this.cx.slots(ty) as usize {
+                    return;
+                }
+                for (j, sy) in d.iter().enumerate() {
+                    let [y] = &sy[..] else { continue };
+                    let v = match y {
+                        Sym::Reg(Region::Bound(_)) | Sym::Reg(Region::Unknown) | Sym::ParAny(_) => continue,
+                        Sym::Reg(Region::Static) => 0,
+                        Sym::Reg(r) => match m.get(r) {
+                            Some(&v) => v,
+                            None => {
+                                let v = this.fresh();
+                                m.insert(*r, v);
+                                v
+                            }
+                        },
+                        Sym::Par(q, jj) => match pm.get(&(*q, *jj)) {
+                            Some(&v) => v,
+                            None => {
+                                let v = this.fresh();
+                                pm.insert((*q, *jj), v);
+                                v
+                            }
+                        },
+                    };
+                    vm.insert(mk(j as u32), v);
+                }
+            };
+            for (k, (it, pty)) in ins.iter().zip(&sm.params).enumerate() {
+                put(self, &mut vm, it, *pty, &|j| Ext::Par(k as u32, j));
+            }
+            if let Some((_, out)) = bd.assoc.iter().find(|(n, _)| n == "Output") {
+                put(self, &mut vm, out, sm.ret, &|j| Ext::Ret(j));
+            }
+            for &(x, y) in &sm.pairs {
+                if let (Some(&vx), Some(&vy)) = (vm.get(&x), vm.get(&y)) {
+                    self.edge(vx, vy, node);
+                }
+            }
+        }
+    }
+
+    /// A direct call of a closure value: what flows from its parameters and captures into its
+    /// environment and result (a parameter's region is the call's own: nothing is said between two).
+    fn apply_closure_call(&mut self, o: &Operand, args: &[Operand], dest: &Place, node: u32) {
+        let Operand::Use(p) = o else { return };
+        let TyKind::Closure(c, _, _) = self.cx.tcx.kind(p.ty) else { return };
+        let Some(sm) = self.cx.exports.borrow().get(&c).cloned() else { return };
+        if sm.params.len() != args.len() {
+            return;
+        }
+        let Some((_, (s, 1))) = self.operand(o) else { return };
+        let mut vm: FastMap<Ext, u32> = FastMap::default();
+        vm.insert(Ext::Env, s);
+        vm.insert(Ext::Static, 0);
+        for (k, a) in args.iter().enumerate() {
+            if let Some((_, (st, n))) = self.operand(a)
+                && n == self.slots(sm.params[k])
+            {
+                for j in 0..n {
+                    vm.insert(Ext::Par(k as u32, j), st + j);
+                }
+            }
+        }
+        if let Some((st, n)) = self.range(dest)
+            && n == self.slots(sm.ret)
+        {
+            for j in 0..n {
+                vm.insert(Ext::Ret(j), st + j);
+            }
+        }
+        for &(x, y) in &sm.pairs {
+            // (A closure's parameter region is not known to the caller: only what flows out of it.)
+            if matches!(y, Ext::Par(..)) {
+                continue;
+            }
+            if let (Some(&vx), Some(&vy)) = (vm.get(&x), vm.get(&y)) {
+                self.edge(vx, vy, node);
+            }
+        }
+    }
+
+    /// Closure bodies: give each environment field a block of slots tied to the environment's slot.
+    fn build_env_fields(&mut self, order: &[crate::borrowck::cfg::Block]) {
+        let cfg = self.cfg;
+        self.env_scan.set(true);
+        {
+            let mut see = |p: &Place| {
+                if p.proj.iter().any(|x| matches!(x, Proj::Field(..))) {
+                    let _ = self.walk_full(p);
+                }
+            };
+            let mut op = |o: &Operand, see: &mut dyn FnMut(&Place)| {
+                if let Operand::Use(p) = o {
+                    see(p)
+                }
+            };
+            for blk in order {
+                let data = &cfg.blocks[blk.0 as usize];
+                for st in &data.stmts {
+                    match &st.kind {
+                        StmtKind::Assign(d, rv) => {
+                            see(d);
+                            match rv {
+                                Rvalue::Use(o) | Rvalue::Unary(_, o) | Rvalue::Cast(o, _) | Rvalue::Repeat(o, _) => op(o, &mut see),
+                                Rvalue::Binary(_, a, b) => {
+                                    op(a, &mut see);
+                                    op(b, &mut see)
+                                }
+                                Rvalue::Aggregate(_, os) => os.iter().for_each(|o| op(o, &mut see)),
+                                Rvalue::Ref(_, p) | Rvalue::AddrOf(_, p) | Rvalue::CaptureRef(p) | Rvalue::Discriminant(p) | Rvalue::Len(p) => see(p),
+                            }
+                        }
+                        StmtKind::Drop(p) | StmtKind::MaybeInit(p) => see(p),
+                        _ => {}
+                    }
+                }
+                match &data.term {
+                    Some((Term::Switch { discr, .. }, _)) => op(discr, &mut see),
+                    Some((Term::Call { func, args, dest, .. }, _)) => {
+                        if let Callee::Value(o) = func {
+                            op(o, &mut see);
+                        }
+                        args.iter().for_each(|o| op(o, &mut see));
+                        see(dest);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.env_scan.set(false);
+        let mut pending = std::mem::take(&mut *self.env_pending.borrow_mut());
+        pending.sort_unstable();
+        pending.dedup();
+        for (v, i, n) in pending {
+            let first = self.nv;
+            self.nv += n;
+            for k in 0..n {
+                self.edge(v, first + k, 0);
+                self.edge(first + k, v, 0);
+            }
+            self.envf.borrow_mut().insert((v, i), first);
+            self.env_n.borrow_mut().insert(first, n);
+        }
     }
 
     /// The range of the place, and the range of each reference it goes through.
@@ -282,6 +555,16 @@ impl B<'_, '_, '_> {
                             let Proj::Field(i, _) = pr else { unreachable!() };
                             let m = self.field_map(d, args, variant, *i, *f, c.1);
                             contiguous(&m).map(|first| (c.0 + first, m.len() as u32))
+                        }
+                        (Some(c), TyKind::Closure(..)) if c.1 == 1 => {
+                            let Proj::Field(i, _) = pr else { unreachable!() };
+                            let n = self.slots(*f);
+                            if self.env_scan.get() {
+                                self.env_pending.borrow_mut().push((c.0, *i, n));
+                                None
+                            } else {
+                                self.envf.borrow().get(&(c.0, *i)).map(|&s| (s, n))
+                            }
                         }
                         (Some(c), TyKind::Tuple(l)) => {
                             let Proj::Field(i, _) = pr else { unreachable!() };
@@ -404,6 +687,7 @@ impl B<'_, '_, '_> {
             Rvalue::Ref(m, p) => {
                 self.add_loan(*m, p, st, b, i, Some((dr, dl)));
             }
+
             Rvalue::Aggregate(AggKind::Tuple, ops) => {
                 let mut off = 0;
                 let mut rs = Vec::new();
@@ -437,6 +721,16 @@ impl B<'_, '_, '_> {
                     }
                 }
             }
+            // A closure value has one slot, which holds what all its captures hold.
+            Rvalue::Aggregate(AggKind::Closure(_), ops) if dr.1 == 1 => {
+                for o in ops {
+                    if let Some((_, r)) = self.operand(o) {
+                        for k in 0..r.1 {
+                            self.edge(r.0 + k, dr.0, node);
+                        }
+                    }
+                }
+            }
             Rvalue::Aggregate(AggKind::Array, ops) => {
                 for o in ops {
                     if let Some((_, r)) = self.operand(o) {
@@ -457,7 +751,7 @@ impl B<'_, '_, '_> {
         let r = self.fresh();
         let node = st.node.0;
         let id = self.loans.len();
-        self.loans.push(LoanF { place: p.clone(), mutbl: m, vid: r, blk: b, idx: i, node: p.at.unwrap_or(st.node) });
+        self.loans.push(LoanF { place: p.clone(), mutbl: m, vid: r, blk: b, idx: i, node: p.at.unwrap_or(st.node), capture: false });
         let _ = id;
         let Some((dr, dl)) = dst else { return };
         if dr.1 == 0 || !matches!(self.cx.tcx.kind(self.cfg.locals[dl as usize].ty), _) {
@@ -675,6 +969,7 @@ impl B<'_, '_, '_> {
                 }
             }
         }
+        self.apply_closure_args(&sig, args, &mut m, &mut pm, node);
         // The instantiated argument types are well-formed: `&'r &'s T` needs `'s: 'r`.
         fn nested(t: &RTy, out: &mut Vec<(Region, Region)>) {
             if let RTy::Ref(r, _, i) = t {
@@ -1187,7 +1482,7 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
             v
         })
         .collect();
-    let mut b = B { cx, cfg, uni, nu, start, nv, edges: Vec::new(), base, np, inv, loans: Vec::new(), contra: Default::default(), env: sig.clone(), rtys: Default::default() };
+    let mut b = B { cx, cfg, uni, nu, start, nv, edges: Vec::new(), base, np, inv, loans: Vec::new(), contra: Default::default(), env: sig.clone(), rtys: Default::default(), envf: Default::default(), env_scan: Default::default(), env_n: Default::default(), env_pending: Default::default() };
     // Parameters are their declared regions; the result must fit the declared one.
     if let Some(sig) = &sig
         && sig.inputs.len() == cfg.arg_count
@@ -1241,6 +1536,9 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
         }
     }
     b.build_rtys(&order);
+    if cfg.closure.is_some() {
+        b.build_env_fields(&order);
+    }
     // Constraints from the statements.
     for blk in &order {
         let data = &cfg.blocks[blk.0 as usize];
@@ -1270,6 +1568,10 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
             && let Some(sg) = b.value_sig(o)
         {
             b.call_sig(None, Some(sg), args, dest, node.0);
+        } else if let Some((Term::Call { func: Callee::Value(o), args, dest, .. }, node)) = &data.term
+            && matches!(o, Operand::Use(p) if matches!(cx.tcx.kind(p.ty), TyKind::Closure(..)))
+        {
+            b.apply_closure_call(o, args, dest, node.0);
         } else if let Some((Term::Call { func, .. }, _)) = &data.term
             && mode() >= 3
         {
@@ -1504,6 +1806,11 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
             b.edge(b.start[i], 0, 0);
             annotated.push(b.start[i]);
         }
+    }
+    if let Some(c) = cfg.closure
+        && let Some(sm) = b.summary()
+    {
+        cx.exports.borrow_mut().insert(c, std::rc::Rc::new(sm));
     }
     // Solve.
     let nvt = b.nv as usize;
@@ -1836,7 +2143,7 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
             }
             if !skip {
                 for (ap, kind, node) in &accs[q as usize] {
-                    if !conflicts(cx, cfg, p, ap, *kind) {
+                    if l.capture || !conflicts(cx, cfg, p, ap, *kind) {
                         continue;
                     }
                     let e = match (l.mutbl, kind) {

@@ -609,7 +609,7 @@ impl<'a, 's> Cx<'a, 's> {
                 let tys = self.lcx.upvar_tys(c, l).ok_or("closure captures not known")?;
                 tys.get(i).copied().ok_or_else(|| "no such capture".into())
             }
-            TyKind::AsyncBlock(c, _, l) => {
+            TyKind::AsyncBlock(c, _, l) | TyKind::GenBlock(c, _, l, _) => {
                 let (upvars, _) = self.lcx.async_parts(c, l).ok_or("async captures not known")?;
                 Ok(match i {
                     0 => tcx.mk(TyKind::Uint(crate::ty::UintTy::U32)),
@@ -725,6 +725,12 @@ impl<'a, 's> Cx<'a, 's> {
     fn async_abi(&self, solver: &mut Solver, m: &mut Module, c: crate::ty::ClosureId, d: DefId, l: List) -> Result<FnAbi, String> {
         let tcx = self.tcx;
         let t = self.async_ty(solver, c, d, l)?;
+        if let TyKind::GenBlock(_, y, _, false) = tcx.kind(t) {
+            let opt = *tcx.lang.get("Option").ok_or("no `Option`")?;
+            let inputs = vec![tcx.mk(TyKind::Ref(crate::ty::Mutbl::Mut, t))];
+            let output = tcx.mk(TyKind::Adt(opt, tcx.list(vec![y])));
+            return self.abi(m, inputs, output, false, false);
+        }
         let TyKind::AsyncBlock(_, out, _) = tcx.kind(t) else { return Err("async body of no future type".into()) };
         let ctx = *tcx.lang.get("Context").ok_or("no `Context`")?;
         let poll = *tcx.lang.get("Poll").ok_or("no `Poll`")?;
@@ -773,7 +779,7 @@ impl<'a, 's> Cx<'a, 's> {
                 out.push_str(&format!("closure@{k}:{f}:{}", n.0));
                 list(self, l, out);
             }
-            TyKind::AsyncBlock(c, _, l) => {
+            TyKind::AsyncBlock(c, _, l) | TyKind::GenBlock(c, _, l, _) => {
                 let (k, f, n) = tcx.closure_at(c);
                 out.push_str(&format!("async@{k}:{f}:{}", n.0));
                 list(self, l, out);

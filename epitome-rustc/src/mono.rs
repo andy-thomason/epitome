@@ -426,6 +426,13 @@ impl<'a, 's> Walk<'a, 's> {
                 self.found.push(Item::DropGlue(p));
             }
         }
+        // A `gen` body drops what it captured, as a tuple, when it finishes.
+        if let TyKind::GenBlock(..) = tcx.kind(t) {
+            let ups = tcx.mk(TyKind::Tuple(tcx.list(crate::drops::parts(tcx, self.typeck, &mut self.solver, t))));
+            if self.needs_drop(ups) {
+                self.found.push(Item::DropGlue(ups));
+            }
+        }
     }
 
     /// Walks the body of `d` at `args`.
@@ -440,7 +447,7 @@ impl<'a, 's> Walk<'a, 's> {
         crate::typeck::collect_nodes(ast, def.node, &mut nodes);
         // An `async fn`: its future's `poll` is its body.
         if let Some(s) = tcx.fn_sig.get(d.0 as usize).copied().flatten()
-            && let TyKind::AsyncBlock(c, _, _) = tcx.kind(tcx.sig_of(s).output)
+            && let TyKind::AsyncBlock(c, _, _) | TyKind::GenBlock(c, _, _, _) = tcx.kind(tcx.sig_of(s).output)
             && tcx.closure_at(c).2 == def.node
         {
             self.found.push(Item::Closure(c, d, tcx.list(args.to_vec())));
@@ -505,7 +512,7 @@ impl<'a, 's> Walk<'a, 's> {
                 // An `async` block: the `poll` of its future.
                 Kind::Block
                     if let Some(Some(t)) = types.get(n.0 as usize)
-                        && let TyKind::AsyncBlock(c, _, _) = tcx.kind(*t)
+                        && let TyKind::AsyncBlock(c, _, _) | TyKind::GenBlock(c, _, _, _) = tcx.kind(*t)
                         && tcx.closure_at(c).2 == n =>
                 {
                     let l = tcx.list(args.to_vec());
@@ -653,7 +660,7 @@ impl<'a, 's> Walk<'a, 's> {
         };
         match tcx.kind(inner) {
             TyKind::FnDef(f, fargs) => self.call(f, tcx.tys(fargs)),
-            TyKind::Closure(..) | TyKind::AsyncBlock(..) | TyKind::FnPtr(_) | TyKind::Dyn(_) => {}
+            TyKind::Closure(..) | TyKind::AsyncBlock(..) | TyKind::GenBlock(..) | TyKind::FnPtr(_) | TyKind::Dyn(_) => {}
             _ => {
                 let name = self.r.def_path(d);
                 self.miss(format!("no impl for {name} on {}", tcx.display(self.r, self_ty)));

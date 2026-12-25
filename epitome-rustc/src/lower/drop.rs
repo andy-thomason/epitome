@@ -892,7 +892,7 @@ impl Fx<'_, '_, '_, '_> {
                 fields(self, &mut steps, 0, n, false)?
             }
             // A future not started owns what it captured; one that has started owns it no longer (what it holds while waiting is not dropped yet).
-            TyKind::AsyncBlock(ac, _, al) => steps.push(Box::new(move |fx| {
+            TyKind::AsyncBlock(ac, _, al) | TyKind::GenBlock(ac, _, al, _) => steps.push(Box::new(move |fx| {
                 let l = fx.layout(p.ty)?;
                 let i32t = fx.b.module().types.int(32);
                 let at = fx.offset(p.addr, l.offset(0));

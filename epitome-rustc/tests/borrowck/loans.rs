@@ -429,11 +429,28 @@ fn guard_field_reborrow() {
     use_ref(val);
 }
 
+// An error in `$this.width` is in the macro's body, not at the argument.
+macro_rules! width_of {
+    ($this:expr) => {
+        $this.width.unwrap() //~ E0503
+    };
+}
+struct Sized1 {
+    width: Option<usize>,
+}
+impl Sized1 {
+    fn size(&mut self, n: usize) -> usize { n }
+    fn other(&mut self) -> usize {
+        let r = &mut *self;
+        r.size(width_of!(self))
+    }
+}
+
 // A borrow stored through a parameter's reference outlives the function.
-struct Holder<'h> {
+struct ParamHolder<'h> {
     f: &'h u32,
 }
-fn store_in_param(s: &mut Holder, v: &mut &u32) {
+fn store_in_param(s: &mut ParamHolder, v: &mut &u32) {
     let x = 3;
     s.f = &x; //~ E0597
     *v = &x; //~ E0597

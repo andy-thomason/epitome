@@ -34,7 +34,6 @@ borrowck/alias-liveness/rpitit-hide-lifetime-for-swap.rs#edition2015: no diagnos
 borrowck/alias-liveness/rpitit-hide-lifetime-for-swap.rs#edition2024: no diagnostics (missing E0515@33)
 borrowck/alias-liveness/rpitit-hide-lifetime-for-swap.rs#polonius_alpha: no diagnostics (missing E0515@33)
 borrowck/anonymous-region-in-apit.rs: no diagnostics (missing E0521@8)
-borrowck/borrowck-closures-slice-patterns.rs: wrong diagnostics (missing E0382@52; extra E0508@50)
 borrowck/borrowck-fn-in-const-c.rs: wrong diagnostics (missing ; extra E0515@17)
 borrowck/borrowck-multiple-captures.rs: wrong diagnostics (missing ; extra E0382@49)
 borrowck/borrowck-slice-pattern-element-loan-slice.rs: no diagnostics (missing E0502@22 E0502@25 E0502@28 E0502@33 E0502@36 E0502@39)

@@ -620,7 +620,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 || match ast.kind(up) {
                     // (`let P = *v`: a pattern that binds by move takes the value.)
                     Kind::Unary
-                        if parent_of.get(&up).is_some_and(|&l| ast.kind(l) == Kind::Let && ast.children(l).last() == Some(&up) && self.pat_moves(ast.children(l)[0])) =>
+                        if parent_of.get(&up).is_some_and(|&l| matches!(ast.kind(l), Kind::Let | Kind::LetStmt) && ast.children(l).last() == Some(&up) && self.pat_moves(ast.children(l)[0])) =>
                     {
                         false
                     }

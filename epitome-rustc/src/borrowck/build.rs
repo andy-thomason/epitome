@@ -32,6 +32,8 @@ pub struct Cx<'a, 's> {
     pub crates: &'a [ParsedCrate<'s>],
     pub res: &'a TypeckResults,
     pub index: &'a Index<'s>,
+    /// For each crate, whether it is checked with the next trait solver (`-Znext-solver`).
+    pub next_solver: Vec<bool>,
 }
 
 impl Cx<'_, '_> {
@@ -103,6 +105,9 @@ pub struct Builder<'a, 's> {
     /// Before edition 2024 the temporaries of a block's tail expression live to
     /// the end of the statement the block is in: that scope.
     tail_outer: Option<(usize, usize)>,
+    /// Where a `super let` of the block being built keeps its variable: the scope a
+    /// temporary made where the block is would be in.
+    super_target: Option<usize>,
     /// The block about to be built is coerced as a whole (its tail's
     /// temporaries live until after the coercion).
     block_adjusted: bool,
@@ -233,7 +238,7 @@ impl<'a, 's> Builder<'a, 's> {
             types: &cx.res.types[k as usize][file as usize],
             k,
             file,
-            cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new(), thread_locals: Vec::new(), static_defs: Vec::new(), fakes: Vec::new(), tested: Vec::new(), guard_locals: Vec::new(), promoted_temps: Vec::new(), cell_temps: Vec::new(), move_closures: Vec::new(), async_blocks: Vec::new(), moved_caps: Vec::new(), async_closures: Vec::new(), fn_paths: Vec::new(), call_paths: Vec::new() },
+            cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new(), thread_locals: Vec::new(), fakes: Vec::new(), tested: Vec::new(), guard_locals: Vec::new(), promoted_temps: Vec::new(), super_lets: Vec::new(), cell_temps: Vec::new(), move_closures: Vec::new(), async_blocks: Vec::new(), moved_caps: Vec::new(), async_closures: Vec::new(), fn_paths: Vec::new(), call_paths: Vec::new(), static_defs: Vec::new(), const_defs: Vec::new() },
             static_pats: Vec::new(),
             cur: None,
             scopes: Vec::new(),
@@ -248,6 +253,7 @@ impl<'a, 's> Builder<'a, 's> {
             extending: false,
             discard: None,
             tail_outer: None,
+            super_target: None,
             block_adjusted: false,
             first_def: FastMap::default(),
             seq: 0,
@@ -855,6 +861,13 @@ impl<'a, 's> Builder<'a, 's> {
             Kind::Paren => self.const_operand(kids[0])?,
             Kind::PathExpr => {
                 let t = self.ty(n)?;
+                if let Some(&(d, _)) = self.tables.consts.get(&n) {
+                    self.cfg.const_defs.push((self.text(n), d));
+                } else if let Some(Res::Def(d)) = self.res(kids[0])
+                    && matches!(self.cx.r.defs[d.0 as usize].kind, DefKind::Const | DefKind::AssocConst)
+                {
+                    self.cfg.const_defs.push((self.text(n), *d));
+                }
                 match self.res(kids[0]) {
                     Some(Res::Local(_)) => None,
                     _ if self.tables.consts.contains_key(&n) => Some(Operand::Const(self.text(n), t)),
@@ -1887,7 +1900,21 @@ impl<'a, 's> Builder<'a, 's> {
             TyKind::Closure(..) | TyKind::Ref(..) => Some(Callee::Value(Operand::Use(self.expr_place(kids[0])?))),
             _ => None,
         };
+        // A closure variable called is borrowed while the arguments are made.
+        let held = match (&pre, tcx.kind(ct)) {
+            (Some(Callee::Value(Operand::Use(p))), TyKind::Closure(..)) if p.proj.is_empty() && !arg_nodes.is_empty() => {
+                let rt = tcx.mk(TyKind::Ref(Mutbl::Not, p.ty));
+                let r = self.temp(rt, n);
+                self.assign(&r, Rvalue::Ref(Mutbl::Not, p.clone()), n);
+                Some(r)
+            }
+            _ => None,
+        };
         let args = self.operands(&arg_nodes)?;
+        if let Some(r) = held {
+            let sink = self.temp(r.ty, n);
+            self.assign(&sink, Rvalue::Use(Operand::Use(r)), n);
+        }
         if matches!(tcx.kind(ct), TyKind::FnDef(..)) {
             if self.ast.kind(kids[0]) == Kind::PathExpr
                 && let Some(p) = self.ast.children(kids[0]).first().and_then(|&path| self.res(path))
@@ -1966,7 +1993,14 @@ impl<'a, 's> Builder<'a, 's> {
             self.loops.push(LoopCx { label: Some(l), exit, cont: None, dest: Some(dest.clone()), depth: self.scopes.len(), is_block: true });
             exit
         });
-        self.stmts(&stmts, dest, n)?;
+        let has_super = stmts.iter().any(|&c| self.ast.kind(c) == Kind::LetStmt && self.is_super_let(c));
+        let saved_super = self.super_target;
+        if has_super {
+            self.super_target = Some(self.extend.filter(|_| self.extending).or(self.tail_outer.filter(|&(_, depth)| depth == self.scopes.len()).map(|x| x.0)).unwrap_or(self.scopes.len().saturating_sub(1)));
+        }
+        let r = self.stmts(&stmts, dest, n);
+        self.super_target = saved_super;
+        r?;
         if let Some(exit) = exit {
             self.loops.pop();
             self.goto(exit, n);
@@ -2138,6 +2172,10 @@ impl<'a, 's> Builder<'a, 's> {
         false
     }
 
+    fn is_super_let(&self, s: NodeId) -> bool {
+        self.ast.children(s).iter().any(|&c| self.ast.kind(c) == Kind::Keyword && self.ast.token(c).0 == "super")
+    }
+
     fn let_stmt(&mut self, s: NodeId) -> R<()> {
         let sk: Vec<NodeId> = self.kids(s).into_iter().filter(|&c| self.ast.kind(c) != Kind::Keyword).collect();
         let pat = sk[0];
@@ -2145,8 +2183,10 @@ impl<'a, 's> Builder<'a, 's> {
         let mut static_ann = false;
         let mut annotated = false;
         let mut impl_static = false;
+        let mut rest_ty = None;
         if rest.first().is_some_and(|&t| crate::ty::lower::is_type(self.ast.kind(t))) {
             let t = rest[0];
+            rest_ty = Some(t);
             annotated = true;
             static_ann = self.ast.kind(t) == Kind::RefType
                 // (A named lifetime parameter outlives the body too.)
@@ -2159,7 +2199,13 @@ impl<'a, 's> Builder<'a, 's> {
             // Declared, assigned later.
             return self.declare_bindings(pat);
         };
-        let block_scope = self.scopes.iter().rposition(|x| x.vars).unwrap_or(0);
+        let mut block_scope = self.scopes.iter().rposition(|x| x.vars).unwrap_or(0);
+        // (`super let`: the variable, and what its initialiser extends, are kept where
+        // the block's value would be: a temporary there.)
+        let super_scope = if self.is_super_let(s) && self.is_simple_binding(pat) { self.super_target } else { None };
+        if let Some(t) = super_scope {
+            block_scope = t;
+        }
         // The initialiser's temporaries: its own scope, except what a
         // reference in it keeps alive (`let x = &f();`).
         self.push_scope(false);
@@ -2203,6 +2249,22 @@ impl<'a, 's> Builder<'a, 's> {
             }
             if self.is_simple_binding(pat) {
                 let l = self.declare_var(pat)?;
+                if let Some(t) = super_scope {
+                    for sc in &mut self.scopes {
+                        sc.locals.retain(|&x| x != l);
+                    }
+                    self.scopes[t].locals.push(l);
+                    self.cfg.locals[l.0 as usize].kind = LocalKind::Temp;
+                    self.cfg.super_lets.push(l);
+                }
+                // (`let x: Foo = ..` of an `impl Trait` this body defines: a `Foo`, which
+                // is `Copy` only as its bounds say.)
+                if annotated
+                    && !self.cx.next_solver[self.cfg.krate as usize]
+                    && let Some(&t) = rest_ty.and_then(|t| self.tables.opaque_written.get(&t))
+                {
+                    self.cfg.locals[l.0 as usize].ty = t;
+                }
                 if static_ann {
                     self.cfg.static_vars.push(l);
                 }

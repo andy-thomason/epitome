@@ -603,6 +603,10 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
                         // (Calling a closure that changes what it captured
                         // borrows it.)
                         Operand::Use(p) if matches!(self.tcx.kind(p.ty), TyKind::Closure(c, _, _) if self.fn_mut.contains(&c)) => self.read(p, node, st),
+                        // (Nor does calling one that is `Fn`, if it is not `Copy`: it is
+                        // borrowed before the arguments are made, where one that moves
+                        // it is the error (`E0505`) the loans find.)
+                        Operand::Use(p) if !p.proj.contains(&Proj::Deref) && matches!(self.tcx.kind(p.ty), TyKind::Closure(..)) => {}
                         _ => self.operand(o, node, st),
                     }
                 }

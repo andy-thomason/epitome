@@ -103,9 +103,34 @@ pub fn asked_kinds(cfgs: &[Cfg], tcx: &TyCtxt) -> FastMap<ClosureId, u8> {
             },
             _ => Vec::new(),
         };
+        let mut seeds: Vec<(u32, usize)> = Vec::new();
         if let Some(k) = bounds.iter().filter_map(|t| kind_of(t)).min() {
+            seeds.push((0, k));
+        }
+        // A closure made into a `Box<dyn FnMut()>` (or a reference to a `dyn`) is
+        // asked to be what that says.
+        for b in cfg.reachable() {
+            for s in &cfg.blocks[b.0 as usize].stmts {
+                if let StmtKind::Assign(dest, Rvalue::Cast(Operand::Use(_), _)) = &s.kind
+                    && dest.proj.is_empty()
+                {
+                    let dy = match tcx.kind(dest.ty) {
+                        TyKind::Adt(d, l) if tcx.lang.get("owned_box") == Some(&d) => tcx.tys(l).first().copied(),
+                        TyKind::Ref(_, x) => Some(x),
+                        _ => None,
+                    };
+                    if let Some(dy) = dy
+                        && let TyKind::Dyn(dy) = tcx.kind(dy)
+                        && let Some(k) = tcx.dyn_of(dy).traits.iter().filter_map(|t| kind_of(t)).min()
+                    {
+                        seeds.push((dest.local.0, k));
+                    }
+                }
+            }
+        }
+        for (seed, k) in seeds {
             let mut carry: FastSet<u32> = FastSet::default();
-            carry.insert(0);
+            carry.insert(seed);
             let blocks: Vec<_> = cfg.reachable().into_iter().collect();
             loop {
                 let n = carry.len();

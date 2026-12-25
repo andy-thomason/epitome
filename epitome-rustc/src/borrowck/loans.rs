@@ -1436,7 +1436,9 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         for a in args {
                             self.move_out(solver, &mut st, a);
                         }
-                        if let Callee::Value(o) = func {
+                        if let Callee::Value(o) = func
+                            && !matches!(o, Operand::Use(p) if matches!(self.cx.tcx.kind(p.ty), TyKind::Closure(..)))
+                        {
                             self.move_out(solver, &mut st, o);
                         }
                         if dest.proj.is_empty() {
@@ -2510,6 +2512,8 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     if let (Some(n), Some(orig)) = (decl, self.original)
                         && !orig(n)
                         && !self.is_vec_macro(local)
+                        // (A `super let` of a macro lives as long as the block it is the value of.)
+                        && !self.cfg.super_lets.contains(&local)
                         && !(self.cfg.locals[local.0 as usize].kind == LocalKind::Temp && !self.hidden_return && returns.binary_search(&l).is_ok())
                     {
                         continue;
@@ -2996,7 +3000,12 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     }
                     for o in ops {
                         if let Operand::Use(p) = o {
-                            reads.push(self.operand_access(solver, p, *term_node, false));
+                            let mut a = self.operand_access(solver, p, *term_node, false);
+                            // (A closure called is borrowed, not moved.)
+                            if matches!(func, Callee::Value(f) if std::ptr::eq(f, o)) && a.kind == Kind::Move && matches!(self.cx.tcx.kind(p.ty), TyKind::Closure(..)) {
+                                a.kind = Kind::Read;
+                            }
+                            reads.push(a);
                             if self.is_copy(solver, p.ty) {
                                 self.static_copy(p, &st, *term_node);
                             }
@@ -4159,7 +4168,7 @@ fn promotable(cfg: &Cfg, cx: &Cx, droppy: &FastSet<u32>) -> FastMap<u32, bool> {
     loop {
         let mut changed = false;
         for (l, ds) in &defs {
-            if out.contains_key(l) || cfg.locals[*l as usize].kind != LocalKind::Temp || ds.len() != 1 {
+            if out.contains_key(l) || cfg.locals[*l as usize].kind != LocalKind::Temp || cfg.super_lets.contains(&Local(*l)) || ds.len() != 1 {
                 continue;
             }
             // (A pointer made an integer, or compared, is not promoted. A named

@@ -103,6 +103,9 @@ impl Session {
                     let mut at_one_place: std::collections::HashMap<(usize, usize), Vec<NodeId>> = Default::default();
                     let mut moved_upvars: std::collections::HashMap<crate::ty::ClosureId, Vec<u32>> = Default::default();
                     let mut at_one_place_keys: std::collections::HashMap<(usize, usize), Vec<usize>> = Default::default();
+                    let held: std::rc::Rc<crate::hash::FastMap<crate::ty::ClosureId, (crate::resolve::DefId, Vec<crate::ty::Ty>)>> = std::rc::Rc::new(
+                        built.cfgs.iter().flat_map(|c| c.moved_caps.iter().map(move |(k, t)| (*k, (c.owner, t.clone())))).collect(),
+                    );
                     let mut lcx = loans::Cx::new(tcx, r, crates, &var, &uses, &hr, &hr_tys);
                     lcx.ties = loans::closure_ties(&built.cfgs);
                     lcx.polonius = (0..crates.len()).map(|k| self.cfg_of(k).is_some_and(|c| c.is_set("epitome_polonius"))).collect();
@@ -121,6 +124,7 @@ impl Session {
                         let ast = &crates[cfg.krate as usize].files[cfg.file as usize].ast;
                         let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             let mut solver = crate::typeck::Solver::for_owner(tcx, r, crates, &index, cfg.owner);
+                            solver.set_held_upvars(held.clone());
                             let order = |n: NodeId| ast.origin_of(ast.node(n).first as usize);
                             let pin_reborrow = ast.tokens.iter().take(400).any(|t| t.0 == "pin_ergonomics");
                             let mut v = moves::check(cfg, tcx, &mut solver, &once, &fn_mut, &asked, &order, pin_reborrow);
@@ -295,7 +299,7 @@ impl Session {
                 .spawn_scoped(sc, || {
                 let trace = std::env::var_os("EPITOME_CFG_TRACE").is_some();
         let index = crate::typeck::Index::new(tcx, r);
-                let cx = build::Cx { tcx, r, crates, res, index: &index };
+                let cx = build::Cx { tcx, r, crates, res, index: &index, next_solver: (0..crates.len()).map(|k| self.cfg_of(k).is_some_and(|c| c.is_set("epitome_next_solver"))).collect() };
                 let mut owners: Vec<DefId> = res.bodies.iter().copied().filter(|d| only.contains(&r.defs[d.0 as usize].krate)).collect();
                 owners.sort();
                 let mut out = CfgResults::default();

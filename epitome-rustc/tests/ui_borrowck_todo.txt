@@ -158,8 +158,6 @@ pattern/rfc-3627-match-ergonomics-2024/experimental/ref-mut-inside-shared-ref-pa
 pattern/rfc-3627-match-ergonomics-2024/experimental/ref-mut-inside-shared-ref-pat.rs#classic2024: no diagnostics (missing E0596@16 E0596@22 E0596@31 E0596@36 E0596@36 E0596@43)
 pattern/rfc-3627-match-ergonomics-2024/experimental/ref-mut-inside-shared-ref-pat.rs#structural2021: no diagnostics (missing E0596@16 E0596@22 E0596@31 E0596@36 E0596@36)
 pattern/rfc-3627-match-ergonomics-2024/experimental/ref-mut-inside-shared-ref-pat.rs#structural2024: no diagnostics (missing E0596@16 E0596@22 E0596@31 E0596@36 E0596@36)
-pin-ergonomics/borrow-unpin.rs#pinned: no diagnostics (missing E0382@39 E0382@43 E0382@52 E0382@56 E0382@76 E0382@80 E0382@99 E0382@103 E0382@123 E0382@127 E0505@68 E0505@115)
-pin-ergonomics/borrow-unpin.rs#unpin: no diagnostics (missing E0499@103 E0502@80 E0502@115 E0502@127 E0505@43 E0505@56 E0505@68 E0596@38 E0596@42)
 pin-ergonomics/pattern-matching-deref-pattern.rs#normal: before borrowck: type check: mismatched types
 pin-macro/lifetime_errors_on_promotion_misusage.rs: no diagnostics (missing E0716@11 E0716@18)
 reborrow/custom_marker_coerce_shared_move_no_conflict.rs: no diagnostics (missing E0505@24)

@@ -1110,9 +1110,23 @@ impl<'a, 's> Builder<'a, 's> {
             Kind::Block => self.block_into(n, dest)?,
             Kind::Unary => self.unary_into(n, &kids, dest)?,
             Kind::Borrow => {
-                let t = self.ty(n)?;
+                let mut t = self.ty(n)?;
                 let e = *kids.last().unwrap();
-                let changes = matches!(tcx.kind(t), TyKind::Ref(Mutbl::Mut, _) | TyKind::Ptr(Mutbl::Mut, _));
+                // `&pin mut place`: a borrow if the place is `Unpin`, else (for
+                // now) a move of it. `&pin const place` borrows.
+                let mut pin_move = false;
+                let mut pinned = false;
+                if kids.iter().any(|&c| self.ast.kind(c) == Kind::Keyword && self.ast.token(c).0 == "pin")
+                    && let TyKind::Adt(d, l) = tcx.kind(t)
+                    && tcx.lang.get("pin") == Some(&d)
+                    && let Some(&r) = tcx.tys(l).first()
+                    && let TyKind::Ref(m, inner) = tcx.kind(r)
+                {
+                    t = r;
+                    pinned = true;
+                    pin_move = m == Mutbl::Mut && self.solver.auto_trait_fails(inner, "unpin");
+                }
+                let changes = !pin_move && matches!(tcx.kind(t), TyKind::Ref(Mutbl::Mut, _) | TyKind::Ptr(Mutbl::Mut, _));
                 // (The operand of a borrow that is extended is extended.)
                 let saved = std::mem::replace(&mut self.extending, extending);
                 let p = self.expr_place_mut(e, changes);
@@ -1122,11 +1136,19 @@ impl<'a, 's> Builder<'a, 's> {
                 // `x` (which a macro may have taken from its caller).
                 p.at = Some(n);
                 let rv = match tcx.kind(t) {
+                    _ if pin_move => Rvalue::Use(Operand::Use(p)),
                     TyKind::Ref(m, _) => Rvalue::Ref(m, p),
                     TyKind::Ptr(m, _) => Rvalue::AddrOf(m, p),
                     _ => return Err("borrow of no reference type".into()),
                 };
-                self.assign(dest, rv, n);
+                if pinned && !pin_move {
+                    // (Borrowed into a reference, which the `Pin` then holds.)
+                    let tmp = self.temp(t, n);
+                    self.assign(&tmp, rv, n);
+                    self.assign(dest, Rvalue::Use(Operand::Use(tmp)), n);
+                } else {
+                    self.assign(dest, rv, n);
+                }
             }
             Kind::Cast => {
                 let o = self.expr_operand(kids[0])?;

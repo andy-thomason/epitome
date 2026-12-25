@@ -184,18 +184,75 @@ solver covers it, and a step may add errors only with a test list entry that
 rustc also gives (the `ui_check_pass` accept list protects the other
 direction).
 
-**Step 0: shadow mode (no behaviour change; 0 entries).**
-New module `borrowck/regions.rs` builds vids and constraints, runs the solver
-(1.3), derives the errors it would report, and with `EPITOME_REGION_SHADOW=1`
-prints to stderr `shadow: <body> <code>@<line> new|missing` where the
-old and new sets differ. Without the variable the solver does not run (no cost).
-Gates: (a) `borrowck_accepts_the_standard_library` with the variable set: the
-solver must report **zero** errors (any error there is a false positive: fix
-the solver); (b) the accept list `check_pass_tests_are_accepted` with the
-variable (12.7 GB: only through the flock command in CLAUDE policy) must have
-zero "new" lines; (c) the todo list: record the set of entries the solver would
-fix (the "target" columns below) as a CI-visible log; (d) record time and max
-`P*V`. Exit: zero false positives on (a)+(b), time within budget.
+**Step 0: shadow mode (no behaviour change; 0 entries). DONE (this section records what was built and measured).**
+Code: `epitome-rustc/src/borrowck/solver/mod.rs` (`BitSet`, `Universals` free-region
+matrix with closure, `Problem`, `solve`: CSR + iterative Tarjan SCC + one pass of
+bitset unions; unit tests) and `solver/shadow.rs` (builds a `Problem` per body from
+the `Cfg`: vids per `slots(ty)` position of each local, universal regions from
+`sig::fn_regions`, `desc` to align `RTy` regions with slots, calls instantiate the
+callee signature with fresh vids, reborrow edges through derefs, `Eq` for
+invariant slots; use-live backward dataflow (a `Drop` of a never-moved local with a
+`Drop` impl counts as a use); derives E0597/E0716/E0515 (loan reaching a universal or
+the borrowed local's StorageDead), E0499/E0502/E0503/E0505/E0506 (conflicting access
+at a point in the loan's scope), E0521 (universal `u` whose value contains
+`end(v)` without `u: v`). Hooks: `observe` after `loans::check` and `finish` in
+`borrowck/mod.rs`; `pub(crate)` on `Cx::{sig,slots,invariant_slots,is_box,after}`,
+`desc`, `Sym` in `loans.rs`. It runs only with `EPITOME_REGION_SHADOW=1`
+(`=2` also prints a `shadow-body:` line per body); it prints to stderr (and appends to
+the file named by `EPITOME_REGION_SHADOW_LOG`, because the UI test children's stderr is
+not passed on) `shadow: <body> <file>:<line> <code> new|missing` (`new`: the solver
+reports it, the checker does not; `missing`: the reverse) and one `shadow-summary:`.
+Comparison is by (code, file, line). Only region-ish codes are compared.
+Run it over the todo list (`tests/shadow_todo_table.py` has the commands):
+`EPITOME_REGION_SHADOW_LOG=f EPITOME_REGION_SHADOW=1 EPITOME_UI_FILTER=@files cargo test
+--release -p epitome-rustc --test ui_check_pass borrowck_expected_errors_are_found`,
+then `python3 epitome-rustc/tests/shadow_todo_table.py epitome-rustc/tests/ui_borrowck_todo.txt f`.
+
+Measured (x86_64 Linux, `-j6`, release):
+- `borrowck_accepts_the_standard_library`: 4.3-5.0 s with shadow off, 4.5-6.1 s with it on
+  (noisy machine); the solver itself takes 0.31-0.40 s of CPU summed over bodies, the
+  slowest body under 10 ms. Within the 25% budget.
+- std (core+alloc+std): 30817 bodies solved, 2074 skipped (constants/statics, polonius
+  crates, `P*V > 64M` cap, panics), 246915 vids, 803321 points, 172886 edges, 4246
+  loans considered, **max P*V = 535402** (about 65 KB of bitsets). **0 solver-only errors, 0 disagreements.**
+- `check_pass_tests_are_accepted` with shadow on: **0 solver-only errors**; the same three
+  known failures only (4268 pass, 30 todo-listed fail).
+- Todo list (`ui_borrowck_todo.txt`, 179 entries have region/move errors; the solver
+  alone fixes 5 of them completely). Region-code agreement (found/total missing):
+  E0499 7/25, E0597 1/64, E0502 0/20, E0503 0/11, E0505 0/17, E0506 0/21, E0515 0/25, E0521 0/14,
+  E0716 0/22; extras it would not give: E0499 3/3, E0716 6/6, E0597 3/11, E0505 1/1, E0521 1/1.
+  It also gives 8 errors in the todo tests that the checker does not (E0515 in
+  `ice-on-non-ref-sig-ty`, E0597 in `promoted-bounds`, E0499 in the `polonius/*` problem-case-3
+  tests: these are expected errors of those files or NLL-only answers, not accept-list
+  violations).
+
+What this says: the shadow solver is accurate enough to never reject (gates a+b hold) but
+finds few of the todo entries, because the first version drops every constraint whose
+structure it does not read (closure bodies and captures, ADT fields with lifetimes
+(`adt_fields`), aggregates of ADTs, casts/unsizing, `Callee::Value`, impl-header implied bounds,
+user annotations). Those drops are exactly what steps 1-3 add. Entries still needing
+more than constraints: E0382/E0381/E0596/E0507 etc. are not regions (about 100 entries).
+
+Known conservatism (each can only hide errors, none was needed for a false positive except
+where noted): macro-made loans are skipped (`pin!` `super let`: otherwise 5 false positives
+in check-pass); loans of temporaries only when a call made them with a non-constant
+argument (otherwise promotion `&RawWakerVTable::new(f, ..)` gives false E0716); a `Drop` of a
+local that is moved somewhere is not a use (`drop(hole)`); `Discriminant` is not an access
+(one-variant enum `match` with a live `&mut`: false E0503); `Len` likewise; `ConstIndex` and `Subslice`
+parts of a slice pattern are disjoint; contravariant ADTs are left unconstrained
+(`variance-use-contravariant-struct-2`); E0521 is not reported for elided/impl/bound
+universals or for regions inside ADT/projection arguments (aliases in `self` types,
+`implied-bounds/normalization-nested`: implied bounds from where-clauses are not read);
+closures get no universals.
+
+Open issues for step 1 (false positives avoided only by those suppressions, so they are
+what step 1 must model): (1) implied bounds from impl headers, ADT where-clauses and normalised
+projections (`self/elision/ref-alias.rs`, `implied-bounds/normalization-nested.rs`); (2) `super let`/temporary
+lifetime extension (`pin!`: `self/arbitrary_self_types_pin_getref.rs`,
+`rust-2024/prelude-migration/future-poll-*.rs`); (3) variance of ADT parameters
+(contravariant); (4) match on a single-variant enum while mutably borrowed.
+Gates: (a) and (b) above are met; (c) is the table above (re-run the script, it is not a CI
+artifact yet); (d) recorded above.
 
 **Step 1: 'must outlive' family (target about 50 entries).**
 Universal check and loan-to-universal/`'static`: E0521 (13), E0597/E0716 where

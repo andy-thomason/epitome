@@ -246,7 +246,7 @@ impl Session {
             .flatten();
         // (An expression that starts with what was passed in but goes on in
         // the macro's body (`$this.width`) is where that body is.)
-        let own = (code == Code::E0503 && passed_in(ast, i).is_some())
+        let own = (matches!(code, Code::E0503 | Code::E0382) && ast.kind(node) != crate::ast::Kind::PathExpr && passed_in(ast, i).is_some())
             .then(|| (i + 1..n.end as usize).find(|&j| passed_in(ast, j).is_none()).and_then(|j| ast.tokens.get(j).map(|t| t.0)))
             .flatten();
         // (A `ref mut` a macro's body writes is at the call.)

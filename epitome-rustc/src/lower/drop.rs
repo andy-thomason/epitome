@@ -172,7 +172,7 @@ impl Fx<'_, '_, '_, '_> {
     fn flag_slot(&mut self) -> Value {
         // In an `async` body: a byte of the frame (cleared with the rest of it when the future starts).
         if self.asy.is_some()
-            && let Ok(addr) = self.frame_slot(1, 1)
+            && let Ok(addr) = self.frame_slot(1, 1, true)
         {
             return addr;
         }
@@ -894,9 +894,10 @@ impl Fx<'_, '_, '_, '_> {
             // A future not started owns what it captured; one that has started owns it no longer (what it holds while waiting is not dropped yet).
             TyKind::AsyncBlock(ac, _, al) | TyKind::GenBlock(ac, _, al, _) | TyKind::Coroutine(ac, _, al) => steps.push(Box::new(move |fx| {
                 let l = fx.layout(p.ty)?;
-                let i32t = fx.b.module().types.int(32);
+                let tag = fx.cx.lcx.async_tag(ac, al);
+                let i32t = fx.b.module().types.int(8 * tag as u32);
                 let at = fx.offset(p.addr, l.offset(0));
-                let st = fx.load_imm(i32t, at, 4);
+                let st = fx.load_imm(i32t, at, tag);
                 let zero = fx.b.const_int(i32t, 0);
                 let fresh = fx.b.icmp(ICmpPred::Eq, st, zero);
                 let then = fx.new_block("drop.async");

@@ -538,6 +538,13 @@ impl<'a> Parser<'a> {
                 self.bump();
                 self.finish(m, Kind::InferType);
             }
+            "typeof" if self.at_n(1, "(") => {
+                self.bump();
+                self.bump();
+                self.expr()?;
+                self.expect(")")?;
+                self.finish(m, Kind::TypeofType);
+            }
             "&" => {
                 self.bump();
                 if self.lifetime_at(0) {

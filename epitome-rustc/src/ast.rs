@@ -432,6 +432,8 @@ pub enum Kind {
     NeverType,
     /// `_`.
     InferType,
+    /// `typeof(expr)`, a reserved type (E0516): the expression.
+    TypeofType,
     /// `ForLifetimes? Keyword(unsafe|extern)* Abi? Params RetType?`.
     FnPtrType,
     /// `impl Bounds`: `Bounds`.

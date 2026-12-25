@@ -3470,8 +3470,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let rest: Vec<NodeId> = kids.iter().copied().filter(|&c| !matches!(ast.kind(c), Kind::Lifetime | Kind::Keyword)).collect();
                 let label = kids.first().filter(|&&c| ast.kind(c) == Kind::Lifetime).map(|&c| ast.token(c).0);
                 let it = self.expr(rest[1], None);
-                let item = self.iter_item(rest[1], it);
-                self.record_for(n, it);
+                // `for await`: `IntoAsyncIterator::into_async_iter(it)`, its `Item`s polled.
+                let awaited = kids.iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == "await");
+                let item = if awaited { self.async_iter_item(n, rest[1], it) } else { self.iter_item(rest[1], it) };
+                if !awaited {
+                    self.record_for(n, it);
+                }
                 self.pat(rest[0], item, Mutbl::Not, false);
                 self.loops.push(Loop { label, ty: None, broke: false });
                 let unit = self.unit();
@@ -4700,6 +4704,23 @@ impl<'a, 's> FnCtxt<'a, 's> {
     }
 
     /// What `for` gets from iterating a value: `IntoIterator::Item`.
+    /// What `for await` over `t` gives: the `Item` of its `IntoAsyncIterator`
+    /// (recording the `into_async_iter` call it makes).
+    fn async_iter_item(&mut self, n: NodeId, src: NodeId, t: Ty) -> Ty {
+        let s = self.norm(t);
+        if self.tcx.kind(s) == TyKind::Error {
+            return self.tcx.error();
+        }
+        let Some(tr) = self.lang("into_async_iter_into_iter").and_then(|m| self.trait_of(m)) else { return self.err(src, ErrorKind::NotIntoIterator) };
+        self.require(src, s, tr, Vec::new());
+        self.implicit.remove(&n);
+        self.implicit_call(n, tr, "into_async_iter", vec![s]);
+        match self.trait_item(tr, "Item", Ns::Type) {
+            Some(item) => self.project_or_var(item, &[s]),
+            None => self.err(src, ErrorKind::NotIntoIterator),
+        }
+    }
+
     fn iter_item(&mut self, n: NodeId, t: Ty) -> Ty {
         let tcx = self.tcx;
         let s = self.norm(t);

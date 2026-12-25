@@ -2596,6 +2596,46 @@ impl<'a, 's> Builder<'a, 's> {
         let rest: Vec<NodeId> = kids.iter().copied().filter(|&c| !matches!(self.ast.kind(c), Kind::Lifetime | Kind::Keyword)).collect();
         let label = kids.first().filter(|&&c| self.ast.kind(c) == Kind::Lifetime).map(|&c| self.ast.token(c).0);
         let calls = self.tables.implicit.get(&n).cloned().ok_or("`for` without its calls")?;
+        // `for await`: the source is moved into `into_async_iter`, and each
+        // round's item is some value of the pattern's type.
+        let awaited = self.ast.children(n).iter().any(|&c| self.ast.kind(c) == Kind::Keyword && self.ast.token(c).0 == "await");
+        if awaited && let Some(&(into_async, l1)) = calls.first() {
+            let outer = self.scopes.len();
+            self.push_scope(false);
+            let src = self.expr_operand(rest[1])?;
+            let it_ty = self.ret_ty(into_async, l1)?;
+            let _it = self.call_temp(Callee::Fn(into_async, l1), vec![src], it_ty, n);
+            let head = self.new_block();
+            let exit = self.new_block();
+            let done = self.new_block();
+            self.goto(head, n);
+            self.at(head);
+            let depth = self.scopes.len();
+            self.push_scope(true);
+            let item_ty = self.ty(rest[0])?;
+            let item = self.temp(item_ty, n);
+            self.assign(&item, Rvalue::Use(Operand::Const("for_await_item".into(), item_ty)), n);
+            let body = self.new_block();
+            self.end(Term::Switch { discr: Operand::Const("for_await_more".into(), self.usize_ty()), targets: vec![(1, body)], otherwise: done }, n);
+            self.at(body);
+            let mark = self.binds.len();
+            self.match_pat(rest[0], item, None)?;
+            self.flush_binds(mark, n);
+            self.loops.push(LoopCx { label, exit, cont: Some(head), dest: None, depth, is_block: false });
+            self.discard(rest[2], n)?;
+            self.loops.pop();
+            self.exit_to(depth, n);
+            self.goto(head, n);
+            self.at(done);
+            self.exit_to(depth, n);
+            self.scopes.pop();
+            self.goto(exit, n);
+            self.at(exit);
+            self.exit_to(outer, n);
+            self.scopes.pop();
+            self.assign(dest, Rvalue::Aggregate(AggKind::Tuple, Vec::new()), n);
+            return Ok(());
+        }
         let [(into_iter, l1), (next, l2)] = calls[..] else { return Err("`for` without its calls".into()) };
         let outer = self.scopes.len();
         self.push_scope(false);

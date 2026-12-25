@@ -134,7 +134,7 @@ pub fn active_errors(sess: &Session, ast: &Ast<'_>, cx: &Cx<'_, '_>, cfg: &Cfg, 
     let mut out: Vec<Raw> = Vec::new();
     for (k, n) in a.errors {
         let (c, l) = at(&k, n);
-        if !matches!(c, Code::E0597 | Code::E0515) || have.iter().any(|h| h.0 == c) || out.iter().any(|r| at(&r.kind, r.node) == (c, l)) {
+        if !matches!(c, Code::E0597 | Code::E0515 | Code::E0713 | Code::E0521) || have.contains(&(c, l)) || (c != Code::E0515 && have.iter().any(|h| h.0 == c)) || out.iter().any(|r| at(&r.kind, r.node) == (c, l)) {
             continue;
         }
         out.push(Raw { kind: k, node: n, local: None, sub: 0, key: 0 });
@@ -516,6 +516,24 @@ impl B<'_, '_, '_> {
                     }
                 }
             }
+        }
+        // The instantiated argument types are well-formed: `&'r &'s T` needs `'s: 'r`.
+        fn nested(t: &RTy, out: &mut Vec<(Region, Region)>) {
+            if let RTy::Ref(r, _, i) = t {
+                if let RTy::Ref(r2, _, _) = &**i {
+                    out.push((*r2, *r));
+                }
+                nested(i, out);
+            }
+        }
+        let mut wfs = Vec::new();
+        sig.inputs.iter().for_each(|t| nested(t, &mut wfs));
+        for (x, y) in wfs {
+            if matches!(x, Region::Unknown) || matches!(y, Region::Unknown) {
+                continue;
+            }
+            let (x, y) = (get(self, &mut m, x), get(self, &mut m, y));
+            self.edge(x, y, node);
         }
         for (a, b) in &sig.outlives {
             let (x, y) = (get(self, &mut m, *a), get(self, &mut m, *b));
@@ -1191,6 +1209,9 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
         };
         for u in 1..nu as usize {
             for v in sol.ends(u).iter() {
+                if mode() >= 3 {
+                    emit(format!("  uni-check u{u} ends v{v} weak={} {} rel={} wit={:?}", weak[u], weak[v], rel.outlives(u, v), witness(&problem, u as u32, v as u32)));
+                }
                 if weak[u] || weak[v] {
                     continue;
                 }
@@ -1203,7 +1224,7 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
         }
     }
     // The loans.
-    let mut ret_reach: Option<Vec<Vec<u32>>> = None;
+    let mut ret_reach: Option<Vec<Vec<(u32, u32)>>> = None;
     let ret_vids: Vec<u32> = (0..cx.slots(cfg.locals[0].ty)).map(|k| b.start[0] + k).collect();
     // What is read or written at each point.
     let mut copy: FastMap<Ty, bool> = FastMap::default();
@@ -1339,34 +1360,53 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
         let pts = sol.points(l.vid as usize);
         let ends = sol.ends(l.vid as usize);
         let origin = b.point(l.blk, l.idx);
-        // Escapes: the loan must outlast a universal region.
-        let escapes = owned && !ends.is_empty();
-        if escapes {
-            let reach = ret_reach.get_or_insert_with(|| {
-                let mut adj = vec![Vec::new(); nvt];
-                for e in &problem.edges {
-                    adj[e.0 as usize].push(e.1);
-                }
-                adj
-            });
+        // Where the loan reaches the returned value (not through a universal region: that would
+        // join every use of `'static`), and the node of the edge that gets it there.
+        let reach = ret_reach.get_or_insert_with(|| {
+            let mut adj = vec![Vec::new(); nvt];
+            for e in &problem.edges {
+                adj[e.0 as usize].push((e.1, e.2));
+            }
+            adj
+        });
+        let ret_node = {
             let mut seen = vec![false; nvt];
-            let mut stack = vec![l.vid];
-            let mut to_ret = false;
-            while let Some(v) = stack.pop() {
+            let mut stack = vec![(l.vid, 0u32)];
+            let mut found = None;
+            while let Some((v, w)) = stack.pop() {
                 if std::mem::replace(&mut seen[v as usize], true) {
                     continue;
                 }
-                to_ret |= ret_vids.contains(&v);
-                stack.extend(reach[v as usize].iter().copied());
+                if ret_vids.contains(&v) {
+                    found = Some(if w != 0 { NodeId(w) } else { l.node });
+                    break;
+                }
+                for &(y, n) in &reach[v as usize] {
+                    if (y as usize) >= nu as usize {
+                        stack.push((y, if n != 0 { n } else { w }));
+                    }
+                }
             }
-            let kind = if to_ret {
-                ErrorKind::ReturnsLocalData
-            } else if local.kind == LocalKind::Temp {
-                ErrorKind::TemporaryDropped
+            found
+        };
+        // A local with a destructor that may read what it holds: rustc reports the borrow as
+        // still in use when the destructor runs (E0597), once per local.
+        let dtor = !matches!(cx.tcx.kind(local.ty), TyKind::Ref(..)) && solver.has_drop_impl(local.ty) && !dangles(local.ty);
+        let report = |escapes: bool, reaches_end: bool, errors: &mut Vec<(ErrorKind, NodeId)>| {
+            let hidden = matches!(cx.tcx.kind(cfg.locals[0].ty), TyKind::Opaque(..)) && (local.kind != LocalKind::Arg || ret_node == Some(l.node));
+            if dtor && !p.proj.is_empty() && (escapes || reaches_end) {
+                errors.push((ErrorKind::BorrowedByDestructor, l.node));
+            } else if let (Some(n), false) = (ret_node, hidden) {
+                errors.push((ErrorKind::ReturnsLocalData, n));
             } else {
-                ErrorKind::DoesNotLiveLongEnough
-            };
-            errors.push((kind, l.node));
+                let kind = if local.kind == LocalKind::Temp { ErrorKind::TemporaryDropped } else { ErrorKind::DoesNotLiveLongEnough };
+                errors.push((kind, l.node));
+            }
+        };
+        // Escapes: the loan must outlast a universal region.
+        let escapes = owned && !ends.is_empty();
+        if escapes {
+            report(true, false, &mut errors);
         }
         // Where it is in scope.
         let mut seen = BitSet::new(np as usize);
@@ -1386,8 +1426,7 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
                             emit(format!("  loan {} reaches StorageDead owned={owned} escapes={escapes}", l.vid));
                         }
                         if owned && !escapes {
-                            let kind = if local.kind == LocalKind::Temp { ErrorKind::TemporaryDropped } else { ErrorKind::DoesNotLiveLongEnough };
-                            errors.push((kind, l.node));
+                            report(false, true, &mut errors);
                         }
                         continue;
                     }

@@ -2691,6 +2691,11 @@ impl<'a, 's> Builder<'a, 's> {
                     p.at = Some(pat);
                 }
                 let mode = self.tables.bindings.get(&pat).copied().unwrap_or(BindingMode::Value);
+                // (What a pattern binds is used at the binding.)
+                // (Of a value that is copied, so no move error is placed there.)
+                if mode == BindingMode::Value && self.is_prim(p.ty) {
+                    p.at = Some(pat);
+                }
                 self.binds.push(Bind { pat, place: p, mode });
                 Ok(())
             }

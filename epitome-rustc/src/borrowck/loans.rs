@@ -1326,6 +1326,11 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 }
                 TyKind::Array(e, _) | TyKind::Slice(e) => m.extend(self.drop_mask(solver, e, depth + 1).iter()),
                 TyKind::Dyn(_) => m.push(true),
+                // A closure or `async` block drops what it holds by value.
+                TyKind::Closure(c, _, _) | TyKind::AsyncBlock(c, _, _) => {
+                    let tys: Vec<Ty> = self.cfg.moved_caps.iter().filter(|(k, _)| *k == c).flat_map(|(_, t)| t.iter().copied()).collect();
+                    m.push(tys.into_iter().any(|t| self.drop_uses(solver, t, depth + 1)));
+                }
                 // (A GAT's value may have a destructor that reads what it borrows.)
                 TyKind::Projection(d, _) if cx.has_bounded_lifetime_param(d) => m.push(true),
                 _ => {}

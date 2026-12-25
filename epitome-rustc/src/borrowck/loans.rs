@@ -56,6 +56,8 @@ pub struct Cx<'a, 's> {
     /// For each crate, whether it is checked with polonius (`-Zpolonius`),
     /// which does not keep a loan live on paths where it is not used.
     pub polonius: Vec<bool>,
+    /// Whether it is `-Zpolonius=next` (the alpha), which the region solver checks location-sensitively.
+    pub polonius_alpha: Vec<bool>,
     /// Closures whose result may come from one of their arguments.
     pub ties: FastSet<ClosureId>,
     /// The requirements each closure body derived (docs/borrowck-closure-requirements.md).
@@ -101,7 +103,7 @@ fn cx_param_slots(cx: &Cx<'_, '_>, t: Ty, out: &mut Vec<bool>) {
 
 impl<'a, 's> Cx<'a, 's> {
     pub fn new(tcx: &'a TyCtxt<'s>, r: &'a Resolver<'s>, crates: &'a [ParsedCrate<'s>], var: &'a Variances, closures: &'a FastMap<ClosureId, Vec<UpvarUse>>, hr: &'a FastMap<ClosureId, Vec<bool>>, hr_tys: &'a FastMap<ClosureId, Vec<RTy>>) -> Self {
-        Cx { tcx, r, crates, var, closures, hr, hr_tys, polonius: Vec::new(), ties: FastSet::default(), reqs: Default::default(), sigs: Default::default(), fields: Default::default(), adt_bnds: Default::default(), counts: Default::default(), exports: Default::default() }
+        Cx { tcx, r, crates, var, closures, hr, hr_tys, polonius: Vec::new(), polonius_alpha: Vec::new(), ties: FastSet::default(), reqs: Default::default(), sigs: Default::default(), fields: Default::default(), adt_bnds: Default::default(), counts: Default::default(), exports: Default::default() }
     }
 
     pub(crate) fn sig(&self, d: DefId) -> Option<Rc<FnRegions>> {

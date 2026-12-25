@@ -1550,7 +1550,8 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
         return None;
     }
     let polonius = cx.polonius.get(cfg.krate as usize).copied().unwrap_or(false);
-    if polonius && !polonius_on() {
+    let alpha = cx.polonius_alpha.get(cfg.krate as usize).copied().unwrap_or(false);
+    if polonius && !(alpha && polonius_on()) {
         return None;
     }
     let order = cfg.reachable();

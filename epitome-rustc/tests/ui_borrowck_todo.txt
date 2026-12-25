@@ -49,7 +49,6 @@ borrowck/fn-item-check-trait-ref.rs: no diagnostics (missing E0716@13)
 borrowck/ice-on-non-ref-sig-ty.rs: no diagnostics (missing E0521@13)
 borrowck/issue-17545.rs: no diagnostics (missing E0716@7)
 borrowck/issue-25793.rs: wrong diagnostics (missing E0503@4; extra E0503@20)
-borrowck/issue-36082.rs: no diagnostics (missing E0716@9)
 borrowck/issue-93078.rs: no diagnostics (missing E0596@11)
 borrowck/mut-borrow-conflict-in-closures-vec.rs: before borrowck: type check: type annotations needed
 borrowck/mut-borrow-in-loop.rs: no diagnostics (missing E0499@10 E0499@16 E0499@23)

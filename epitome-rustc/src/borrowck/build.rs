@@ -716,7 +716,14 @@ impl<'a, 's> Builder<'a, 's> {
         let adj = self.tables.adjustments.get(&n).cloned().unwrap_or_default();
         let needs_mut = self.mut_use || adj.iter().any(|a| matches!(a, Adjust::Borrow(Mutbl::Mut)));
         let saved = std::mem::replace(&mut self.mut_use, needs_mut);
+        // A place (`t().0`) that is adjusted (reborrowed, dereferenced) is not
+        // an operand of a `&` that is written: what it is made of is not extended.
+        let was = self.extending;
+        if !adj.is_empty() && matches!(self.ast.kind(n), Kind::Field | Kind::Index) {
+            self.extending = false;
+        }
         let r = self.unadjusted_place(n).and_then(|p| if adj.is_empty() { Ok(p) } else { self.adjust(n, p, &adj) });
+        self.extending = was;
         self.mut_use = saved;
         let mut p = r?;
         // Named by `n`, for an error to point at.

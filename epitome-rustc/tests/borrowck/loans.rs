@@ -408,3 +408,23 @@ fn ref_to_annotated_fn<'a>() {
     let f = &drop::<&'a i32>;
     f(&x); //~ E0597
 }
+
+// A field of a temporary guard, reborrowed by a coercion (not a written `&`):
+// the temporary is not extended.
+struct Inner<'g> {
+    r: &'g mut u32,
+}
+struct RefGuard<'g>(Inner<'g>);
+impl<'g> Drop for RefGuard<'g> {
+    fn drop(&mut self) {}
+}
+impl<'g> core::ops::Deref for RefGuard<'g> {
+    type Target = Inner<'g>;
+    fn deref(&self) -> &Inner<'g> { &self.0 }
+}
+fn make_ref_guard<'g>(_: &'g mut u32) -> RefGuard<'g> { loop {} }
+fn guard_field_reborrow() {
+    let mut r = 0;
+    let val: &_ = make_ref_guard(&mut r).r; //~ E0716
+    use_ref(val);
+}

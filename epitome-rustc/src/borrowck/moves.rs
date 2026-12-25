@@ -183,7 +183,7 @@ pub fn check<'b, 's>(cfg: &Cfg, tcx: &TyCtxt<'s>, solver: &mut Solver<'b, 's>, o
     let mut an = An { sub: 0, hint: 0, key: 0, to_ret: false, pin_reborrow, cfg, tcx, solver, paths: Vec::new(), index: FastMap::default(), copy: FastMap::default(), out: Vec::new(), reporting: false, in_guard: false, once, fn_mut, repeats: cfg.closure.is_some_and(|c| asked.get(&c).is_some_and(|&k| k < 2)) };
     an.run();
     let mut seen = std::collections::HashSet::new();
-    an.out.retain(|r| seen.insert((r.kind.code(), r.node, r.sub)));
+    an.out.retain(|r| seen.insert((r.kind.code(), r.node, r.sub, r.local)));
     // One error for a variable that is not there (rustc does the same): the
     // first use in the source.
     let mut first: FastMap<(Option<Code>, Local, usize), NodeId> = FastMap::default();

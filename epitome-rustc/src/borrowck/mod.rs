@@ -144,11 +144,17 @@ impl Session {
                                 }
                             }
                             // (`&&x` returned: the local and the temporary are two errors at one place.)
-                            if d.code == Code::E0515 && raw.key != 0 {
+                            // (A closure that captures two variables, each in error: two.)
+                            let who = match d.code {
+                                Code::E0515 | Code::E0505 if raw.key != 0 => Some(raw.key),
+                                Code::E0382 => raw.local.map(|l| l.0 as usize + 1),
+                                _ => None,
+                            };
+                            if let Some(who) = who {
                                 let seen = at_one_place_keys.entry((d.line, d.col)).or_default();
-                                if !seen.contains(&raw.key) {
+                                if !seen.contains(&who) {
                                     d.col += seen.len();
-                                    seen.push(raw.key);
+                                    seen.push(who);
                                 }
                             }
                             out.push(d);

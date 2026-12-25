@@ -2390,7 +2390,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 _ => acc.node,
             };
             // (`&&x` returned: the local and the temporary holding `&x` are each reported.)
-            let key = if code == Some(Code::E0515) { loan.place.local.0 as usize + 1 } else { 0 };
+            let key = if matches!(code, Some(Code::E0515 | Code::E0505)) { loan.place.local.0 as usize + 1 } else { 0 };
             self.out.push(Raw { kind, node, local: None, sub: 0, key });
             // (One error for what dies, at the first borrow of it.)
             // (A closure's captures of different parts are each reported.)

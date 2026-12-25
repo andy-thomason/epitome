@@ -173,6 +173,19 @@ fn out_of_a_drop_type(d: D) -> u32 {
     n
 }
 
+// A closure that captures two moved variables: an error for each.
+fn call_once<F: FnOnce()>(f: F) { f() }
+fn two_captures_moved() {
+    let a = S(1);
+    let b = S(2);
+    take(a);
+    take(b);
+    call_once(move || { //~ E0382 E0382
+        take(a);
+        take(b);
+    });
+}
+
 fn unreachable_after_never() {
     let x: u32;
     loop {}

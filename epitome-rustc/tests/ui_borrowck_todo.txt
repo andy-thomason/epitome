@@ -111,8 +111,6 @@ rfcs/rfc-2008-non-exhaustive/borrowck-non-exhaustive.rs: no diagnostics (missing
 rfcs/rfc-2528-type-changing-struct-update/lifetime-update.rs: no diagnostics (missing E0597@19)
 span/borrowck-call-is-borrow-issue-12224.rs: no diagnostics (missing E0505@55 E0507@57)
 span/dropck-object-cycle.rs: no diagnostics (missing E0597@27)
-span/dropck_arr_cycle_checked.rs: no diagnostics (missing E0597@99)
-span/dropck_direct_cycle_with_drop.rs: no diagnostics (missing E0597@38)
 span/dropck_misc_variants.rs: no diagnostics (missing E0597@24)
 span/dropck_vec_cycle_checked.rs: no diagnostics (missing E0597@104)
 span/issue-25199.rs: no diagnostics (missing E0597@71)

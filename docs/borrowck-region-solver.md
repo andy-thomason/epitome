@@ -753,3 +753,13 @@ fix, 4 completely done by the solver; missing errors found, by code: E0515 1/9, 
 (E0499 0/11, E0502 0/6, E0505 0/7, E0506 0/10, E0521 0/13, E0597 0/30, E0716 0/6); extra errors avoided:
 E0499 3/3, E0716 5/5, E0597 0/8. The script's counts are dominated by the NLL revisions; the polonius
 entries it covers are the list above.
+
+Refinement of the dead-origin rule (needed by three check-pass tests that polonius accepts:
+`location-insensitive-constraints-issue-70044`, `nll-legacy-unnecessary-error`,
+`nll-problem-case-3-issue-58787`): for conflicts the chain from the dead origin to the live one must
+(a) end in an *invariant* slot (an equality is location-insensitive), (b) use at least one edge made on
+another path than the access point `q` (neither reaching `q` nor reached from it), after which
+later edges (reached from `q`) may follow, and (c) skip edges made at a point that reaches `q` or at `q`
+(already applied sensitively on the way). Escapes (E0515/E0597) use the unrestricted insensitive reach.
+Found by trying these three tests; no rustc source was read, so the rule is a fit to the expected output
+and may be wrong on programs outside the test list.

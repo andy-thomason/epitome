@@ -1,41 +1,31 @@
 # rust-lang tests/ui/{async-await,coroutine} run-pass tests that do not run as rustc's do (64 compared)
 async-await/async-closures/type-name.rs: no build: could not lower _Rtype_name.main.adcdecdb: closure was not declared
-async-await/async-drop/async-drop-array-step.rs: no build: could not lower _R.ManuallyDrop.T..new.async.block.....ccccbbbed: no layout for {async block} -> (): NotConcre
-async-await/async-drop/async-drop-box-allocator.rs: no build: could not lower _R.ManuallyDrop.T..new.async.block.....ccccbbbed: no layout for {async block} -> (): NotConcre
-async-await/async-drop/async-drop-box.rs: no build: could not lower _R.ManuallyDrop.T..new.async.block.....ccccbbbed: no layout for {async block} -> (): NotConcre
-async-await/async-drop/async-drop-future-from-future.rs: no build: could not lower _R.ManuallyDrop.T..new.async.block.....ccccbbbed: no layout for {async block} -> (): NotConcre
-async-await/async-drop/async-drop-future-in-sync-context.rs: no build: could not lower _Rasync_drop_future_in_sync_context.bar.cedceb: no layout for {async block} -> (): NotConcrete
-async-await/async-drop/async-drop-glue-array.rs: no build: could not lower _R.ManuallyDrop.T..new.async.block.....ccccbbbed: no layout for {async block} -> (): NotConcre
-async-await/async-drop/async-drop-glue-generic.rs: no build: could not lower _R.ManuallyDrop.T..new.async.block.....ccccbbbed: no layout for {async block} -> (): NotConcre
-async-await/async-drop/async-drop-glue.rs: no build: could not lower _R.ManuallyDrop.T..new.async.block.....ccccbbbed: no layout for {async block} -> (): NotConcre
-async-await/async-drop/async-drop-initial.rs: no build: could not lower _Rasync_drop_initial.main.edcbabae: no layout for PinMacroHelper<{async block} -> ()>: NotConc
-async-await/async-drop/async-drop-middle-drop.rs: no build: could not lower _R.ManuallyDrop.T..new.async.block.....ccccbbbed: no layout for {async block} -> (): NotConcre
-async-await/async-drop/async-drop-open.rs: no build: could not lower _R.ManuallyDrop.T..new.async.block...Foo..afadfedc: no layout for {async block} -> Foo: NotCon
-async-await/async-drop/async-drop.rs: no build: could not lower _R.ManuallyDrop.T..new.async.block.....ccccbbbed: no layout for {async block} -> (): NotConcre
-async-await/async-fn-size-moved-locals.rs: no build: could not lower _Rasync_fn_size_moved_locals.joined.aaeccd: no layout for {async block} -> (): NotConcrete("{a
-async-await/async-fn-size-uninit-locals.rs: no build: could not lower _Rasync_fn_size_uninit_locals.fut.ceceed: no layout for {async block} -> (): NotConcrete("{asy
-async-await/for-await-passthrough.rs: no build: could not lower _Rcore.pin.pin_new_unchecked_in_helper.async.block.....eccedadda: no layout for PinMacroHelper
-async-await/for-await.rs: no build: could not lower _Rcore.pin.pin_new_unchecked_in_helper.async.block.....eccedadda: no layout for PinMacroHelper
-async-await/future-sizes/future-as-arg.rs: no build: could not lower _Rcore.mem.size_of_val.async.block.....dae: no layout for {async block} -> (): NotConcrete("{a
-async-await/in-trait/async-default-fn-overridden.rs: no build: could not lower _R.AsyncType.as.async_default_fn_overridden.AsyncTrait..default_impl.eedaf: no layout for {asy
+async-await/async-drop/async-drop-array-step.rs: exit status None, not Some(0)
+async-await/async-drop/async-drop-box-allocator.rs: exit status None, not Some(0)
+async-await/async-drop/async-drop-box.rs: exit status None, not Some(0)
+async-await/async-drop/async-drop-future-from-future.rs: exit status None, not Some(0)
+async-await/async-drop/async-drop-future-in-sync-context.rs: exit status None, not Some(0)
+async-await/async-drop/async-drop-glue-array.rs: exit status None, not Some(0)
+async-await/async-drop/async-drop-glue-generic.rs: exit status None, not Some(0)
+async-await/async-drop/async-drop-glue.rs: exit status None, not Some(0)
+async-await/async-drop/async-drop-initial.rs: no build: could not lower _Rasync_drop_initial.main.edcbabae.closure.: no layout for {async block} -> AsyncInt: Unsuppor
+async-await/async-drop/async-drop-middle-drop.rs: exit status None, not Some(0)
+async-await/async-drop/async-drop-open.rs: exit status None, not Some(0)
+async-await/async-drop/async-drop.rs: exit status None, not Some(0)
+async-await/async-fn-size-moved-locals.rs: exit status Some(101), not Some(0)
+async-await/async-fn-size-uninit-locals.rs: exit status Some(101), not Some(0)
+async-await/for-await-passthrough.rs: no build: could not lower _Rfor_await_passthrough.async_iter.eeedacf.closure.: async body of no future type
+async-await/for-await.rs: no build: could not lower _Rfor_await.real_main.eaeda.closure.: built-in `core::iter::traits::collect::IntoIterator::int
+async-await/future-sizes/future-as-arg.rs: exit status Some(101), not Some(0)
+async-await/in-trait/async-default-fn-overridden.rs: no build: could not lower _Rasync_default_fn_overridden.AsyncTrait.call_default_impl.AsyncType..cdef.closure.: async bod
 async-await/interior-with-const-generic-expr.rs: no build: could not lower _R.T.N.as.core.ops.index.Index..index.f.RangeFull..expr..adafceda: unsizing &[f; {expr}] to &[
-async-await/issue-73137.rs: no build: could not lower _R.Box.T.Global..new.async.block.....eeaacedfd: no layout for {async block} -> (): NotConcrete
-async-await/issues/issue-54752-async-block.rs: no build: could not lower _Rissue__async_block.main.bfe: `async` and `gen` blocks are not supported yet
-async-await/issues/issue-55809.rs: no build: could not lower _Rissue_.async_main.aedcdfdbf: no layout for {async block} -> (): NotConcrete("{async block} -
-async-await/multiple-lifetimes/elided.rs: no build: could not lower _Relided.main.eaedaafcdd: `elided::multiple_elided_lifetimes` was not declared at 
-async-await/multiple-lifetimes/fn-ptr.rs: no build: could not lower _Rfn_ptr.main.eedaf: `fn_ptr::multiple_named_lifetimes` was not declared at 
-async-await/multiple-lifetimes/named.rs: no build: could not lower _Rnamed.main.eaaeda: `named::multiple_named_lifetimes` was not declared at 
-async-await/multiple-lifetimes/partial-relation.rs: no build: could not lower _Rpartial_relation.lotsa_lifetimes.eeda: no layout for {async block} -> (&u, &u): NotConcrete(
-async-await/multiple-lifetimes/ret-impl-trait-fg.rs: no build: could not lower _Rret_impl_trait_fg.async_ret_impl_trait.eaeda: no layout for {async block} -> (&u, &u): NotCo
-async-await/multiple-lifetimes/variance.rs: no build: could not lower _Rvariance.lotsa_lifetimes.eeedacdb: no layout for {async block} -> (): NotConcrete("{async bl
+async-await/issue-73137.rs: exit status None, not Some(0)
 coroutine/addassign-yield.rs: no build: could not lower _Raddassign_yield.foo.adfcdfc: closure of no closure type
-coroutine/async_gen_fn_iter.rs: no build: could not lower _Rasync_gen_fn_iter.async_main.accdfdda: no layout for {async block} -> (): NotConcrete("{asyn
+coroutine/async_gen_fn_iter.rs: no build: could not lower _R.Pin.P.as.core.async_iter.async_iter.AsyncIterator..poll_next.mut.async.gen.block...i..adcdb
 coroutine/borrow-in-tail-expr.rs: no build: could not lower _Rborrow_in_tail_expr.main.eaaedade: closure of no closure type
 coroutine/discriminant.rs: no build: could not lower _R.Box.T.Global..new.coroutine.........a: no layout for {coroutine} ((), (), ()): NotConcrete(
 coroutine/drop-and-replace.rs: no build: could not lower _Rdrop_and_replace.main.abdcdfb: closure of no closure type
 coroutine/drop-track-addassign-yield.rs: no build: could not lower _Rdrop_track_addassign_yield.foo.acdfee: closure of no closure type
-coroutine/gen_block_panic.rs: no build: could not lower _R.ManuallyDrop.T..new.closure....Option.i..fcffefeea: no layout for {closure}() -> Option<i>:
-coroutine/gen_fn_iter.rs: no build: could not lower _Rgen_fn_iter.foo.eedaea: no layout for {gen block} -> i: NotConcrete("{gen block} -> i")
 coroutine/issue-44197.rs: no build: could not lower _Rissue_.bar.fcdeb: no layout for {coroutine} ((), String, ()): NotConcrete("{coroutine} ((), 
 coroutine/issue-52398.rs: no build: could not lower _Rissue_.main.eedaed: closure of no closure type
 coroutine/issue-57084.rs: no build: could not lower _Rissue_.main.acdfee: closure of no closure type

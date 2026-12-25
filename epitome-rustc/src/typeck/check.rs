@@ -602,6 +602,26 @@ impl<'a, 's> FnCtxt<'a, 's> {
             let borrowed = matches!(self.adjustments.get(&child).and_then(|a| a.first()), Some(Adjust::Borrow(_) | Adjust::Deref | Adjust::OverloadedDeref));
             let place_use = borrowed
                 || match ast.kind(up) {
+                    // (`let P = *v`: a pattern that binds by move takes the value.)
+                    Kind::Unary
+                        if parent_of.get(&up).is_some_and(|&l| ast.kind(l) == Kind::Let && ast.children(l).last() == Some(&up) && {
+                            let mut stack = vec![ast.children(l)[0]];
+                            let mut moves = false;
+                            while let Some(q) = stack.pop() {
+                                if ast.kind(q) == Kind::IdentPat && !ast.tokens_of(q).iter().any(|t| t.0 == "ref") {
+                                    let ty = self.types.get(&q).copied().map(|t| self.infer.resolve(t));
+                                    moves |= match (ty, copy) {
+                                        (Some(t), Some(cp)) => !matches!(self.tcx.kind(t), TyKind::Ref(Mutbl::Not, _)) && !self.select(t, cp, &[], 0).holds(),
+                                        _ => false,
+                                    };
+                                }
+                                stack.extend_from_slice(ast.children(q));
+                            }
+                            moves
+                        }) =>
+                    {
+                        false
+                    }
                     Kind::Borrow | Kind::Unary => true,
                     // A method's receiver is a place only if it is
                     // borrowed (`borrowed`, from its adjustments): one taken
@@ -1919,6 +1939,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     return ptr;
                 }
             }
+        }
+        // `&mut T` then `&T`: both `&T`.
+        if let (TyKind::Ref(Mutbl::Mut, x), TyKind::Ref(Mutbl::Not, y)) = (self.tcx.kind(sa), self.tcx.kind(sb)) {
+            let p = self.probe();
+            if self.infer.unify(x, y) {
+                return sb;
+            }
+            self.rollback(p);
         }
         if !self.coerce(n, b, a) {
             return self.tcx.error();
@@ -5136,6 +5164,38 @@ impl<'a, 's> FnCtxt<'a, 's> {
             let bm = if by_ref && bm == Mutbl::Not { Mutbl::Not } else { m };
             *self.pat_derefs.entry(p).or_default() += 1;
             return self.pat(p, inner, bm, true);
+        }
+        // `deref_patterns`: a slice or constructor pattern matches through a
+        // smart pointer to the value it describes.
+        if self.deref_patterns
+            && matches!(kind, Kind::SlicePat | Kind::TupleStructPat | Kind::StructPat)
+            && let TyKind::Adt(a, _) = tcx.kind(self.infer.shallow(t))
+            && Some(a) != self.lang("pin")
+        {
+            let head = if kind != Kind::SlicePat {
+                let pk = self.kids(p);
+                match pk.first().and_then(|&c| self.res(c)) {
+                    Some(&Res::Def(d)) => match self.r.defs[d.0 as usize].kind {
+                        DefKind::Variant => tcx.generics[d.0 as usize].parent,
+                        DefKind::Struct => Some(d),
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if kind == Kind::SlicePat || head.is_some_and(|h| h != a) {
+                let s = self.norm(t);
+                if let Some((x, how)) = self.deref_once(s) {
+                    if how == Adjust::OverloadedDeref
+                        && let Some(tr) = self.lang("deref")
+                    {
+                        self.record_trait_method(p, tr, "deref", s, &[]);
+                    }
+                    return self.pat(p, x, bm, by_ref);
+                }
+            }
         }
         let kids = self.kids(p);
         match kind {

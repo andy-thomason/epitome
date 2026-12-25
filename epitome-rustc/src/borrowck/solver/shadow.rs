@@ -512,7 +512,6 @@ impl B<'_, '_, '_> {
             }
         };
         let mut inv_pm: Vec<(u32, Sym)> = Vec::new();
-        let mut captured: Vec<u32> = Vec::new();
         let late = self.cx.crates[self.cx.r.defs[def.0 as usize].krate as usize].edition >= crate::lexer::Edition::E2024 || matches!(sig.output, RTy::Proj(_));
         for (a, inp) in args.iter().zip(sig.inputs.iter()) {
             let Some((p, (s, len))) = self.operand(a) else { continue };
@@ -530,10 +529,6 @@ impl B<'_, '_, '_> {
                 if let [y] = &d[k as usize][..] {
                     let Some(rv) = symv(self, &mut m, &mut pm, y) else { continue };
                     self.edge(s + k, rv, node);
-                    // (From edition 2024 an `impl Trait` captures every lifetime in scope.)
-                    if late && matches!(y, Sym::Reg(_)) && matches!(sig.output, RTy::Opaque(..)) {
-                        captured.push(rv);
-                    }
                     if inv.get(k as usize).copied().unwrap_or(false) || self.inv_at(p.local.0, s + k) {
                         self.edge(rv, s + k, node);
                         // (Before edition 2024 an `impl Trait` captures only the lifetimes it names.)
@@ -768,9 +763,6 @@ impl B<'_, '_, '_> {
                 });
             }
             tied = !inv_pm.is_empty();
-            for &v in &captured {
-                self.edge(v, s, node);
-            }
             for &(v, _) in &inv_pm {
                 self.edge(v, s, node);
                 self.edge(s, v, node);

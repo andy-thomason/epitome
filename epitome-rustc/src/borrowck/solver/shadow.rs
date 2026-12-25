@@ -216,6 +216,13 @@ struct B<'a, 'c, 's> {
     env: Option<std::rc::Rc<crate::regions::sig::FnRegions>>,
     /// The declared types of some locals (`place_rty`).
     rtys: FastMap<u32, RTy>,
+    /// Closure bodies: the slots standing for field `i` of the environment whose slot is `v`
+    /// (`(v, i)`): each tied both ways to the environment's one slot (a closure type has one slot
+    /// for all its captures).
+    envf: std::cell::RefCell<FastMap<(u32, u32), u32>>,
+    /// While true, `walk_full` only records the environment fields it meets in `env_pending`.
+    env_scan: std::cell::Cell<bool>,
+    env_pending: std::cell::RefCell<Vec<(u32, u32, u32)>>,
 }
 
 impl B<'_, '_, '_> {
@@ -242,6 +249,69 @@ impl B<'_, '_, '_> {
     fn range(&self, p: &Place) -> Option<(u32, u32)> {
         let walk = self.walk(p)?;
         Some(walk.0)
+    }
+
+    /// Closure bodies: give each environment field a block of slots tied to the environment's slot.
+    fn build_env_fields(&mut self, order: &[crate::borrowck::cfg::Block]) {
+        let cfg = self.cfg;
+        self.env_scan.set(true);
+        {
+            let mut see = |p: &Place| {
+                if p.proj.iter().any(|x| matches!(x, Proj::Field(..))) {
+                    let _ = self.walk_full(p);
+                }
+            };
+            let mut op = |o: &Operand, see: &mut dyn FnMut(&Place)| {
+                if let Operand::Use(p) = o {
+                    see(p)
+                }
+            };
+            for blk in order {
+                let data = &cfg.blocks[blk.0 as usize];
+                for st in &data.stmts {
+                    match &st.kind {
+                        StmtKind::Assign(d, rv) => {
+                            see(d);
+                            match rv {
+                                Rvalue::Use(o) | Rvalue::Unary(_, o) | Rvalue::Cast(o, _) | Rvalue::Repeat(o, _) => op(o, &mut see),
+                                Rvalue::Binary(_, a, b) => {
+                                    op(a, &mut see);
+                                    op(b, &mut see)
+                                }
+                                Rvalue::Aggregate(_, os) => os.iter().for_each(|o| op(o, &mut see)),
+                                Rvalue::Ref(_, p) | Rvalue::AddrOf(_, p) | Rvalue::CaptureRef(p) | Rvalue::Discriminant(p) | Rvalue::Len(p) => see(p),
+                            }
+                        }
+                        StmtKind::Drop(p) | StmtKind::MaybeInit(p) => see(p),
+                        _ => {}
+                    }
+                }
+                match &data.term {
+                    Some((Term::Switch { discr, .. }, _)) => op(discr, &mut see),
+                    Some((Term::Call { func, args, dest, .. }, _)) => {
+                        if let Callee::Value(o) = func {
+                            op(o, &mut see);
+                        }
+                        args.iter().for_each(|o| op(o, &mut see));
+                        see(dest);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.env_scan.set(false);
+        let mut pending = std::mem::take(&mut *self.env_pending.borrow_mut());
+        pending.sort_unstable();
+        pending.dedup();
+        for (v, i, n) in pending {
+            let first = self.nv;
+            self.nv += n;
+            for k in 0..n {
+                self.edge(v, first + k, 0);
+                self.edge(first + k, v, 0);
+            }
+            self.envf.borrow_mut().insert((v, i), first);
+        }
     }
 
     /// The range of the place, and the range of each reference it goes through.
@@ -282,6 +352,16 @@ impl B<'_, '_, '_> {
                             let Proj::Field(i, _) = pr else { unreachable!() };
                             let m = self.field_map(d, args, variant, *i, *f, c.1);
                             contiguous(&m).map(|first| (c.0 + first, m.len() as u32))
+                        }
+                        (Some(c), TyKind::Closure(..)) if c.1 == 1 => {
+                            let Proj::Field(i, _) = pr else { unreachable!() };
+                            let n = self.slots(*f);
+                            if self.env_scan.get() {
+                                self.env_pending.borrow_mut().push((c.0, *i, n));
+                                None
+                            } else {
+                                self.envf.borrow().get(&(c.0, *i)).map(|&s| (s, n))
+                            }
                         }
                         (Some(c), TyKind::Tuple(l)) => {
                             let Proj::Field(i, _) = pr else { unreachable!() };
@@ -1187,7 +1267,7 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
             v
         })
         .collect();
-    let mut b = B { cx, cfg, uni, nu, start, nv, edges: Vec::new(), base, np, inv, loans: Vec::new(), contra: Default::default(), env: sig.clone(), rtys: Default::default() };
+    let mut b = B { cx, cfg, uni, nu, start, nv, edges: Vec::new(), base, np, inv, loans: Vec::new(), contra: Default::default(), env: sig.clone(), rtys: Default::default(), envf: Default::default(), env_scan: Default::default(), env_pending: Default::default() };
     // Parameters are their declared regions; the result must fit the declared one.
     if let Some(sig) = &sig
         && sig.inputs.len() == cfg.arg_count
@@ -1241,6 +1321,9 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
         }
     }
     b.build_rtys(&order);
+    if cfg.closure.is_some() {
+        b.build_env_fields(&order);
+    }
     // Constraints from the statements.
     for blk in &order {
         let data = &cfg.blocks[blk.0 as usize];

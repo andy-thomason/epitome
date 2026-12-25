@@ -490,6 +490,11 @@ impl<'m> FunctionBuilder<'m> {
         self.m
     }
 
+    /// The module and the function as built so far, both to change.
+    pub fn parts(&mut self) -> (&mut Module, &mut Function) {
+        (self.m, &mut self.f)
+    }
+
     /// The function as built so far.
     pub fn function(&self) -> &Function {
         &self.f

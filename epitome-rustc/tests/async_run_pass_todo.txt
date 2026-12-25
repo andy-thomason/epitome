@@ -16,14 +16,10 @@ async-await/async-fn-size-moved-locals.rs: exit status Some(101), not Some(0)
 async-await/async-fn-size-uninit-locals.rs: exit status Some(101), not Some(0)
 async-await/for-await-passthrough.rs: no build: could not lower _Rfor_await_passthrough.async_iter.eeedacf.closure.: async body of no future type
 async-await/for-await.rs: no build: could not lower _Rfor_await.real_main.eaeda.closure.: built-in `core::iter::traits::collect::IntoIterator::int
-async-await/future-sizes/future-as-arg.rs: exit status Some(101), not Some(0)
 async-await/in-trait/async-default-fn-overridden.rs: no build: could not lower _Rasync_default_fn_overridden.AsyncTrait.call_default_impl.AsyncType..cdef.closure.: async bod
 async-await/interior-with-const-generic-expr.rs: no build: could not lower _R.T.N.as.core.ops.index.Index..index.f.RangeFull..expr..adafceda: unsizing &[f; {expr}] to &[
 coroutine/async_gen_fn_iter.rs: no build: could not lower _R.Pin.P.as.core.async_iter.async_iter.AsyncIterator..poll_next.mut.async.gen.block...i..adcdb
 coroutine/discriminant.rs: no build: could not lower _Rdiscriminant.cycle.coroutine.........bae: internal error: call: argument  is Int(), the para
 coroutine/issue-69039.rs: exit status None, not Some(0)
-coroutine/niche-in-coroutine.rs: exit status Some(101), not Some(0)
-coroutine/overlap-locals.rs: exit status Some(101), not Some(0)
 coroutine/postfix-yield.rs: no build: 
-coroutine/resume-arg-size.rs: exit status Some(101), not Some(0)
 coroutine/size-moved-locals.rs: exit status Some(101), not Some(0)

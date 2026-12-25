@@ -63,8 +63,6 @@ inline-const/dont-eval-const-block-during-promotion.rs#fail: no diagnostics (mis
 iterators/generator_capture_.rs: before borrowck: type check: call of something that is not a function
 iterators/generator_capture_fail.rs: before borrowck: type check: call of something that is not a function
 match/privately-uninhabited-issue-137999.rs: no diagnostics (missing E0503@25)
-move-expr/capture-reference.rs: wrong diagnostics (missing E0597@8; extra E0373@7)
-move-expr/use-after-move.rs: wrong diagnostics (missing E0382@6; extra E0382@9)
 nll/check-normalized-sig-for-wf.rs#current: no diagnostics (missing E0521@19 E0521@27 E0597@11)
 nll/check-normalized-sig-for-wf.rs#next: no diagnostics (missing E0521@19 E0521@27 E0597@11)
 nll/closure-requirements/propagate-multiple-requirements.rs: no diagnostics (missing E0597@15)

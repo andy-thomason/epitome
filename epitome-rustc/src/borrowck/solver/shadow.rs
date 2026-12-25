@@ -681,6 +681,12 @@ impl B<'_, '_, '_> {
                 if let RTy::Ref(r2, _, _) = &**i {
                     out.push((*r2, *r));
                 }
+                // `&'r S<'a>` needs `'a: 'r` (what the type holds outlives the reference).
+                if let RTy::Adt(..) = &**i {
+                    let mut rs = Vec::new();
+                    i.regions(&mut rs);
+                    out.extend(rs.into_iter().map(|x| (x, *r)));
+                }
                 nested(i, out);
             }
         }

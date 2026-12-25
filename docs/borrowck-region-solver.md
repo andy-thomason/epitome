@@ -594,3 +594,26 @@ the `fn` pointer signature. If one text names two different items the call is dr
 (5 errors fewer to find, the 4 found are removed from the todo list; the E0597 row counts only remaining entries).
 Not done in this PR (next, in order): closure signatures and closure-body requirements (5.2), user
 annotations/explicit region arguments and erased `dyn` bounds (5.3), assoc-type DefId in `RTy::Proj` (5.4).
+
+*5.2a Implied bounds of reference arguments.* A call argument type `&'r S<'a>` now adds `'a: 'r`
+(every region an ADT argument holds outlives the reference to it; `nested` in `call_sig`; before only
+`&'r &'s T` was read). Fixed: `borrowck/cannot-return-ref-to-fn-param-in-filter-map` (E0515: the closure
+passes `&line` to `make_entry(&'1 self: &'1 History<'a>, s: &'a String)`, `'a: '1`, and `'1` flows to the
+closure result) and `span/wf-method-late-bound-regions`. Table: E0515 6/16 -> 7/15 missing found; 2 entries
+fewer in the todo list.
+
+Closure work not done (analysis for the next session). Closure bodies are already separate problems whose
+parameter/result slots are mutually related universals (never error), which is why nothing is exported.
+What is missing, in order of need: (a) the closure environment: `walk_full` cannot map a field of a
+`Closure`-typed place (one slot for all captures) to the field's slots, so captured values (`foo`, `self`)
+are unconstrained inside the body (needed by `anonymous-region-in-apit`, `propagate-multiple-requirements`);
+a sound way is one env slot with every field slot tied to it both ways, which needs `walk` to allow
+ranges whose length differs from the type's slots; (b) exports: after solving a closure body, the flows
+between its externals (environment, each parameter slot, result slot, `'static`) are its requirements; they
+must be stored per `ClosureId` (closure bodies are analysed first, mod.rs) and applied at the creator's call
+where the closure is an argument for `F: Fn*(A..)` (parameter slot `(k, j)` <-> the vid of `A_k`'s slot `j`
+through `desc`), and at `Callee::Value(closure)`; (c) non-higher-ranked closures (`let c = |_| {}`: the
+parameter regions are single inferred regions living in the closure type, `closure_hr` tells which)
+(`closures/issue-113087`); (d) `Option<Box<dyn Fn>>` defaults (`+ 'static`, step 5.3) for
+`unboxed-closures-failed-recursive-fn-1`; the `E0597@15` of `propagate-multiple-requirements` is reported at the
+use inside the closure body, which needs the `upvar` field of `Raw`.

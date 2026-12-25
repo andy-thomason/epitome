@@ -213,7 +213,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     match p {
                         Pred::Trait(pt, tr) if args.len() >= params.len() || params.len() == args.len() + tcx.generics[a.0 as usize].own.len() => {
                             let pt = subst(tcx, *pt, &params, &args);
-                            if pt == t {
+                            // (Its own bound names it by `Self` only: `type A<U>: Tr`.)
+                            let pt = match tcx.kind(pt) {
+                                TyKind::Projection(a2, l2) if a2 == a && tcx.tys(l2).len() < args.len() => self.mk(TyKind::Projection(a, tcx.list(args.clone()))),
+                                _ => pt,
+                            };
+                            if pt == t || self.infer.resolve(pt) == self.infer.resolve(t) {
                                 let tr = subst_trait_ref(tcx, tr, &params, &args);
                                 self.elaborate(t, &tr, &mut out);
                             }
@@ -1941,9 +1946,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     // Known now, but not projectable: a projection the
                     // body cannot see through (`<I as Iterator>::Item`).
                     let rigid = args.iter().any(|&x| mentions_rigid(tcx, self.infer.resolve(x)));
-                    let p = self.mk(TyKind::Projection(a, tcx.list(args)));
+                    let p = self.mk(TyKind::Projection(a, tcx.list(args.clone())));
                     let p = self.infer.resolve(p);
-                    if rigid && !tcx.has_infer(p) && !tcx.has_error(p) {
+                    // (Unknowns only in a generic associated type's own
+                    // arguments: the projection stays, as a rigid one.)
+                    let ntr = self.trait_of(a).map_or(usize::MAX, |tr| tcx.all_params(tr).len());
+                    let own_only = ntr < args.len() && !args[..ntr].iter().any(|&x| tcx.has_infer(self.infer.resolve(x)));
+                    if rigid && (!tcx.has_infer(p) || own_only) && !tcx.has_error(p) {
                         self.infer.unify(p, v);
                         self.pending.swap_remove(i);
                     } else {
@@ -2203,7 +2212,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             let deeper = self.where_depth.max(DEEP_WHERE);
             let saved_depth = std::mem::replace(&mut self.where_depth, deeper);
             let picked = self.select(self_ty, tr, &targs, 0);
-            self.where_depth = saved_depth;
+                self.where_depth = saved_depth;
             match picked {
                 Select::No => {
                     self.rollback(s);

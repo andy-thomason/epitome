@@ -1071,7 +1071,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     continue;
                 }
                 let mut proj = loan.place.proj.clone();
-                proj.extend_from_slice(&p.proj[d..]);
+                proj.extend_from_slice(&p.proj[d + 1..]);
                 let target = Place { local: loan.place.local, proj, ty: p.ty, at: None };
                 self.write(st, &target, vals.clone(), false, depth + 1);
             }

@@ -1749,6 +1749,26 @@ impl<'a, 's> Builder<'a, 's> {
                 && let Some(&(_, pn)) = self.cfg.fn_paths.iter().find(|x| x.0 == pl.local)
             {
                 self.cfg.call_paths.push((n, pn));
+            } else if self.ast.kind(kids[0]) == Kind::PathExpr
+                && self.cfg.closure.is_some()
+                && let Some(p) = self.ast.children(kids[0]).first().and_then(|&path| self.res(path))
+                && let Res::Local(lp) = p
+                && let Some(&decl) = {
+                    let k = self.canon(*lp);
+                    self.upvars.get(&k).map(|_| lp)
+                }
+            {
+                // (A `let f = S::<&'a u32>;` of the enclosing body, called here.)
+                let ast = self.ast;
+                let init = (0..ast.nodes.len() as u32).map(NodeId).find_map(|x| {
+                    let c = ast.children(x);
+                    (ast.kind(x) == Kind::LetStmt && c.first() == Some(&decl) && c.len() >= 2).then(|| *c.last().unwrap())
+                });
+                if let Some(i) = init
+                    && ast.kind(i) == Kind::PathExpr
+                {
+                    self.cfg.call_paths.push((n, i));
+                }
             }
         }
         match tcx.kind(ct) {

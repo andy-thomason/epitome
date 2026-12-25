@@ -379,3 +379,12 @@ fn annotated_path_shares_type<'a>(d: &'a u32) {
     );
     same(Opt::Some(core::cell::Cell::new(d)), Opt::None::<core::cell::Cell<&'a u32>>);
 }
+
+// A path with a written lifetime, bound outside a closure and called in it.
+fn annotated_fn_across_closure<'a>(_: &'a u32) {
+    let f = Wrap::<&'a u32>;
+    let _g = || {
+        let c = 66;
+        f(&c); //~ E0597
+    };
+}

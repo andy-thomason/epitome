@@ -446,6 +446,13 @@ impl Sized1 {
     }
 }
 
+// The future an `async` closure's call makes, returned: it references the
+// local (E0515); the closure itself is not what is returned.
+fn async_closure_future_returned() -> impl core::future::Future<Output = u32> {
+    let x = 0u32;
+    (async || x)() //~ E0515
+}
+
 // A borrow stored through a parameter's reference outlives the function.
 struct ParamHolder<'h> {
     f: &'h u32,

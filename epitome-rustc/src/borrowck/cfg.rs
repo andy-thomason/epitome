@@ -257,6 +257,8 @@ pub struct Cfg {
     pub move_closures: Vec<ClosureId>,
     /// The `async` blocks (closures here) made in the body.
     pub async_blocks: Vec<ClosureId>,
+    /// The `async` closures (`async || ..`) made in the body.
+    pub async_closures: Vec<ClosureId>,
     /// Locals bound to a path expression (`let f = S::<&'a u32>;`), by its node.
     pub fn_paths: Vec<(Local, NodeId)>,
     /// Calls (by node) of such a local: the path expression it was bound to.

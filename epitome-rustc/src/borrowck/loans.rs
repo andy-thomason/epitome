@@ -624,6 +624,9 @@ struct An<'a, 'c, 's> {
     /// Loans stored through a parameter's reference: what the caller sees, so
     /// they must outlive the function.
     stored: std::cell::RefCell<Vec<u32>>,
+    /// Loans made by the captures of an `async` closure: what a call of it
+    /// returns (its future) holds them, not the closure.
+    async_loans: FastSet<u32>,
     /// Loans a conflict check leaves out (the later ones activated by the same call).
     skip: Vec<u32>,
     cx: &'a Cx<'c, 's>,
@@ -681,6 +684,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             trace: std::env::var_os("EPITOME_LOANS_TRACE").is_some_and(|f| cfg.name.contains(f.to_str().unwrap_or(""))),
             tied: Default::default(),
             stored: Default::default(),
+            async_loans: Default::default(),
             cx,
             cfg,
             loans: Vec::new(),
@@ -945,6 +949,9 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         region: None,
                     });
                     ids.push(id);
+                    if cfg.async_closures.contains(c) {
+                        self.async_loans.insert(id);
+                    }
                 }
                 self.capture_loans.insert((b, at), ids);
             }
@@ -2358,12 +2365,20 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         ErrorKind::DoesNotLiveLongEnough
                     } else if loan.capture && returns.binary_search(&l).is_ok() && self.hidden_return && self.result_def(pt.0).1 {
                         ErrorKind::DoesNotLiveLongEnough
+                    } else if loan.capture && returns.binary_search(&l).is_ok() && self.async_loans.contains(&l) {
+                        ErrorKind::ReturnsLocalData
                     } else if loan.capture && returns.binary_search(&l).is_ok() {
                         self.e0373(&loan.place)
                     } else if returns.binary_search(&l).is_ok() && !self.hidden_return {
                         ErrorKind::ReturnsLocalData
                     } else if self.cfg.locals[local.0 as usize].kind == LocalKind::Temp {
                         ErrorKind::TemporaryDropped
+                    } else if loan.capture
+                        && self.async_loans.contains(&l)
+                        && st.held.iter().any(|(&h, slots)| h != 0 && live.get(h) && slots.iter().any(|s| s.contains(&l)) && self.cfg.locals[h as usize].kind == LocalKind::Temp && self.flows_to_return(h))
+                    {
+                        // The future an `async` closure's call makes, returned.
+                        ErrorKind::ReturnsLocalData
                     } else if loan.capture
                         && st.held.iter().any(|(&h, slots)| h != 0 && live.get(h) && slots.iter().any(|s| s.contains(&l)) && self.cfg.locals[h as usize].kind == LocalKind::Temp && self.flows_to_return(h))
                     {

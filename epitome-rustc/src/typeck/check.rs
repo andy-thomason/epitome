@@ -5147,6 +5147,37 @@ impl<'a, 's> FnCtxt<'a, 's> {
             *self.pat_derefs.entry(p).or_default() += 1;
             return self.pat(p, inner, bm, true);
         }
+        // `deref_patterns`: a slice or constructor pattern matches through a
+        // smart pointer to the value it describes.
+        if self.deref_patterns
+            && matches!(kind, Kind::SlicePat | Kind::TupleStructPat | Kind::StructPat)
+            && let TyKind::Adt(a, _) = tcx.kind(self.infer.shallow(t))
+        {
+            let head = if kind != Kind::SlicePat {
+                let pk = self.kids(p);
+                match pk.first().and_then(|&c| self.res(c)) {
+                    Some(&Res::Def(d)) => match self.r.defs[d.0 as usize].kind {
+                        DefKind::Variant => tcx.generics[d.0 as usize].parent,
+                        DefKind::Struct => Some(d),
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if kind == Kind::SlicePat || head.is_some_and(|h| h != a) {
+                let s = self.norm(t);
+                if let Some((x, how)) = self.deref_once(s) {
+                    if how == Adjust::OverloadedDeref
+                        && let Some(tr) = self.lang("deref")
+                    {
+                        self.record_trait_method(p, tr, "deref", s, &[]);
+                    }
+                    return self.pat(p, x, bm, by_ref);
+                }
+            }
+        }
         let kids = self.kids(p);
         match kind {
             Kind::IdentPat => {

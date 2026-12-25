@@ -2416,6 +2416,16 @@ impl<'a, 's> Builder<'a, 's> {
             }
             if let Some(&body) = ak.get(i) {
                 self.expr_into(body, &arm_dest)?;
+                // (A variable an arm returns is reported at the whole `match`.)
+                if self.ast.kind(body) == Kind::PathExpr
+                    && arm_dest.local == Local(0)
+                    && arm_dest.proj.is_empty()
+                    && let Some(c) = self.cur
+                    && let Some(st) = self.cfg.blocks[c.0 as usize].stmts.last_mut()
+                    && st.node == body
+                {
+                    st.node = n;
+                }
             }
             self.exit_to(depth, arm);
             if holder.is_some() && self.cur.is_some() && !(self.discard == Some(dest.local) && dest.proj.is_empty() && matches!(self.tcx().kind(dest.ty), TyKind::Ref(Mutbl::Not, _))) {

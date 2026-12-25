@@ -61,7 +61,6 @@ borrowck/issue-36082.rs: no diagnostics (missing E0716@9)
 borrowck/issue-93078.rs: no diagnostics (missing E0596@11)
 borrowck/mut-borrow-conflict-in-closures-vec.rs: before borrowck: type check: type annotations needed
 borrowck/mut-borrow-in-loop.rs: no diagnostics (missing E0499@10 E0499@16 E0499@23)
-borrowck/promote-ref-mut-in-let-issue-46557.rs: wrong diagnostics (missing E0515@15 E0515@21; extra E0515@16 E0515@22)
 borrowck/return-local-binding-from-desugaring.rs: wrong diagnostics (missing E0515@30; extra E0716@26)
 borrowck/slice-index-bounds-check-invalidation.rs: no diagnostics (missing E0510@36 E0510@50 E0510@64 E0510@71)
 borrowck/span-semicolon-issue-139049.rs: no diagnostics (missing E0597@11)

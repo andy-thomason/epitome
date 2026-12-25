@@ -403,6 +403,12 @@ pub(super) struct FnCtxt<'a, 's> {
     /// `#![feature(ref_pat_eat_one_layer_2024)]` (not its `_structural`
     /// form): a `&` pattern may match a `&mut`, and eats an inherited reference.
     ref_pat_eat: bool,
+    /// `#![feature(ref_pat_eat_one_layer_2024_structural)]`: a `&` pattern
+    /// matches a reference type (even a `&mut`) when the value is one, and
+    /// eats an inherited reference only otherwise.
+    ref_pat_structural: bool,
+    /// Inside a `&` pattern of the structural form: bindings are at most shared.
+    cap_shared: u32,
     bindings: FastMap<NodeId, BindingMode>,
     /// The patterns of the parameters, whose types are judged with the
     /// signature.
@@ -524,6 +530,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let a = &f.ast;
                 a.children(a.root).iter().any(|&c| a.kind(c) == Kind::InnerAttribute && a.text(c).contains("ref_pat_eat_one_layer_2024") && !a.text(c).contains("_structural"))
             }),
+            ref_pat_structural: crates[k as usize].files.first().is_some_and(|f| {
+                let a = &f.ast;
+                a.children(a.root).iter().any(|&c| a.kind(c) == Kind::InnerAttribute && a.text(c).contains("ref_pat_eat_one_layer_2024_structural"))
+            }),
+            cap_shared: 0,
             bindings: FastMap::default(),
             param_pats: FastSet::default(),
             adjusted: FastMap::default(),
@@ -5199,7 +5210,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let peels = peels && !const_pat;
         let t = if peels || kind == Kind::RefPat { self.norm(t) } else { t };
         if peels && let TyKind::Ref(m, inner) = tcx.kind(self.infer.shallow(t)) {
-            let bm = if by_ref && bm == Mutbl::Not { Mutbl::Not } else { m };
+            let bm = if (by_ref && bm == Mutbl::Not) || self.cap_shared > 0 { Mutbl::Not } else { m };
             *self.pat_derefs.entry(p).or_default() += 1;
             return self.pat(p, inner, bm, true);
         }
@@ -5364,6 +5375,31 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     self.pat_eats.push(p);
                     self.pat(inner, t, Mutbl::Not, false);
                     return;
+                }
+                if self.ref_pat_structural && !keyword("pin") {
+                    let nt = self.norm(t);
+                    let st = self.infer.shallow(nt);
+                    match tcx.kind(st) {
+                        TyKind::Ref(tm, x) if m == Mutbl::Not || tm == Mutbl::Mut => {
+                            let keep = by_ref && self.env.crates[self.k as usize].edition >= crate::lexer::Edition::E2024;
+                            self.cap_shared += 1;
+                            self.pat(inner, x, Mutbl::Not, keep);
+                            self.cap_shared -= 1;
+                            return;
+                        }
+                        TyKind::Ref(..) | TyKind::Infer(..) => {}
+                        _ if by_ref => {
+                            if m == Mutbl::Mut && bm == Mutbl::Not {
+                                self.err(p, ErrorKind::RefPatternNotRef);
+                            }
+                            self.pat_eats.push(p);
+                            self.cap_shared += 1;
+                            self.pat(inner, t, Mutbl::Not, false);
+                            self.cap_shared -= 1;
+                            return;
+                        }
+                        _ => {}
+                    }
                 }
                 let it = self.infer.fresh();
                 let rt = self.mk(TyKind::Ref(m, it));

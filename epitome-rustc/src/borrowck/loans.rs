@@ -3709,6 +3709,26 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             false
         };
         let named: Vec<ParamId> = sig.ty_outlives.iter().filter_map(|(t, r)| if let RTy::Param(p) = t { reaches(r).then_some(*p) } else { None }).collect();
+        // `dyn Trait<'a> + 'static` (the default of a `Box<dyn Trait<'a>>`)
+        // is made of a type that outlives `'static`, which `'a` is taken to
+        // do too.
+        let mut dyn_static: Vec<Region> = Vec::new();
+        {
+            let mut stack: Vec<&RTy> = sig.inputs.iter().collect();
+            while let Some(u) = stack.pop() {
+                match u {
+                    RTy::Ref(_, _, i) | RTy::Ptr(_, i) | RTy::Slice(i) | RTy::Array(i) => stack.push(i),
+                    RTy::Tuple(ts) => stack.extend(ts.iter()),
+                    RTy::Adt(_, a) => stack.extend(a.iter().filter_map(|x| if let RArg::Ty(t) = x { Some(t) } else { None })),
+                    RTy::Dyn(Region::Static, bs) => {
+                        for b in bs {
+                            dyn_static.extend(b.args.iter().filter_map(|x| if let RArg::Region(g @ Region::Param(_)) = x { Some(*g) } else { None }));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
         for (j, t) in sig.inputs.iter().enumerate() {
             let aty = match &args[j] {
                 Operand::Use(p) => p.ty,
@@ -3724,7 +3744,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 let needs = syms.iter().any(|s| match s {
                     Sym::Reg(Region::Static) => true,
                     // (`'a: 'static`.)
-                    Sym::Reg(r) => sig.outlives.iter().any(|(x, y)| x == r && *y == Region::Static),
+                    Sym::Reg(r) => sig.outlives.iter().any(|(x, y)| x == r && *y == Region::Static) || dyn_static.contains(r),
                     Sym::Par(p, k) => statics.contains(p) || header.contains(&(*p, *k)) || named.contains(p),
                     Sym::ParAny(p) => statics.contains(p) || named.contains(p),
                 });

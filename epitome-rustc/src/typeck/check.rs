@@ -671,7 +671,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     Kind::Let => !first && !(ast.children(up).last() == Some(&child) && self.pat_moves(ast.children(up)[0])),
                     // `_ = v` names a place and takes nothing.
                     Kind::Binary if !first && ast.kind(ast.children(up)[0]) == Kind::Underscore && ast.children(up).get(1).is_some_and(|&o| ast.text(o) == "=") => true,
-                    Kind::Binary => first && ast.children(up).get(1).is_some_and(|&o| ast.text(o).ends_with('=') && !matches!(ast.text(o).as_str(), "==" | "!=" | "<=" | ">=")),
+                    // (A comparison borrows both its operands: `x == y` is `PartialEq::eq(&x, &y)`.)
+                    Kind::Binary if ast.children(up).get(1).is_some_and(|&o| matches!(ast.text(o).as_str(), "==" | "!=" | "<=" | ">=" | "<" | ">")) => true,
+                    Kind::Binary => first && ast.children(up).get(1).is_some_and(|&o| ast.text(o).ends_with('=')),
                     _ => false,
                 };
             let value_use = !place_use || closure != node && is_move(closure);

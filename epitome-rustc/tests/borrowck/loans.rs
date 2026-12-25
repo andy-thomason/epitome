@@ -584,3 +584,11 @@ fn super_let_extended() {
     take(r);
 }
 fn identity_ref<T>(x: &T) -> &T { x }
+
+// A comparison in a closure borrows its operands: `x` is not moved into it.
+fn comparison_in_closure_borrows() {
+    let x = String::new();
+    let c = || x == "foo";
+    let _y = &x;
+    c();
+}

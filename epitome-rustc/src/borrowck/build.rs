@@ -1991,10 +1991,10 @@ impl<'a, 's> Builder<'a, 's> {
     fn block_into(&mut self, n: NodeId, dest: &Place) -> R<()> {
         let kids = self.kids(n);
         let kw = |s: &Self, w: &str| kids.iter().any(|&c| s.ast.kind(c) == Kind::Keyword && s.ast.token(c).0 == w);
-        if kw(self, "gen") {
-            return Err("a `gen` block".into());
+        if kw(self, "gen") && kw(self, "async") {
+            return Err("an `async gen` block".into());
         }
-        if kw(self, "async") && self.async_body != Some(n) {
+        if (kw(self, "async") || kw(self, "gen")) && self.async_body != Some(n) {
             return self.async_block_into(n, dest);
         }
         if kids.iter().any(|&c| self.ast.kind(c) == Kind::Keyword && self.ast.token(c).0 == "try") {
@@ -2924,7 +2924,7 @@ impl<'a, 's> Builder<'a, 's> {
     fn async_block_into(&mut self, n: NodeId, dest: &Place) -> R<()> {
         let tcx = self.tcx();
         let t = self.ty(n)?;
-        let TyKind::AsyncBlock(c, _, _) = tcx.kind(t) else { return Err("async block of no async type".into()) };
+        let (TyKind::AsyncBlock(c, _, _) | TyKind::GenBlock(c, _, _, false)) = tcx.kind(t) else { return Err("async block of no async type".into()) };
         let caps = self.cx.res.captures.get(&c).cloned().unwrap_or_default();
         let precise = !matches!(self.cx.crates[self.cfg.krate as usize].edition, crate::lexer::Edition::E2015 | crate::lexer::Edition::E2018);
         let mut ops = Vec::new();
@@ -3512,6 +3512,7 @@ fn build_closure_body(b: &mut Builder, owner: DefId, node: NodeId) -> R<()> {
             (c, sig.output, tcx.tys(sig.inputs))
         }
         TyKind::AsyncBlock(c, out, _) if ast.kind(node) == Kind::Block => (c, out, Vec::new()),
+        TyKind::GenBlock(c, _, _, false) if ast.kind(node) == Kind::Block => (c, tcx.mk(TyKind::Tuple(tcx.list(Vec::new()))), Vec::new()),
         // A coroutine closure: resumed with one argument if it names one.
         TyKind::Coroutine(c, tup, _) if ast.kind(node) == Kind::Closure => {
             let ts = match tcx.kind(tup) {

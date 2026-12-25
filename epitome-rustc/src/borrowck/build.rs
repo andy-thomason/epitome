@@ -32,6 +32,8 @@ pub struct Cx<'a, 's> {
     pub crates: &'a [ParsedCrate<'s>],
     pub res: &'a TypeckResults,
     pub index: &'a Index<'s>,
+    /// For each crate, whether it is checked with the next trait solver (`-Znext-solver`).
+    pub next_solver: Vec<bool>,
 }
 
 impl Cx<'_, '_> {
@@ -2158,8 +2160,10 @@ impl<'a, 's> Builder<'a, 's> {
         let mut static_ann = false;
         let mut annotated = false;
         let mut impl_static = false;
+        let mut rest_ty = None;
         if rest.first().is_some_and(|&t| crate::ty::lower::is_type(self.ast.kind(t))) {
             let t = rest[0];
+            rest_ty = Some(t);
             annotated = true;
             static_ann = self.ast.kind(t) == Kind::RefType
                 // (A named lifetime parameter outlives the body too.)
@@ -2216,6 +2220,14 @@ impl<'a, 's> Builder<'a, 's> {
             }
             if self.is_simple_binding(pat) {
                 let l = self.declare_var(pat)?;
+                // (`let x: Foo = ..` of an `impl Trait` this body defines: a `Foo`, which
+                // is `Copy` only as its bounds say.)
+                if annotated
+                    && !self.cx.next_solver[self.cfg.krate as usize]
+                    && let Some(&t) = rest_ty.and_then(|t| self.tables.opaque_written.get(&t))
+                {
+                    self.cfg.locals[l.0 as usize].ty = t;
+                }
                 if static_ann {
                     self.cfg.static_vars.push(l);
                 }

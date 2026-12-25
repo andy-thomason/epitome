@@ -299,7 +299,7 @@ impl Session {
                 .spawn_scoped(sc, || {
                 let trace = std::env::var_os("EPITOME_CFG_TRACE").is_some();
         let index = crate::typeck::Index::new(tcx, r);
-                let cx = build::Cx { tcx, r, crates, res, index: &index };
+                let cx = build::Cx { tcx, r, crates, res, index: &index, next_solver: (0..crates.len()).map(|k| self.cfg_of(k).is_some_and(|c| c.is_set("epitome_next_solver"))).collect() };
                 let mut owners: Vec<DefId> = res.bodies.iter().copied().filter(|d| only.contains(&r.defs[d.0 as usize].krate)).collect();
                 owners.sort();
                 let mut out = CfgResults::default();

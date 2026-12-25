@@ -166,6 +166,9 @@ pub struct Tables {
     /// The type of an adjusted expression after its adjustments (an
     /// unsizing's target, say).
     pub adjusted: FastMap<NodeId, Ty>,
+    /// A written type that is an `impl Trait` the body defines, as written (the
+    /// types of the body have it as its hidden type).
+    pub opaque_written: FastMap<NodeId, Ty>,
     /// Calls a node makes without writing them, in order: a `for`'s
     /// `IntoIterator::into_iter` and `Iterator::next`, a `?`'s
     /// `Try::branch` and `FromResidual::from_residual`.
@@ -199,6 +202,7 @@ struct BodyResult {
     pat_eats: Vec<NodeId>,
     bindings: Vec<(NodeId, BindingMode)>,
     adjusted: Vec<(NodeId, Ty)>,
+    opaque_written: Vec<(NodeId, Ty)>,
     implicit: Vec<(NodeId, DefId, List)>,
     hidden: Vec<(crate::ty::OpaqueId, Ty)>,
     closures: Vec<(crate::ty::ClosureId, DefId)>,
@@ -770,6 +774,7 @@ impl TypeckResults {
         t.pat_eats.extend(res.pat_eats);
         t.bindings.extend(res.bindings);
         t.adjusted.extend(res.adjusted);
+        t.opaque_written.extend(res.opaque_written);
         for (n, d, l) in res.implicit {
             t.implicit.entry(n).or_default().push((d, l));
         }

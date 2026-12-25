@@ -788,6 +788,10 @@ fn cfg_with(options: &[String]) -> Option<CfgSet> {
     if options.iter().any(|c| c.strip_prefix("rustc:-Zpolonius").is_some_and(|v| v != "=off")) {
         cfg.set("epitome_polonius");
     }
+    // (`-Znext-solver`: an `impl Trait` the body defines is its hidden type there.)
+    if options.iter().any(|c| c.strip_prefix("rustc:-Znext-solver").is_some_and(|v| v != "=no")) {
+        cfg.set("epitome_next_solver");
+    }
     for c in options.iter().filter(|c| !c.starts_with("rustc:")) {
         // `--cfg r#false` sets `false`.
         let c = c.strip_prefix("r#").unwrap_or(c);

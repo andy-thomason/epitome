@@ -128,6 +128,23 @@ fn has_proj(tcx: &TyCtxt, t: Ty) -> bool {
     }
 }
 
+/// Whether a value of the type may hold a borrow (anything but a plain scalar).
+fn has_region(tcx: &TyCtxt, t: Ty) -> bool {
+    match tcx.kind(t) {
+        TyKind::Bool | TyKind::Char | TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Never | TyKind::Str => false,
+        TyKind::Tuple(l) => tcx.tys(l).into_iter().any(|x| has_region(tcx, x)),
+        _ => true,
+    }
+}
+
+/// The function an `async fn`'s future type is of.
+fn tcx_kind_owner(tcx: &TyCtxt, t: Ty) -> Option<DefId> {
+    match tcx.kind(t) {
+        TyKind::Opaque(o, _) => Some(tcx.opaque(o).owner),
+        _ => None,
+    }
+}
+
 fn is_pattern(k: Kind) -> bool {
     matches!(
         k,
@@ -206,7 +223,7 @@ impl<'a, 's> Builder<'a, 's> {
             types: &cx.res.types[k as usize][file as usize],
             k,
             file,
-            cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new(), thread_locals: Vec::new(), fakes: Vec::new(), tested: Vec::new(), guard_locals: Vec::new(), promoted_temps: Vec::new(), cell_temps: Vec::new(), move_closures: Vec::new(), async_blocks: Vec::new(), async_closures: Vec::new(), fn_paths: Vec::new(), call_paths: Vec::new() },
+            cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new(), thread_locals: Vec::new(), fakes: Vec::new(), tested: Vec::new(), guard_locals: Vec::new(), promoted_temps: Vec::new(), cell_temps: Vec::new(), move_closures: Vec::new(), async_blocks: Vec::new(), moved_caps: Vec::new(), async_closures: Vec::new(), fn_paths: Vec::new(), call_paths: Vec::new() },
             static_pats: Vec::new(),
             cur: None,
             scopes: Vec::new(),
@@ -1352,7 +1369,29 @@ impl<'a, 's> Builder<'a, 's> {
                 self.next_moved = true;
                 self.assign(&spent, Rvalue::Use(Operand::Use(fut)), n);
                 let t = self.ty(n)?;
-                self.assign(dest, Rvalue::Use(Operand::Const("await".into(), t)), n);
+                // The output holds what the future held, if the future is
+                // one of a single borrowing argument (or a block).
+                let one = match tcx_kind_owner(self.tcx(), ft) {
+                    Some(owner) => {
+                        let tcx = self.tcx();
+                        let sig = tcx.fn_sig.get(owner.0 as usize).copied().flatten().map(|s| tcx.sig_of(s));
+                        sig.is_some_and(|s| tcx.tys(s.inputs).iter().filter(|&&i| has_region(tcx, i)).count() <= 1)
+                    }
+                    None => matches!(self.tcx().kind(ft), TyKind::Closure(..) | TyKind::AsyncBlock(..)),
+                };
+                if one && has_region(self.tcx(), t) {
+                    self.assign(dest, Rvalue::Cast(Operand::Use(spent), t), n);
+                } else {
+                    self.assign(dest, Rvalue::Use(Operand::Const("await".into(), t)), n);
+                }
+            }
+            // `yield e`: what comes back is the value the coroutine is resumed with.
+            Kind::Yield => {
+                if let Some(&e) = kids.iter().find(|&&c| self.ast.kind(c) != Kind::Keyword) {
+                    self.discard(e, n)?;
+                }
+                let t = self.ty(n)?;
+                self.assign(dest, Rvalue::Use(Operand::Const("yield".into(), t)), n);
             }
             // `move(x)`: x is moved (into the closure, and from there).
             Kind::MoveExpr => self.expr_into(kids[0], dest)?,
@@ -2722,15 +2761,20 @@ impl<'a, 's> Builder<'a, 's> {
     fn closure_into(&mut self, n: NodeId, dest: &Place) -> R<()> {
         let tcx = self.tcx();
         let t = self.ty(n)?;
-        let TyKind::Closure(c, _, _) = tcx.kind(t) else { return Err("closure of no closure type".into()) };
+        let (TyKind::Closure(c, _, _) | TyKind::Coroutine(c, _, _)) = tcx.kind(t) else { return Err("closure of no closure type".into()) };
         let caps = self.cx.res.captures.get(&c).cloned().unwrap_or_default();
         let mut ops = Vec::new();
+        let mut moved: Vec<Ty> = Vec::new();
+        let is_move = self.kids(n).iter().any(|&k| self.ast.kind(k) == Kind::Keyword && self.ast.token(k).0 == "move");
         for cap in &caps {
             let src = self.place_of_local(cap.local)?;
             // (A `use ||` closure clones what it uses, where it can.)
             let uses = self.ast.children(n).iter().any(|&c| self.ast.kind(c) == Kind::Keyword && self.ast.token(c).0 == "use");
             // (Before 2021 a closure moves the whole variable, not the fields it uses.)
             let precise = !matches!(self.cx.crates[self.cfg.krate as usize].edition, crate::lexer::Edition::E2015 | crate::lexer::Edition::E2018);
+            if (cap.by_value || is_move) && !uses && (!precise || !self.only_fields_used(n, cap.local)) {
+                moved.push(src.ty);
+            }
             if cap.by_value && !uses && (!precise || !self.only_fields_used(n, cap.local)) {
                 ops.push(Operand::Use(src));
             } else {
@@ -2748,6 +2792,7 @@ impl<'a, 's> Builder<'a, 's> {
         if self.ast.children(n).iter().any(|&k| self.ast.kind(k) == Kind::Keyword && self.ast.token(k).0 == "async") {
             self.cfg.async_closures.push(c);
         }
+        self.cfg.moved_caps.push((c, moved));
         self.closures.push(n);
         self.assign(dest, Rvalue::Aggregate(AggKind::Closure(c), ops), n);
         Ok(())
@@ -2762,8 +2807,13 @@ impl<'a, 's> Builder<'a, 's> {
         let caps = self.cx.res.captures.get(&c).cloned().unwrap_or_default();
         let precise = !matches!(self.cx.crates[self.cfg.krate as usize].edition, crate::lexer::Edition::E2015 | crate::lexer::Edition::E2018);
         let mut ops = Vec::new();
+        let mut moved: Vec<Ty> = Vec::new();
+        let is_move = self.kids(n).iter().any(|&k| self.ast.kind(k) == Kind::Keyword && self.ast.token(k).0 == "move");
         for cap in &caps {
             let src = self.place_of_local(cap.local)?;
+            if (cap.by_value || is_move) && (!precise || !self.only_fields_used(n, cap.local)) {
+                moved.push(src.ty);
+            }
             if cap.by_value && (!precise || !self.only_fields_used(n, cap.local)) {
                 ops.push(Operand::Use(src));
             } else {
@@ -2778,6 +2828,7 @@ impl<'a, 's> Builder<'a, 's> {
             self.cfg.move_closures.push(c);
         }
         self.cfg.async_blocks.push(c);
+        self.cfg.moved_caps.push((c, moved));
         self.closures.push(n);
         self.assign(dest, Rvalue::Aggregate(AggKind::Closure(c), ops), n);
         Ok(())
@@ -3340,6 +3391,18 @@ fn build_closure_body(b: &mut Builder, owner: DefId, node: NodeId) -> R<()> {
             (c, sig.output, tcx.tys(sig.inputs))
         }
         TyKind::AsyncBlock(c, out, _) if ast.kind(node) == Kind::Block => (c, out, Vec::new()),
+        // A coroutine closure: resumed with one argument if it names one.
+        TyKind::Coroutine(c, tup, _) if ast.kind(node) == Kind::Closure => {
+            let ts = match tcx.kind(tup) {
+                TyKind::Tuple(l) => tcx.tys(l),
+                _ => return Err("coroutine of no resume, yield and return".into()),
+            };
+            if ts.len() != 3 {
+                return Err("coroutine of no resume, yield and return".into());
+            }
+            let named = ast.children(node).iter().copied().find(|&c| ast.kind(c) == Kind::ClosureParams).is_some_and(|p| !ast.children(p).is_empty());
+            (c, ts[2], if named { vec![ts[0]] } else { Vec::new() })
+        }
         _ => return Err("closure of no closure type".into()),
     };
     b.cfg.closure = Some(c);

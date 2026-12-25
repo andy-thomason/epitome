@@ -2502,6 +2502,11 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     });
                 }
                 self.static_fields(s, &st);
+                if let StmtKind::Assign(_, Rvalue::Use(Operand::Use(p))) = &s.kind
+                    && self.is_copy(solver, p.ty)
+                {
+                    self.static_copy(p, &st, s.node);
+                }
                 // A `&mut` field of a value with a destructor, returned as it
                 // is: reborrowed for as long as the result lives.
                 if let StmtKind::Assign(d, Rvalue::Use(Operand::Use(p))) = &s.kind
@@ -2543,6 +2548,9 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     for o in ops {
                         if let Operand::Use(p) = o {
                             reads.push(self.operand_access(solver, p, *term_node, false));
+                            if self.is_copy(solver, p.ty) {
+                                self.static_copy(p, &st, *term_node);
+                            }
                         }
                     }
                     // Two-phase borrows of this call become mutable now.
@@ -2763,6 +2771,46 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 (ErrorKind::ThreadLocalOutlives, loan.node)
             } else if temp { (ErrorKind::TemporaryDropped, self.def_node.get(&local.0).copied().unwrap_or(loan.node)) } else { (ErrorKind::DoesNotLiveLongEnough, loan.node) };
             self.out.push(Raw { kind, node, local: None, sub: 0, key: 0 });
+        }
+    }
+
+    /// Which lifetime parameters of `d` its `Copy` impl fixes to `'static`
+    /// (`impl Copy for Foo<'static>`).
+    fn copy_static(&self, d: DefId) -> Vec<bool> {
+        use crate::ast::Kind;
+        let cx = self.cx;
+        let Some(copy) = cx.tcx.lang.get("copy") else { return Vec::new() };
+        for i in &cx.tcx.impls {
+            if !i.trait_ref.as_ref().is_some_and(|tr| tr.def == *copy) || !matches!(cx.tcx.kind(i.self_ty), TyKind::Adt(a, _) if a == d) {
+                continue;
+            }
+            let def = &cx.r.defs[i.def.0 as usize];
+            let ast = &cx.crates[def.krate as usize].files[def.file as usize].ast;
+            let self_ty = ast.children(def.node).iter().rev().copied().find(|&c| ast.kind(c) == Kind::PathType);
+            let args: Vec<NodeId> = self_ty
+                .and_then(|t| ast.child(t, Kind::Path))
+                .and_then(|p| last_segment(ast, p))
+                .and_then(|s| ast.child(s, Kind::GenericArgs))
+                .map(|g| ast.children(g).to_vec())
+                .unwrap_or_default();
+            return args.iter().filter(|&&a| ast.kind(a) == Kind::Lifetime).map(|&a| ast.token(a).0 == "'static").collect();
+        }
+        Vec::new()
+    }
+
+    /// A copy of a value whose type is `Copy` only for `'static`.
+    fn static_copy(&mut self, p: &Place, st: &State, at: NodeId) {
+        let TyKind::Adt(d, _) = self.cx.tcx.kind(p.ty) else { return };
+        let fixed = self.copy_static(d);
+        if !fixed.iter().any(|&x| x) {
+            return;
+        }
+        let held = self.read(st, p);
+        for (k, &f) in fixed.iter().enumerate() {
+            if f && let Some(ids) = held.get(k) {
+                let ids = ids.clone();
+                self.flag_static(&ids, at);
+            }
         }
     }
 

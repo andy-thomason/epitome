@@ -2738,13 +2738,23 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         let decl = if ast.kind(decl) == Kind::Param { ast.children(decl).first().copied().unwrap_or(decl) } else { decl };
         let mut stack = vec![n];
         let mut best: Option<NodeId> = None;
+        // (A use of the whole variable stands for the capture over one of a part of it.)
+        let mut fielded: Vec<NodeId> = Vec::new();
+        let mut best_field = false;
         while let Some(x) = stack.pop() {
+            if ast.kind(x) == Kind::Field
+                && let Some(&b) = ast.children(x).first()
+            {
+                fielded.push(b);
+            }
             if ast.kind(x) == Kind::PathExpr
                 && let Some(path) = ast.child(x, Kind::Path)
                 && matches!(self.cx.r.res_of(k, f, path), Some(crate::resolve::Res::Local(d)) if *d == decl)
             {
-                if best.is_none_or(|b| ast.node(x).first < ast.node(b).first) {
+                let field = fielded.contains(&x);
+                if best.is_none_or(|b| (field, ast.node(x).first) < (best_field, ast.node(b).first)) {
                     best = Some(x);
+                    best_field = field;
                 }
                 continue;
             }

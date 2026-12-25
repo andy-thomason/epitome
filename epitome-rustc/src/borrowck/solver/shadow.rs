@@ -517,6 +517,16 @@ impl B<'_, '_, '_> {
                     }
                 }
             }
+            // A closure value has one slot, which holds what all its captures hold.
+            Rvalue::Aggregate(AggKind::Closure(_), ops) if dr.1 == 1 => {
+                for o in ops {
+                    if let Some((_, r)) = self.operand(o) {
+                        for k in 0..r.1 {
+                            self.edge(r.0 + k, dr.0, node);
+                        }
+                    }
+                }
+            }
             Rvalue::Aggregate(AggKind::Array, ops) => {
                 for o in ops {
                     if let Some((_, r)) = self.operand(o) {

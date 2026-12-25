@@ -70,7 +70,7 @@ pub fn observe(sess: &Session, ast: &Ast<'_>, cx: &Cx<'_, '_>, cfg: &Cfg, solver
         return;
     }
     let t0 = Instant::now();
-    let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| analyze(cx, cfg, solver, &|n| ast.is_original(n))));
+    let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| analyze(cx, cfg, solver, &|n| ast.is_original(n), &|n| static_annotation(ast, n))));
     let ns = t0.elapsed().as_nanos() as u64;
     let Ok(Some(a)) = found else {
         SKIPPED.fetch_add(1, Relaxed);
@@ -124,7 +124,7 @@ pub fn active() -> bool {
 }
 
 pub fn active_errors(sess: &Session, ast: &Ast<'_>, cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, old: &[Raw]) -> Vec<Raw> {
-    let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| analyze(cx, cfg, solver, &|n| ast.is_original(n))));
+    let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| analyze(cx, cfg, solver, &|n| ast.is_original(n), &|n| static_annotation(ast, n))));
     let Ok(Some(a)) = found else { return Vec::new() };
     let at = |kind: &ErrorKind, node: NodeId| {
         let d = sess.diagnostic_at(ast, node, cfg.krate, kind.clone());
@@ -134,7 +134,7 @@ pub fn active_errors(sess: &Session, ast: &Ast<'_>, cx: &Cx<'_, '_>, cfg: &Cfg, 
     let mut out: Vec<Raw> = Vec::new();
     for (k, n) in a.errors {
         let (c, l) = at(&k, n);
-        if !matches!(c, Code::E0597 | Code::E0515) || have.iter().any(|h| h.0 == c) || out.iter().any(|r| at(&r.kind, r.node) == (c, l)) {
+        if !matches!(c, Code::E0597 | Code::E0515 | Code::E0713 | Code::E0521) || have.contains(&(c, l)) || (c != Code::E0515 && have.iter().any(|h| h.0 == c)) || out.iter().any(|r| at(&r.kind, r.node) == (c, l)) {
             continue;
         }
         out.push(Raw { kind: k, node: n, local: None, sub: 0, key: 0, upvar: None });
@@ -495,6 +495,8 @@ impl B<'_, '_, '_> {
                 Sym::ParAny(_) => None,
             }
         };
+        let mut inv_pm: Vec<(u32, Sym)> = Vec::new();
+        let late = matches!(self.cx.crates[self.cfg.krate as usize].edition, crate::lexer::Edition::E2024) || matches!(sig.output, RTy::Proj(_));
         for (a, inp) in args.iter().zip(sig.inputs.iter()) {
             let Some((p, (s, len))) = self.operand(a) else { continue };
             let mut d = Vec::new();
@@ -513,9 +515,31 @@ impl B<'_, '_, '_> {
                     self.edge(s + k, rv, node);
                     if inv.get(k as usize).copied().unwrap_or(false) || self.inv_at(p.local.0, s + k) {
                         self.edge(rv, s + k, node);
+                        // (Before edition 2024 an `impl Trait` captures only the lifetimes it names.)
+                        if matches!(y, Sym::Par(..)) || (matches!(y, Sym::Reg(_)) && late) {
+                            inv_pm.push((rv, y.clone()));
+                        }
                     }
                 }
             }
+        }
+        // The instantiated argument types are well-formed: `&'r &'s T` needs `'s: 'r`.
+        fn nested(t: &RTy, out: &mut Vec<(Region, Region)>) {
+            if let RTy::Ref(r, _, i) = t {
+                if let RTy::Ref(r2, _, _) = &**i {
+                    out.push((*r2, *r));
+                }
+                nested(i, out);
+            }
+        }
+        let mut wfs = Vec::new();
+        sig.inputs.iter().for_each(|t| nested(t, &mut wfs));
+        for (x, y) in wfs {
+            if matches!(x, Region::Unknown) || matches!(y, Region::Unknown) {
+                continue;
+            }
+            let (x, y) = (get(self, &mut m, x), get(self, &mut m, y));
+            self.edge(x, y, node);
         }
         for (a, b) in &sig.outlives {
             let (x, y) = (get(self, &mut m, *a), get(self, &mut m, *b));
@@ -661,6 +685,30 @@ impl B<'_, '_, '_> {
                 }
             }
         }
+        // An `impl Trait` result captures the type parameters of the function, invariantly: what a
+        // parameter holds in an invariant place is tied to the result (what it holds elsewhere is not read).
+        let mut tied = false;
+        if matches!(sig.output, RTy::Opaque(..) | RTy::Proj(_))
+            && let Some((s, 1)) = self.range(dest)
+        {
+            // (A projection holds only what it names; an `impl Trait` captures every type parameter.)
+            if matches!(sig.output, RTy::Proj(_)) {
+                let mut named = Vec::new();
+                crate::borrowck::loans::params(&sig.output, &mut named);
+                let mut regs = Vec::new();
+                sig.output.regions(&mut regs);
+                inv_pm.retain(|(_, y)| match y {
+                    Sym::Par(p, _) => named.contains(&Sym::ParAny(*p)),
+                    Sym::Reg(r) => regs.contains(r),
+                    Sym::ParAny(_) => false,
+                });
+            }
+            tied = !inv_pm.is_empty();
+            for &(v, _) in &inv_pm {
+                self.edge(v, s, node);
+                self.edge(s, v, node);
+            }
+        }
         if let Some((s, len)) = self.range(dest) {
             for k in 0..len {
                 for &f in &from_bound {
@@ -669,7 +717,8 @@ impl B<'_, '_, '_> {
             }
             let mut d = Vec::new();
             desc(self.cx, &sig.output, dest.ty, &mut d);
-            if d.len() == len as usize {
+            // (A result tied to invariant slots is not also related to what the signature names: one slot would join them.)
+            if d.len() == len as usize && !tied {
                 let mut inv = Vec::new();
                 inv_slots(self.cx, dest.ty, false, &mut inv);
                 for k in 0..len {
@@ -691,6 +740,60 @@ impl B<'_, '_, '_> {
             }
         }
     }
+}
+
+/// The regions named in each part of the header of the impl a method is in: the trait reference
+/// (before `for`) and the self type. `None` if the header cannot be read.
+fn impl_header_parts(cx: &Cx<'_, '_>, owner: crate::resolve::DefId, sig: &crate::regions::sig::FnRegions) -> Option<Vec<Vec<Region>>> {
+    let p = crate::regions::sig::parent_of(cx.r, owner)?;
+    let pd = &cx.r.defs[p.0 as usize];
+    if pd.kind != crate::resolve::DefKind::Impl {
+        return None;
+    }
+    let ast = &cx.crates[pd.krate as usize].files[pd.file as usize].ast;
+    let toks = &ast.tokens;
+    let mut i = ast.node(pd.node).first as usize;
+    let end = (ast.node(pd.node).end as usize).min(toks.len());
+    while i < end && toks[i].0 != "impl" {
+        i += 1;
+    }
+    i += 1;
+    if toks.get(i).map(|t| t.0) == Some("<") {
+        let mut depth = 0i32;
+        while i < end {
+            match toks[i].0 {
+                "<" => depth += 1,
+                ">" => depth -= 1,
+                ">>" => depth -= 2,
+                _ => {}
+            }
+            i += 1;
+            if depth <= 0 {
+                break;
+            }
+        }
+    }
+    let mut parts: Vec<Vec<Region>> = vec![Vec::new()];
+    while i < end {
+        let t = toks[i].0;
+        if t == "where" || t == "{" {
+            break;
+        }
+        if t == "for" && toks.get(i + 1).map(|t| t.0) != Some("<") {
+            parts.push(Vec::new());
+        } else if t.starts_with('\'') {
+            if t == "'static" {
+                parts.last_mut()?.push(Region::Static);
+            } else if t == "'_" {
+                return None;
+            } else {
+                let k = sig.lifetimes.iter().position(|l| l.parent && l.name.trim_start_matches('\'') == t.trim_start_matches('\''))?;
+                parts.last_mut()?.push(Region::Param(k as u32));
+            }
+        }
+        i += 1;
+    }
+    Some(parts)
 }
 
 /// The universal regions of a signature and what is known of them.
@@ -786,12 +889,33 @@ fn universals(cx: &Cx<'_, '_>, cfg: &Cfg) -> (FastMap<Region, u32>, Universals, 
             rel.add(x as usize, y as usize);
         }
     }
-    // (What an impl's header implies is not read: its regions are taken as tied.)
+    // An impl's header implies bounds: the regions written in one part of it (the trait reference,
+    // the self type) are taken as tied among themselves; those of different parts are not related.
+    // An anonymous region, or a header that cannot be read, ties everything (as before).
     let from_impl = sig.lifetimes.iter().any(|l| l.parent) || uni.keys().any(|r| matches!(r, Region::ImplAnon(_)));
     if from_impl {
-        for a in 0..uni.len() {
-            for b2 in 0..uni.len() {
-                rel.add(a, b2);
+        let mut tie_all = uni.keys().any(|r| matches!(r, Region::ImplAnon(_)));
+        if !tie_all {
+            match impl_header_parts(cx, cfg.owner, &sig) {
+                Some(parts) => {
+                    for part in parts {
+                        for &a in &part {
+                            for &b2 in &part {
+                                if let (Some(&x), Some(&y)) = (uni.get(&a), uni.get(&b2)) {
+                                    rel.add(x as usize, y as usize);
+                                }
+                            }
+                        }
+                    }
+                }
+                None => tie_all = true,
+            }
+        }
+        if tie_all {
+            for a in 0..uni.len() {
+                for b2 in 0..uni.len() {
+                    rel.add(a, b2);
+                }
             }
         }
     }
@@ -799,12 +923,27 @@ fn universals(cx: &Cx<'_, '_>, cfg: &Cfg) -> (FastMap<Region, u32>, Universals, 
     (uni, rel, Some(sig))
 }
 
+/// Whether the pattern `n` of a `let` is followed by a type that names `'static`
+/// (`let res: &'static T = ..`): the value must outlive `'static`.
+fn static_annotation(ast: &Ast<'_>, n: NodeId) -> bool {
+    let end = ast.node(n).end as usize;
+    let toks = &ast.tokens;
+    let first = ast.node(n).first as usize;
+    if !toks[first.saturating_sub(2)..first].iter().any(|t| t.0 == "let") {
+        return false;
+    }
+    if toks.get(end).map(|t| t.0) != Some(":") {
+        return false;
+    }
+    toks[end + 1..].iter().take(30).take_while(|t| !matches!(t.0, "=" | ";" | ")" | "{")).any(|t| t.0 == "'static")
+}
+
 fn contiguous(m: &[u32]) -> Option<u32> {
     let f = *m.first()?;
     (f != u32::MAX && m.iter().enumerate().all(|(k, &x)| x == f + k as u32)).then_some(f)
 }
 
-fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &dyn Fn(NodeId) -> bool) -> Option<Analysis> {
+fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &dyn Fn(NodeId) -> bool, static_ann: &dyn Fn(NodeId) -> bool) -> Option<Analysis> {
     if matches!(cx.r.defs[cfg.owner.0 as usize].kind, crate::resolve::DefKind::Const | crate::resolve::DefKind::Static | crate::resolve::DefKind::AssocConst) {
         return None;
     }
@@ -1132,6 +1271,17 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
             record(&cur, b.point(blk.0, i as u32), &mut live);
         }
     }
+    // `let x: &'static T`: the borrow `x` holds outlives `'static` (not a return: rustc blames the annotation).
+    let mut annotated: Vec<u32> = Vec::new();
+    for (i, l) in cfg.locals.iter().enumerate() {
+        if let Some(n) = l.node
+            && matches!(cx.tcx.kind(l.ty), TyKind::Ref(..))
+            && static_ann(n)
+        {
+            b.edge(b.start[i], 0, 0);
+            annotated.push(b.start[i]);
+        }
+    }
     // Solve.
     let nvt = b.nv as usize;
     let problem = Problem { nu: nu as usize, nv: nvt, np: np as usize, edges: std::mem::take(&mut b.edges), live };
@@ -1191,6 +1341,9 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
         };
         for u in 1..nu as usize {
             for v in sol.ends(u).iter() {
+                if mode() >= 3 {
+                    emit(format!("  uni-check u{u} ends v{v} weak={} {} rel={} wit={:?}", weak[u], weak[v], rel.outlives(u, v), witness(&problem, u as u32, v as u32)));
+                }
                 if weak[u] || weak[v] {
                     continue;
                 }
@@ -1203,7 +1356,7 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
         }
     }
     // The loans.
-    let mut ret_reach: Option<Vec<Vec<u32>>> = None;
+    let mut ret_reach: Option<Vec<Vec<(u32, u32)>>> = None;
     let ret_vids: Vec<u32> = (0..cx.slots(cfg.locals[0].ty)).map(|k| b.start[0] + k).collect();
     // What is read or written at each point.
     let mut copy: FastMap<Ty, bool> = FastMap::default();
@@ -1339,34 +1492,53 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
         let pts = sol.points(l.vid as usize);
         let ends = sol.ends(l.vid as usize);
         let origin = b.point(l.blk, l.idx);
-        // Escapes: the loan must outlast a universal region.
-        let escapes = owned && !ends.is_empty();
-        if escapes {
-            let reach = ret_reach.get_or_insert_with(|| {
-                let mut adj = vec![Vec::new(); nvt];
-                for e in &problem.edges {
-                    adj[e.0 as usize].push(e.1);
-                }
-                adj
-            });
+        // Where the loan reaches the returned value (not through a universal region: that would
+        // join every use of `'static`), and the node of the edge that gets it there.
+        let reach = ret_reach.get_or_insert_with(|| {
+            let mut adj = vec![Vec::new(); nvt];
+            for e in &problem.edges {
+                adj[e.0 as usize].push((e.1, e.2));
+            }
+            adj
+        });
+        let ret_node = {
             let mut seen = vec![false; nvt];
-            let mut stack = vec![l.vid];
-            let mut to_ret = false;
-            while let Some(v) = stack.pop() {
+            let mut stack = vec![(l.vid, 0u32)];
+            let mut found = None;
+            while let Some((v, w)) = stack.pop() {
                 if std::mem::replace(&mut seen[v as usize], true) {
                     continue;
                 }
-                to_ret |= ret_vids.contains(&v);
-                stack.extend(reach[v as usize].iter().copied());
+                if ret_vids.contains(&v) {
+                    found = Some(if w != 0 { NodeId(w) } else { l.node });
+                    break;
+                }
+                for &(y, n) in &reach[v as usize] {
+                    if (y as usize) >= nu as usize && !annotated.contains(&y) {
+                        stack.push((y, if n != 0 { n } else { w }));
+                    }
+                }
             }
-            let kind = if to_ret {
-                ErrorKind::ReturnsLocalData
-            } else if local.kind == LocalKind::Temp {
-                ErrorKind::TemporaryDropped
+            found
+        };
+        // A local with a destructor that may read what it holds: rustc reports the borrow as
+        // still in use when the destructor runs (E0597), once per local.
+        let dtor = !matches!(cx.tcx.kind(local.ty), TyKind::Ref(..)) && solver.has_drop_impl(local.ty) && !dangles(local.ty);
+        let report = |escapes: bool, reaches_end: bool, errors: &mut Vec<(ErrorKind, NodeId)>| {
+            let hidden = matches!(cx.tcx.kind(cfg.locals[0].ty), TyKind::Opaque(..)) && (local.kind != LocalKind::Arg || ret_node == Some(l.node));
+            if dtor && !p.proj.is_empty() && (escapes || reaches_end) {
+                errors.push((ErrorKind::BorrowedByDestructor, l.node));
+            } else if let (Some(n), false) = (ret_node, hidden) {
+                errors.push((ErrorKind::ReturnsLocalData, n));
             } else {
-                ErrorKind::DoesNotLiveLongEnough
-            };
-            errors.push((kind, l.node));
+                let kind = if local.kind == LocalKind::Temp { ErrorKind::TemporaryDropped } else { ErrorKind::DoesNotLiveLongEnough };
+                errors.push((kind, l.node));
+            }
+        };
+        // Escapes: the loan must outlast a universal region.
+        let escapes = owned && !ends.is_empty();
+        if escapes {
+            report(true, false, &mut errors);
         }
         // Where it is in scope.
         let mut seen = BitSet::new(np as usize);
@@ -1386,8 +1558,7 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
                             emit(format!("  loan {} reaches StorageDead owned={owned} escapes={escapes}", l.vid));
                         }
                         if owned && !escapes {
-                            let kind = if local.kind == LocalKind::Temp { ErrorKind::TemporaryDropped } else { ErrorKind::DoesNotLiveLongEnough };
-                            errors.push((kind, l.node));
+                            report(false, true, &mut errors);
                         }
                         continue;
                     }
@@ -1520,6 +1691,8 @@ fn inv_slots(cx: &Cx<'_, '_>, t: Ty, inv: bool, out: &mut Vec<bool>) {
             }
         }
         TyKind::Array(e, _) | TyKind::Slice(e) => inv_slots(cx, e, inv, out),
+        // (An `impl Trait` is invariant in what it captures.)
+        TyKind::Opaque(..) | TyKind::Projection(..) => out.push(true),
         _ => {}
     }
     out.resize(start + want, false);

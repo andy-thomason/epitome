@@ -50,6 +50,7 @@ static AGREE: AtomicU64 = AtomicU64::new(0);
 /// More bits than this (points times variables) and a body is skipped.
 const MAX_BITS: u64 = 64 << 20;
 
+const CONFLICTS: &[Code] = &[Code::E0499, Code::E0502, Code::E0503, Code::E0505, Code::E0506];
 const REGION_CODES: &[Code] = &[Code::E0499, Code::E0502, Code::E0503, Code::E0505, Code::E0506, Code::E0597, Code::E0716, Code::E0515, Code::E0521];
 
 /// Prints a line to stderr and, if `EPITOME_REGION_SHADOW_LOG` names a file, appends it there
@@ -132,9 +133,14 @@ pub fn active_errors(sess: &Session, ast: &Ast<'_>, cx: &Cx<'_, '_>, cfg: &Cfg, 
     };
     let have: Vec<_> = old.iter().map(|r| at(&r.kind, r.node)).collect();
     let mut out: Vec<Raw> = Vec::new();
+    // (Return type notation, `T: Trait<method(..): 'static>`, is not read: no conflict errors where it is written.)
+    let mut rtn = None;
     for (k, n) in a.errors {
         let (c, l) = at(&k, n);
-        if !matches!(c, Code::E0597 | Code::E0515 | Code::E0713 | Code::E0521 | Code::E0716) || have.contains(&(c, l)) || (c != Code::E0515 && have.iter().any(|h| h.0 == c)) || out.iter().any(|r| at(&r.kind, r.node) == (c, l)) {
+        if CONFLICTS.contains(&c) && *rtn.get_or_insert_with(|| ast.tokens.windows(5).any(|w| w[0].0 == "(" && w[1].0 == "." && w[2].0 == "." && w[3].0 == ")" && w[4].0 == ":")) {
+            continue;
+        }
+        if !matches!(c, Code::E0597 | Code::E0515 | Code::E0713 | Code::E0521 | Code::E0716 | Code::E0499 | Code::E0502 | Code::E0503 | Code::E0505 | Code::E0506) || have.contains(&(c, l)) || (CONFLICTS.contains(&c) && have.iter().any(|h| CONFLICTS.contains(&h.0) && h.1 == l)) || (c != Code::E0515 && have.iter().any(|h| h.0 == c)) || out.iter().any(|r| at(&r.kind, r.node) == (c, l)) {
             continue;
         }
         out.push(Raw { kind: k, node: n, local: None, sub: 0, key: 0, upvar: None });
@@ -188,6 +194,8 @@ enum Acc {
     Write,
     Shared,
     Mut,
+    // (A two-phase `&mut`: a mutable borrow to a mutable loan, a shared one to a shared loan.)
+    Reserve,
 }
 
 struct B<'a, 'c, 's> {
@@ -236,6 +244,12 @@ impl B<'_, '_, '_> {
 
     /// The range of the place, and the range of each reference it goes through.
     fn walk(&self, p: &Place) -> Option<((u32, u32), Vec<(Option<u32>, Mutbl)>)> {
+        let (c, refs) = self.walk_full(p)?;
+        Some((c?, refs))
+    }
+
+    /// Like `walk`, but the references gone through are returned even where the slots of the end are not known.
+    fn walk_full(&self, p: &Place) -> Option<(Option<(u32, u32)>, Vec<(Option<u32>, Mutbl)>)> {
         let cx = self.cx;
         let mut t = self.cfg.locals[p.local.0 as usize].ty;
         if self.contravariant(t) {
@@ -282,7 +296,7 @@ impl B<'_, '_, '_> {
             }
             t = cx.after(t, pr);
         }
-        let c = cur.filter(|c| c.1 == self.slots(p.ty))?;
+        let c = cur.filter(|c| c.1 == self.slots(p.ty));
         Some((c, refs))
     }
 
@@ -448,7 +462,7 @@ impl B<'_, '_, '_> {
             return;
         }
         self.edge(r, dr.0, node);
-        if let Some((pr, refs)) = self.walk(p) {
+        if let Some((pr, refs)) = self.walk_full(p) {
             // The reborrow: each reference gone through outlives the new one, up to a shared one.
             for (v, mm) in refs.iter().rev() {
                 if let Some(v) = v {
@@ -458,7 +472,9 @@ impl B<'_, '_, '_> {
                     break;
                 }
             }
-            if pr.1 + 1 == dr.1 {
+            if let Some(pr) = pr
+                && pr.1 + 1 == dr.1
+            {
                 self.relate(pr, (dr.0 + 1, pr.1), dl, node);
             }
         }
@@ -1449,8 +1465,9 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
                         access_op(y, s.node, out, solver);
                     }
                     Rvalue::Aggregate(_, os) => os.iter().for_each(|o| access_op(o, s.node, out, solver)),
-                    Rvalue::Ref(m, p) => out.push((p.clone(), if *m == Mutbl::Mut && !s.two_phase { Acc::Mut } else { Acc::Shared }, p.at.unwrap_or(s.node))),
+                    Rvalue::Ref(m, p) => out.push((p.clone(), if *m == Mutbl::Mut { if s.two_phase { Acc::Reserve } else { Acc::Mut } } else { Acc::Shared }, p.at.unwrap_or(s.node))),
                     // (A discriminant read is not an access: a one-variant enum is not looked at.)
+                    Rvalue::Discriminant(p) if !matches!(cx.tcx.kind(p.ty), TyKind::Adt(d, _) if cx.tcx.adts.get(&d).is_some_and(|a| a.variants.len() == 1)) => out.push((p.clone(), Acc::Read, p.at.unwrap_or(s.node))),
                     Rvalue::Discriminant(_) => {}
                     _ => {}
                 }
@@ -1492,6 +1509,7 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
             succ_blocks(bl as usize).into_iter().map(|s| b.base[s.0 as usize]).collect()
         }
     };
+    let skip_scopes = b.env.as_ref().is_some_and(|sg| sg.ty_outlives.iter().any(|(t, _)| !matches!(t, RTy::Param(_))));
     let mut nloans = 0;
     for l in &b.loans {
         let p = &l.place;
@@ -1532,7 +1550,7 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
         if mode() >= 3 {
             emit(format!("  loan of _{} vid {} ignored={} two_phase={} original={} pts={} ends={:?}", p.local.0, l.vid, ignored, two_phase_mut, original(l.node), sol.points(l.vid as usize).iter().count(), sol.ends(l.vid as usize).iter().collect::<Vec<_>>()));
         }
-        if ignored || two_phase_mut || !original(l.node) {
+        if ignored || !original(l.node) {
             continue;
         }
         nloans += 1;
@@ -1600,9 +1618,44 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
         if escapes {
             report(true, false, &mut errors);
         }
+        // (A where-clause that bounds an associated type or opaque result by a region, such as
+        // `for<'a> T::Assoc<'a>: 'static`, is not read: what the call returns holds no loan.)
+        if skip_scopes {
+            continue;
+        }
         // Where it is in scope.
         let mut seen = BitSet::new(np as usize);
-        let mut stack: Vec<u32> = succs(origin);
+        // (A two-phase borrow is only a shared one until the call that uses it.)
+        let mut stack: Vec<u32> = if two_phase_mut {
+            // (Activation: the first call, on each path, that takes the reference.)
+            let StmtKind::Assign(rd, _) = &cfg.blocks[l.blk as usize].stmts[l.idx as usize].kind else { continue };
+            let mut starts = Vec::new();
+            let mut seen = BitSet::new(np as usize);
+            let mut work = succs(origin);
+            while let Some(q) = work.pop() {
+                if !seen.insert(q as usize) {
+                    continue;
+                }
+                let Some((bl, i)) = stmt_at(q) else { continue };
+                let data = &cfg.blocks[bl as usize];
+                if i as usize == data.stmts.len()
+                    && let Some((Term::Call { args, .. }, _)) = &data.term
+                    && args.iter().any(|a| matches!(a, Operand::Use(a) if a.local == rd.local))
+                {
+                    starts.extend(succs(q));
+                    continue;
+                }
+                if let Some(StmtKind::Assign(d, _)) = data.stmts.get(i as usize).map(|s| &s.kind)
+                    && d.local == rd.local
+                {
+                    continue;
+                }
+                work.extend(succs(q));
+            }
+            starts
+        } else {
+            succs(origin)
+        };
         while let Some(q) = stack.pop() {
             if !pts.contains(q as usize) || !seen.insert(q as usize) {
                 continue;
@@ -1623,16 +1676,16 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
                         continue;
                     }
                     StmtKind::Assign(d, _) if d.local == p.local => {
-                        skip = true;
                         killed = d.proj.is_empty() && !p.proj.is_empty();
+                        skip = killed;
                     }
                     _ => {}
                 }
             } else if let Some((Term::Call { dest, .. }, _)) = &data.term
                 && dest.local == p.local
             {
-                skip = true;
                 killed = dest.proj.is_empty() && !p.proj.is_empty();
+                skip = killed;
             }
             if !skip {
                 for (ap, kind, node) in &accs[q as usize] {
@@ -1644,11 +1697,15 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
                         (_, Acc::Move) => ErrorKind::MoveBorrowed,
                         (_, Acc::Write) => ErrorKind::AssignBorrowed,
                         (Mutbl::Mut, Acc::Shared) => ErrorKind::SharedWhileMutBorrowed,
-                        (Mutbl::Mut, Acc::Mut) => ErrorKind::MutBorrowTwice,
+                        (Mutbl::Mut, Acc::Mut | Acc::Reserve) => ErrorKind::MutBorrowTwice,
                         (Mutbl::Not, Acc::Mut) => ErrorKind::MutWhileShared,
                         _ => continue,
                     };
                     errors.push((e, *node));
+                }
+                // (An assignment to a prefix of the borrowed place kills the loan, after the error.)
+                if accs[q as usize].iter().any(|(ap, k, _)| *k == Acc::Write && ap.local == p.local && ap.proj.len() <= p.proj.len() && ap.proj[..] == p.proj[..ap.proj.len()]) {
+                    killed = true;
                 }
             }
             if !killed {

@@ -366,7 +366,19 @@ pub(crate) fn desc(cx: &Cx, t: &RTy, ty: Ty, out: &mut Vec<Vec<Sym>>) {
                 out.push(vec![Sym::Par(*p, k as u32)]);
             }
         }
-        (RTy::Dyn(r, _), TyKind::Dyn(_)) => out.push(vec![Sym::Reg(*r)]),
+        (RTy::Dyn(r, bs), TyKind::Dyn(_)) => {
+            // The object may run any destructor using what its lifetime and the
+            // lifetimes of its trait arguments stand for.
+            let mut v = vec![Sym::Reg(*r)];
+            for b in bs {
+                for x in &b.args {
+                    if let RArg::Region(g) = x {
+                        v.push(Sym::Reg(*g));
+                    }
+                }
+            }
+            out.push(v)
+        }
         (RTy::Proj(a), _) => broadcast(mentioned(a), out),
         (RTy::Opaque(a, bs), _) => {
             let mut v = mentioned(a);
@@ -1282,7 +1294,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         let cx = self.cx;
         let want = cx.slots(t) as usize;
         let mut m: Vec<bool> = Vec::with_capacity(want);
-        if want > 0 && depth <= 3 {
+        if want > 0 && depth <= 5 {
             match cx.tcx.kind(t) {
                 TyKind::Adt(d, _) if cx.tcx.lang.get("manually_drop") == Some(&d) => {}
                 TyKind::Adt(d, args) => {
@@ -1305,7 +1317,16 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                                 // `#[may_dangle]`: not read. Whether it is dropped
                                 // depends on what holds it (not a `ManuallyDrop<T>` or
                                 // a pointer), which is not looked at: nothing.
-                                m.extend(std::iter::repeat_n(false, cx.slots(a) as usize));
+                                // (A `PhantomData` field says it owns one: its drop runs.)
+                                let owns = cx.tcx.adts.get(&d).is_some_and(|ad| {
+                                    ad.variants.iter().any(|v| v.fields.iter().any(|f| matches!(cx.tcx.kind(f.ty), TyKind::Adt(p, _) if cx.tcx.lang.get("phantom_data") == Some(&p))))
+                                });
+                                if owns {
+                                    let inner = self.drop_mask(solver, a, depth + 1);
+                                    m.extend(inner.iter());
+                                } else {
+                                    m.extend(std::iter::repeat_n(false, cx.slots(a) as usize));
+                                }
                             } else {
                                 m.extend(std::iter::repeat_n(true, cx.slots(a) as usize));
                             }
@@ -1906,6 +1927,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 }
             }
         }
+        if self.trace { eprintln!("  writes={:?} ties={:?}", writes, ties); }
         for &(j2, k2, at) in &ties {
             if k2 != 0 {
                 continue;
@@ -1972,6 +1994,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         let _ = targs;
         let mut ins: Vec<Option<Vec<Vec<Sym>>>> = Vec::new();
         let mut ins_w: Vec<Option<Vec<Vec<Sym>>>> = Vec::new();
+        let mut self_dyn: Vec<usize> = Vec::new();
         for (j, t) in sig.inputs.iter().enumerate() {
             let mut ds = Vec::new();
             let aty = match &args[j] {
@@ -1979,6 +2002,48 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 Operand::Const(_, t) => *t,
             };
             desc(cx, t, aty, &mut ds);
+            // `o.set(&x)` on a `dyn Trait<'a>` object: its `Self` holds what the
+            // trait's lifetime arguments stand for.
+            if let RTy::Ref(_, Mutbl::Not, inner) = t
+                && matches!(**inner, RTy::Param(_))
+                && let TyKind::Ref(_, pointee) = cx.tcx.kind(aty)
+                && matches!(cx.tcx.kind(pointee), TyKind::Dyn(_))
+                && ds.len() == 2
+                && let Some(parent) = sig::parent_of(cx.r, d)
+            {
+                for u in &sig.inputs {
+                    let mut stack = vec![u];
+                    while let Some(u) = stack.pop() {
+                        match u {
+                            RTy::Ref(_, _, i) => stack.push(i),
+                            RTy::Adt(_, a) => stack.extend(a.iter().filter_map(|x| if let RArg::Ty(t) = x { Some(t) } else { None })),
+                            RTy::Dyn(_, bs) => {
+                                for b in bs.iter().filter(|b| b.trait_def == parent) {
+                                    for x in &b.args {
+                                        if let RArg::Region(g) = x {
+                                            ds[1].push(Sym::Reg(*g));
+                                            self_dyn.push(j);
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            // `T: 'a`: what a `T` holds outlives `'a`, so it is tied to it.
+            for (ot, g) in &sig.ty_outlives {
+                if let RTy::Param(q) = ot
+                    && !matches!(g, Region::Static)
+                {
+                    for sl in ds.iter_mut() {
+                        if sl.iter().any(|x| matches!(x, Sym::Par(pp, _) if pp == q)) && !sl.contains(&Sym::Reg(*g)) {
+                            sl.push(Sym::Reg(*g));
+                        }
+                    }
+                }
+            }
             ins.push((ds.len() == argv[j].len()).then_some(ds));
             // (What an `impl Trait<Item = T>` argument is bound to is not what it holds.)
             let mut ws = Vec::new();
@@ -2069,11 +2134,27 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             let RTy::Ref(_, m, _) = t else { continue };
             let Some(dj) = &ins[j] else { continue };
             let mut inv = Vec::new();
+            let mut dyn_args = self_dyn.contains(&j);
+            if dyn_args {
+                inv = vec![true];
+            }
             if *m == Mutbl::Not
                 && let Operand::Use(p) = &args[j]
                 && let TyKind::Ref(_, pointee) = cx.tcx.kind(p.ty)
             {
                 cx.invariant_slots(pointee, false, &mut inv);
+            }
+            // `&'d dyn Trait<'d>`: a trait's lifetime argument is invariant.
+            if *m == Mutbl::Not
+                && let RTy::Ref(_, _, inner) = t
+                && let RTy::Dyn(_, bs) = &**inner
+                && bs.iter().any(|b| b.args.iter().any(|x| matches!(x, RArg::Region(_))))
+                && let Operand::Use(p) = &args[j]
+                && let TyKind::Ref(_, pointee) = cx.tcx.kind(p.ty)
+                && matches!(cx.tcx.kind(pointee), TyKind::Dyn(_))
+            {
+                inv = vec![true];
+                dyn_args = true;
             }
             for (k, syms) in dj.iter().enumerate().skip(1) {
                 if *m == Mutbl::Not && !inv.get(k - 1).copied().unwrap_or(false) {
@@ -2085,7 +2166,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 // it borrows holds.)
                 // (A `dyn` bound is covariant, whatever the reference's region.)
                 let dyn_pointee = matches!(t, RTy::Ref(_, _, inner) if matches!(**inner, RTy::Dyn(..)));
-                if *m == Mutbl::Mut && !dyn_pointee && let Some(first) = dj.first() && syms.iter().any(|a| first.iter().any(|b| a.ties(b))) {
+                if ((*m == Mutbl::Mut && !dyn_pointee) || dyn_args) && let Some(first) = dj.first() && syms.iter().any(|a| first.iter().any(|b| a.ties(b))) {
                     union_into(&mut loans, &argv[j][0]);
                 }
                 for (j2, d2) in ins_w.iter().enumerate() {
@@ -2259,7 +2340,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         let StmtKind::Assign(d, rv) = &s.kind else {
             if let StmtKind::Drop(p) = &s.kind
                 && p.proj.is_empty()
-                && !self.drop_loans.is_empty()
+                && (!self.drop_loans.is_empty() || self.drop_slots.contains_key(&p.local.0))
             {
                 writes.push(Access { place: p.clone(), kind: Kind::DropAt, node: s.node, shallow: false });
             }
@@ -2347,7 +2428,11 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             for (k, sl) in slots.iter().enumerate() {
                 if mask.get(k).copied().unwrap_or(false) {
                     for &l in sl {
-                        if self.loans[l as usize].place.local == acc.place.local && self.loans[l as usize].place.proj.is_empty() && !self.loans[..l as usize].iter().any(|o| o.place.local == acc.place.local && o.place.proj.is_empty() && !o.ignored) {
+                        let lo = &self.loans[l as usize];
+                        // (A part of it inside a destructor's reach is E0713, once.)
+                        let part = !lo.place.proj.is_empty() && !lo.place.proj.iter().all(|x| matches!(x, Proj::Deref)) && self.drop_loans.contains_key(&l) && !selfs.iter().any(|s| self.drop_loans.contains_key(s));
+                        let whole = lo.place.proj.iter().all(|x| matches!(x, Proj::Deref)) && !self.loans[..l as usize].iter().enumerate().any(|(oi, o)| o.place.local == acc.place.local && o.place.proj.is_empty() && !o.ignored && st.held.iter().any(|(&h, hs)| h != acc.place.local.0 && live.get(h) && hs.iter().any(|x| x.contains(&(oi as u32)))));
+                        if lo.place.local == acc.place.local && (part || whole) {
                             union_into(&mut ids, &vec![l]);
                             selfs.push(l);
                         }

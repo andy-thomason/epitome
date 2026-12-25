@@ -518,3 +518,40 @@ Not done, with the reason:
 - (d) `Callee::Value`: the callee's signature lives in the type of a closure/fn-pointer/`dyn Fn` value, which is `Ty` (regions
   erased) in the cfg, and in a static's declaration (`issue-69114-static-ty`); needs an `RTy` of a value's declared type.
 Next: carry `DefId` in `RTy::Proj`; record explicit lifetime arguments and cast/annotation `RTy`s in the cfg; then `Callee::Value`.
+
+**Step 4: conflicts from the solver (active; PARTIAL).**
+Done in `solver/shadow.rs` only (no hook changes elsewhere): E0499/E0502/E0503/E0505/E0506 join the active codes. The
+union rule is E0597's (a solver error is added only if the old checker has no error of that code in the body), plus: the
+solver's conflict is dropped when the old checker has any conflict code on the same line (the two give the same conflict
+a different code). A conflict is only reported when the access point is in the loan's region (the scan walks the points of
+`value(r)` from the loan). What the old sticky scopes got wrong and the solver gets right:
+- the scan no longer skips accesses to the borrowed local when the assignment is not a whole-local one: `*node_ref = None`
+  is E0506 (before, any `Assign` to the loan's local was skipped); an assignment to a prefix of the borrowed place kills
+  the loan after reporting (rustc's kill), so one loan does not also give a later E0499 at the next use
+  (`drop-in-loop`, `nll-problem-case-3-issue-112087`);
+- a discriminant read is a read access (E0503 in `while let Some(now) = p`) except for a one-variant enum (as `loans.rs`);
+- two-phase `&mut` loans are no longer skipped: they are scanned from the activation (the first call on each path that takes
+  the reference, so `self.f(self.head)` stays accepted), and the reservation access of a two-phase borrow is `Acc::Reserve`
+  (E0499 against a mutable loan, nothing against a shared one; as a shared access it gave E0502 where rustc says E0499);
+- `walk_full`: a reborrow through `**x` where `x: &mut Box<S>` no longer loses the reference edges when the slots at the end
+  are not known (`Box<Node<T>>`): the loan now reaches `next_ref`, so the loop-carried cursors (`issue-63908`) work.
+  No special loop code was needed: the carried flow `elements = &mut el.children` is an ordinary edge and the SCC region
+  of the loan covers the whole loop. `compute_wide` was not needed.
+Dropped constraints (false positives found in `check_pass`): where-clauses that bound a projection/opaque by a region
+(`for<'a> T::Assoc<'a>: 'static`, a non-parameter subject in `sig.ty_outlives`) skip the scope scan of the body; return type
+notation (`Trait<m(..): 'static>`, not read by `sig.rs`) drops conflicts in a file that has it.
+
+Entries removed from the todo file: the `#nll` revisions of `nll/issue-46589`, `polonius/boring-local-liveness`,
+`iterating-updating-cursor-issue-108704`, `-57165`, `-63908`, `location-insensitive-constraints-issue-70044`,
+`nll-problem-case-3-issue-58787`, and (bless effect of E0505, not targets) `associated-types/associated-types-outlives`
+and `fn/implied-bounds-unnorm-associated-type-4`. The `polonius*`/`legacy` revisions are unchanged (the solver does not run
+on polonius crates; the harness mapping is untouched).
+Not done: `nll-problem-case-3-issue-68934` (the loan reaches the result only through the `Err` arm of a tuple match; the
+flow of `self` through `(self, value)` and the binding `this` is not modelled), `lending-iterator-sanity-checks`
+(`drop_live`: `Option<T::Item<'_>>` is drop-live because the projection may have a destructor; the solver's `Drop` rule
+needs a drop-impl notion for projections, risky), the `get_default` family (not examined).
+Table after (shadow, 117 entries with errors): E0499 3/14, E0506 3/14, E0503 1/6, E0502 0/6, E0505 0/8, E0515 6/16, E0597 1/54.
+Gates: std test ok, `check_pass_tests_are_accepted` only the three known failures (4269 pass, 29 todo fail), small run ok.
+Time (std test, solver off/on alternated): 10.21/11.43/10.41 s vs 11.80/12.17/11.12 s, mean +9%.
+Next: drop-liveness of projection/GAT results, tuple-match flow (`68934`), `get_default`; `compute_sticky` is not deleted
+(the old conflicts stay primary and the solver only adds).

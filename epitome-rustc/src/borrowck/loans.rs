@@ -56,6 +56,8 @@ pub struct Cx<'a, 's> {
     /// For each crate, whether it is checked with polonius (`-Zpolonius`),
     /// which does not keep a loan live on paths where it is not used.
     pub polonius: Vec<bool>,
+    /// Closures whose result may come from one of their arguments.
+    pub ties: FastSet<ClosureId>,
     /// The requirements each closure body derived (docs/borrowck-closure-requirements.md).
     reqs: RefCell<FastMap<ClosureId, Vec<Req>>>,
     sigs: RefCell<FastMap<DefId, Option<Rc<FnRegions>>>>,
@@ -96,7 +98,7 @@ fn cx_param_slots(cx: &Cx<'_, '_>, t: Ty, out: &mut Vec<bool>) {
 
 impl<'a, 's> Cx<'a, 's> {
     pub fn new(tcx: &'a TyCtxt<'s>, r: &'a Resolver<'s>, crates: &'a [ParsedCrate<'s>], var: &'a Variances, closures: &'a FastMap<ClosureId, Vec<UpvarUse>>, hr: &'a FastMap<ClosureId, Vec<bool>>, hr_tys: &'a FastMap<ClosureId, Vec<RTy>>) -> Self {
-        Cx { tcx, r, crates, var, closures, hr, hr_tys, polonius: Vec::new(), reqs: Default::default(), sigs: Default::default(), fields: Default::default(), counts: Default::default() }
+        Cx { tcx, r, crates, var, closures, hr, hr_tys, polonius: Vec::new(), ties: FastSet::default(), reqs: Default::default(), sigs: Default::default(), fields: Default::default(), counts: Default::default() }
     }
 
     fn sig(&self, d: DefId) -> Option<Rc<FnRegions>> {
@@ -614,6 +616,9 @@ struct An<'a, 'c, 's> {
     /// Whether a node is written in the file (not made by a macro).
     original: Option<&'a dyn Fn(NodeId) -> bool>,
     trace: bool,
+    /// What the calls of a closure the call site gave no signature (`|y| y`)
+    /// were given: one region, so it comes out of every call of it.
+    tied: std::cell::RefCell<FastMap<ClosureId, Set>>,
     /// Loans a conflict check leaves out (the later ones activated by the same call).
     skip: Vec<u32>,
     cx: &'a Cx<'c, 's>,
@@ -669,6 +674,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             original: None,
             skip: Vec::new(),
             trace: std::env::var_os("EPITOME_LOANS_TRACE").is_some_and(|f| cfg.name.contains(f.to_str().unwrap_or(""))),
+            tied: Default::default(),
             cx,
             cfg,
             loans: Vec::new(),
@@ -1769,6 +1775,33 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 if !own {
                     all.retain(|&l| !self.loans[l as usize].capture);
                 }
+                // A closure given no signature by its use has one region for
+                // its arguments and its result.
+                let behind = |t: Ty| match self.cx.tcx.kind(t) {
+                    TyKind::Ref(_, i) => i,
+                    _ => t,
+                };
+                if let Operand::Use(p) = o
+                    && let TyKind::Closure(c, _, _) = self.cx.tcx.kind(behind(p.ty))
+                    && !self.cx.hr.contains_key(&c)
+                    && self.cx.ties.contains(&c)
+                    && matches!(self.cx.tcx.kind(dest.ty), TyKind::Ref(Mutbl::Not, _))
+                {
+                    let mut t = self.tied.borrow_mut();
+                    let e = t.entry(c).or_default();
+                    for (a, av) in args.iter().zip(&argv) {
+                        let aty = match a {
+                            Operand::Use(p) => p.ty,
+                            Operand::Const(_, t) => *t,
+                        };
+                        if matches!(self.cx.tcx.kind(aty), TyKind::Ref(Mutbl::Not, _)) {
+                            for sl in av {
+                                union_into(e, sl);
+                            }
+                        }
+                    }
+                    union_into(&mut all, e);
+                }
                 result = vec![all; n];
                 // A closure whose declared signature ties a lifetime of what
                 // one `&mut` argument points to with another argument's
@@ -2293,6 +2326,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     if let (Some(n), Some(orig)) = (decl, self.original)
                         && !orig(n)
                         && !self.is_vec_macro(local)
+                        && !(self.cfg.locals[local.0 as usize].kind == LocalKind::Temp && !self.hidden_return && returns.binary_search(&l).is_ok())
                     {
                         continue;
                     }
@@ -3927,6 +3961,42 @@ fn closure_behind(cfg: &Cfg, mut l: Local, tcx: &TyCtxt) -> Option<ClosureId> {
         l = next?;
     }
     None
+}
+
+/// The closures whose result may be derived from one of their arguments.
+pub fn closure_ties(cfgs: &[Cfg]) -> FastSet<ClosureId> {
+    let mut out = FastSet::default();
+    for cfg in cfgs {
+        let Some(c) = cfg.closure else { continue };
+        let mut from: FastSet<u32> = (0..cfg.arg_count as u32).map(|i| i + 2).collect();
+        loop {
+            let mut changed = false;
+            for b in cfg.reachable() {
+                let data = &cfg.blocks[b.0 as usize];
+                for s in &data.stmts {
+                    if let StmtKind::Assign(d, rv) = &s.kind
+                        && !from.contains(&d.local.0)
+                        && rvalue_places(rv).iter().any(|p| from.contains(&p.local.0))
+                    {
+                        changed |= from.insert(d.local.0);
+                    }
+                }
+                if let Some((Term::Call { dest, args, .. }, _)) = &data.term
+                    && !from.contains(&dest.local.0)
+                    && args.iter().any(|a| matches!(a, Operand::Use(p) if from.contains(&p.local.0)))
+                {
+                    changed |= from.insert(dest.local.0);
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        if from.contains(&0) {
+            out.insert(c);
+        }
+    }
+    out
 }
 
 pub fn closure_hr<'s>(cfgs: &[Cfg], crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt<'s>) -> (FastMap<ClosureId, Vec<bool>>, FastMap<ClosureId, Vec<RTy>>) {

@@ -1409,14 +1409,33 @@ impl<'a, 's> Builder<'a, 's> {
         };
         let mut stack = vec![root];
         let mut tys = Vec::new();
+        let mut looped = false;
+        let mut assigned: Vec<(String, Ty)> = Vec::new();
         while let Some(n) = stack.pop() {
             // (Items inside the initialiser, such as the `static` a `thread_local!` makes, are not values of it.)
             if n != root && matches!(ast.kind(n), Kind::Fn | Kind::Struct | Kind::Union | Kind::Enum | Kind::Trait | Kind::Impl | Kind::Mod | Kind::Const | Kind::Static) {
                 continue;
             }
-            // (Control flow makes the value hard to know: accept.)
+            // (Control flow makes the value hard to know: accept, unless a
+            // loop assigns a cell to the variable the constant ends with.)
             if matches!(ast.kind(n), Kind::Loop | Kind::While | Kind::For) {
-                return false;
+                looped = true;
+            }
+            if let kids = ast.children(n)
+                && ast.kind(n) == Kind::Binary
+                && kids.len() == 3
+                && ast.text(kids[1]) == "="
+                && ast.kind(kids[0]) == Kind::PathExpr
+            {
+                let mut st = vec![kids[2]];
+                while let Some(m) = st.pop() {
+                    st.extend_from_slice(ast.children(m));
+                    if matches!(ast.kind(m), Kind::Call | Kind::MethodCall | Kind::StructExpr | Kind::Tuple | Kind::Array)
+                        && let Some(Some(t)) = types.get(m.0 as usize)
+                    {
+                        assigned.push((ast.text(kids[0]), *t));
+                    }
+                }
             }
             stack.extend_from_slice(ast.children(n));
             if matches!(ast.kind(n), Kind::Call | Kind::MethodCall | Kind::StructExpr | Kind::Tuple | Kind::Array | Kind::ArrayRepeat)
@@ -1424,6 +1443,11 @@ impl<'a, 's> Builder<'a, 's> {
             {
                 tys.push(*t);
             }
+        }
+        if looped {
+            let tail = ast.children(root).iter().find(|&&c| ast.kind(c) == Kind::Block).and_then(|&b| ast.children(b).last().copied());
+            let Some(tail) = tail.filter(|&t| ast.kind(t) == Kind::PathExpr).map(|t| ast.text(t)) else { return false };
+            return assigned.into_iter().any(|(v, t)| v == tail && self.has_interior(t, 0));
         }
         tys.into_iter().any(|t| self.has_interior(t, 0))
     }
@@ -2780,6 +2804,11 @@ impl<'a, 's> Builder<'a, 's> {
         for _ in 0..self.tables.pat_derefs.get(&pat).copied().unwrap_or(0) {
             p = self.deref(&p)?;
         }
+        // `deref_patterns`: a slice or constructor pattern of what a smart
+        // pointer holds matches through it (a `Deref`: nothing moves out).
+        if let Some(inner) = self.smart_deref(pat, &p) {
+            p = inner;
+        }
         match self.ast.kind(pat) {
             Kind::WildPat | Kind::RestPat => Ok(()),
             // Nothing is there to match: this way is not taken.
@@ -2816,7 +2845,13 @@ impl<'a, 's> Builder<'a, 's> {
                     let inner = self.deref(&p)?;
                     self.match_pat(kids[1], inner, fail)
                 }
-                _ => Err("`deref!` through `Deref`".into()),
+                _ => {
+                    let TyKind::Adt(a, args) = tcx.kind(self.norm(p.ty)) else { return Err("`deref!` through `Deref`".into()) };
+                    let arg = tcx.tys(args).first().copied().ok_or("`deref!` through `Deref`")?;
+                    let ty = if self.cx.r.defs[a.0 as usize].name == "Vec" { tcx.mk(TyKind::Slice(arg)) } else { arg };
+                    let ty = self.norm(ty);
+                    self.match_pat(kids[1], p.project(Proj::Deref, ty), fail)
+                }
             },
             Kind::TuplePat => {
                 let n = match tcx.kind(p.ty) {
@@ -2923,6 +2958,39 @@ impl<'a, 's> Builder<'a, 's> {
             Kind::SlicePat => self.slice_pat(&kids, &p, fail, pat),
             k => Err(format!("pattern {k:?}")),
         }
+    }
+
+    /// The place a `deref_patterns` pattern looks through `p` to, if it does.
+    fn smart_deref(&mut self, pat: NodeId, p: &Place) -> Option<Place> {
+        let tcx = self.tcx();
+        let TyKind::Adt(a, args) = tcx.kind(self.norm(p.ty)) else { return None };
+        let kind = self.ast.kind(pat);
+        let needs = match kind {
+            Kind::SlicePat => true,
+            Kind::TupleStructPat | Kind::StructPat => {
+                let head = self.ast.children(pat).first().and_then(|&c| self.res(c)).and_then(|r| match *r {
+                    Res::Def(d) => match self.cx.r.defs[d.0 as usize].kind {
+                        DefKind::Variant => tcx.generics[d.0 as usize].parent,
+                        DefKind::Struct => Some(d),
+                        _ => None,
+                    },
+                    _ => None,
+                });
+                head.is_some_and(|h| h != a)
+            }
+            _ => false,
+        };
+        if !needs {
+            return None;
+        }
+        let arg = tcx.tys(args).first().copied()?;
+        let lang = |n: &str| tcx.lang.get(n) == Some(&a);
+        let ty = if lang("vec") || self.cx.r.defs[a.0 as usize].name == "Vec" {
+            tcx.mk(TyKind::Slice(arg))
+        } else {
+            arg
+        };
+        Some(p.project(Proj::Deref, self.norm(ty)))
     }
 
     /// Whether a pattern has a `ref mut` binding (what it matches is then

@@ -213,6 +213,11 @@ impl Session {
     ) -> Vec<Diagnostic> {
         let usize_ty = tcx.mk(TyKind::Uint(UintTy::Usize));
         let mut diags = Vec::new();
+        // A constant may depend on the size of a future (`size_of`), which is
+        // known once the bodies of the futures are lowered: do that first.
+        if Session::has_futures(tcx, crates, mono) {
+            let _ = self.lower_with(crates, r, tcx, index, res, mono, target, &[]);
+        }
         self.record_lengths(crates, r, tcx, index, target, only);
         // Lengths first, in rounds: one may need another.
         let lcx = crate::layout::LayoutCx::new(tcx, r, crates, index, crate::layout::TargetData { ptr_size: target.ptr_size });

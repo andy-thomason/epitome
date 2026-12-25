@@ -19,32 +19,11 @@ async-await/for-await.rs: no build: could not lower _Rfor_await.real_main.eaeda.
 async-await/future-sizes/future-as-arg.rs: exit status Some(101), not Some(0)
 async-await/in-trait/async-default-fn-overridden.rs: no build: could not lower _Rasync_default_fn_overridden.AsyncTrait.call_default_impl.AsyncType..cdef.closure.: async bod
 async-await/interior-with-const-generic-expr.rs: no build: could not lower _R.T.N.as.core.ops.index.Index..index.f.RangeFull..expr..adafceda: unsizing &[f; {expr}] to &[
-async-await/issue-73137.rs: exit status None, not Some(0)
-coroutine/addassign-yield.rs: no build: could not lower _Raddassign_yield.foo.adfcdfc: closure of no closure type
 coroutine/async_gen_fn_iter.rs: no build: could not lower _R.Pin.P.as.core.async_iter.async_iter.AsyncIterator..poll_next.mut.async.gen.block...i..adcdb
-coroutine/borrow-in-tail-expr.rs: no build: could not lower _Rborrow_in_tail_expr.main.eaaedade: closure of no closure type
-coroutine/discriminant.rs: no build: could not lower _R.Box.T.Global..new.coroutine.........a: no layout for {coroutine} ((), (), ()): NotConcrete(
-coroutine/drop-and-replace.rs: no build: could not lower _Rdrop_and_replace.main.abdcdfb: closure of no closure type
-coroutine/drop-track-addassign-yield.rs: no build: could not lower _Rdrop_track_addassign_yield.foo.acdfee: closure of no closure type
-coroutine/issue-44197.rs: no build: could not lower _Rissue_.bar.fcdeb: no layout for {coroutine} ((), String, ()): NotConcrete("{coroutine} ((), 
-coroutine/issue-52398.rs: no build: could not lower _Rissue_.main.eedaed: closure of no closure type
-coroutine/issue-57084.rs: no build: could not lower _Rissue_.main.acdfee: closure of no closure type
-coroutine/issue-69039.rs: no build: could not lower _R.Box.T.Global..new.coroutine..String..str.String..bdcdecfe: no layout for {coroutine} (Strin
-coroutine/iterator-count.rs: no build: could not lower _R.A.as.core.iter.traits.iterator.SpecIterEq..spec_iter_eq.Chain.W.coroutine....u....W.corouti
-coroutine/live-upvar-across-yield.rs: no build: could not lower _Rlive_upvar_across_yield.main.eeda: closure of no closure type
-coroutine/match-bindings.rs: no build: could not lower _Rmatch_bindings.main.eedaed: closure of no closure type
-coroutine/nested_coroutine.rs: no build: could not lower _Rnested_coroutine.main.adcdeccdd: closure of no closure type
-coroutine/niche-in-coroutine.rs: no build: could not lower _Rcore.mem.size_of_val.Option.coroutine.........acecdd: no layout for Option<{coroutine} ((), 
-coroutine/overlap-locals.rs: no build: could not lower _Rcore.mem.size_of_val.coroutine.........faaafc: no layout for {coroutine} ((), (), ()): NotCo
-coroutine/panic-drops-resume.rs: no build: could not lower _Rpanic_drops_resume.main.cddcecc: closure of no closure type
-coroutine/panic-drops.rs: no build: could not lower _Rpanic_drops.main.edcbd: closure of no closure type
-coroutine/panic-safe.rs: no build: could not lower _Rpanic_safe.main.aecdf: closure of no closure type
-coroutine/pin-box-coroutine.rs: no build: could not lower _R.Box.T.Global..new.coroutine.........a: no layout for {coroutine} ((), (), ()): NotConcrete(
+coroutine/discriminant.rs: no build: could not lower _Rdiscriminant.cycle.coroutine.........bae: internal error: call: argument  is Int(), the para
+coroutine/issue-69039.rs: exit status None, not Some(0)
+coroutine/niche-in-coroutine.rs: exit status Some(101), not Some(0)
+coroutine/overlap-locals.rs: exit status Some(101), not Some(0)
 coroutine/postfix-yield.rs: no build: 
-coroutine/resume-after-return.rs: no build: could not lower _R.ManuallyDrop.T..new.closure....CoroutineState......edbb: no layout for {closure}() -> Corou
-coroutine/resume-arg-size.rs: no build: could not lower _Rcore.mem.size_of_val.coroutine..Box.usize.Global......aecadaadbfd: no layout for {coroutine}
-coroutine/resume-live-across-yield.rs: no build: could not lower _Rresume_live_across_yield.main.dececb: closure of no closure type
-coroutine/size-moved-locals.rs: no build: could not lower _Rcore.mem.size_of_val.coroutine.........faaafc: no layout for {coroutine} ((), (), ()): NotCo
-coroutine/static-coroutine.rs: no build: could not lower _Rstatic_coroutine.main.eedaf: closure of no closure type
-coroutine/too-live-local-in-immovable-gen.rs: no build: could not lower _Rtoo_live_local_in_immovable_gen.main.eaaedade: closure of no closure type
-coroutine/yield-in-initializer.rs: no build: could not lower _Ryield_in_initializer.main.eaedaaff: closure of no closure type
+coroutine/resume-arg-size.rs: exit status Some(101), not Some(0)
+coroutine/size-moved-locals.rs: exit status Some(101), not Some(0)

@@ -892,7 +892,7 @@ impl Fx<'_, '_, '_, '_> {
                 fields(self, &mut steps, 0, n, false)?
             }
             // A future not started owns what it captured; one that has started owns it no longer (what it holds while waiting is not dropped yet).
-            TyKind::AsyncBlock(ac, _, al) | TyKind::GenBlock(ac, _, al, _) => steps.push(Box::new(move |fx| {
+            TyKind::AsyncBlock(ac, _, al) | TyKind::GenBlock(ac, _, al, _) | TyKind::Coroutine(ac, _, al) => steps.push(Box::new(move |fx| {
                 let l = fx.layout(p.ty)?;
                 let i32t = fx.b.module().types.int(32);
                 let at = fx.offset(p.addr, l.offset(0));
@@ -911,21 +911,6 @@ impl Fx<'_, '_, '_, '_> {
                 }
                 fx.goto(next);
                 fx.b.at(next);
-                // The room for its slots, if it was ever polled.
-                let ptr = fx.ptr_t();
-                let lp_at = fx.offset(p.addr, l.offset(1));
-                let lp = fx.load_imm(ptr, lp_at, 8);
-                let null = fx.b.module().const_zero(ptr);
-                let some = fx.b.icmp(ICmpPred::Ne, lp, null);
-                let free_it = fx.new_block("drop.async.free");
-                let done = fx.new_block("drop.async.done");
-                fx.b.cond_br(some, free_it, done);
-                fx.b.at(free_it);
-                let void = fx.b.module().types.void();
-                let free = fx.b.module().declare("free", void, &[ptr], false);
-                fx.b.call(free, &[lp]);
-                fx.goto(done);
-                fx.b.at(done);
                 Ok(())
             })),
             TyKind::Adt(d, _) if is_box => {

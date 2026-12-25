@@ -570,6 +570,10 @@ impl<'a, 's> Cx<'a, 's> {
         match &l.fields {
             Fields::Arbitrary { offsets, .. } => {
                 for (i, &o) in offsets.iter().enumerate() {
+                    // (A future's frame is room for bytes, not a value.)
+                    if i == 1 && matches!(self.tcx.kind(t), TyKind::AsyncBlock(..) | TyKind::GenBlock(..) | TyKind::Coroutine(..)) {
+                        continue;
+                    }
                     let ft = self.field_ty(solver, t, 0, i)?;
                     self.scalar_leaves(solver, ft, at + o, out)?;
                 }
@@ -609,7 +613,7 @@ impl<'a, 's> Cx<'a, 's> {
                 let tys = self.lcx.upvar_tys(c, l).ok_or("closure captures not known")?;
                 tys.get(i).copied().ok_or_else(|| "no such capture".into())
             }
-            TyKind::AsyncBlock(c, _, l) | TyKind::GenBlock(c, _, l, _) => {
+            TyKind::AsyncBlock(c, _, l) | TyKind::GenBlock(c, _, l, _) | TyKind::Coroutine(c, _, l) => {
                 let (upvars, _) = self.lcx.async_parts(c, l).ok_or("async captures not known")?;
                 Ok(match i {
                     0 => tcx.mk(TyKind::Uint(crate::ty::UintTy::U32)),
@@ -704,6 +708,7 @@ impl<'a, 's> Cx<'a, 's> {
     pub fn is_async_closure(&self, c: crate::ty::ClosureId) -> bool {
         let (k, f, n) = self.tcx.closure_at(c);
         self.crates[k as usize].files[f as usize].ast.kind(n) != crate::ast::Kind::Closure
+            || self.typeck.types[k as usize][f as usize].get(n.0 as usize).copied().flatten().is_some_and(|t| matches!(self.tcx.kind(t), TyKind::Coroutine(..)))
     }
 
     /// The function an `async` body is written in (an `async fn` is its own).
@@ -729,6 +734,15 @@ impl<'a, 's> Cx<'a, 's> {
             let opt = *tcx.lang.get("Option").ok_or("no `Option`")?;
             let inputs = vec![tcx.mk(TyKind::Ref(crate::ty::Mutbl::Mut, t))];
             let output = tcx.mk(TyKind::Adt(opt, tcx.list(vec![y])));
+            return self.abi(m, inputs, output, false, false);
+        }
+        // A coroutine's `resume`: `fn(&mut Coroutine, Resume) -> CoroutineState<Yield, Return>`.
+        if let TyKind::Coroutine(_, parts, _) = tcx.kind(t) {
+            let TyKind::Tuple(pl) = tcx.kind(parts) else { return Err("coroutine without its types".into()) };
+            let pl = tcx.tys(pl);
+            let st = *tcx.lang.get("coroutine_state").ok_or("no `CoroutineState`")?;
+            let inputs = vec![tcx.mk(TyKind::Ref(crate::ty::Mutbl::Mut, t)), pl[0]];
+            let output = tcx.mk(TyKind::Adt(st, tcx.list(vec![pl[1], pl[2]])));
             return self.abi(m, inputs, output, false, false);
         }
         let TyKind::AsyncBlock(_, out, _) = tcx.kind(t) else { return Err("async body of no future type".into()) };
@@ -779,7 +793,7 @@ impl<'a, 's> Cx<'a, 's> {
                 out.push_str(&format!("closure@{k}:{f}:{}", n.0));
                 list(self, l, out);
             }
-            TyKind::AsyncBlock(c, _, l) | TyKind::GenBlock(c, _, l, _) => {
+            TyKind::AsyncBlock(c, _, l) | TyKind::GenBlock(c, _, l, _) | TyKind::Coroutine(c, _, l) => {
                 let (k, f, n) = tcx.closure_at(c);
                 out.push_str(&format!("async@{k}:{f}:{}", n.0));
                 list(self, l, out);
@@ -1013,6 +1027,46 @@ impl Session {
         target: Target,
         evals: &[eval::Target],
     ) -> (Lowered, Vec<Result<image::Image, image::Stop>>) {
+        // A future holds its frame, whose size is what its body needs: found
+        // by lowering, so lowering is repeated, with the sizes the last pass
+        // found (kept in `tcx`), until no body needs more than its future was
+        // laid out with.
+        let mut pass = 0;
+        loop {
+            let (lowered, outcomes, need) = self.lower_pass(crates, r, tcx, index, typeck, mono, target, evals);
+            pass += 1;
+            if need.is_empty() || pass >= 12 {
+                return (lowered, outcomes);
+            }
+            let mut sizes = tcx.frame_sizes.lock().unwrap();
+            for (k, v) in need {
+                let e = sizes.entry(k).or_insert(0);
+                *e = (*e).max(v);
+            }
+        }
+    }
+
+    /// Whether `mono` has an `async` or `gen` body, and so futures whose layouts need frame sizes.
+    pub(crate) fn has_futures(tcx: &TyCtxt, crates: &[ParsedCrate], mono: &MonoItems) -> bool {
+        mono.items.iter().any(|it| {
+            let Item::Closure(c, ..) = *it else { return false };
+            let (k, f, n) = tcx.closure_at(c);
+            crates[k as usize].files[f as usize].ast.kind(n) != crate::ast::Kind::Closure
+        })
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn lower_pass<'s>(
+        &'s self,
+        crates: &[ParsedCrate<'s>],
+        r: &Resolver<'s>,
+        tcx: &TyCtxt<'s>,
+        index: &Index<'s>,
+        typeck: &TypeckResults,
+        mono: &MonoItems,
+        target: Target,
+        evals: &[eval::Target],
+    ) -> (Lowered, Vec<Result<image::Image, image::Stop>>, FastMap<(crate::ty::ClosureId, crate::ty::List), u64>) {
         let mut lcx = LayoutCx::new(tcx, r, crates, index, TargetData { ptr_size: target.ptr_size });
         lcx.typeck = Some(typeck);
         let mut m = Module {
@@ -1398,7 +1452,8 @@ impl Session {
         }
         mark_unnamed_addr(&mut m);
         let decls = cx.fns.iter().map(|(&it, d)| (it, d.g)).collect();
-        (Lowered { module: m, functions, failures, partial, notes, titles, decls }, outcomes)
+        let need = std::mem::take(&mut *cx.lcx.frame_need.lock().unwrap());
+        (Lowered { module: m, functions, failures, partial, notes, titles, decls }, outcomes, need)
     }
 }
 

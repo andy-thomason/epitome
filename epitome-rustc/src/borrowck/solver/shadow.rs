@@ -998,6 +998,48 @@ impl B<'_, '_, '_> {
             let (x, y) = (get(self, &mut m, *a), get(self, &mut m, *b));
             self.edge(x, y, node);
         }
+        // A generic associated type in the signature (`T::Gat<'a, '_, 'static>`) is well-formed only
+        // if its declared bounds hold (`type Gat<'a: 'b, 'b: 'c, 'c>`).
+        fn gats(t: &RTy, out: &mut Vec<(crate::resolve::DefId, Vec<Region>)>) {
+            match t {
+                RTy::Ref(_, _, i) | RTy::Ptr(_, i) | RTy::Slice(i) | RTy::Array(i) => gats(i, out),
+                RTy::Tuple(ts) => ts.iter().for_each(|t| gats(t, out)),
+                RTy::FnPtr(_, ins, o) => {
+                    ins.iter().for_each(|t| gats(t, out));
+                    gats(o, out);
+                }
+                RTy::Adt(_, a) => a.iter().for_each(|x| if let RArg::Ty(t) = x { gats(t, out) }),
+                RTy::Proj(a) => {
+                    if let Some(RArg::Assoc(d)) = a.last() {
+                        let rs = a.iter().filter_map(|x| if let RArg::Region(r) = x { Some(*r) } else { None }).collect();
+                        out.push((*d, rs));
+                    }
+                    a.iter().for_each(|x| if let RArg::Ty(t) = x { gats(t, out) });
+                }
+                _ => {}
+            }
+        }
+        {
+            let mut g = Vec::new();
+            sig.inputs.iter().for_each(|t| gats(t, &mut g));
+            gats(&sig.output, &mut g);
+            if mode() >= 3 {
+                emit(format!("gats {} out={:?}", g.len(), sig.output));
+            }
+            for (d, rs) in g {
+                let Some(bs) = self.cx.adt_bounds(d) else { continue };
+                for (a, b) in &bs.outlives {
+                    if let (Region::Param(i), Region::Param(j)) = (a, b)
+                        && let (Some(&ra), Some(&rb)) = (rs.get(*i as usize), rs.get(*j as usize))
+                        && ra != Region::Unknown
+                        && rb != Region::Unknown
+                    {
+                        let (x, y) = (get(self, &mut m, ra), get(self, &mut m, rb));
+                        self.edge(x, y, node);
+                    }
+                }
+            }
+        }
         for (t, r) in &sig.ty_outlives {
             let mut rs = Vec::new();
             t.regions(&mut rs);
@@ -1490,7 +1532,8 @@ fn is_const_fn(cx: &Cx<'_, '_>, f: &Callee) -> bool {
     let Callee::Fn(d, _) = f else { return false };
     let def = &cx.r.defs[d.0 as usize];
     let ast = &cx.crates[def.krate as usize].files[def.file as usize].ast;
-    ast.children(def.node).iter().any(|&c| ast.kind(c) == crate::ast::Kind::Keyword && ast.token(c).0 == "const")
+    // (Only `#[rustc_promotable]` const fns are promoted in a fn body: `&String::new()` is a temporary.)
+    ast.children(def.node).iter().any(|&c| ast.kind(c) == crate::ast::Kind::Keyword && ast.token(c).0 == "const") && crate::session::has_attribute(ast, def.node, "rustc_promotable")
 }
 
 fn contiguous(m: &[u32]) -> Option<u32> {

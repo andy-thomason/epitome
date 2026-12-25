@@ -255,3 +255,19 @@ fn second_move_after_error() {
     take(t.1); //~ E0382
     let _r = &t.1; //~ E0382
 }
+
+// A use a macro's body makes of a field of what it was passed is at the body.
+mod macro_field {
+    struct NonCopyF(u8);
+    struct FooF { x: NonCopyF }
+    macro_rules! copy_legacy {
+        ($foo: ident) => {
+            $foo.x //~ E0382
+        }
+    }
+    fn two(_a: NonCopyF, _b: NonCopyF) {}
+    fn main_f() {
+        let foo = FooF { x: NonCopyF(1) };
+        two(foo.x, copy_legacy!(foo));
+    }
+}

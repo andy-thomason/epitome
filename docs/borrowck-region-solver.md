@@ -1,0 +1,303 @@
+# A region solver for the borrow checker (design)
+
+Status: design only, no behaviour change. Code today: `epitome-rustc/src/borrowck/`
+(`loans.rs` 4100 lines, `build.rs`, `cfg.rs`, `mod.rs`) and
+`epitome-rustc/src/regions/sig.rs` (`Region`, `RTy`, `FnRegions`, `fn_regions`).
+Related: `docs/borrowck-closure-requirements.md` (PR #438).
+
+## 0. Why
+
+The checker is loan-based. `State::held: BTreeMap<local, Vec<Set>>` says which
+loans each slot of each local may hold; a loan is live where a slot holding it is
+used later. Everything about regions that is not "a loan flows into a slot" is a
+separate ad hoc form: batch 7b signature requirements, `static_requirements`,
+`flag_static`, `closure_hr`/`hr_tys`, `impl_static`/`bound_static` (batch I),
+`user_annotations` (batch B), `Loan::region` plus `Req` summaries (#438), sticky
+scopes (`compute_sticky`). Each handles one syntactic shape of "`'a: 'b` must hold"
+and none can chain: `Later` in the closure doc lists what they cannot do
+(free/free requirements, upvar regions, nested closures, region constants in
+slots). A solver replaces the shapes with one fact kind.
+
+Today's baseline (main, this worktree): `ui_borrowck_todo.txt` has 208 entries
+(the task said 212; the file moved). By missing code: E0597 46, E0716 17,
+E0521 13, E0515 20, E0499 21, E0505 14, E0506 15, E0382 15 (moves, not regions),
+E0502 9, E0503 9, E0507 7, E0373 5. 26 mention polonius, 31 have *extra*
+diagnostics (false positives, the worst kind), 16 fail before borrowck (typeck,
+out of scope). `borrowck_accepts_the_standard_library` (core+alloc+std): 6.5 s
+test time (about 50 s wall including a release build, 3m49 user CPU). Budget: the
+solver, shadow mode included, adds at most 25% (8 s) to that test; no single body
+may cost more than 50 ms extra.
+
+## 1. The model
+
+### 1.1 Region variables
+
+One region variable (`RegionVid`, a `u32`) per region position of each local's
+type. We already have the positions: a slot of `held` is exactly "a region
+position of local `l`'s type" (`desc` slots), and `RTy` is the type with a
+`Region` at each position. A local of type `&'a mut Vec<&'b T>` has vids
+`['a, 'b]`, in the order `RTy::regions` enumerates. Vids come from:
+
+- **universal (free) regions**: the fn's own `Region::Param(n)`, `Elided(n)`,
+  `ImplAnon(n)`, `Static`, plus `'env` (the body itself, below). Numbered first
+  (`0` is `'static`), never solved, only compared.
+- **existential regions**: each position of each local and temp, each fresh
+  instantiation of a callee signature at a call, each borrow expression, each
+  closure capture.
+- **placeholder (higher-ranked) regions**: `Region::Bound(n)` met while checking
+  a body that is *under* a `for<'x>` (a closure body whose declared parameter
+  type has bound regions, a fn pointer or HRTB callee used contravariantly).
+  Treated like a universal region that is related only to `'static` (it outlives
+  nothing but itself, and `'static: 'x`). At a call site that *instantiates* a
+  `for<'x>` callee, `Bound` becomes a fresh existential.
+
+### 1.2 Constraints
+
+All are `a: b` edges, with an optional location:
+
+| kind | meaning | source |
+|---|---|---|
+| `Outlives(a, b)` | `a: b` for all points | subtyping `&'a T <: &'b T` (covariant), reversed for contravariant, both for invariant (`&mut`, `Cell`): we already have `Variances` (`var`) |
+| `OutlivesAt(a, b, p)` | `a: b` from point `p` (location-sensitive) | assignment at `p`; used only by the polonius mode |
+| `TyOutlives(T, 'a)` | every region in `T` outlives `'a` | `T: 'a` bounds, `'static` bounds, `dyn Trait + 'a` object bounds, `Box<dyn Trait>` default `'static` |
+| `Live(r, p)` | point `p` is in `r` | liveness, 1.4 |
+| `Loan(r, L)` | loan `L` is in scope wherever `r` is | a borrow `&'r place` creates it |
+| `Eq(a, b)` | both ways | invariance, annotations `let x: &'a T`, user type args |
+
+Universal-region relations (the **free-region graph**) are seeded from the
+signature: `'a: 'b` where-clauses (`FnRegions` bounds), `T: 'a`, `'static`, and
+*implied bounds*: for every argument and return type, `&'a T` implies `T: 'a`,
+`&'a &'b U` implies `'b: 'a`, and the same through ADT fields with outlives
+bounds (`struct S<'a, T: 'a>`) and through projection-normalised types
+(`check-normalized-sig-for-wf`, `implied-bounds-unnorm-associated-type*`). The
+graph is closed transitively once per fn (`Universal::outlives(a, b)`); for
+closures it also includes the creator's closure-requirement relations (1.5).
+`'env` is not a vid; the body's own locals are not regions, StorageDead is a
+point where loans of that local end (`Kill`).
+
+### 1.3 Solving
+
+NLL view: each existential vid's value is a **set of points** (plus the set of
+universal regions it must outlive, the "end(`'u`)" elements). Propagate to a
+fixpoint: for `Outlives(a, b)`, `value(b) ⊆ value(a)`. Implementation: build the
+`Outlives` graph, condense to SCCs (all members of an SCC are equal), then one
+pass in reverse topological order unions each component's value into its
+predecessors. Seeds: `Live` facts and `end(u)` elements for universals.
+
+After solving:
+- **Universal check** (E0521, "lifetime may not live long enough", fn-return
+  errors): for each universal `u` and each universal `v` in `value(u)`, require
+  `u: v` in the free-region graph; otherwise an error at the constraint that
+  put `v` there (we keep one witness edge per (vid, element) when needed, to
+  name the span; not the full path).
+- **Loan check** (E0499/E0502/E0505/E0506/E0597/E0716/E0515/E0713): a loan `L`
+  taken at `p` with region `r` is *in scope* at point `q` iff `q ∈ value(r)` and
+  `q` is reachable from `p` without crossing a kill of `L`. Conflicts are the
+  existing access checks (`loans.rs`) run against that scope instead of
+  against "loans in live slots". E0597/E0716/E0515: `value(r)` contains
+  `end(u)` for a universal or a point after the borrowed local's StorageDead.
+
+### 1.4 Liveness gives points
+
+For each local and each region position of its type, the position's vid contains
+point `p` iff the local may be used later *through that position* ("use-live")
+or may be dropped later and the drop may use the position ("drop-live", from
+`needs_drop` and `may_dangle`, today's `moves.rs` + dropck pieces; these also
+target the dropck entries, about 9). Positions of an ADT with a `Drop` impl whose
+type parameter is `#[may_dangle]` are skipped for drop-live. Liveness is a
+backward dataflow over `Cfg` with a bitset of locals per block, the existing
+`cfg.rs` successors. `(block, idx)` pairs flatten to `PointIdx` (`u32`).
+A fn with `P` points and `V` vids has `V` bitsets of `P` bits: 1.4 MB for
+`P = 10 000, V = 1000`. The biggest `core` bodies stay well under that (checked
+in step 0 by logging max `P*V`).
+
+Location-insensitive baseline (Polonius "insensitive"): ignore points; a loan is
+live iff its region reaches some live use anywhere. Cheaper and a
+**superset of errors**: so it is NOT the accepting direction. We use it only as
+the *prefilter*: if the insensitive solver finds nothing, skip the sensitive one.
+
+### 1.5 Loans as facts
+
+A borrow `&'r place` at `p` creates loan `L` and the facts `Loan(r, L)`, with
+`r` a fresh vid; assignments `x = &'r ..` add `Outlives(r, region_of(x))`
+(from the type relation of the rvalue's type and `x`'s type, positions paired).
+That replaces `held`: `held[x][slot]` equals "loans `L` with `r ⊆-reaches
+region_of(x, slot)`" and is derived, not stored. Two-phase borrows keep
+`act`/`reserved`: reservation is a point set on the loan, orthogonal to regions.
+Reborrows `&'r2 *x` add `Outlives(region_of(x), r2)` for each deref'd reference
+(the standard reborrow constraints, with the stop at a shared reference, which is
+the existing `ignored`). `universal` loans become the universal vids themselves.
+
+### 1.6 Calls
+
+At a call, instantiate the callee `FnRegions` with fresh existentials for early
+and late bound regions (elided ones get a fresh vid each, `sig.rs` already
+numbers them), relate argument types (subtype, with each position's variance) to
+the parameter types, and the return type to the destination. The callee's
+`'a: 'b` where-clauses become `Outlives`; `T: 'a` and `T: 'static` bounds
+(incl. `impl_static`/`bound_static`, which find them via impl headers) become
+`TyOutlives` over the argument types' vids. `dyn Trait + 'a` gives object bounds
+as `TyOutlives(dyn.., 'a)` when the type is *unsized-coerced into*, with the
+default (`Box<dyn T>` is `'static`, `&'a dyn T` is `'a`; `elided_object_ref` in
+sig.rs already decides which).
+
+### 1.7 Closures
+
+A closure body is solved as its own body with its signature regions as
+universal regions: the declared (`F: for<'x> FnMut(&'x ..)`) parameter regions
+are *placeholders*, the callee's `Param(n)` regions are universals, upvars get
+one universal each (the capture's region), `escape-upvar-*` handled by that.
+Instead of dropping unprovable `u: v` obligations as errors, a closure body
+*exports* them: the pair `(u, v)` after SCC propagation where `v` is a universal
+of the closure and `u` is not provable from its own free-region graph becomes a
+**closure requirement** `u: v` (or `u: 'static` when `v` is a placeholder, the
+rustc approximation of the shorter end). The creator adds these as ordinary
+`Outlives` between the vids it instantiated for the closure's signature, then
+solves as usual. This is exactly the present `Req` with alternatives, but over
+pairs, not just `: 'static`; the alternatives case (one of several) is dropped:
+constraints are conjunctive, and when a requirement can only be stated by naming
+a creator-local region it is simply an edge in the creator.
+
+## 2. Existing mechanisms: delete or keep
+
+| mechanism | fate |
+|---|---|
+| `State::held` | **keep during shadow and replace-steps 1-2** (it drives conflict checks); deleted in step 4, derived from solver (1.5). Its `join`/`kill` become Kill-points on loans. |
+| `Loan::{place,mutbl,act,reserved,ignored,capture,use_node,deref_only}` | keep: access conflicts, two-phase, closure capture diagnostics. |
+| `Loan::universal` | replaced by universal vids (step 2). |
+| `Loan::region` / marker loans (#438) | deleted with step 3: a placeholder or universal vid replaces the marker loan; `closure_regions` goes. |
+| `flag_static` | deleted in step 1: "loan flows to `'static`" is `end('static) ∈ value(r)`. |
+| `static_requirements`, `impl_static`, `bound_static` | the *detection* (which type params of which bounds require `'static`/`'a`, impl-header lookups) is kept and now emits `TyOutlives`; the checking half is deleted in step 1. |
+| batch 7b signature requirements | deleted in step 1: universal-check (1.3). |
+| `closure_hr`, `hr_tys` | kept as input (declared closure parameter `RTy`s with `Bound` regions); the downstream `closure_requirements`/`check_closure_requirements`/`Req` deleted in step 3. |
+| `user_annotations` (batch B) | kept as the extractor of `let x: &'a T`/turbofish/`<T>::f` regions; emits `Eq`/`TyOutlives` (step 2). |
+| sticky scopes, `compute_sticky`, `scope_step` | These approximate "loan still in scope where it reaches the return value" without regions. Replaced in step 4 by 1.3 scopes (NLL case 3 `entry`). Under the polonius switch (`polonius` skips them today) the sensitive solver is the correct implementation; non-polonius case 3 becomes "points of region include whole function when region reaches a universal" (this is the `end(u)` seed, no special code). Delete in step 4. |
+| `cfg.rs` | unchanged; add `points()` and per-point preds. |
+| `moves.rs` | unchanged (E0382/E0505 moves); supplies drop-liveness needs. |
+| `mutability.rs` | unchanged. |
+
+## 3. Migration (never reject valid code on the way)
+
+Invariant on every step: the *old* checker's error set is an upper bound; a
+step only ever removes an old error source *after* shadow mode shows the new
+solver covers it, and a step may add errors only with a test list entry that
+rustc also gives (the `ui_check_pass` accept list protects the other
+direction).
+
+**Step 0: shadow mode (no behaviour change; 0 entries).**
+New module `borrowck/regions.rs` builds vids and constraints, runs the solver
+(1.3), derives the errors it would report, and with `EPITOME_REGION_SHADOW=1`
+prints to stderr `shadow: <body> <code>@<line> new|missing` where the
+old and new sets differ. Without the variable the solver does not run (no cost).
+Gates: (a) `borrowck_accepts_the_standard_library` with the variable set: the
+solver must report **zero** errors (any error there is a false positive: fix
+the solver); (b) the accept list `check_pass_tests_are_accepted` with the
+variable (12.7 GB: only through the flock command in CLAUDE policy) must have
+zero "new" lines; (c) the todo list: record the set of entries the solver would
+fix (the "target" columns below) as a CI-visible log; (d) record time and max
+`P*V`. Exit: zero false positives on (a)+(b), time within budget.
+
+**Step 1: 'must outlive' family (target about 50 entries).**
+Universal check and loan-to-universal/`'static`: E0521 (13), E0597/E0716 where
+the borrowed value's region reaches `'static` or a universal (about 30 of the
+46+17: `any_static`, `static_method_bound`, `anonymous-region-in-apit`,
+`ice-on-non-ref-sig-ty`, `issue-72312`, `wf-in-where-clause-static`,
+`hrtb-implied-2/-3`, `check-normalized-sig-for-wf`, `issue-57265`,
+`implied-bounds-*`, `local-outlives-static-via-hrtb`). Includes implied bounds
+(1.2) and `TyOutlives`. Replace 7b requirements, `flag_static`, and the
+checking half of `static_requirements`: each only after shadow shows
+parity on its test lines. Old and new run together for one release: an error is
+reported if **either** reports it, until the old one is deleted (deletion is a
+separate commit).
+
+**Step 2: annotations and placeholders (target about 15).**
+`relate_tys/var-appears-twice`, `user-annotations/*` (4), `local-outlives-static-via-hrtb`,
+`hrtb-identity-fn-borrows`, `normalization.rs`, `method-ufcs-1/-2`, `promoted-bounds`,
+plus `dyn` leftovers (`try_as_dyn`, `Trait<ARG: 'static>`,
+`check-trait-object-bounds-3`, `issue-44454-2`). `universal` loans replaced by
+universal vids; `user_annotations` emits `Eq`.
+
+**Step 3: closure requirements (target about 12).**
+`propagate-multiple-requirements`, `propagate-approximated-*` (ref, val, fail,
+shorter), `region-lbr*`, `escape-upvar-*`, `multiple-sources-for-outlives-requirement`,
+`regions/*`. Export/import requirements as pairs (1.7). Delete `Req`,
+`closure_requirements`, `check_closure_requirements`, marker loans. The three
+entries #438 fixed are the regression tests for the move.
+
+**Step 4: scopes and conflicts from the solver (target about 40, many overlap).**
+Loan scopes from `value(r)` (1.3): NLL case 3 (`E0499@..` from
+returning/stashing a borrow through a conditional, about 20 of the E0499/E0502/E0506/E0505
+entries), the `alias-liveness` family (`rpit/rpitit/gat-hide-lifetime-*`, 14),
+dropck liveness (about 9), and the 31 *extra*-diagnostic entries where
+sticky scopes are too coarse (e.g. `gat-outlives-env` extra E0499). Delete
+`held`, sticky scopes, `compute_sticky`.
+
+**Step 5: polonius (26 entries).** `OutlivesAt` and the location-sensitive
+solve; today's `polonius` switch (skips sticky) selects it. Same solver, a
+different propagation (edges at points, kill/liveness gate), reusing the SCC
+code on the insensitive prefilter.
+
+Entries not touched by regions (moves, patterns, E0373 captures, E0507, the 16
+before-borrowck typeck failures) are out of scope: about 100 of 208.
+Counts above are estimates from filename/code, to be fixed in step 0 by the
+log (c).
+
+## 4. Data structures and complexity
+
+- `RegionVid(u32)`; `Universal` table (`Vec<RegionKind>`), a dense bitmatrix
+  `Vec<u64>` of `U*U` bits for the transitive free-region relation (`U` is
+  small: tens).
+- Constraints: `Vec<(a, b)>` insensitive, `Vec<(a, b, PointIdx)>` sensitive;
+  adjacency as CSR after sorting.
+- Values: `Vec<BitSet>` of `P` bits per existential vid plus the universal
+  bitset `U` (end elements). Sparse representation (sorted ranges) when `P` is
+  large and values are thin, since most vids are live over a few points.
+- SCC: iterative Tarjan over the outlives edges, `O(V + E)`, then one
+  reverse-topological pass of bitset unions, `O(E * P/64)`. Liveness: backward
+  dataflow per block, `O(B * L/64)` per iteration with the existing worklist.
+- Loans scope check: for each loan, a reachability from its point limited to
+  `value(r)`, `O(P)` per loan; only loans that are conflict candidates
+  (`ignored` ones are skipped, as today) are walked.
+- Quadratic risks: `P * V` bitsets for giant bodies (`core::fmt`, macros-heavy
+  tests); mitigations: skip existentials of types without references (most
+  locals have no vids), merge vids of Copy temps assigned once (union-find
+  before solving), the insensitive prefilter, and a hard cap
+  (`P*V > 64M` bits: fall back to insensitive for that body; if that finds
+  something, still report it only when the old checker agrees).
+- Budget as above: baseline 6.5 s for `borrowck_accepts_the_standard_library`,
+  target at most 8 s with the solver on; measure in step 0 and re-measure at
+  each step.
+
+## 5. Risks and keeping to "accept"
+
+1. **False positives from approximate vids** (the largest risk): our types come
+   from `typeck` without regions, regions are re-derived from `sig.rs`
+   (`RTy`), so any call, closure, adt-field or projection where the region
+   structure is not known (`RTy` absent, associated types unnormalised,
+   `impl Trait` captures) must yield *no constraint* and a fresh unconstrained
+   vid (an unconstrained vid cannot cause an error). Rule: constraints may only
+   be dropped, never invented.
+2. **Invariance imprecision**: wrongly treating a position as invariant adds
+   `Eq`; use `var` only when `Variances` is computed; otherwise covariant for
+   references, no constraint for unknown.
+3. **Universal relations incomplete** (missing implied bounds): a missing
+   `'a: 'b` makes the universal check fail on valid code. Mitigation: any
+   universal pair where either side's origin is not fully understood (extern
+   trait objects, GAT, `impl Trait` in arg position) is marked "unknown" and
+   treated as related to everything.
+4. **Closure inference** (two-way: requirements depend on the creator's
+   facts): only export a requirement when both sides are universals of the
+   closure; otherwise keep the constraint local; an unexported obligation is
+   an accept.
+5. **Performance** on `core`: see section 4; shadow mode measures first.
+6. **Diagnostic spans**: `ui` tests check error line; every error carries the
+   witness constraint's node; missing witness: do not report (accept).
+7. **Divergence between old and new during migration**: reported-by-either
+   can only add errors; protected by the accept list and the std gate at
+   every step; a step is reverted if either gate shows a new error not in
+   rustc's expectations.
+
+Rule that unifies 1-7: **unknown means unconstrained, an error needs a known
+witness chain from two known regions**; each step ships behind the gates
+(std zero errors, accept list zero new, todo list monotone: no line that passed
+may fail).

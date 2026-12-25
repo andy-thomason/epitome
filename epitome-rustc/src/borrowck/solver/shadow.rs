@@ -1570,6 +1570,28 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
             }
         }
     }
+    // A `let` with a written type: the variable's regions are the annotation's (`'static`, a named
+    // lifetime of the function); an elided or inferred region is left alone.
+    if sig.is_some() && cfg.closure.is_none() {
+        for &(l, n) in &cfg.local_annots {
+            let Some(t) = crate::regions::sig::annot_ty(cx.crates, cx.r, cx.tcx, cfg.owner, cfg.krate as usize, cfg.file as usize, n) else { continue };
+            let lt = cfg.locals[l.0 as usize].ty;
+            let mut d = Vec::new();
+            desc(cx, &t, lt, &mut d);
+            if d.len() != cx.slots(lt) as usize {
+                continue;
+            }
+            for (j, s) in d.iter().enumerate() {
+                if let [Sym::Reg(r @ (Region::Static | Region::Param(_)))] = s[..]
+                    && let Some(&u) = b.uni.get(&r)
+                {
+                    let v = b.start[l.0 as usize] + j as u32;
+                    b.edge(u, v, 0);
+                    b.edge(v, u, 0);
+                }
+            }
+        }
+    }
     if cfg.closure.is_some() {
         for k in 0..=cfg.arg_count.min(cfg.locals.len().saturating_sub(1)) {
             for j in 0..cx.slots(cfg.locals[k].ty) {

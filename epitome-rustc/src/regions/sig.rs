@@ -1296,3 +1296,47 @@ pub fn item_ty<'s>(crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt<'s
     let t = *ast.children(def.node).iter().find(|&&t| is_type(ast.kind(t)))?;
     Some(b.ty(t, None))
 }
+
+/// The type written in a `let` of the body of the function `owner` (`file` and node `n` of crate `k`),
+/// with the function's lifetimes in scope. Elided regions are `Region::Unknown` (inferred).
+pub fn annot_ty<'s>(crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt<'s>, owner: DefId, k: usize, file: usize, n: NodeId) -> Option<RTy> {
+    let def = &r.defs[owner.0 as usize];
+    if !matches!(def.kind, DefKind::Fn | DefKind::AssocFn) {
+        return None;
+    }
+    let mut b = B {
+        r,
+        crates,
+        tcx,
+        k,
+        file,
+        scope: Vec::new(),
+        subst: FastMap::default(),
+        elide_to: None,
+        elided: 0,
+        bound: 0,
+        seen: Vec::new(),
+        inputs: false,
+        under_ref: 0,
+        under_box: 0,
+        self_by_ref: false,
+        tie_output: false,
+        header: None,
+        expanding: Vec::new(),
+    };
+    let mut i = 0u32;
+    if let Some(p) = parent_of(r, owner) {
+        let pd = &r.defs[p.0 as usize];
+        let past = &crates[pd.krate as usize].files[pd.file as usize].ast;
+        for (name, _) in lifetime_params(past, pd.node) {
+            b.scope.push((name, Region::Param(i)));
+            i += 1;
+        }
+    }
+    let ast = &crates[def.krate as usize].files[def.file as usize].ast;
+    for (name, _) in lifetime_params(ast, def.node) {
+        b.scope.push((name, Region::Param(i)));
+        i += 1;
+    }
+    Some(b.ty(n, None))
+}

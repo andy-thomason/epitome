@@ -616,11 +616,17 @@ impl B<'_, '_, '_> {
         let mut from_bound: Vec<u32> = Vec::new();
         if let RTy::Param(p) = &sig.output
             && borrows(self.cx, dest.ty)
-            && sig.bounds.iter().any(|(t, b)| matches!(t, RTy::Param(q) if q == p) && !b.args.is_empty())
+            && sig.bounds.iter().any(|(t, b)| {
+                // (Only the traits that build a value out of what the arguments hold: a bound such as
+                // `Dst: TransmuteFrom<Src>` says nothing of regions.)
+                matches!(t, RTy::Param(q) if q == p)
+                    && !b.args.is_empty()
+                    && matches!(&*self.cx.r.defs[b.trait_def.0 as usize].name, "FromIterator" | "From" | "Into" | "FromResidual" | "Sum" | "Product" | "Extend")
+            })
             && !sig.inputs.iter().any(|t| matches!(t, RTy::Param(q) if q == p))
         {
             for (subj, b) in &sig.bounds {
-                if matches!(subj, RTy::Param(q) if q == p) {
+                if matches!(subj, RTy::Param(q) if q == p) && matches!(&*self.cx.r.defs[b.trait_def.0 as usize].name, "FromIterator" | "From" | "Into" | "FromResidual" | "Sum" | "Product" | "Extend") {
                     for a in &b.args {
                         if let RArg::Ty(t) = a {
                             from_bound.extend(mentions(self, &mut m, &pm, t));
@@ -666,7 +672,27 @@ fn universals(cx: &Cx<'_, '_>, cfg: &Cfg) -> (FastMap<Region, u32>, Universals, 
     let mut uni: FastMap<Region, u32> = FastMap::default();
     uni.insert(Region::Static, 0);
     let sig = if cfg.closure.is_none() { cx.sig(cfg.owner) } else { None };
-    let Some(sig) = sig else { return (uni, Universals::new(1), None) };
+    let Some(sig) = sig else {
+        // A closure body: the regions of its result and parameters belong to its caller (a local
+        // of the body flowing into them escapes), and nothing is known of how they relate.
+        if cfg.closure.is_some() {
+            for k in 0..=cfg.arg_count.min(cfg.locals.len().saturating_sub(1)) {
+                for j in 0..cx.slots(cfg.locals[k].ty) {
+                    let n = uni.len() as u32;
+                    uni.insert(Region::Param(0x4000_0000 + (k as u32) * 4096 + j), n);
+                }
+            }
+            let mut rel = Universals::new(uni.len());
+            for a in 0..uni.len() {
+                for b2 in 0..uni.len() {
+                    rel.add(a, b2);
+                }
+            }
+            rel.close();
+            return (uni, rel, None);
+        }
+        return (uni, Universals::new(1), None);
+    };
     let mut all = Vec::new();
     sig.inputs.iter().for_each(|t| t.regions(&mut all));
     sig.output.regions(&mut all);
@@ -824,6 +850,21 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
             }
         }
     }
+    if cfg.closure.is_some() {
+        for k in 0..=cfg.arg_count.min(cfg.locals.len().saturating_sub(1)) {
+            for j in 0..cx.slots(cfg.locals[k].ty) {
+                if let Some(&u) = b.uni.get(&Region::Param(0x4000_0000 + (k as u32) * 4096 + j)) {
+                    let v = b.start[k] + j;
+                    if k == 0 {
+                        b.edge(v, u, 0);
+                    } else {
+                        b.edge(u, v, 0);
+                        b.edge(v, u, 0);
+                    }
+                }
+            }
+        }
+    }
     // Constraints from the statements.
     for blk in &order {
         let data = &cfg.blocks[blk.0 as usize];
@@ -909,7 +950,17 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
             args.iter().for_each(|o| note_move(o, &mut moved));
         }
     }
-    let drops: Vec<bool> = cfg.locals.iter().enumerate().map(|(i, l)| cx.slots(l.ty) > 0 && !moved[i] && solver.has_drop_impl(l.ty)).collect();
+    // (A type whose `Drop` impl has `#[may_dangle]` parameters does not use what they hold: not read further.)
+    let dangles = |t: Ty| -> bool {
+        match cx.tcx.kind(t) {
+            TyKind::Adt(d, _) => {
+                let (a, b) = cx.may_dangle(d);
+                a.iter().chain(b.iter()).any(|&x| x)
+            }
+            _ => false,
+        }
+    };
+    let drops: Vec<bool> = cfg.locals.iter().enumerate().map(|(i, l)| cx.slots(l.ty) > 0 && !moved[i] && solver.has_drop_impl(l.ty) && !dangles(l.ty)).collect();
     let place_uses = |p: &Place, out: &mut Vec<usize>| {
         out.push(p.local.0 as usize);
         for pr in &p.proj {

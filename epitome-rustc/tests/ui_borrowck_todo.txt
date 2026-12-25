@@ -166,7 +166,6 @@ nll/polonius/polonius-smoke-test.rs#polonius: wrong diagnostics (missing E0505@4
 nll/promoted-bounds.rs: no diagnostics (missing E0597@19)
 nll/promoted-closure-pair.rs: no diagnostics (missing E0515@7)
 nll/relate_tys/var-appears-twice.rs: no diagnostics (missing E0597@20)
-nll/user-annotations/adt-nullary-enums.rs: no diagnostics (missing E0597@33 E0597@41 E0597@54)
 nll/user-annotations/adt-tuple-struct-calls.rs: no diagnostics (missing E0597@53)
 nll/user-annotations/constant-in-expr-inherent-2.rs: no diagnostics (missing E0597@23 E0597@24 E0597@25 E0597@26)
 nll/user-annotations/method-ufcs-1.rs: no diagnostics (missing E0597@30 E0597@37 E0597@51)

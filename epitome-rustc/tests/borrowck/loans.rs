@@ -361,3 +361,21 @@ fn may_dangle_manually_drop() {
     x = 2;
     take(x);
 }
+
+// A path written with `'static` in a type argument fixes the type for the
+// other arguments of the call.
+enum Opt<T> {
+    Some(T),
+    None,
+}
+fn same<T>(_: T, _: T) {}
+
+fn annotated_path_shares_type<'a>(d: &'a u32) {
+    let c = 66;
+    same(Opt::Some(core::cell::Cell::new(&c)), Opt::None::<core::cell::Cell<&u32>>);
+    same(
+        Opt::Some(core::cell::Cell::new(&c)), //~ E0597
+        Opt::None::<core::cell::Cell<&'static u32>>,
+    );
+    same(Opt::Some(core::cell::Cell::new(d)), Opt::None::<core::cell::Cell<&'a u32>>);
+}

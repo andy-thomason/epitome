@@ -2446,6 +2446,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         }
         let polonius = self.cx.polonius.get(cfg.krate as usize).copied().unwrap_or(false);
         let scopes = if polonius || cfg.closure.is_some() || self.const_mode { Vec::new() } else { self.compute_sticky() };
+        let annots = self.annotated_locals();
         for b in cfg.reachable() {
             let Some(mut st) = self.entry[b.0 as usize].clone() else { continue };
             let data = &cfg.blocks[b.0 as usize];
@@ -2583,6 +2584,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         let user = self.user_args(at, *d, *targs);
                         let regions = self.user_regions(at, *d);
                         self.static_requirements(*d, args, &st, *term_node, &user, &regions);
+                        self.shared_annotations(*d, args, &st, *term_node, &annots);
                     }
                 }
                 Term::Switch { discr: Operand::Use(p), .. } => {
@@ -2968,6 +2970,86 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         (ErrorKind::DoesNotLiveLongEnough, loan.node)
                     };
                     self.out.push(Raw { kind, node, local: None, sub: 0, key: 0 });
+                }
+            }
+        }
+    }
+
+    /// The temporaries a path with written type arguments builds
+    /// (`Enum::V::<Cell<&'static u32>>`): which of their slots the source
+    /// fixes to `'static` or a named lifetime.
+    fn annotated_locals(&self) -> std::collections::HashMap<u32, Vec<bool>> {
+        let cx = self.cx;
+        let mut out = std::collections::HashMap::new();
+        for blk in &self.cfg.blocks {
+            for s in &blk.stmts {
+                let StmtKind::Assign(d, Rvalue::Aggregate(AggKind::Adt(ad, _, targs), _)) = &s.kind else { continue };
+                if !d.proj.is_empty() || self.cfg.locals[d.local.0 as usize].kind != LocalKind::Temp {
+                    continue;
+                }
+                let at = self.cfg.call_paths.iter().find(|x| x.0 == s.node).map_or(s.node, |x| x.1);
+                let user = self.user_args(at, *ad, *targs);
+                if user.is_empty() {
+                    continue;
+                }
+                let Some(gs) = cx.tcx.generics.get(ad.0 as usize) else { continue };
+                let mut v: Vec<bool> = vec![false; cx.lifetimes(*ad) as usize];
+                for (&pid, ti) in gs.own.iter().zip(cx.tcx.tys(*targs)) {
+                    match user.iter().find(|x| x.0 == pid) {
+                        Some((_, bits)) if bits.len() == cx.slots(ti) as usize => v.extend(bits),
+                        _ => v.extend(std::iter::repeat_n(false, cx.slots(ti) as usize)),
+                    }
+                }
+                if v.len() == cx.slots(d.ty) as usize {
+                    out.insert(d.local.0, v);
+                }
+            }
+        }
+        out
+    }
+
+    /// An argument written with a `'static` (or named) lifetime in a type
+    /// argument fixes that type for the call: what the other arguments of
+    /// the same signature type hold there must outlive it.
+    fn shared_annotations(&mut self, d: DefId, args: &[Operand], st: &State, at: NodeId, annots: &std::collections::HashMap<u32, Vec<bool>>) {
+        if annots.is_empty() {
+            return;
+        }
+        let cx = self.cx;
+        let Some(sig) = cx.sig(d) else { return };
+        if sig.inputs.len() != args.len() {
+            return;
+        }
+        let mut dss: Vec<Vec<Vec<Sym>>> = Vec::new();
+        for (j, t) in sig.inputs.iter().enumerate() {
+            let aty = match &args[j] {
+                Operand::Use(p) => p.ty,
+                Operand::Const(_, t) => *t,
+            };
+            let mut ds = Vec::new();
+            desc(cx, t, aty, &mut ds);
+            dss.push(ds);
+        }
+        for (j, a) in args.iter().enumerate() {
+            let Operand::Use(p) = a else { continue };
+            let Some(bits) = annots.get(&p.local.0).filter(|_| p.proj.is_empty()) else { continue };
+            // (A bare `T`'s slots are the argument's own, one for one.)
+            if !matches!(sig.inputs[j], RTy::Param(_)) || dss[j].len() != bits.len() {
+                continue;
+            }
+            for (k, _) in bits.iter().enumerate().filter(|x| *x.1) {
+                for (j2, a2) in args.iter().enumerate() {
+                    if j2 == j || dss[j2].len() != dss[j].len() || !matches!(sig.inputs[j2], RTy::Param(_)) {
+                        continue;
+                    }
+                    if annots.get(&match a2 { Operand::Use(q) => q.local.0, _ => u32::MAX }).is_some_and(|b| b.get(k) == Some(&true)) {
+                        continue;
+                    }
+                    if dss[j2][k].iter().any(|x| dss[j][k].iter().any(|y| x.ties(y))) {
+                        let slots = self.operand(st, a2);
+                        let ids = slots.get(k).cloned().unwrap_or_default();
+                        self.flag_static(&ids, at);
+                    }
                 }
             }
         }

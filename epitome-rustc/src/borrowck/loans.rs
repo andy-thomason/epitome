@@ -1912,11 +1912,9 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 if j3 != j2 || k3 == 0 || at3 != at {
                     continue;
                 }
-                let Operand::Use(q) = &args[j2] else { continue };
-                let TyKind::Ref(_, inner) = self.cx.tcx.kind(q.ty) else { continue };
-                let Some(outer) = self.read(st, q).first().cloned() else { continue };
-                for l in outer {
+                for &l in &argv[j2][0] {
                     let loan = &self.loans[l as usize];
+                    let inner = self.prefix_ty(&loan.place, loan.place.proj.len());
                     let target = Place { local: loan.place.local, proj: loan.place.proj.clone(), ty: inner, at: None };
                     let idx = self.place_slots(&target);
                     let mut vals = vec![Vec::new(); idx.len()];
@@ -2335,6 +2333,26 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             return;
         }
         let mut ids = self.live_loans(st, live);
+        let mut selfs: Vec<u32> = Vec::new();
+        // A value that holds a borrow of itself (`&'a D<'a>`) reads it in its
+        // own drop.
+        if acc.kind == Kind::DropAt
+            && acc.place.proj.is_empty()
+            && self.cfg.locals[acc.place.local.0 as usize].kind == LocalKind::Var
+            && let Some(mask) = self.drop_slots.get(&acc.place.local.0)
+            && let Some(slots) = st.held.get(&acc.place.local.0)
+        {
+            for (k, sl) in slots.iter().enumerate() {
+                if mask.get(k).copied().unwrap_or(false) {
+                    for &l in sl {
+                        if self.loans[l as usize].place.local == acc.place.local && self.loans[l as usize].place.proj.is_empty() && !self.loans[..l as usize].iter().any(|o| o.place.local == acc.place.local && o.place.proj.is_empty() && !o.ignored) {
+                            union_into(&mut ids, &vec![l]);
+                            selfs.push(l);
+                        }
+                    }
+                }
+            }
+        }
         if !self.scope.is_empty() && !matches!(acc.kind, Kind::Dead | Kind::DropAt) {
             for &l in &self.scope {
                 // (A shallow read, such as a slice's length, is not in the way of an element's loan.)
@@ -2399,6 +2417,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 (Kind::Write, _) => ErrorKind::AssignBorrowed,
                 (Kind::Move, _) => ErrorKind::MoveBorrowed,
                 (Kind::DropAt, _) if self.drop_loans.contains_key(&l) => ErrorKind::BorrowedAtDrop,
+                (Kind::DropAt, _) if selfs.contains(&l) => ErrorKind::DoesNotLiveLongEnough,
                 (Kind::Dead, _) => {
                     let local = loan.place.local;
                     // (What a macro declares is not for us to judge.)

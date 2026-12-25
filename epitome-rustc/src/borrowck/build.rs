@@ -1427,6 +1427,11 @@ impl<'a, 's> Builder<'a, 's> {
                 self.assign(dest, Rvalue::Use(Operand::Const("yield".into(), t)), n);
             }
             // `move(x)`: x is moved (into the closure, and from there).
+            // (In the closure's body its value is the closure's, made where the closure was.)
+            Kind::MoveExpr if self.env.is_some() => {
+                let t = self.ty(n)?;
+                self.assign(dest, Rvalue::Use(Operand::Const("move".into(), t)), n);
+            }
             Kind::MoveExpr => self.expr_into(kids[0], dest)?,
             k => return Err(format!("{k:?} `{}`", self.text(n).chars().take(50).collect::<String>())),
         }
@@ -2861,6 +2866,24 @@ impl<'a, 's> Builder<'a, 's> {
         let (TyKind::Closure(c, _, _) | TyKind::Coroutine(c, _, _)) = tcx.kind(t) else { return Err("closure of no closure type".into()) };
         let caps = self.cx.res.captures.get(&c).cloned().unwrap_or_default();
         let mut ops = Vec::new();
+        // `move(e)` in the body: `e` is evaluated here, and moved into the closure.
+        let mut moves = Vec::new();
+        let mut found = Vec::new();
+        let mut stack: Vec<NodeId> = self.ast.children(n).iter().rev().copied().collect();
+        while let Some(x) = stack.pop() {
+            match self.ast.kind(x) {
+                Kind::MoveExpr => found.push(x),
+                Kind::Closure => {}
+                _ => stack.extend(self.ast.children(x).iter().rev().copied()),
+            }
+        }
+        for m in found {
+            let e = self.kids(m)[0];
+            let et = self.ty(e)?;
+            let t = self.temp(et, m);
+            self.expr_into(e, &t)?;
+            moves.push(Operand::Use(t));
+        }
         let mut moved: Vec<Ty> = Vec::new();
         let is_move = self.kids(n).iter().any(|&k| self.ast.kind(k) == Kind::Keyword && self.ast.token(k).0 == "move");
         for cap in &caps {
@@ -2889,6 +2912,7 @@ impl<'a, 's> Builder<'a, 's> {
         if self.ast.children(n).iter().any(|&k| self.ast.kind(k) == Kind::Keyword && self.ast.token(k).0 == "async") {
             self.cfg.async_closures.push(c);
         }
+        ops.extend(moves);
         self.cfg.moved_caps.push((c, moved));
         self.closures.push(n);
         self.assign(dest, Rvalue::Aggregate(AggKind::Closure(c), ops), n);

@@ -1,7 +1,7 @@
 //! Moves and initialisation. A line with `//~ E0382` (and so on) is where that
 //! error is; no other line has one.
 #![no_std]
-#![feature(type_alias_impl_trait)]
+#![feature(type_alias_impl_trait, move_expr)]
 #![allow(unused)]
 
 struct S(u32);
@@ -289,4 +289,20 @@ fn opaque_copy() -> (HiddenCopy, HiddenCopy) {
     let x: HiddenCopy = 22_u32;
     let y: HiddenCopy = x;
     (x, y)
+}
+
+// `move(e)` evaluates `e` where the closure is made: a later use of what it
+// moved, in the body, is an error at the closure.
+fn move_expr_use_after_move() {
+    let x = [S(1)];
+    let _c = || { //~ E0382
+        let y = move(x);
+        let _ = &x;
+    };
+}
+fn move_expr_ok(s: S) {
+    let _c = || {
+        let t = move(s);
+        drop(t);
+    };
 }

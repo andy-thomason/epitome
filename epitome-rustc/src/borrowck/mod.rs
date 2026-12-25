@@ -235,7 +235,9 @@ impl Session {
         let own = (code == Code::E0503 && passed_in(ast, i).is_some())
             .then(|| (i + 1..n.end as usize).find(|&j| passed_in(ast, j).is_none()).and_then(|j| ast.tokens.get(j).map(|t| t.0)))
             .flatten();
-        let tok = given.or(own).or_else(|| ast.tokens.get(i).map(|t| t.0)).filter(|t| source.is_some_and(|s| s.contains(t))).unwrap_or(call);
+        // (A `ref mut` a macro's body writes is at the call.)
+        let at_call = (code == Code::E0596 && ast.kind(node) == crate::ast::Kind::IdentPat && passed_in(ast, i).is_none()).then_some(call);
+        let tok = at_call.or(given).or(own).or_else(|| ast.tokens.get(i).map(|t| t.0)).filter(|t| source.is_some_and(|s| s.contains(t))).unwrap_or(call);
         let at = source.map(|s| s.locate(tok));
         let (file, line, col) = at.map_or((String::new(), 0, 0), |l| (l.name, l.line, l.col));
         Diagnostic { krate, file, line, col, code, kind }

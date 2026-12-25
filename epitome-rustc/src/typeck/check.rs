@@ -393,6 +393,7 @@ pub(super) struct FnCtxt<'a, 's> {
     pub(super) consts: Vec<(NodeId, DefId, Vec<Ty>)>,
     adjustments: FastMap<NodeId, Vec<Adjust>>,
     pat_derefs: FastMap<NodeId, u32>,
+    pat_eats: Vec<NodeId>,
     /// `#![feature(deref_patterns)]`: a pattern of what a `Box` holds matches the `Box`.
     deref_patterns: bool,
     /// `#![feature(pin_ergonomics)]`: `Pin<&mut T>` is matched as the `&mut T` it holds.
@@ -509,6 +510,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             consts: Vec::new(),
             adjustments: FastMap::default(),
             pat_derefs: FastMap::default(),
+            pat_eats: Vec::new(),
             deref_patterns: crates[k as usize].files.first().is_some_and(|f| {
                 let a = &f.ast;
                 a.children(a.root).iter().any(|&c| a.kind(c) == Kind::InnerAttribute && a.text(c).contains("deref_patterns"))
@@ -1192,6 +1194,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         adjustments.sort_by_key(|x| x.0);
         let mut pat_derefs: Vec<(NodeId, u32)> = std::mem::take(&mut self.pat_derefs).into_iter().collect();
         pat_derefs.sort_by_key(|x| x.0);
+        let pat_eats = std::mem::take(&mut self.pat_eats);
         let mut bindings: Vec<(NodeId, BindingMode)> = std::mem::take(&mut self.bindings).into_iter().collect();
         bindings.sort_by_key(|x| x.0);
         let fin = |cx: &mut Self, t: Ty| {
@@ -1227,6 +1230,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             consts,
             adjustments,
             pat_derefs,
+            pat_eats,
             bindings,
             adjusted,
             implicit,
@@ -5358,6 +5362,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     if m == Mutbl::Mut && bm == Mutbl::Not {
                         self.err(p, ErrorKind::RefPatternNotRef);
                     }
+                    self.pat_eats.push(p);
                     self.pat(inner, t, Mutbl::Not, false);
                     return;
                 }

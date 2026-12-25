@@ -487,3 +487,21 @@ fn closure_pattern_captures_enum() {
     f();
     g();
 }
+
+// A single-variant enum matched in a closure is not captured: it has no
+// discriminant to read.
+enum SingleVariant {
+    A,
+}
+fn single_variant_with_guard() {
+    let sv = SingleVariant::A;
+    let condition = true;
+    let _a = || {
+        match sv {
+            SingleVariant::A if condition => (),
+            _ => (),
+        }
+    };
+    let _moved = sv;
+    _a();
+}

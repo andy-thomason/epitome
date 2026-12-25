@@ -2458,6 +2458,7 @@ impl<'a, 's> Builder<'a, 's> {
         }
         // (Only what a pattern looks at is held against a guard.)
         let tests = arm_pats.iter().any(|&p| self.ast.kind(p) != Kind::WildPat && !(self.ast.kind(p) == Kind::IdentPat && self.res(p).is_none()));
+        let tested0 = self.cfg.tested.len();
         let join = self.new_block();
         let outer_after = std::mem::replace(&mut self.after_guard, false);
         for &arm in &kids[1..] {
@@ -2495,7 +2496,7 @@ impl<'a, 's> Builder<'a, 's> {
             {
                 let later = self.flush_binds_guarded(mark, arm);
                 // The scrutinee is borrowed (shallowly) while the guard runs.
-                let fake = tests.then(|| {
+                let fake = (tests && self.cfg.tested.len() > tested0).then(|| {
                     let rt = self.tcx().mk(TyKind::Ref(Mutbl::Not, scrut.ty));
                     let f = self.temp(rt, g);
                     self.cfg.fakes.push(f.local);
@@ -2771,6 +2772,12 @@ impl<'a, 's> Builder<'a, 's> {
     }
 
     fn test_variant(&mut self, p: &Place, v: u32, fail: Option<Block>, node: NodeId) {
+        // (An enum of one variant has no discriminant to read.)
+        if let TyKind::Adt(d, _) = self.tcx().kind(p.ty)
+            && self.tcx().adts[&d].variants.len() == 1
+        {
+            return;
+        }
         if let Some(f) = fail {
             self.cfg.tested.push(p.clone());
             let d = self.temp(self.usize_ty(), node);

@@ -734,7 +734,39 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         }
         if let Some(c) = cfg.closure {
             // A closure's parameters the caller does not name: any lifetime.
-            let Some(hr) = cx.hr.get(&c) else { return };
+            let Some(hr) = cx.hr.get(&c) else {
+                // (A closure no function bounds: its `&dyn Trait` parameters, written,
+                // have the object bound of the reference.)
+                let ast = &cx.crates[cfg.krate as usize].files[cfg.file as usize].ast;
+                let Some(ps) = ast.child(cfg.node, crate::ast::Kind::ClosureParams) else { return };
+                for (i, &p) in ast.children(ps).iter().enumerate() {
+                    let a = 2 + i;
+                    let Some(&tn) = ast.children(p).iter().skip(1).find(|&&c| ast.kind(c) == crate::ast::Kind::RefType) else { continue };
+                    if a > cfg.arg_count || cx.slots(cfg.locals[a].ty) < 2 || !sig::elided_object_ref(cx.crates, cx.r, cx.tcx, cfg.krate as usize, cfg.file as usize, tn) {
+                        continue;
+                    }
+                    let ty = cfg.locals[a].ty;
+                    let id = self.loans.len() as u32;
+                    self.loans.push(Loan {
+                        place: Place::local(Local(a as u32), ty),
+                        mutbl: Mutbl::Not,
+                        node: cfg.locals[a].node.unwrap_or(cfg.node),
+                        block: 0,
+                        idx: 0,
+                        act: None,
+                        reserved: Default::default(),
+                        ignored: true,
+                        capture: false,
+                        universal: true,
+                        use_node: None,
+                        deref_only: false,
+                    });
+                    let mut slots: Vec<Set> = vec![Vec::new(); cx.slots(ty) as usize];
+                    slots[1] = vec![id];
+                    self.init.held.insert(a as u32, slots);
+                }
+                return;
+            };
             for (i, &is_hr) in hr.iter().enumerate() {
                 let a = 2 + i;
                 if !is_hr || a > cfg.arg_count || cx.slots(cfg.locals[a].ty) == 0 || !matches!(cx.tcx.kind(cfg.locals[a].ty), TyKind::Ref(..)) {

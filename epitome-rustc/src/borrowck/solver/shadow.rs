@@ -70,7 +70,7 @@ pub fn observe(sess: &Session, ast: &Ast<'_>, cx: &Cx<'_, '_>, cfg: &Cfg, solver
         return;
     }
     let t0 = Instant::now();
-    let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| analyze(cx, cfg, solver, &|n| ast.is_original(n))));
+    let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| analyze(cx, cfg, solver, &|n| ast.is_original(n), &|n| static_annotation(ast, n))));
     let ns = t0.elapsed().as_nanos() as u64;
     let Ok(Some(a)) = found else {
         SKIPPED.fetch_add(1, Relaxed);
@@ -124,7 +124,7 @@ pub fn active() -> bool {
 }
 
 pub fn active_errors(sess: &Session, ast: &Ast<'_>, cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, old: &[Raw]) -> Vec<Raw> {
-    let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| analyze(cx, cfg, solver, &|n| ast.is_original(n))));
+    let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| analyze(cx, cfg, solver, &|n| ast.is_original(n), &|n| static_annotation(ast, n))));
     let Ok(Some(a)) = found else { return Vec::new() };
     let at = |kind: &ErrorKind, node: NodeId| {
         let d = sess.diagnostic_at(ast, node, cfg.krate, kind.clone());
@@ -495,6 +495,8 @@ impl B<'_, '_, '_> {
                 Sym::ParAny(_) => None,
             }
         };
+        let mut inv_pm: Vec<u32> = Vec::new();
+        let late = matches!(self.cx.crates[self.cfg.krate as usize].edition, crate::lexer::Edition::E2024);
         for (a, inp) in args.iter().zip(sig.inputs.iter()) {
             let Some((p, (s, len))) = self.operand(a) else { continue };
             let mut d = Vec::new();
@@ -513,6 +515,10 @@ impl B<'_, '_, '_> {
                     self.edge(s + k, rv, node);
                     if inv.get(k as usize).copied().unwrap_or(false) || self.inv_at(p.local.0, s + k) {
                         self.edge(rv, s + k, node);
+                        // (Before edition 2024 an `impl Trait` captures only the lifetimes it names.)
+                        if matches!(y, Sym::Par(..)) || (matches!(y, Sym::Reg(_)) && late) {
+                            inv_pm.push(rv);
+                        }
                     }
                 }
             }
@@ -679,6 +685,18 @@ impl B<'_, '_, '_> {
                 }
             }
         }
+        // An `impl Trait` result captures the type parameters of the function, invariantly: what a
+        // parameter holds in an invariant place is tied to the result (what it holds elsewhere is not read).
+        let mut tied = false;
+        if matches!(sig.output, RTy::Opaque(..))
+            && let Some((s, 1)) = self.range(dest)
+        {
+            tied = !inv_pm.is_empty();
+            for &v in &inv_pm {
+                self.edge(v, s, node);
+                self.edge(s, v, node);
+            }
+        }
         if let Some((s, len)) = self.range(dest) {
             for k in 0..len {
                 for &f in &from_bound {
@@ -687,7 +705,8 @@ impl B<'_, '_, '_> {
             }
             let mut d = Vec::new();
             desc(self.cx, &sig.output, dest.ty, &mut d);
-            if d.len() == len as usize {
+            // (A result tied to invariant slots is not also related to what the signature names: one slot would join them.)
+            if d.len() == len as usize && !tied {
                 let mut inv = Vec::new();
                 inv_slots(self.cx, dest.ty, false, &mut inv);
                 for k in 0..len {
@@ -817,12 +836,27 @@ fn universals(cx: &Cx<'_, '_>, cfg: &Cfg) -> (FastMap<Region, u32>, Universals, 
     (uni, rel, Some(sig))
 }
 
+/// Whether the pattern `n` of a `let` is followed by a type that names `'static`
+/// (`let res: &'static T = ..`): the value must outlive `'static`.
+fn static_annotation(ast: &Ast<'_>, n: NodeId) -> bool {
+    let end = ast.node(n).end as usize;
+    let toks = &ast.tokens;
+    let first = ast.node(n).first as usize;
+    if !toks[first.saturating_sub(2)..first].iter().any(|t| t.0 == "let") {
+        return false;
+    }
+    if toks.get(end).map(|t| t.0) != Some(":") {
+        return false;
+    }
+    toks[end + 1..].iter().take(30).take_while(|t| !matches!(t.0, "=" | ";" | ")" | "{")).any(|t| t.0 == "'static")
+}
+
 fn contiguous(m: &[u32]) -> Option<u32> {
     let f = *m.first()?;
     (f != u32::MAX && m.iter().enumerate().all(|(k, &x)| x == f + k as u32)).then_some(f)
 }
 
-fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &dyn Fn(NodeId) -> bool) -> Option<Analysis> {
+fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &dyn Fn(NodeId) -> bool, static_ann: &dyn Fn(NodeId) -> bool) -> Option<Analysis> {
     if matches!(cx.r.defs[cfg.owner.0 as usize].kind, crate::resolve::DefKind::Const | crate::resolve::DefKind::Static | crate::resolve::DefKind::AssocConst) {
         return None;
     }
@@ -1150,6 +1184,17 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
             record(&cur, b.point(blk.0, i as u32), &mut live);
         }
     }
+    // `let x: &'static T`: the borrow `x` holds outlives `'static` (not a return: rustc blames the annotation).
+    let mut annotated: Vec<u32> = Vec::new();
+    for (i, l) in cfg.locals.iter().enumerate() {
+        if let Some(n) = l.node
+            && matches!(cx.tcx.kind(l.ty), TyKind::Ref(..))
+            && static_ann(n)
+        {
+            b.edge(b.start[i], 0, 0);
+            annotated.push(b.start[i]);
+        }
+    }
     // Solve.
     let nvt = b.nv as usize;
     let problem = Problem { nu: nu as usize, nv: nvt, np: np as usize, edges: std::mem::take(&mut b.edges), live };
@@ -1382,7 +1427,7 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
                     break;
                 }
                 for &(y, n) in &reach[v as usize] {
-                    if (y as usize) >= nu as usize {
+                    if (y as usize) >= nu as usize && !annotated.contains(&y) {
                         stack.push((y, if n != 0 { n } else { w }));
                     }
                 }
@@ -1559,6 +1604,8 @@ fn inv_slots(cx: &Cx<'_, '_>, t: Ty, inv: bool, out: &mut Vec<bool>) {
             }
         }
         TyKind::Array(e, _) | TyKind::Slice(e) => inv_slots(cx, e, inv, out),
+        // (An `impl Trait` is invariant in what it captures.)
+        TyKind::Opaque(..) => out.push(true),
         _ => {}
     }
     out.resize(start + want, false);

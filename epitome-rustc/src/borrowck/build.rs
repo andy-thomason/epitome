@@ -1008,11 +1008,6 @@ impl<'a, 's> Builder<'a, 's> {
                 t.local
             }
         };
-        // (A slice's length is read for the bounds check.)
-        if matches!(tcx.kind(base.ty), TyKind::Slice(_)) {
-            let len = self.temp(self.usize_ty(), n);
-            self.assign(&len, Rvalue::Len(base.clone()), n);
-        }
         Ok(base.project(Proj::Index(il, elem), elem))
     }
 

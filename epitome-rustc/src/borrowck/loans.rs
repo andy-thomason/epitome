@@ -1119,8 +1119,6 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 }
                 TyKind::Array(e, _) | TyKind::Slice(e) => m.extend(self.drop_mask(solver, e, depth + 1).iter()),
                 TyKind::Dyn(_) => m.push(true),
-                // (A GAT's value may have a destructor that reads what it borrows.)
-                TyKind::Projection(d, _) if cx.has_lifetime_param(d) => m.push(true),
                 _ => {}
             }
         }

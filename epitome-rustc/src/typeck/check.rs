@@ -626,6 +626,18 @@ impl<'a, 's> FnCtxt<'a, 's> {
             if inside.contains(&p) {
                 continue;
             }
+            // `move(e)` in a closure evaluates `e` where the closure is made
+            // (the enclosing body's use, not a capture); in an inner closure
+            // that is a use by value of this one.
+            let mut in_move = false;
+            let mut w = n;
+            while w != closure && w != node {
+                w = parent_of.get(&w).copied().unwrap_or(node);
+                in_move |= ast.kind(w) == Kind::MoveExpr && w != closure;
+            }
+            if in_move && closure == node {
+                continue;
+            }
             // Whether this use takes the value (rather than a place).
             let mut child = n;
             let mut up = parent;

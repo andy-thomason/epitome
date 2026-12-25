@@ -164,6 +164,12 @@ pub fn calls_once<'b, 's>(cfg: &Cfg, tcx: &TyCtxt<'s>, solver: &mut Solver<'b, '
     let mut an = An { rpo: reverse_post_order(cfg), cur: 0, at_rpo: FastMap::default(), sub: 0, hint: 0, key: 0, upvar: None, to_ret: false, pin_reborrow: false, cfg, tcx, solver, paths: Vec::new(), index: FastMap::default(), copy: FastMap::default(), out: Vec::new(), reporting: false, in_guard: false, once: &Default::default(), fn_mut: &Default::default(), repeats: false };
     let mut types = Vec::new();
     let mut take = |o: &Operand| {
+        // (A `move(e)`'s value is the closure's own, moved out of it.)
+        if let Operand::Const(n, t) = o
+            && n == "move"
+        {
+            types.push(*t);
+        }
         if let Operand::Use(p) = o
             && p.local == Local(1)
             && let Some((Proj::Field(i, _), rest)) = p.proj.split_first()

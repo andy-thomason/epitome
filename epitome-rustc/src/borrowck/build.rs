@@ -3041,6 +3041,11 @@ impl<'a, 's> Builder<'a, 's> {
         let lang = |n: &str| tcx.lang.get(n) == Some(&a);
         let ty = if lang("vec") || self.cx.r.defs[a.0 as usize].name == "Vec" {
             tcx.mk(TyKind::Slice(arg))
+        } else if lang("pin")
+            && let TyKind::Ref(_, x) = tcx.kind(arg)
+        {
+            // `Pin<&mut T>` dereferences to the `T`.
+            x
         } else {
             arg
         };

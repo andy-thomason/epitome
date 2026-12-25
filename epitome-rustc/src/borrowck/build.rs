@@ -204,7 +204,7 @@ impl<'a, 's> Builder<'a, 's> {
             types: &cx.res.types[k as usize][file as usize],
             k,
             file,
-            cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new(), thread_locals: Vec::new(), fakes: Vec::new(), guard_locals: Vec::new(), promoted_temps: Vec::new(), move_closures: Vec::new(), fn_paths: Vec::new(), call_paths: Vec::new() },
+            cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new(), thread_locals: Vec::new(), fakes: Vec::new(), guard_locals: Vec::new(), promoted_temps: Vec::new(), cell_temps: Vec::new(), move_closures: Vec::new(), fn_paths: Vec::new(), call_paths: Vec::new() },
             static_pats: Vec::new(),
             cur: None,
             scopes: Vec::new(),
@@ -1008,6 +1008,11 @@ impl<'a, 's> Builder<'a, 's> {
                 t.local
             }
         };
+        // (A slice's length is read for the bounds check.)
+        if matches!(tcx.kind(base.ty), TyKind::Slice(_)) {
+            let len = self.temp(self.usize_ty(), n);
+            self.assign(&len, Rvalue::Len(base.clone()), n);
+        }
         Ok(base.project(Proj::Index(il, elem), elem))
     }
 
@@ -1339,8 +1344,65 @@ impl<'a, 's> Builder<'a, 's> {
             self.assign(dest, Rvalue::Aggregate(AggKind::Adt(d, v, l), Vec::new()), n);
             return Ok(());
         }
+        let d = self.tables.consts.get(&n).map(|c| c.0).or(match self.res(path) {
+            Some(Res::Def(d)) => Some(*d),
+            _ => None,
+        });
+        if dest.proj.is_empty() && d.is_some_and(|d| self.const_has_cell(d)) {
+            self.cfg.cell_temps.push(dest.local);
+        }
         self.assign(dest, Rvalue::Use(Operand::Const(self.text(n), t)), n);
         Ok(())
+    }
+
+    /// Whether the value of constant `d` may hold interior mutability: some
+    /// value built in its initialiser has a type with a `Cell` in it (a call,
+    /// a literal of a struct, tuple or array), so `None` of an
+    /// `Option<Cell<_>>` does not, and a union of one always does.
+    fn const_has_cell(&mut self, d: DefId) -> bool {
+        let def = &self.cx.r.defs[d.0 as usize];
+        if !matches!(def.kind, DefKind::Const | DefKind::AssocConst) {
+            return false;
+        }
+        let (k, f, root) = (def.krate as usize, def.file as usize, def.node);
+        let (Some(ast), Some(types)) = (self.cx.crates.get(k).and_then(|c| c.files.get(f)).map(|x| &x.ast), self.cx.res.types.get(k).and_then(|x| x.get(f))) else {
+            return false;
+        };
+        let mut stack = vec![root];
+        let mut tys = Vec::new();
+        while let Some(n) = stack.pop() {
+            // (Items inside the initialiser, such as the `static` a `thread_local!` makes, are not values of it.)
+            if n != root && matches!(ast.kind(n), Kind::Fn | Kind::Struct | Kind::Union | Kind::Enum | Kind::Trait | Kind::Impl | Kind::Mod | Kind::Const | Kind::Static) {
+                continue;
+            }
+            // (Control flow makes the value hard to know: accept.)
+            if matches!(ast.kind(n), Kind::Loop | Kind::While | Kind::For) {
+                return false;
+            }
+            stack.extend_from_slice(ast.children(n));
+            if matches!(ast.kind(n), Kind::Call | Kind::MethodCall | Kind::StructExpr | Kind::Tuple | Kind::Array | Kind::ArrayRepeat)
+                && let Some(Some(t)) = types.get(n.0 as usize)
+            {
+                tys.push(*t);
+            }
+        }
+        tys.into_iter().any(|t| self.has_interior(t, 0))
+    }
+
+    fn has_interior(&mut self, t: Ty, depth: u32) -> bool {
+        if depth > 8 {
+            return false;
+        }
+        let tcx = self.cx.tcx;
+        if let TyKind::Adt(d, _) = tcx.kind(t)
+            && tcx.lang.get("unsafe_cell") == Some(&d)
+        {
+            return true;
+        }
+        if matches!(tcx.kind(t), TyKind::Ref(..) | TyKind::Ptr(..)) {
+            return false;
+        }
+        crate::drops::parts(tcx, self.cx.res, &mut self.solver, t).into_iter().any(|x| self.has_interior(x, depth + 1))
     }
 
     fn unary_into(&mut self, n: NodeId, kids: &[NodeId], dest: &Place) -> R<()> {

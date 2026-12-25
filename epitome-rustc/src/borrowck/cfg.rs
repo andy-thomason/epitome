@@ -248,6 +248,9 @@ pub struct Cfg {
     pub guard_locals: Vec<Local>,
     /// Temporaries of an inline `const { .. }` block: promoted to `'static`.
     pub promoted_temps: Vec<Local>,
+    /// Temporaries holding a named constant whose value may hold a `Cell`:
+    /// a borrow of one is not promoted.
+    pub cell_temps: Vec<Local>,
     /// The `move` closures made here.
     pub move_closures: Vec<ClosureId>,
     /// Locals bound to a path expression (`let f = S::<&'a u32>;`), by its node.

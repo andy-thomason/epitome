@@ -1,0 +1,980 @@
+//! The region solver run beside the loan checker (`EPITOME_REGION_SHADOW=1`;
+//! `=2` also prints a line for each body). It builds a `Problem` from a body,
+//! solves it, derives the region errors it would report and prints, to
+//! stderr, those the checker does not report (`new`) and those the checker
+//! reports that it does not (`missing`). It never changes the checker's
+//! results: with the variable unset nothing here runs.
+//!
+//! Rule: constraints and facts may be dropped, never invented. A place or call
+//! whose region structure is not known gets no constraints.
+
+use super::{solve, BitSet, Problem, Solution, Universals};
+use crate::ast::{Ast, NodeId};
+use crate::borrowck::cfg::*;
+use crate::borrowck::loans::{desc, Cx, Sym};
+use crate::borrowck::moves::Raw;
+use crate::error::{Code, ErrorKind};
+use crate::hash::FastMap;
+use crate::regions::sig::{RTy, Region};
+use crate::session::Session;
+use crate::ty::{Mutbl, Ty, TyKind};
+use crate::typeck::Solver;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::OnceLock;
+use std::time::Instant;
+
+/// 0: off; 1: disagreements and a summary; 2: also a line for each body.
+pub fn mode() -> u8 {
+    static M: OnceLock<u8> = OnceLock::new();
+    *M.get_or_init(|| match std::env::var("EPITOME_REGION_SHADOW").as_deref() {
+        Ok("1") => 1,
+        Ok("2") => 2,
+        _ => 0,
+    })
+}
+
+static BODIES: AtomicU64 = AtomicU64::new(0);
+static SKIPPED: AtomicU64 = AtomicU64::new(0);
+static NANOS: AtomicU64 = AtomicU64::new(0);
+static MAX_PV: AtomicU64 = AtomicU64::new(0);
+static MAX_NANOS: AtomicU64 = AtomicU64::new(0);
+static EDGES: AtomicU64 = AtomicU64::new(0);
+static VARS: AtomicU64 = AtomicU64::new(0);
+static POINTS: AtomicU64 = AtomicU64::new(0);
+static LOANS: AtomicU64 = AtomicU64::new(0);
+static NEW: AtomicU64 = AtomicU64::new(0);
+static MISSING: AtomicU64 = AtomicU64::new(0);
+static AGREE: AtomicU64 = AtomicU64::new(0);
+
+/// More bits than this (points times variables) and a body is skipped.
+const MAX_BITS: u64 = 64 << 20;
+
+const REGION_CODES: &[Code] = &[Code::E0499, Code::E0502, Code::E0503, Code::E0505, Code::E0506, Code::E0597, Code::E0716, Code::E0515, Code::E0521];
+
+/// Called after the checker has found `old` for `cfg`.
+pub fn observe(sess: &Session, ast: &Ast<'_>, cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, old: &[Raw]) {
+    if mode() == 0 {
+        return;
+    }
+    let t0 = Instant::now();
+    let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| analyze(cx, cfg, solver)));
+    let ns = t0.elapsed().as_nanos() as u64;
+    let Ok(Some(a)) = found else {
+        SKIPPED.fetch_add(1, Relaxed);
+        if mode() >= 2 {
+            eprintln!("shadow-body: {} skipped", cfg.name);
+        }
+        return;
+    };
+    BODIES.fetch_add(1, Relaxed);
+    NANOS.fetch_add(ns, Relaxed);
+    MAX_NANOS.fetch_max(ns, Relaxed);
+    MAX_PV.fetch_max(a.np as u64 * a.nv as u64, Relaxed);
+    EDGES.fetch_add(a.edges as u64, Relaxed);
+    VARS.fetch_add(a.nv as u64, Relaxed);
+    POINTS.fetch_add(a.np as u64, Relaxed);
+    LOANS.fetch_add(a.loans as u64, Relaxed);
+    let at = |kind: &ErrorKind, node: NodeId| {
+        let d = sess.diagnostic_at(ast, node, cfg.krate, kind.clone());
+        (d.code, d.file, d.line)
+    };
+    let mut old_set: Vec<(Code, String, usize)> = old.iter().filter(|r| r.kind.code().is_some_and(|c| REGION_CODES.contains(&c))).map(|r| at(&r.kind, r.node)).collect();
+    let mut new_set: Vec<(Code, String, usize)> = a.errors.iter().map(|(k, n)| at(k, *n)).collect();
+    old_set.sort();
+    old_set.dedup();
+    new_set.sort();
+    new_set.dedup();
+    for e in &new_set {
+        if old_set.contains(e) {
+            AGREE.fetch_add(1, Relaxed);
+        } else {
+            NEW.fetch_add(1, Relaxed);
+            eprintln!("shadow: {} {}:{} {} new", cfg.name, e.1, e.2, e.0);
+        }
+    }
+    for e in &old_set {
+        if !new_set.contains(e) {
+            MISSING.fetch_add(1, Relaxed);
+            eprintln!("shadow: {} {}:{} {} missing", cfg.name, e.1, e.2, e.0);
+        }
+    }
+    if mode() >= 2 {
+        eprintln!("shadow-body: {} P={} V={} E={} loans={} {}us", cfg.name, a.np, a.nv, a.edges, a.loans, ns / 1000);
+    }
+}
+
+/// Called once, after the last body.
+pub fn finish() {
+    if mode() == 0 {
+        return;
+    }
+    eprintln!(
+        "shadow-summary: bodies={} skipped={} time={}ms slowest={}ms max_PV={} vars={} points={} edges={} loans={} agree={} new={} missing={}",
+        BODIES.load(Relaxed),
+        SKIPPED.load(Relaxed),
+        NANOS.load(Relaxed) / 1_000_000,
+        MAX_NANOS.load(Relaxed) / 1_000_000,
+        MAX_PV.load(Relaxed),
+        VARS.load(Relaxed),
+        POINTS.load(Relaxed),
+        EDGES.load(Relaxed),
+        LOANS.load(Relaxed),
+        AGREE.load(Relaxed),
+        NEW.load(Relaxed),
+        MISSING.load(Relaxed),
+    );
+}
+
+struct Analysis {
+    errors: Vec<(ErrorKind, NodeId)>,
+    np: usize,
+    nv: usize,
+    edges: usize,
+    loans: usize,
+}
+
+struct LoanF {
+    place: Place,
+    mutbl: Mutbl,
+    vid: u32,
+    blk: u32,
+    idx: u32,
+    node: NodeId,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Acc {
+    Read,
+    Move,
+    Write,
+    Shared,
+    Mut,
+}
+
+struct B<'a, 'c, 's> {
+    cx: &'a Cx<'c, 's>,
+    cfg: &'a Cfg,
+    /// Universal regions by name; `'static` is 0.
+    uni: FastMap<Region, u32>,
+    nu: u32,
+    start: Vec<u32>,
+    nv: u32,
+    edges: Vec<(u32, u32, u32)>,
+    base: Vec<u32>,
+    np: u32,
+    inv: Vec<Vec<bool>>,
+    loans: Vec<LoanF>,
+}
+
+impl B<'_, '_, '_> {
+    fn fresh(&mut self) -> u32 {
+        self.nv += 1;
+        self.nv - 1
+    }
+
+    fn edge(&mut self, a: u32, b: u32, node: u32) {
+        if a != b {
+            self.edges.push((a, b, node));
+        }
+    }
+
+    fn point(&self, b: u32, i: u32) -> u32 {
+        self.base[b as usize] + i
+    }
+
+    fn slots(&self, t: Ty) -> u32 {
+        self.cx.slots(t)
+    }
+
+    /// The variables of a place: `(first, count)`, if its regions are known.
+    fn range(&self, p: &Place) -> Option<(u32, u32)> {
+        let walk = self.walk(p)?;
+        Some(walk.0)
+    }
+
+    /// The range of the place, and the range of each reference it goes through.
+    fn walk(&self, p: &Place) -> Option<((u32, u32), Vec<(Option<u32>, Mutbl)>)> {
+        let cx = self.cx;
+        let mut t = self.cfg.locals[p.local.0 as usize].ty;
+        let mut cur = Some((self.start[p.local.0 as usize], self.slots(t)));
+        let mut refs = Vec::new();
+        for pr in &p.proj {
+            match pr {
+                Proj::Deref => match cx.tcx.kind(t) {
+                    TyKind::Ref(m, i) => {
+                        refs.push((cur.map(|c| c.0), m));
+                        cur = cur.map(|c| (c.0 + 1, self.slots(i)));
+                    }
+                    TyKind::Ptr(..) => cur = None,
+                    _ if cx.is_box(t) => {
+                        let i = cx.after(t, pr);
+                        cur = cur.filter(|c| c.1 == self.slots(i));
+                    }
+                    _ => cur = None,
+                },
+                Proj::Downcast(_) => {}
+                Proj::Field(_, f) => {
+                    cur = match (cur, cx.tcx.kind(t)) {
+                        (_, _) if self.slots(*f) == 0 => cur.map(|c| (c.0, 0)),
+                        (Some(c), TyKind::Tuple(l)) => {
+                            let Proj::Field(i, _) = pr else { unreachable!() };
+                            let tys = cx.tcx.tys(l);
+                            let off: u32 = tys.iter().take(*i as usize).map(|x| self.slots(*x)).sum();
+                            Some((c.0 + off, self.slots(*f)))
+                        }
+                        _ => None,
+                    }
+                }
+                Proj::Index(_, e) | Proj::ConstIndex(_, _, e) | Proj::Subslice(_, _, _, e) => {
+                    cur = cur.map(|c| (c.0, self.slots(*e)));
+                }
+            }
+            t = cx.after(t, pr);
+        }
+        let c = cur.filter(|c| c.1 == self.slots(p.ty))?;
+        Some((c, refs))
+    }
+
+    fn inv_at(&self, local: u32, vid: u32) -> bool {
+        let s = self.start[local as usize];
+        vid >= s && self.inv[local as usize].get((vid - s) as usize).copied().unwrap_or(false)
+    }
+
+    /// A value in `src` is assigned to `dst`.
+    fn relate(&mut self, src: (u32, u32), dst: (u32, u32), dst_local: u32, node: u32) {
+        if src.1 != dst.1 {
+            return;
+        }
+        for k in 0..src.1 {
+            self.edge(src.0 + k, dst.0 + k, node);
+            if self.inv_at(dst_local, dst.0 + k) {
+                self.edge(dst.0 + k, src.0 + k, node);
+            }
+        }
+    }
+
+    fn operand(&self, o: &Operand) -> Option<(Place, (u32, u32))> {
+        match o {
+            Operand::Use(p) => self.range(p).map(|r| (p.clone(), r)),
+            Operand::Const(..) => None,
+        }
+    }
+
+    fn assign(&mut self, d: &Place, rv: &Rvalue, st: &Stmt, b: u32, i: u32) {
+        let node = st.node.0;
+        let Some(dr) = self.range(d) else {
+            if let Rvalue::Ref(m, p) = rv {
+                self.add_loan(*m, p, st, b, i, None);
+            }
+            return;
+        };
+        let dl = d.local.0;
+        match rv {
+            Rvalue::Use(o) | Rvalue::Cast(o, _) => {
+                if let Some((_, r)) = self.operand(o) {
+                    self.relate(r, dr, dl, node);
+                }
+            }
+            Rvalue::Ref(m, p) => {
+                self.add_loan(*m, p, st, b, i, Some((dr, dl)));
+            }
+            Rvalue::Aggregate(AggKind::Tuple, ops) => {
+                let mut off = 0;
+                let mut rs = Vec::new();
+                for o in ops {
+                    let n = match o {
+                        Operand::Use(p) => self.slots(p.ty),
+                        Operand::Const(_, t) => self.slots(*t),
+                    };
+                    rs.push((self.operand(o), off, n));
+                    off += n;
+                }
+                if off == dr.1 {
+                    for (r, off, n) in rs {
+                        if let Some((_, r)) = r {
+                            self.relate(r, (dr.0 + off, n), dl, node);
+                        }
+                    }
+                }
+            }
+            Rvalue::Aggregate(AggKind::Array, ops) => {
+                for o in ops {
+                    if let Some((_, r)) = self.operand(o) {
+                        self.relate(r, dr, dl, node);
+                    }
+                }
+            }
+            Rvalue::Repeat(o, _) => {
+                if let Some((_, r)) = self.operand(o) {
+                    self.relate(r, dr, dl, node);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn add_loan(&mut self, m: Mutbl, p: &Place, st: &Stmt, b: u32, i: u32, dst: Option<((u32, u32), u32)>) {
+        let r = self.fresh();
+        let node = st.node.0;
+        let id = self.loans.len();
+        self.loans.push(LoanF { place: p.clone(), mutbl: m, vid: r, blk: b, idx: i, node: p.at.unwrap_or(st.node) });
+        let _ = id;
+        let Some((dr, dl)) = dst else { return };
+        if dr.1 == 0 || !matches!(self.cx.tcx.kind(self.cfg.locals[dl as usize].ty), _) {
+            return;
+        }
+        self.edge(r, dr.0, node);
+        if let Some((pr, refs)) = self.walk(p) {
+            // The reborrow: each reference gone through outlives the new one, up to a shared one.
+            for (v, mm) in refs.iter().rev() {
+                if let Some(v) = v {
+                    self.edge(*v, r, node);
+                }
+                if *mm == Mutbl::Not || v.is_none() {
+                    break;
+                }
+            }
+            if pr.1 + 1 == dr.1 {
+                self.relate(pr, (dr.0 + 1, pr.1), dl, node);
+            }
+        }
+    }
+
+    fn call(&mut self, def: crate::resolve::DefId, args: &[Operand], dest: &Place, node: u32) {
+        let Some(sig) = self.cx.sig(def) else { return };
+        if sig.inputs.len() != args.len() {
+            return;
+        }
+        let mut m: FastMap<Region, u32> = FastMap::default();
+        let get = |s: &mut Self, m: &mut FastMap<Region, u32>, r: Region| -> u32 {
+            match r {
+                Region::Static => 0,
+                Region::Unknown => s.fresh(),
+                r => *m.entry(r).or_insert_with(|| s.fresh()),
+            }
+        };
+        for (a, inp) in args.iter().zip(sig.inputs.iter()) {
+            let Some((p, (s, len))) = self.operand(a) else { continue };
+            let mut d = Vec::new();
+            desc(self.cx, inp, p.ty, &mut d);
+            if d.len() != len as usize {
+                continue;
+            }
+            let mut inv = Vec::new();
+            self.cx.invariant_slots(p.ty, false, &mut inv);
+            for k in 0..len {
+                if let [Sym::Reg(r)] = d[k as usize][..] {
+                    let rv = get(self, &mut m, r);
+                    self.edge(s + k, rv, node);
+                    if inv.get(k as usize).copied().unwrap_or(false) || self.inv_at(p.local.0, s + k) {
+                        self.edge(rv, s + k, node);
+                    }
+                }
+            }
+        }
+        for (a, b) in &sig.outlives {
+            let (x, y) = (get(self, &mut m, *a), get(self, &mut m, *b));
+            self.edge(x, y, node);
+        }
+        for (t, r) in &sig.ty_outlives {
+            let mut rs = Vec::new();
+            t.regions(&mut rs);
+            let y = get(self, &mut m, *r);
+            for x in rs {
+                let x = get(self, &mut m, x);
+                self.edge(x, y, node);
+            }
+        }
+        if let Some((s, len)) = self.range(dest) {
+            let mut d = Vec::new();
+            desc(self.cx, &sig.output, dest.ty, &mut d);
+            if d.len() == len as usize {
+                let mut inv = Vec::new();
+                self.cx.invariant_slots(dest.ty, false, &mut inv);
+                for k in 0..len {
+                    if let [Sym::Reg(r)] = d[k as usize][..] {
+                        let rv = get(self, &mut m, r);
+                        self.edge(rv, s + k, node);
+                        if inv.get(k as usize).copied().unwrap_or(false) || self.inv_at(dest.local.0, s + k) {
+                            self.edge(s + k, rv, node);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The universal regions of a signature and what is known of them.
+fn universals(cx: &Cx<'_, '_>, cfg: &Cfg) -> (FastMap<Region, u32>, Universals, Option<std::rc::Rc<crate::regions::sig::FnRegions>>) {
+    let mut uni: FastMap<Region, u32> = FastMap::default();
+    uni.insert(Region::Static, 0);
+    let sig = if cfg.closure.is_none() { cx.sig(cfg.owner) } else { None };
+    let Some(sig) = sig else { return (uni, Universals::new(1), None) };
+    let mut all = Vec::new();
+    sig.inputs.iter().for_each(|t| t.regions(&mut all));
+    sig.output.regions(&mut all);
+    for (a, b) in &sig.outlives {
+        all.push(*a);
+        all.push(*b);
+    }
+    for r in all {
+        if r != Region::Unknown {
+            let n = uni.len() as u32;
+            uni.entry(r).or_insert(n);
+        }
+    }
+    let mut rel = Universals::new(uni.len());
+    let mut pairs: Vec<(Region, Region)> = sig.outlives.clone();
+    fn implied(t: &RTy, out: &mut Vec<(Region, Region)>) {
+        let mut all = Vec::new();
+        t.regions(&mut all);
+        match t {
+            RTy::Ref(a, _, i) => {
+                let mut inner = Vec::new();
+                i.regions(&mut inner);
+                out.extend(inner.into_iter().map(|x| (x, *a)));
+                implied(i, out);
+            }
+            RTy::Ptr(_, i) | RTy::Slice(i) | RTy::Array(i) => implied(i, out),
+            RTy::Tuple(ts) => ts.iter().for_each(|t| implied(t, out)),
+            RTy::Adt(..) | RTy::Dyn(..) | RTy::FnPtr(..) | RTy::Proj(_) | RTy::Opaque(..) => {
+                // (What of a type is not known is taken as tied together.)
+                for &a in &all {
+                    for &b in &all {
+                        out.push((a, b));
+                    }
+                }
+            }
+            RTy::Plain | RTy::Param(_) => {}
+        }
+    }
+    for t in sig.inputs.iter().chain(std::iter::once(&sig.output)) {
+        implied(t, &mut pairs);
+    }
+    for (a, b) in pairs {
+        if let (Some(&x), Some(&y)) = (uni.get(&a), uni.get(&b)) {
+            rel.add(x as usize, y as usize);
+        }
+    }
+    rel.close();
+    (uni, rel, Some(sig))
+}
+
+fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>) -> Option<Analysis> {
+    if matches!(cx.r.defs[cfg.owner.0 as usize].kind, crate::resolve::DefKind::Const | crate::resolve::DefKind::Static | crate::resolve::DefKind::AssocConst) {
+        return None;
+    }
+    let order = cfg.reachable();
+    let mut base = vec![0u32; cfg.blocks.len()];
+    let mut np = 0u32;
+    for b in &order {
+        base[b.0 as usize] = np;
+        np += cfg.blocks[b.0 as usize].stmts.len() as u32 + 1;
+    }
+    let (uni, rel, sig) = universals(cx, cfg);
+    let nu = uni.len() as u32;
+    let mut start = Vec::with_capacity(cfg.locals.len());
+    let mut nv = nu;
+    for l in &cfg.locals {
+        start.push(nv);
+        nv += cx.slots(l.ty);
+    }
+    if (np as u64) * (nv as u64) > MAX_BITS || nv > 300_000 {
+        return None;
+    }
+    let inv: Vec<Vec<bool>> = cfg
+        .locals
+        .iter()
+        .map(|l| {
+            let mut v = Vec::new();
+            cx.invariant_slots(l.ty, false, &mut v);
+            v
+        })
+        .collect();
+    let mut b = B { cx, cfg, uni, nu, start, nv, edges: Vec::new(), base, np, inv, loans: Vec::new() };
+    // Parameters are their declared regions; the result must fit the declared one.
+    if let Some(sig) = &sig
+        && sig.inputs.len() == cfg.arg_count
+    {
+        for k in 1..=cfg.arg_count {
+            let l = &cfg.locals[k];
+            let mut d = Vec::new();
+            desc(cx, &sig.inputs[k - 1], l.ty, &mut d);
+            if d.len() == cx.slots(l.ty) as usize {
+                for (j, s) in d.iter().enumerate() {
+                    if let [Sym::Reg(r)] = s[..]
+                        && let Some(&u) = b.uni.get(&r)
+                    {
+                        let v = b.start[k] + j as u32;
+                        b.edge(u, v, 0);
+                        b.edge(v, u, 0);
+                    }
+                }
+            }
+        }
+        let l = &cfg.locals[0];
+        let mut d = Vec::new();
+        desc(cx, &sig.output, l.ty, &mut d);
+        if d.len() == cx.slots(l.ty) as usize {
+            for (j, s) in d.iter().enumerate() {
+                if let [Sym::Reg(r)] = s[..]
+                    && let Some(&u) = b.uni.get(&r)
+                {
+                    let v = b.start[0] + j as u32;
+                    b.edge(v, u, 0);
+                    if b.inv_at(0, v) {
+                        b.edge(u, v, 0);
+                    }
+                }
+            }
+        }
+    }
+    // Constraints from the statements.
+    for blk in &order {
+        let data = &cfg.blocks[blk.0 as usize];
+        for (i, st) in data.stmts.iter().enumerate() {
+            if let StmtKind::Assign(d, rv) = &st.kind {
+                if cfg.fakes.contains(&d.local) {
+                    continue;
+                }
+                b.assign(d, rv, st, blk.0, i as u32);
+            }
+        }
+        if let Some((Term::Call { func: Callee::Fn(def, _), args, dest, .. }, node)) = &data.term {
+            b.call(*def, args, dest, node.0);
+        }
+    }
+    // Liveness (use-live; a drop uses what has a `Drop` impl).
+    let nl = cfg.locals.len();
+    let dense: Vec<Option<usize>> = {
+        let mut n = 0;
+        cfg.locals.iter().map(|l| (cx.slots(l.ty) > 0).then(|| { n += 1; n - 1 })).collect()
+    };
+    let nd = dense.iter().flatten().count();
+    let drops: Vec<bool> = cfg.locals.iter().map(|l| cx.slots(l.ty) > 0 && solver.has_drop_impl(l.ty)).collect();
+    let place_uses = |p: &Place, out: &mut Vec<usize>| {
+        out.push(p.local.0 as usize);
+        for pr in &p.proj {
+            if let Proj::Index(l, _) = pr {
+                out.push(l.0 as usize);
+            }
+        }
+    };
+    let has_deref = |p: &Place| p.proj.iter().any(|x| matches!(x, Proj::Deref));
+    let op_uses = |o: &Operand, out: &mut Vec<usize>| {
+        if let Operand::Use(p) = o {
+            place_uses(p, out);
+        }
+    };
+    // (uses, def) of a statement and of a terminator.
+    let stmt_fx = |s: &Stmt| -> (Vec<usize>, Option<usize>) {
+        let mut u = Vec::new();
+        let mut def = None;
+        match &s.kind {
+            StmtKind::Assign(d, rv) => {
+                match rv {
+                    Rvalue::Use(o) | Rvalue::Unary(_, o) | Rvalue::Cast(o, _) | Rvalue::Repeat(o, _) => op_uses(o, &mut u),
+                    Rvalue::Binary(_, a, b) => {
+                        op_uses(a, &mut u);
+                        op_uses(b, &mut u);
+                    }
+                    Rvalue::Aggregate(_, os) => os.iter().for_each(|o| op_uses(o, &mut u)),
+                    Rvalue::Ref(_, p) | Rvalue::AddrOf(_, p) | Rvalue::CaptureRef(p) => {
+                        if has_deref(p) {
+                            place_uses(p, &mut u)
+                        }
+                    }
+                    Rvalue::Discriminant(p) | Rvalue::Len(p) => place_uses(p, &mut u),
+                }
+                if d.proj.is_empty() {
+                    def = Some(d.local.0 as usize);
+                } else if has_deref(d) {
+                    u.push(d.local.0 as usize);
+                }
+            }
+            StmtKind::StorageLive(l) | StmtKind::StorageDead(l) => def = Some(l.0 as usize),
+            StmtKind::Drop(p) => {
+                if drops[p.local.0 as usize] {
+                    u.push(p.local.0 as usize);
+                }
+            }
+            StmtKind::MaybeInit(_) => {}
+        }
+        (u, def)
+    };
+    let term_fx = |t: &Term| -> (Vec<usize>, Option<usize>) {
+        let mut u = Vec::new();
+        let mut def = None;
+        match t {
+            Term::Switch { discr, .. } => op_uses(discr, &mut u),
+            Term::Call { func, args, dest, .. } => {
+                if let Callee::Value(o) = func {
+                    op_uses(o, &mut u);
+                }
+                args.iter().for_each(|o| op_uses(o, &mut u));
+                if dest.proj.is_empty() {
+                    def = Some(dest.local.0 as usize);
+                } else if has_deref(dest) {
+                    u.push(dest.local.0 as usize);
+                }
+            }
+            Term::Return => u.push(0),
+            _ => {}
+        }
+        (u, def)
+    };
+    let step = |live: &mut BitSet, uses: &[usize], def: Option<usize>| {
+        // (Backwards: the definition first, then the uses.)
+        if let Some(Some(d)) = def.map(|d| dense[d]) {
+            let mut one = BitSet::new(nd);
+            one.insert(d);
+            let keep: Vec<usize> = live.iter().filter(|&x| x != d).collect();
+            *live = BitSet::new(nd);
+            keep.into_iter().for_each(|x| {
+                live.insert(x);
+            });
+        }
+        for &u in uses {
+            if let Some(d) = dense[u] {
+                live.insert(d);
+            }
+        }
+    };
+    let succ_blocks = |bk: usize| -> Vec<Block> { cfg.blocks[bk].term.as_ref().map(|t| t.0.successors()).unwrap_or_default() };
+    let mut live_in: Vec<BitSet> = (0..cfg.blocks.len()).map(|_| BitSet::new(nd)).collect();
+    let block_in = |bk: usize, live_in: &Vec<BitSet>| -> BitSet {
+        let mut live = BitSet::new(nd);
+        for s in succ_blocks(bk) {
+            live.union(&live_in[s.0 as usize]);
+        }
+        if let Some((t, _)) = &cfg.blocks[bk].term {
+            let (u, d) = term_fx(t);
+            step(&mut live, &u, d);
+        }
+        for s in cfg.blocks[bk].stmts.iter().rev() {
+            let (u, d) = stmt_fx(s);
+            step(&mut live, &u, d);
+        }
+        live
+    };
+    loop {
+        let mut ch = false;
+        for blk in order.iter().rev() {
+            let n = block_in(blk.0 as usize, &live_in);
+            if n != live_in[blk.0 as usize] {
+                live_in[blk.0 as usize] = n;
+                ch = true;
+            }
+        }
+        if !ch {
+            break;
+        }
+    }
+    let mut live: Vec<(u32, u32)> = Vec::new();
+    let local_of_dense: Vec<usize> = (0..nl).filter(|&l| dense[l].is_some()).collect();
+    for blk in &order {
+        let bk = blk.0 as usize;
+        let data = &cfg.blocks[bk];
+        let mut cur = BitSet::new(nd);
+        for s in succ_blocks(bk) {
+            cur.union(&live_in[s.0 as usize]);
+        }
+        let mut record = |cur: &BitSet, pt: u32, live: &mut Vec<(u32, u32)>| {
+            for dl in cur.iter() {
+                let l = local_of_dense[dl];
+                for k in 0..cx.slots(cfg.locals[l].ty) {
+                    live.push((b.start[l] + k, pt));
+                }
+            }
+        };
+        if let Some((t, _)) = &data.term {
+            let (u, d) = term_fx(t);
+            step(&mut cur, &u, d);
+            record(&cur, b.point(blk.0, data.stmts.len() as u32), &mut live);
+        }
+        for (i, s) in data.stmts.iter().enumerate().rev() {
+            let (u, d) = stmt_fx(s);
+            step(&mut cur, &u, d);
+            record(&cur, b.point(blk.0, i as u32), &mut live);
+        }
+    }
+    // Solve.
+    let nvt = b.nv as usize;
+    let problem = Problem { nu: nu as usize, nv: nvt, np: np as usize, edges: std::mem::take(&mut b.edges), live };
+    let sol = solve(&problem);
+    let mut errors: Vec<(ErrorKind, NodeId)> = Vec::new();
+    // The universal check.
+    if sig.is_some() {
+        let names: Vec<Region> = {
+            let mut v = vec![Region::Static; nu as usize];
+            for (r, &i) in &b.uni {
+                v[i as usize] = *r;
+            }
+            v
+        };
+        let _ = names;
+        for u in 1..nu as usize {
+            for v in sol.ends(u).iter() {
+                if v != u && !rel.outlives(u, v) {
+                    if let Some(w) = witness(&problem, u as u32, v as u32) {
+                        errors.push((ErrorKind::EscapesFunction, NodeId(w)));
+                    }
+                }
+            }
+        }
+    }
+    // The loans.
+    let mut ret_reach: Option<Vec<Vec<u32>>> = None;
+    let ret_vids: Vec<u32> = (0..cx.slots(cfg.locals[0].ty)).map(|k| b.start[0] + k).collect();
+    // What is read or written at each point.
+    let mut copy: FastMap<Ty, bool> = FastMap::default();
+    let mut accs: Vec<Vec<(Place, Acc, NodeId)>> = vec![Vec::new(); np as usize];
+    let mut copy_of = |t: Ty, solver: &mut Solver<'_, '_>| *copy.entry(t).or_insert_with(|| matches!(cx.tcx.kind(t), TyKind::Ref(Mutbl::Mut, _)) || solver.may_be_copy(t));
+    let mut access_op = |o: &Operand, node: NodeId, out: &mut Vec<(Place, Acc, NodeId)>, solver: &mut Solver<'_, '_>| {
+        if let Operand::Use(p) = o {
+            let at = p.at.unwrap_or(node);
+            if matches!(cx.tcx.kind(p.ty), TyKind::Ref(Mutbl::Mut, _)) {
+                out.push((p.project(Proj::Deref, p.ty), Acc::Mut, at));
+            } else if copy_of(p.ty, solver) {
+                out.push((p.clone(), Acc::Read, at));
+            } else {
+                out.push((p.clone(), Acc::Move, at));
+            }
+        }
+    };
+    for blk in &order {
+        let data = &cfg.blocks[blk.0 as usize];
+        for (i, s) in data.stmts.iter().enumerate() {
+            let out = &mut accs[b.point(blk.0, i as u32) as usize];
+            if let StmtKind::Assign(d, rv) = &s.kind {
+                if cfg.fakes.contains(&d.local) {
+                    continue;
+                }
+                match rv {
+                    Rvalue::Use(o) | Rvalue::Unary(_, o) | Rvalue::Cast(o, _) | Rvalue::Repeat(o, _) => access_op(o, s.node, out, solver),
+                    Rvalue::Binary(_, x, y) => {
+                        access_op(x, s.node, out, solver);
+                        access_op(y, s.node, out, solver);
+                    }
+                    Rvalue::Aggregate(_, os) => os.iter().for_each(|o| access_op(o, s.node, out, solver)),
+                    Rvalue::Ref(m, p) => out.push((p.clone(), if *m == Mutbl::Mut && !s.two_phase { Acc::Mut } else { Acc::Shared }, p.at.unwrap_or(s.node))),
+                    Rvalue::Discriminant(p) | Rvalue::Len(p) => out.push((p.clone(), Acc::Read, p.at.unwrap_or(s.node))),
+                    _ => {}
+                }
+                out.push((d.clone(), Acc::Write, d.at.unwrap_or(s.node)));
+            }
+        }
+        if let Some((t, node)) = &data.term {
+            let out = &mut accs[b.point(blk.0, data.stmts.len() as u32) as usize];
+            match t {
+                Term::Call { args, dest, .. } => {
+                    for a in args {
+                        access_op(a, *node, out, solver);
+                    }
+                    out.push((dest.clone(), Acc::Write, dest.at.unwrap_or(*node)));
+                }
+                Term::Switch { discr, .. } => access_op(discr, *node, out, solver),
+                _ => {}
+            }
+        }
+    }
+    let call_dests: crate::hash::FastSet<u32> = order
+        .iter()
+        .filter_map(|bl| match &cfg.blocks[bl.0 as usize].term {
+            Some((Term::Call { dest, .. }, _)) if dest.proj.is_empty() => Some(dest.local.0),
+            _ => None,
+        })
+        .collect();
+    let stmt_at = |pt: u32| -> Option<(u32, u32)> {
+        let k = order.iter().rev().find(|bl| b.base[bl.0 as usize] <= pt)?;
+        Some((k.0, pt - b.base[k.0 as usize]))
+    };
+    let succs = |pt: u32| -> Vec<u32> {
+        let (bl, i) = stmt_at(pt).unwrap();
+        let data = &cfg.blocks[bl as usize];
+        if (i as usize) < data.stmts.len() {
+            vec![pt + 1]
+        } else {
+            succ_blocks(bl as usize).into_iter().map(|s| b.base[s.0 as usize]).collect()
+        }
+    };
+    let mut nloans = 0;
+    for l in &b.loans {
+        let p = &l.place;
+        let local = &cfg.locals[p.local.0 as usize];
+        let (owned, shared_behind) = {
+            let mut t = local.ty;
+            let (mut owned, mut sb) = (true, false);
+            for pr in &p.proj {
+                if matches!(pr, Proj::Deref) {
+                    match cx.tcx.kind(t) {
+                        TyKind::Ref(m, _) => {
+                            owned = false;
+                            sb |= m == Mutbl::Not;
+                        }
+                        TyKind::Ptr(..) => {
+                            owned = false;
+                            sb = true;
+                        }
+                        _ => {}
+                    }
+                }
+                t = cx.after(t, pr);
+            }
+            (owned, sb)
+        };
+        let ignored = shared_behind
+            || (local.kind == LocalKind::Static && !cfg.thread_locals.contains(&p.local))
+            || cfg.promoted_temps.contains(&p.local)
+            || cfg.cell_temps.contains(&p.local)
+            || cfg.fakes.contains(&p.local)
+            || (local.kind == LocalKind::Temp && !call_dests.contains(&p.local.0));
+        let two_phase_mut = {
+            let (bl, i) = (l.blk, l.idx);
+            cfg.blocks[bl as usize].stmts[i as usize].two_phase && l.mutbl == Mutbl::Mut
+        };
+        if ignored || two_phase_mut {
+            continue;
+        }
+        nloans += 1;
+        let pts = sol.points(l.vid as usize);
+        let ends = sol.ends(l.vid as usize);
+        let origin = b.point(l.blk, l.idx);
+        // Escapes: the loan must outlast a universal region.
+        if owned && !ends.is_empty() {
+            let reach = ret_reach.get_or_insert_with(|| {
+                let mut adj = vec![Vec::new(); nvt];
+                for e in &problem.edges {
+                    adj[e.0 as usize].push(e.1);
+                }
+                adj
+            });
+            let mut seen = vec![false; nvt];
+            let mut stack = vec![l.vid];
+            let mut to_ret = false;
+            while let Some(v) = stack.pop() {
+                if std::mem::replace(&mut seen[v as usize], true) {
+                    continue;
+                }
+                to_ret |= ret_vids.contains(&v);
+                stack.extend(reach[v as usize].iter().copied());
+            }
+            let kind = if to_ret {
+                ErrorKind::ReturnsLocalData
+            } else if local.kind == LocalKind::Temp {
+                ErrorKind::TemporaryDropped
+            } else {
+                ErrorKind::DoesNotLiveLongEnough
+            };
+            errors.push((kind, l.node));
+        }
+        // Where it is in scope.
+        let mut seen = BitSet::new(np as usize);
+        let mut stack: Vec<u32> = succs(origin);
+        while let Some(q) = stack.pop() {
+            if !pts.contains(q as usize) || !seen.insert(q as usize) {
+                continue;
+            }
+            let Some((bl, i)) = stmt_at(q) else { continue };
+            let data = &cfg.blocks[bl as usize];
+            let mut killed = false;
+            let mut skip = false;
+            if let Some(s) = data.stmts.get(i as usize) {
+                match &s.kind {
+                    StmtKind::StorageDead(x) if *x == p.local => {
+                        if owned {
+                            let kind = if local.kind == LocalKind::Temp { ErrorKind::TemporaryDropped } else { ErrorKind::DoesNotLiveLongEnough };
+                            errors.push((kind, l.node));
+                        }
+                        continue;
+                    }
+                    StmtKind::Assign(d, _) if d.local == p.local => {
+                        skip = true;
+                        killed = d.proj.is_empty() && !p.proj.is_empty();
+                    }
+                    _ => {}
+                }
+            } else if let Some((Term::Call { dest, .. }, _)) = &data.term
+                && dest.local == p.local
+            {
+                skip = true;
+                killed = dest.proj.is_empty() && !p.proj.is_empty();
+            }
+            if !skip {
+                for (ap, kind, node) in &accs[q as usize] {
+                    if !conflicts(cx, cfg, p, ap, *kind) {
+                        continue;
+                    }
+                    let e = match (l.mutbl, kind) {
+                        (Mutbl::Mut, Acc::Read) => ErrorKind::UseWhileMutBorrowed,
+                        (_, Acc::Move) => ErrorKind::MoveBorrowed,
+                        (_, Acc::Write) => ErrorKind::AssignBorrowed,
+                        (Mutbl::Mut, Acc::Shared) => ErrorKind::SharedWhileMutBorrowed,
+                        (Mutbl::Mut, Acc::Mut) => ErrorKind::MutBorrowTwice,
+                        (Mutbl::Not, Acc::Mut) => ErrorKind::MutWhileShared,
+                        _ => continue,
+                    };
+                    errors.push((e, *node));
+                }
+            }
+            if !killed {
+                stack.extend(succs(q));
+            }
+        }
+    }
+    errors.sort_by_key(|e| (e.1, format!("{:?}", e.0)));
+    errors.dedup();
+    Some(Analysis { errors, np: np as usize, nv: nvt, edges: problem.edges.len(), loans: nloans })
+}
+
+/// Whether an access of kind `k` to `a` conflicts with a loan of `l`.
+fn conflicts(cx: &Cx<'_, '_>, cfg: &Cfg, l: &Place, a: &Place, k: Acc) -> bool {
+    if l.local != a.local {
+        return false;
+    }
+    let n = l.proj.len().min(a.proj.len());
+    for i in 0..n {
+        match (&l.proj[i], &a.proj[i]) {
+            (Proj::Field(x, _), Proj::Field(y, _)) if x != y => return false,
+            (Proj::Downcast(x), Proj::Downcast(y)) if x != y => return false,
+            _ => {}
+        }
+    }
+    if k == Acc::Write && a.proj.len() < l.proj.len() {
+        // (Assigning to a reference does not touch what it was lent.)
+        let mut t = cfg.locals[l.local.0 as usize].ty;
+        for (i, pr) in l.proj.iter().enumerate() {
+            if i >= a.proj.len() && matches!(pr, Proj::Deref) && matches!(cx.tcx.kind(t), TyKind::Ref(..) | TyKind::Ptr(..)) {
+                return false;
+            }
+            t = cx.after(t, pr);
+        }
+    }
+    true
+}
+
+/// The node of an edge on a path from `u` to `v` (the last with a node).
+fn witness(p: &Problem, u: u32, v: u32) -> Option<u32> {
+    let mut adj: FastMap<u32, Vec<(u32, u32)>> = FastMap::default();
+    for e in &p.edges {
+        adj.entry(e.0).or_default().push((e.1, e.2));
+    }
+    let mut seen = crate::hash::FastSet::default();
+    let mut stack = vec![(u, 0u32)];
+    while let Some((x, w)) = stack.pop() {
+        if x == v {
+            return (w != 0).then_some(w);
+        }
+        if !seen.insert(x) {
+            continue;
+        }
+        for &(y, n) in adj.get(&x).into_iter().flatten() {
+            stack.push((y, if n != 0 { n } else { w }));
+        }
+    }
+    None
+}
+
+#[allow(dead_code)]
+fn _unused(_: &Solution) {}

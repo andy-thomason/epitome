@@ -99,7 +99,7 @@ impl<'a, 's> Cx<'a, 's> {
         Cx { tcx, r, crates, var, closures, hr, hr_tys, polonius: Vec::new(), reqs: Default::default(), sigs: Default::default(), fields: Default::default(), counts: Default::default() }
     }
 
-    fn sig(&self, d: DefId) -> Option<Rc<FnRegions>> {
+    pub(crate) fn sig(&self, d: DefId) -> Option<Rc<FnRegions>> {
         self.sigs.borrow_mut().entry(d).or_insert_with(|| sig::fn_regions(self.crates, self.r, self.tcx, d).map(Rc::new)).clone()
     }
 
@@ -126,7 +126,7 @@ impl<'a, 's> Cx<'a, 's> {
     }
 
     /// How many regions a value of type `t` has.
-    fn slots(&self, t: Ty) -> u32 {
+    pub(crate) fn slots(&self, t: Ty) -> u32 {
         if let Some(&n) = self.counts.borrow().get(&t) {
             return n;
         }
@@ -152,7 +152,7 @@ impl<'a, 's> Cx<'a, 's> {
 
     /// For each slot of `t`, whether `t` is invariant in it: a value of it
     /// cannot be given a region other than the one it has there.
-    fn invariant_slots(&self, t: Ty, inv: bool, out: &mut Vec<bool>) {
+    pub(crate) fn invariant_slots(&self, t: Ty, inv: bool, out: &mut Vec<bool>) {
         use crate::regions::variance::Variance;
         let tcx = self.tcx;
         let start = out.len();
@@ -190,12 +190,12 @@ impl<'a, 's> Cx<'a, 's> {
         out.resize(start + want, false);
     }
 
-    fn is_box(&self, t: Ty) -> bool {
+    pub(crate) fn is_box(&self, t: Ty) -> bool {
         matches!(self.tcx.kind(t), TyKind::Adt(d, _) if self.tcx.lang.get("owned_box") == Some(&d))
     }
 
     /// The type a projection goes to, from the type before it.
-    fn after(&self, t: Ty, p: &Proj) -> Ty {
+    pub(crate) fn after(&self, t: Ty, p: &Proj) -> Ty {
         match p {
             Proj::Deref => match self.tcx.kind(t) {
                 TyKind::Ref(_, i) | TyKind::Ptr(_, i) => i,
@@ -217,7 +217,7 @@ impl<'a, 's> Cx<'a, 's> {
 
 /// A symbol of a signature: what ties one slot to another.
 #[derive(Clone, PartialEq, Eq, Debug)]
-enum Sym {
+pub(crate) enum Sym {
     Reg(Region),
     /// Slot `k` of the type given for a parameter.
     Par(ParamId, u32),
@@ -240,7 +240,7 @@ impl Sym {
 /// type `t` describes: the two are walked together, so that what a
 /// signature cannot say (an associated type, an opaque type) takes the
 /// slots the type has.
-fn desc(cx: &Cx, t: &RTy, ty: Ty, out: &mut Vec<Vec<Sym>>) {
+pub(crate) fn desc(cx: &Cx, t: &RTy, ty: Ty, out: &mut Vec<Vec<Sym>>) {
     let start = out.len();
     let want = cx.slots(ty) as usize;
     let mentioned = |a: &[RArg]| -> Vec<Sym> {

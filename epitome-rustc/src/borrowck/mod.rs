@@ -15,6 +15,7 @@ pub mod loans;
 pub mod cfg;
 pub mod moves;
 pub mod mutability;
+pub mod solver;
 
 use crate::error::{Code, ErrorKind};
 use crate::ast::{Ast, NodeId};
@@ -124,6 +125,7 @@ impl Session {
                             v.extend(mutability::check(cfg, tcx, &fn_mut, &asked, !matches!(crates[cfg.krate as usize].edition, crate::lexer::Edition::E2015 | crate::lexer::Edition::E2018)));
                             if std::env::var_os("EPITOME_NO_LOANS").is_none() {
                                 v.extend(loans::check(&lcx, cfg, &mut solver, &|n| ast.is_original(n) || written_by_caller(ast, n)));
+                                solver::shadow::observe(self, ast, &lcx, cfg, &mut solver, &v);
                             }
                             v
                         }))
@@ -151,6 +153,7 @@ impl Session {
                             out.push(d);
                         }
                     }
+                    solver::shadow::finish();
                     out
                 })
                 .unwrap()

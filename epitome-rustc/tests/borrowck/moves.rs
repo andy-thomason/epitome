@@ -315,3 +315,9 @@ fn mut_ref_into_generic_constructor() {
     let h = Holder(k);
     let m = k; //~ E0382
 }
+
+// A slice passed by value out of a reference.
+fn takes_slice<T: ?Sized>(_x: T) {}
+fn slice_by_value(r: &[u8]) {
+    takes_slice::<[u8]>(*r); //~ E0508
+}

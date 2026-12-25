@@ -644,6 +644,16 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
                         self.mov(p, node, st);
                         continue;
                     }
+                    // A slice passed by value (`unsized_fn_params`) out of a
+                    // reference: an element of a non-`Copy` slice cannot be moved.
+                    if let Operand::Use(p) = a
+                        && matches!(self.tcx.kind(p.ty), TyKind::Slice(_))
+                        && p.proj.last() == Some(&Proj::Deref)
+                        && !self.is_box(self.type_before(p, p.proj.len() - 1))
+                    {
+                        self.err(ErrorKind::MoveOutOfSlice, p.at.unwrap_or(node), None);
+                        continue;
+                    }
                     self.operand(a, node, st);
                 }
                 self.assign(dest, node, st);

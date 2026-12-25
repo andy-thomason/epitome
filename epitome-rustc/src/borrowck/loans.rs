@@ -2264,6 +2264,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     if let (Some(n), Some(orig)) = (decl, self.original)
                         && !orig(n)
                         && !self.is_vec_macro(local)
+                        && !(self.cfg.locals[local.0 as usize].kind == LocalKind::Temp && !self.hidden_return && returns.binary_search(&l).is_ok())
                     {
                         continue;
                     }
@@ -2312,7 +2313,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 _ => acc.node,
             };
             // (`&&x`: the reference to the temporary and the one to `x` are two.)
-            let key = u32::from(code == Some(Code::E0515) && self.cfg.locals[loan.place.local.0 as usize].kind == LocalKind::Temp);
+            let key = if code == Some(Code::E0515) && self.cfg.locals[loan.place.local.0 as usize].kind == LocalKind::Temp { loan.place.local.0 } else { 0 };
             self.out.push(Raw { kind, node, local: None, sub: key, key: 0 });
             // (One error for what dies, at the first borrow of it.)
             // (A closure's captures of different parts are each reported.)

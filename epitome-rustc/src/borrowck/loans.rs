@@ -3529,6 +3529,25 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             return;
         }
         let statics: Vec<ParamId> = sig.ty_outlives.iter().filter_map(|(t, r)| if let (RTy::Param(p), Region::Static) = (t, r) { Some(*p) } else { None }).collect();
+        // (`T: 'a, 'a: 'b` with `'b` written in the call's turbofish: a
+        // lifetime of the caller, so `T` must outlive the body.)
+        let reaches = |r: &Region| {
+            let mut seen = vec![r.clone()];
+            let mut i = 0;
+            while i < seen.len() {
+                if regions.contains(&seen[i]) {
+                    return true;
+                }
+                for (x, y) in &sig.outlives {
+                    if *x == seen[i] && !seen.contains(y) {
+                        seen.push(y.clone());
+                    }
+                }
+                i += 1;
+            }
+            false
+        };
+        let named: Vec<ParamId> = sig.ty_outlives.iter().filter_map(|(t, r)| if let RTy::Param(p) = t { reaches(r).then_some(*p) } else { None }).collect();
         for (j, t) in sig.inputs.iter().enumerate() {
             let aty = match &args[j] {
                 Operand::Use(p) => p.ty,
@@ -3545,8 +3564,8 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     Sym::Reg(Region::Static) => true,
                     // (`'a: 'static`.)
                     Sym::Reg(r) => sig.outlives.iter().any(|(x, y)| x == r && *y == Region::Static),
-                    Sym::Par(p, k) => statics.contains(p) || header.contains(&(*p, *k)),
-                    Sym::ParAny(p) => statics.contains(p),
+                    Sym::Par(p, k) => statics.contains(p) || header.contains(&(*p, *k)) || named.contains(p),
+                    Sym::ParAny(p) => statics.contains(p) || named.contains(p),
                 });
                 // (What the source's own type arguments name: a parameter's
                 // borrow may be the very lifetime it names.)

@@ -536,3 +536,9 @@ async fn await_output_keeps_the_borrow() {
     };
     drop(x);
 }
+
+// `T: 'a, 'a: 'b` with `'b` written in the turbofish: the caller lifetime.
+fn outlives_indir<'a: 'b, 'b, T: 'a>(_x: T) {}
+fn outlives_written<'b>() {
+    outlives_indir::<'_, 'b, _>(&mut 1u32); //~ E0716
+}

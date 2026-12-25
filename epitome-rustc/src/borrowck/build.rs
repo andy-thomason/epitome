@@ -1834,7 +1834,8 @@ impl<'a, 's> Builder<'a, 's> {
     fn tail_into(&mut self, s: NodeId, dest: &Place) -> R<()> {
         if self.ast.kind(s) == Kind::PathExpr && matches!(self.tcx().kind(self.ty(s)?), TyKind::Ref(Mutbl::Mut, _)) {
             let o = self.expr_operand(s)?;
-            if matches!(&o, Operand::Use(p) if p.proj.is_empty()) {
+            // (Returned, the type is known: a reborrow.)
+            if matches!(&o, Operand::Use(p) if p.proj.is_empty()) && !(dest.local == Local(0) && dest.proj.is_empty()) {
                 self.next_moved = true;
             }
             self.assign(dest, Rvalue::Use(o), s);

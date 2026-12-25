@@ -62,6 +62,7 @@ pub struct Cx<'a, 's> {
     reqs: RefCell<FastMap<ClosureId, Vec<Req>>>,
     sigs: RefCell<FastMap<DefId, Option<Rc<FnRegions>>>>,
     fields: RefCell<FastMap<DefId, Option<Rc<Vec<Vec<RTy>>>>>>,
+    adt_bnds: RefCell<FastMap<DefId, Option<Rc<sig::FnRegions>>>>,
     counts: RefCell<FastMap<Ty, u32>>,
 }
 
@@ -98,7 +99,7 @@ fn cx_param_slots(cx: &Cx<'_, '_>, t: Ty, out: &mut Vec<bool>) {
 
 impl<'a, 's> Cx<'a, 's> {
     pub fn new(tcx: &'a TyCtxt<'s>, r: &'a Resolver<'s>, crates: &'a [ParsedCrate<'s>], var: &'a Variances, closures: &'a FastMap<ClosureId, Vec<UpvarUse>>, hr: &'a FastMap<ClosureId, Vec<bool>>, hr_tys: &'a FastMap<ClosureId, Vec<RTy>>) -> Self {
-        Cx { tcx, r, crates, var, closures, hr, hr_tys, polonius: Vec::new(), ties: FastSet::default(), reqs: Default::default(), sigs: Default::default(), fields: Default::default(), counts: Default::default() }
+        Cx { tcx, r, crates, var, closures, hr, hr_tys, polonius: Vec::new(), ties: FastSet::default(), reqs: Default::default(), sigs: Default::default(), fields: Default::default(), adt_bnds: Default::default(), counts: Default::default() }
     }
 
     pub(crate) fn sig(&self, d: DefId) -> Option<Rc<FnRegions>> {
@@ -107,6 +108,11 @@ impl<'a, 's> Cx<'a, 's> {
 
     pub(crate) fn adt_fields(&self, d: DefId) -> Option<Rc<Vec<Vec<RTy>>>> {
         self.fields.borrow_mut().entry(d).or_insert_with(|| sig::adt_fields(self.crates, self.r, self.tcx, d).map(Rc::new)).clone()
+    }
+
+    /// What the ADT `d` declares about its parameters (`struct S<T: 'static>`).
+    pub(crate) fn adt_bounds(&self, d: DefId) -> Option<Rc<sig::FnRegions>> {
+        self.adt_bnds.borrow_mut().entry(d).or_insert_with(|| sig::adt_bounds(self.crates, self.r, self.tcx, d).map(Rc::new)).clone()
     }
 
     /// Whether the item `d` (an associated type) declares a lifetime parameter.
@@ -707,6 +713,9 @@ struct An<'a, 'c, 's> {
     /// Loans that flow into the return value on some path: NLL keeps them
     /// live on every path after the borrow (problem case 3).
     sticky: FastSet<u32>,
+    /// Loans whose region, widened over where their holders were ever copied
+    /// to, includes a local that is live later: kept while one is live.
+    wide: FastMap<u32, Vec<u32>>,
     /// The sticky loans in scope at the point being checked.
     scope: Vec<u32>,
 }
@@ -727,6 +736,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             drop_loans: FastMap::default(),
             fake_loans: FastSet::default(),
             sticky: FastSet::default(),
+            wide: FastMap::default(),
             scope: Vec::new(),
             hidden_return: cfg.closure.is_none() && owner_sig.as_ref().is_some_and(|s| hidden_opaque(&s.output)),
 
@@ -2522,14 +2532,14 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
 
     /// One step of the sticky loans in scope: a borrow starts one, an
     /// assignment to the variable it goes through ends it.
-    fn scope_step(&self, at: Option<(u32, u32)>, kind: Option<&StmtKind>, dest: Option<&Place>, scope: &mut Vec<u32>) {
+    fn scope_step(&self, at: Option<(u32, u32)>, kind: Option<&StmtKind>, dest: Option<&Place>, scope: &mut Vec<u32>, live_after: Option<&Bits>) {
         if let Some(StmtKind::StorageDead(l)) = kind {
             let ids = self.rooted_ids(*l);
             scope.retain(|x| !ids.contains(x));
         }
         if let Some(at) = at
             && let Some(&l) = self.loan_at.get(&at)
-            && self.sticky.contains(&l)
+            && (self.sticky.contains(&l) || self.wide.contains_key(&l))
         {
             union_into(scope, &vec![l]);
         }
@@ -2541,14 +2551,113 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 scope.retain(|&x| !(self.rooted_ids(d.local).contains(&x) && self.loans[x as usize].place.proj.starts_with(&d.proj)));
             }
         }
+        if let Some(live) = live_after {
+            self.drop_dead_wide(live, scope);
+        }
+    }
+
+    /// Ends the wide loans none of whose region's locals is live.
+    fn drop_dead_wide(&self, live: &Bits, scope: &mut Vec<u32>) {
+        let nl = self.cfg.locals.len() as u32;
+        scope.retain(|l| self.wide.get(l).is_none_or(|r| r.iter().any(|&x| live.get(nl + x))));
+    }
+
+    /// What is live before and after each statement of a block.
+    fn block_live(&self, b: u32) -> Vec<Bits> {
+        let nl = self.cfg.locals.len();
+        let data = &self.cfg.blocks[b as usize];
+        let n = data.stmts.len();
+        let mut live = vec![Bits::new(2 * nl); n + 2];
+        let Some((term, _)) = &data.term else { return live };
+        let mut out = Bits::new(2 * nl);
+        for s in term.successors() {
+            out.or(&self.live_in[s.0 as usize]);
+        }
+        live[n + 1] = out.clone();
+        let mut cur = out;
+        self.live_before_term(term, &mut cur);
+        live[n] = cur.clone();
+        for i in (0..n).rev() {
+            self.live_before(&data.stmts[i].kind, (b, i as u32), &mut cur);
+            live[i] = cur.clone();
+        }
+        live
+    }
+
+    /// Finds the loans to keep while a local they reach is live: where a
+    /// holder was copied to another (earlier or later), the region is one.
+    fn compute_wide(&mut self, held_ever: &FastMap<u32, Set>) {
+        let cx = self.cx;
+        let mut flows: Vec<(u32, u32, u32, u32)> = Vec::new();
+        for b in self.cfg.reachable() {
+            for (i, s) in self.cfg.blocks[b.0 as usize].stmts.iter().enumerate() {
+                if let StmtKind::Assign(d, Rvalue::Use(Operand::Use(p)) | Rvalue::Cast(Operand::Use(p), _)) = &s.kind
+                    && d.local != p.local
+                    && cx.slots(d.ty) > 0
+                    && cx.slots(p.ty) > 0
+                {
+                    flows.push((p.local.0, d.local.0, b.0, i as u32));
+                }
+            }
+        }
+        if flows.is_empty() {
+            return;
+        }
+        let n = self.loans.len() as u32;
+        let mut by_loan: FastMap<u32, Vec<u32>> = FastMap::default();
+        for (&loc, ls) in held_ever {
+            for &l in ls {
+                by_loan.entry(l).or_default().push(loc);
+            }
+        }
+        for (l, holders) in by_loan {
+            let x = &self.loans[l as usize];
+            if l >= n || x.ignored || x.universal || x.capture || self.fake_loans.contains(&l) || self.sticky.contains(&l) {
+                continue;
+            }
+            // (A copy that can run after the borrow is followed already.)
+            let (lb, li) = (x.block, x.idx);
+            let mut after = vec![false; self.cfg.blocks.len()];
+            let mut work: Vec<u32> = self.cfg.blocks[lb as usize].term.iter().flat_map(|(t, _)| t.successors()).map(|b| b.0).collect();
+            while let Some(b) = work.pop() {
+                if std::mem::replace(&mut after[b as usize], true) {
+                    continue;
+                }
+                work.extend(self.cfg.blocks[b as usize].term.iter().flat_map(|(t, _)| t.successors()).map(|b| b.0));
+            }
+            let mut region = holders.clone();
+            let mut i = 0;
+            while i < region.len() {
+                for &(a, b, fb, fi) in &flows {
+                    if after[fb as usize] || fb == lb && fi >= li {
+                        continue;
+                    }
+                    if a == region[i] && !region.contains(&b) {
+                        region.push(b);
+                    }
+                }
+                i += 1;
+            }
+            if region.len() > holders.len() {
+                self.wide.insert(l, region);
+            }
+        }
     }
 
     /// The loans that reach the return value, and where each is in scope.
     fn compute_sticky(&mut self) -> Vec<Option<Vec<u32>>> {
         let cfg = self.cfg;
         let mut returned: Set = Vec::new();
+        let mut held_ever: FastMap<u32, Set> = FastMap::default();
         for b in cfg.reachable() {
             let Some(mut st) = self.entry[b.0 as usize].clone() else { continue };
+            let mut ever = |st: &State| {
+                for (&loc, v) in &st.held {
+                    for sl in v {
+                        union_into(held_ever.entry(loc).or_default(), sl);
+                    }
+                }
+            };
             let note = |st: &State, out: &mut Set| {
                 if let Some(v) = st.held.get(&0) {
                     for s in v {
@@ -2557,9 +2666,11 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 }
             };
             note(&st, &mut returned);
+            ever(&st);
             for (i, s) in cfg.blocks[b.0 as usize].stmts.iter().enumerate() {
                 self.transfer_stmt(b.0, i as u32, s, &mut st);
                 note(&st, &mut returned);
+                ever(&st);
             }
         }
         let n = self.loans.len() as u32;
@@ -2570,8 +2681,9 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 !x.ignored && !x.universal && !x.capture && !self.fake_loans.contains(&l)
             })
             .collect();
+        self.compute_wide(&held_ever);
         let mut scopes: Vec<Option<Vec<u32>>> = vec![None; cfg.blocks.len()];
-        if self.sticky.is_empty() {
+        if self.sticky.is_empty() && self.wide.is_empty() {
             return scopes;
         }
         scopes[Cfg::ENTRY.0 as usize] = Some(Vec::new());
@@ -2579,15 +2691,18 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         while let Some(b) = work.pop() {
             let mut sc = scopes[b.0 as usize].clone().unwrap_or_default();
             let data = &cfg.blocks[b.0 as usize];
+            let live = self.block_live(b.0);
             for (i, s) in data.stmts.iter().enumerate() {
                 let dest = if let StmtKind::Assign(d, _) = &s.kind { Some(d) } else { None };
-                self.scope_step(Some((b.0, i as u32)), Some(&s.kind), dest, &mut sc);
+                self.scope_step(Some((b.0, i as u32)), Some(&s.kind), dest, &mut sc, Some(&live[i + 1]));
             }
             let Some((term, _)) = &data.term else { continue };
             if let Term::Call { dest, .. } = term {
-                self.scope_step(None, None, Some(dest), &mut sc);
+                self.scope_step(None, None, Some(dest), &mut sc, None);
             }
             for t in term.successors() {
+                let mut sc = sc.clone();
+                self.drop_dead_wide(&self.live_in[t.0 as usize], &mut sc);
                 let e = &mut scopes[t.0 as usize];
                 let changed = match e {
                     None => {
@@ -2707,10 +2822,10 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 }
                 let env_before = self.env_holds(&st);
                 self.transfer_stmt(b.0, i as u32, s, &mut st);
-                if !self.sticky.is_empty() {
+                if !self.sticky.is_empty() || !self.wide.is_empty() {
                     let mut sc = std::mem::take(&mut self.scope);
                     let dest = if let StmtKind::Assign(d, _) = &s.kind { Some(d) } else { None };
-                    self.scope_step(Some((b.0, i as u32)), Some(&s.kind), dest, &mut sc);
+                    self.scope_step(Some((b.0, i as u32)), Some(&s.kind), dest, &mut sc, Some(&live[i + 1]));
                     self.scope = sc;
                 }
                 self.closure_env(env_before, &st, s.node);

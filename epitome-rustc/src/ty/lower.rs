@@ -138,6 +138,9 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
             Kind::NeverType => self.tcx.mk(TyKind::Never),
             Kind::InferType if self.holes => self.tcx.mk(TyKind::Infer(u32::MAX)),
             Kind::InferType => self.err(ErrorKind::InferInSignature),
+            // (E0516 is reported where the body is borrow checked.)
+            Kind::TypeofType if self.holes => self.tcx.mk(TyKind::Infer(u32::MAX)),
+            Kind::TypeofType => self.tcx.error(),
             Kind::FnPtrType => self.fn_ptr(n),
             // In a parameter's type: the parameter it stands for.
             Kind::ImplTraitType if let Some(&p) = self.tcx.param_at.get(&(self.k, self.file, n)) => self.tcx.mk(TyKind::Param(p)),
@@ -917,6 +920,7 @@ pub(crate) fn is_type(k: Kind) -> bool {
             | PatternType
             | NeverType
             | InferType
+            | TypeofType
             | FnPtrType
             | ImplTraitType
             | DynTraitType

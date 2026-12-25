@@ -1992,6 +1992,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         let _ = targs;
         let mut ins: Vec<Option<Vec<Vec<Sym>>>> = Vec::new();
         let mut ins_w: Vec<Option<Vec<Vec<Sym>>>> = Vec::new();
+        let mut self_dyn: Vec<usize> = Vec::new();
         for (j, t) in sig.inputs.iter().enumerate() {
             let mut ds = Vec::new();
             let aty = match &args[j] {
@@ -1999,6 +2000,36 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 Operand::Const(_, t) => *t,
             };
             desc(cx, t, aty, &mut ds);
+            // `o.set(&x)` on a `dyn Trait<'a>` object: its `Self` holds what the
+            // trait's lifetime arguments stand for.
+            if let RTy::Ref(_, Mutbl::Not, inner) = t
+                && matches!(**inner, RTy::Param(_))
+                && let TyKind::Ref(_, pointee) = cx.tcx.kind(aty)
+                && matches!(cx.tcx.kind(pointee), TyKind::Dyn(_))
+                && ds.len() == 2
+                && let Some(parent) = sig::parent_of(cx.r, d)
+            {
+                for u in &sig.inputs {
+                    let mut stack = vec![u];
+                    while let Some(u) = stack.pop() {
+                        match u {
+                            RTy::Ref(_, _, i) => stack.push(i),
+                            RTy::Adt(_, a) => stack.extend(a.iter().filter_map(|x| if let RArg::Ty(t) = x { Some(t) } else { None })),
+                            RTy::Dyn(_, bs) => {
+                                for b in bs.iter().filter(|b| b.trait_def == parent) {
+                                    for x in &b.args {
+                                        if let RArg::Region(g) = x {
+                                            ds[1].push(Sym::Reg(*g));
+                                            self_dyn.push(j);
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
             ins.push((ds.len() == argv[j].len()).then_some(ds));
             // (What an `impl Trait<Item = T>` argument is bound to is not what it holds.)
             let mut ws = Vec::new();
@@ -2089,7 +2120,10 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             let RTy::Ref(_, m, _) = t else { continue };
             let Some(dj) = &ins[j] else { continue };
             let mut inv = Vec::new();
-            let mut dyn_args = false;
+            let mut dyn_args = self_dyn.contains(&j);
+            if dyn_args {
+                inv = vec![true];
+            }
             if *m == Mutbl::Not
                 && let Operand::Use(p) = &args[j]
                 && let TyKind::Ref(_, pointee) = cx.tcx.kind(p.ty)

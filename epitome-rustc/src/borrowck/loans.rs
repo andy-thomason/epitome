@@ -1562,7 +1562,41 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 if self.holds_nothing(d.ty) {
                     vals = vec![Vec::new(); n];
                 }
+                let agg_out = vals.clone();
                 self.write(st, d, vals, d.proj.is_empty(), 0);
+                // A `&mut` field shares a lifetime with another field
+                // (`S { p: &mut p, y: &y }`, `p: &'a mut &'b T, y: &'b T`):
+                // what is invariant is one region, so the referent holds
+                // what the other field does.
+                if let Rvalue::Aggregate(AggKind::Adt(ad, v, args), ops) = rv {
+                    let identity: Vec<u32> = (0..n as u32).collect();
+                    for (i, o) in ops.iter().enumerate() {
+                        let Operand::Use(p) = o else { continue };
+                        let TyKind::Ref(Mutbl::Mut, pointee) = self.cx.tcx.kind(p.ty) else { continue };
+                        let own = self.operand(st, o);
+                        let map = self.field_slots(*ad, *args, *v, i as u32, p.ty, &identity, own.len() as u32);
+                        let Some(outer) = own.first() else { continue };
+                        for (k, mine) in own.iter().enumerate().skip(1) {
+                            let Some(&s) = map.get(k) else { continue };
+                            let Some(all) = agg_out.get(s as usize) else { continue };
+                            if s == u32::MAX || all.iter().all(|l| mine.contains(l)) {
+                                continue;
+                            }
+                            for &l in outer {
+                                let loan = &self.loans[l as usize];
+                                if loan.universal {
+                                    continue;
+                                }
+                                let target = Place { local: loan.place.local, proj: loan.place.proj.clone(), ty: pointee, at: None };
+                                let mut vs = vec![Vec::new(); self.cx.slots(pointee) as usize];
+                                if let Some(x) = vs.get_mut(k - 1) {
+                                    *x = all.clone();
+                                }
+                                self.write(st, &target, vs, false, 0);
+                            }
+                        }
+                    }
+                }
                 // What a closure stores through one capture of the borrow
                 // it holds of another is held by the variable it borrows.
                 if let Rvalue::Aggregate(AggKind::Closure(c), ops) = rv

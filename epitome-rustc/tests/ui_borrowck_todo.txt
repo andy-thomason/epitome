@@ -129,7 +129,6 @@ moves/move-out-of-slice-1.rs: no diagnostics (missing E0508@7)
 moves/moves-based-on-type-block-bad.rs: no diagnostics (missing E0507@24)
 moves/nested-loop-moved-value-wrong-continue.rs: wrong diagnostics (missing E0382@19 E0382@46; extra E0382@6 E0382@37)
 moves/suggest-borrow-for-generic-arg.rs: before borrowck: type check: type annotations needed
-nll/capture-ref-in-struct.rs: no diagnostics (missing E0597@18)
 nll/check-normalized-sig-for-wf.rs#current: no diagnostics (missing E0521@19 E0521@27 E0597@11)
 nll/check-normalized-sig-for-wf.rs#next: no diagnostics (missing E0521@19 E0521@27 E0597@11)
 nll/closure-requirements/escape-argument.rs: no diagnostics (missing E0597@27)

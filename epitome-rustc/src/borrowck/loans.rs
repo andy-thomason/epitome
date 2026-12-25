@@ -366,7 +366,19 @@ pub(crate) fn desc(cx: &Cx, t: &RTy, ty: Ty, out: &mut Vec<Vec<Sym>>) {
                 out.push(vec![Sym::Par(*p, k as u32)]);
             }
         }
-        (RTy::Dyn(r, _), TyKind::Dyn(_)) => out.push(vec![Sym::Reg(*r)]),
+        (RTy::Dyn(r, bs), TyKind::Dyn(_)) => {
+            // The object may run any destructor using what its lifetime and the
+            // lifetimes of its trait arguments stand for.
+            let mut v = vec![Sym::Reg(*r)];
+            for b in bs {
+                for x in &b.args {
+                    if let RArg::Region(g) = x {
+                        v.push(Sym::Reg(*g));
+                    }
+                }
+            }
+            out.push(v)
+        }
         (RTy::Proj(a), _) => broadcast(mentioned(a), out),
         (RTy::Opaque(a, bs), _) => {
             let mut v = mentioned(a);
@@ -2077,11 +2089,24 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             let RTy::Ref(_, m, _) = t else { continue };
             let Some(dj) = &ins[j] else { continue };
             let mut inv = Vec::new();
+            let mut dyn_args = false;
             if *m == Mutbl::Not
                 && let Operand::Use(p) = &args[j]
                 && let TyKind::Ref(_, pointee) = cx.tcx.kind(p.ty)
             {
                 cx.invariant_slots(pointee, false, &mut inv);
+            }
+            // `&'d dyn Trait<'d>`: a trait's lifetime argument is invariant.
+            if *m == Mutbl::Not
+                && let RTy::Ref(_, _, inner) = t
+                && let RTy::Dyn(_, bs) = &**inner
+                && bs.iter().any(|b| b.args.iter().any(|x| matches!(x, RArg::Region(_))))
+                && let Operand::Use(p) = &args[j]
+                && let TyKind::Ref(_, pointee) = cx.tcx.kind(p.ty)
+                && matches!(cx.tcx.kind(pointee), TyKind::Dyn(_))
+            {
+                inv = vec![true];
+                dyn_args = true;
             }
             for (k, syms) in dj.iter().enumerate().skip(1) {
                 if *m == Mutbl::Not && !inv.get(k - 1).copied().unwrap_or(false) {
@@ -2093,7 +2118,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 // it borrows holds.)
                 // (A `dyn` bound is covariant, whatever the reference's region.)
                 let dyn_pointee = matches!(t, RTy::Ref(_, _, inner) if matches!(**inner, RTy::Dyn(..)));
-                if *m == Mutbl::Mut && !dyn_pointee && let Some(first) = dj.first() && syms.iter().any(|a| first.iter().any(|b| a.ties(b))) {
+                if ((*m == Mutbl::Mut && !dyn_pointee) || dyn_args) && let Some(first) = dj.first() && syms.iter().any(|a| first.iter().any(|b| a.ties(b))) {
                     union_into(&mut loans, &argv[j][0]);
                 }
                 for (j2, d2) in ins_w.iter().enumerate() {
@@ -2357,8 +2382,8 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     for &l in sl {
                         let lo = &self.loans[l as usize];
                         // (A part of it inside a destructor's reach is E0713, once.)
-                        let part = !lo.place.proj.is_empty() && self.drop_loans.contains_key(&l) && !selfs.iter().any(|s| self.drop_loans.contains_key(s));
-                        let whole = lo.place.proj.is_empty() && !self.loans[..l as usize].iter().enumerate().any(|(oi, o)| o.place.local == acc.place.local && o.place.proj.is_empty() && !o.ignored && st.held.iter().any(|(&h, hs)| h != acc.place.local.0 && live.get(h) && hs.iter().any(|x| x.contains(&(oi as u32)))));
+                        let part = !lo.place.proj.is_empty() && !lo.place.proj.iter().all(|x| matches!(x, Proj::Deref)) && self.drop_loans.contains_key(&l) && !selfs.iter().any(|s| self.drop_loans.contains_key(s));
+                        let whole = lo.place.proj.iter().all(|x| matches!(x, Proj::Deref)) && !self.loans[..l as usize].iter().enumerate().any(|(oi, o)| o.place.local == acc.place.local && o.place.proj.is_empty() && !o.ignored && st.held.iter().any(|(&h, hs)| h != acc.place.local.0 && live.get(h) && hs.iter().any(|x| x.contains(&(oi as u32)))));
                         if lo.place.local == acc.place.local && (part || whole) {
                             union_into(&mut ids, &vec![l]);
                             selfs.push(l);

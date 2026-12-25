@@ -1017,6 +1017,74 @@ pub fn fn_regions<'s>(crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt
     Some(out)
 }
 
+/// Whether the annotated type `n` of a closure's parameter is `&dyn Trait`
+/// with both lifetimes elided (so the object's bound is the reference's
+/// and not `'static`).
+pub fn elided_object_ref<'s>(crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt<'s>, k: usize, f: usize, n: NodeId) -> bool {
+    let mut b = B {
+        r,
+        crates,
+        tcx,
+        k,
+        file: f,
+        scope: Vec::new(),
+        subst: FastMap::default(),
+        elide_to: None,
+        elided: 0,
+        bound: 0,
+        seen: Vec::new(),
+        inputs: true,
+        under_ref: 0,
+        under_box: 0,
+        self_by_ref: false,
+        tie_output: false,
+        header: None,
+        expanding: Vec::new(),
+    };
+    matches!(b.ty(n, None), RTy::Ref(Region::Elided(i), _, t) if matches!(*t, RTy::Dyn(Region::Elided(j), _) if i == j))
+}
+
+/// An impl's header: the type it is for, then the arguments it gives its
+/// trait after `Self` (lifetimes left out), as written.
+pub fn impl_header<'s>(crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt<'s>, imp: DefId) -> Option<Vec<RArg>> {
+    let def = &r.defs[imp.0 as usize];
+    if def.kind != DefKind::Impl {
+        return None;
+    }
+    let (k, f) = (def.krate as usize, def.file as usize);
+    let ast = &crates[k].files[f].ast;
+    let mut b = B {
+        r,
+        crates,
+        tcx,
+        k,
+        file: f,
+        scope: Vec::new(),
+        subst: FastMap::default(),
+        elide_to: None,
+        elided: 0,
+        bound: 0,
+        seen: Vec::new(),
+        inputs: true,
+        under_ref: 0,
+        under_box: 0,
+        self_by_ref: false,
+        tie_output: false,
+        header: Some(0),
+        expanding: Vec::new(),
+    };
+    for (i, (name, _)) in lifetime_params(ast, def.node).into_iter().enumerate() {
+        b.scope.push((name, Region::Param(i as u32)));
+    }
+    let tr = ast.child(def.node, Kind::ImplTrait)?;
+    let path = ast.child(ast.child(tr, Kind::PathType)?, Kind::Path)?;
+    let bound = b.bound_of_path(path)?;
+    let me = b.self_ty_of(k, f, def.node);
+    let mut out = vec![RArg::Ty(me)];
+    out.extend(bound.args.into_iter().filter(|a| !matches!(a, RArg::Region(_))));
+    Some(out)
+}
+
 impl<'c, 's> B<'c, 's> {
     fn self_ty_of(&mut self, k: usize, f: usize, node: NodeId) -> RTy {
         let saved = std::mem::replace(&mut self.k, k);

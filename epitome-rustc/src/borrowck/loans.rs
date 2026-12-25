@@ -734,7 +734,39 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         }
         if let Some(c) = cfg.closure {
             // A closure's parameters the caller does not name: any lifetime.
-            let Some(hr) = cx.hr.get(&c) else { return };
+            let Some(hr) = cx.hr.get(&c) else {
+                // (A closure no function bounds: its `&dyn Trait` parameters, written,
+                // have the object bound of the reference.)
+                let ast = &cx.crates[cfg.krate as usize].files[cfg.file as usize].ast;
+                let Some(ps) = ast.child(cfg.node, crate::ast::Kind::ClosureParams) else { return };
+                for (i, &p) in ast.children(ps).iter().enumerate() {
+                    let a = 2 + i;
+                    let Some(&tn) = ast.children(p).iter().skip(1).find(|&&c| ast.kind(c) == crate::ast::Kind::RefType) else { continue };
+                    if a > cfg.arg_count || cx.slots(cfg.locals[a].ty) < 2 || !sig::elided_object_ref(cx.crates, cx.r, cx.tcx, cfg.krate as usize, cfg.file as usize, tn) {
+                        continue;
+                    }
+                    let ty = cfg.locals[a].ty;
+                    let id = self.loans.len() as u32;
+                    self.loans.push(Loan {
+                        place: Place::local(Local(a as u32), ty),
+                        mutbl: Mutbl::Not,
+                        node: cfg.locals[a].node.unwrap_or(cfg.node),
+                        block: 0,
+                        idx: 0,
+                        act: None,
+                        reserved: Default::default(),
+                        ignored: true,
+                        capture: false,
+                        universal: true,
+                        use_node: None,
+                        deref_only: false,
+                    });
+                    let mut slots: Vec<Set> = vec![Vec::new(); cx.slots(ty) as usize];
+                    slots[1] = vec![id];
+                    self.init.held.insert(a as u32, slots);
+                }
+                return;
+            };
             for (i, &is_hr) in hr.iter().enumerate() {
                 let a = 2 + i;
                 if !is_hr || a > cfg.arg_count || cx.slots(cfg.locals[a].ty) == 0 || !matches!(cx.tcx.kind(cfg.locals[a].ty), TyKind::Ref(..)) {
@@ -2629,7 +2661,21 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                         let at = self.cfg.call_paths.iter().find(|x| x.0 == *term_node).map_or(*term_node, |x| x.1);
                         let user = self.user_args(at, *d, *targs);
                         let regions = self.user_regions(at, *d);
-                        self.static_requirements(*d, args, &st, *term_node, &user, &regions);
+                        let tys = self.cx.tcx.tys(*targs);
+                        // (A trait method: what the impl it runs says of its `Self`, as `dyn Trait + 'static`.)
+                        let tr = crate::mono::trait_of(self.cx.r, *d);
+                        let target = if tr.is_some() { solver.resolve_method(*d, &tys).map_or(*d, |x| x.0) } else { *d };
+                        // (A default method: what the impl's header says of the trait's parameters.)
+                        let header = match tr {
+                            Some(tr) if target == *d => {
+                                let ps = self.cx.tcx.all_params(tr);
+                                self.impl_static(solver, tr, &tys).into_iter().map(|(j, k)| (ps[j], k)).collect()
+                            }
+                            // (`T: Trait` where the impl for the type given is for `Box<dyn X + 'static>`.)
+                            None => self.bound_static(solver, *d, &tys),
+                            _ => Vec::new(),
+                        };
+                        self.static_requirements(target, args, &st, *term_node, &user, &regions, &header);
                         self.shared_annotations(*d, args, &st, *term_node, &annots);
                     }
                 }
@@ -2957,9 +3003,58 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         }
     }
 
+    /// The slots of a trait's parameters that the header of the impl a call
+    /// of its method runs names `'static` (`impl DebugWith<dyn Ctx> for Foo`).
+    fn impl_static(&self, solver: &mut Solver<'_, '_>, tr: DefId, tys: &[Ty]) -> Vec<(usize, u32)> {
+        use crate::typeck::ImplSource;
+        let cx = self.cx;
+        let params = cx.tcx.all_params(tr);
+        if tys.len() < params.len() || params.is_empty() {
+            return Vec::new();
+        }
+        let Some(ImplSource::Impl(i, _)) = solver.select(tys[0], tr, &tys[1..params.len()]) else { return Vec::new() };
+        let Some(h) = sig::impl_header(cx.crates, cx.r, cx.tcx, cx.tcx.impls[i].def) else { return Vec::new() };
+        let mut out = Vec::new();
+        for (j, (a, &ty)) in h.iter().zip(tys).enumerate() {
+            if let RArg::Ty(t) = a {
+                let mut ds = Vec::new();
+                desc(cx, t, ty, &mut ds);
+                if ds.len() as u32 != cx.slots(ty) {
+                    continue;
+                }
+                for (k, syms) in ds.iter().enumerate() {
+                    if syms.iter().any(|s| matches!(s, Sym::Reg(Region::Static))) {
+                        out.push((j, k as u32));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The slots of a function's type parameters whose bounds (`T: Trait`) are
+    /// met by an impl whose header names `'static` there.
+    fn bound_static(&self, solver: &mut Solver<'_, '_>, d: DefId, tys: &[Ty]) -> Vec<(ParamId, u32)> {
+        let cx = self.cx;
+        let Some(sig) = cx.sig(d) else { return Vec::new() };
+        let params = cx.tcx.all_params(d);
+        let mut out = Vec::new();
+        for (t, b) in &sig.bounds {
+            let RTy::Param(p) = t else { continue };
+            let Some(j) = params.iter().position(|q| q == p) else { continue };
+            if !b.args.is_empty() || j >= tys.len() || cx.tcx.params[p.0 as usize].is_const {
+                continue;
+            }
+            for (_, k) in self.impl_static(solver, b.trait_def, &tys[j..j + 1]) {
+                out.push((*p, k));
+            }
+        }
+        out
+    }
+
     /// A call whose signature wants `'static` (`&'static T`, `F: 'static`) of
     /// an argument that holds a borrow of the function's own data.
-    fn static_requirements(&mut self, d: DefId, args: &[Operand], st: &State, at: NodeId, user: &[(ParamId, Vec<bool>)], regions: &[Region]) {
+    fn static_requirements(&mut self, d: DefId, args: &[Operand], st: &State, at: NodeId, user: &[(ParamId, Vec<bool>)], regions: &[Region], header: &[(ParamId, u32)]) {
         let cx = self.cx;
         let Some(sig) = cx.sig(d) else { return };
         if sig.inputs.len() != args.len() {
@@ -2982,7 +3077,8 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     Sym::Reg(Region::Static) => true,
                     // (`'a: 'static`.)
                     Sym::Reg(r) => sig.outlives.iter().any(|(x, y)| x == r && *y == Region::Static),
-                    Sym::Par(p, _) | Sym::ParAny(p) => statics.contains(p),
+                    Sym::Par(p, k) => statics.contains(p) || header.contains(&(*p, *k)),
+                    Sym::ParAny(p) => statics.contains(p),
                 });
                 // (What the source's own type arguments name: a parameter's
                 // borrow may be the very lifetime it names.)

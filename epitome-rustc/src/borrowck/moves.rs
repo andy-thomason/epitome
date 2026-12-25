@@ -586,6 +586,20 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
                                 {
                                     self.mov(p, s.node, st)
                                 }
+                                // A `&mut` given to a tuple constructor's parameter of
+                                // a type parameter (`Err(k)`) is moved: it is reborrowed
+                                // only where a `&mut` is written.
+                                Operand::Use(p)
+                                    if p.proj.is_empty()
+                                        && matches!(self.tcx.kind(p.ty), TyKind::Ref(crate::ty::Mutbl::Mut, _))
+                                        && !self.solver.may_be_copy(p.ty)
+                                        && let AggKind::Adt(d, v, _) = kind
+                                        && let Some(var) = self.tcx.adts.get(d).and_then(|a| a.variants.get(*v as usize))
+                                        && var.kind == crate::ty::CtorKind::Tuple
+                                        && var.fields.get(oi).is_some_and(|f| matches!(self.tcx.kind(f.ty), TyKind::Param(_))) =>
+                                {
+                                    self.mov(p, s.node, st)
+                                }
                                 _ => self.operand(o, s.node, st),
                             }
                         }

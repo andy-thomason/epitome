@@ -85,7 +85,6 @@ reborrow/custom_marker_coerce_shared_move_no_conflict.rs: no diagnostics (missin
 rfcs/rfc-2528-type-changing-struct-update/lifetime-update.rs: no diagnostics (missing E0597@19)
 traits/associated_type_bound/check-trait-object-bounds-3.rs: no diagnostics (missing E0597@15)
 traits/object/issue-44454-2.rs: no diagnostics (missing E0521@16)
-try-block/try-block-bad-lifetime.rs: no diagnostics (missing E0382@31)
 type-alias-impl-trait/imply_bounds_from_bounds_param.rs#edition2024: no diagnostics (missing E0499@36 E0502@38 E0502@40 E0502@42)
 type-alias-impl-trait/precise-capture-155151.rs#current: no diagnostics (missing E0381@20)
 unboxed-closures/unboxed-closures-failed-recursive-fn-1.rs: no diagnostics (missing E0506@20 E0506@33 E0597@15 E0597@28)

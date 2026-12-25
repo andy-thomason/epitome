@@ -306,3 +306,12 @@ fn move_expr_ok(s: S) {
         drop(t);
     };
 }
+
+// A `&mut` given to a constructor's type parameter is moved.
+struct Holder<T>(T);
+fn mut_ref_into_generic_constructor() {
+    let mut i = 0;
+    let k = &mut i;
+    let h = Holder(k);
+    let m = k; //~ E0382
+}

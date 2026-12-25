@@ -56,6 +56,8 @@ pub struct Cx<'a, 's> {
     /// For each crate, whether it is checked with polonius (`-Zpolonius`),
     /// which does not keep a loan live on paths where it is not used.
     pub polonius: Vec<bool>,
+    /// Closures whose result may come from one of their arguments.
+    pub ties: FastSet<ClosureId>,
     sigs: RefCell<FastMap<DefId, Option<Rc<FnRegions>>>>,
     fields: RefCell<FastMap<DefId, Option<Rc<Vec<Vec<RTy>>>>>>,
     counts: RefCell<FastMap<Ty, u32>>,
@@ -94,7 +96,7 @@ fn cx_param_slots(cx: &Cx<'_, '_>, t: Ty, out: &mut Vec<bool>) {
 
 impl<'a, 's> Cx<'a, 's> {
     pub fn new(tcx: &'a TyCtxt<'s>, r: &'a Resolver<'s>, crates: &'a [ParsedCrate<'s>], var: &'a Variances, closures: &'a FastMap<ClosureId, Vec<UpvarUse>>, hr: &'a FastMap<ClosureId, Vec<bool>>, hr_tys: &'a FastMap<ClosureId, Vec<RTy>>) -> Self {
-        Cx { tcx, r, crates, var, closures, hr, hr_tys, polonius: Vec::new(), sigs: Default::default(), fields: Default::default(), counts: Default::default() }
+        Cx { tcx, r, crates, var, closures, hr, hr_tys, polonius: Vec::new(), ties: FastSet::default(), sigs: Default::default(), fields: Default::default(), counts: Default::default() }
     }
 
     fn sig(&self, d: DefId) -> Option<Rc<FnRegions>> {
@@ -1723,6 +1725,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 if let Operand::Use(p) = o
                     && let TyKind::Closure(c, _, _) = self.cx.tcx.kind(behind(p.ty))
                     && !self.cx.hr.contains_key(&c)
+                    && self.cx.ties.contains(&c)
                     && matches!(self.cx.tcx.kind(dest.ty), TyKind::Ref(Mutbl::Not, _))
                 {
                     let mut t = self.tied.borrow_mut();
@@ -3501,6 +3504,42 @@ fn closure_behind(cfg: &Cfg, mut l: Local, tcx: &TyCtxt) -> Option<ClosureId> {
         l = next?;
     }
     None
+}
+
+/// The closures whose result may be derived from one of their arguments.
+pub fn closure_ties(cfgs: &[Cfg]) -> FastSet<ClosureId> {
+    let mut out = FastSet::default();
+    for cfg in cfgs {
+        let Some(c) = cfg.closure else { continue };
+        let mut from: FastSet<u32> = (0..cfg.arg_count as u32).map(|i| i + 2).collect();
+        loop {
+            let mut changed = false;
+            for b in cfg.reachable() {
+                let data = &cfg.blocks[b.0 as usize];
+                for s in &data.stmts {
+                    if let StmtKind::Assign(d, rv) = &s.kind
+                        && !from.contains(&d.local.0)
+                        && rvalue_places(rv).iter().any(|p| from.contains(&p.local.0))
+                    {
+                        changed |= from.insert(d.local.0);
+                    }
+                }
+                if let Some((Term::Call { dest, args, .. }, _)) = &data.term
+                    && !from.contains(&dest.local.0)
+                    && args.iter().any(|a| matches!(a, Operand::Use(p) if from.contains(&p.local.0)))
+                {
+                    changed |= from.insert(dest.local.0);
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        if from.contains(&0) {
+            out.insert(c);
+        }
+    }
+    out
 }
 
 pub fn closure_hr<'s>(cfgs: &[Cfg], crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt<'s>) -> (FastMap<ClosureId, Vec<bool>>, FastMap<ClosureId, Vec<RTy>>) {

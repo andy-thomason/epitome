@@ -128,6 +128,23 @@ fn has_proj(tcx: &TyCtxt, t: Ty) -> bool {
     }
 }
 
+/// Whether a value of the type may hold a borrow (anything but a plain scalar).
+fn has_region(tcx: &TyCtxt, t: Ty) -> bool {
+    match tcx.kind(t) {
+        TyKind::Bool | TyKind::Char | TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Never | TyKind::Str => false,
+        TyKind::Tuple(l) => tcx.tys(l).into_iter().any(|x| has_region(tcx, x)),
+        _ => true,
+    }
+}
+
+/// The function an `async fn`'s future type is of.
+fn tcx_kind_owner(tcx: &TyCtxt, t: Ty) -> Option<DefId> {
+    match tcx.kind(t) {
+        TyKind::Opaque(o, _) => Some(tcx.opaque(o).owner),
+        _ => None,
+    }
+}
+
 fn is_pattern(k: Kind) -> bool {
     matches!(
         k,
@@ -1352,7 +1369,21 @@ impl<'a, 's> Builder<'a, 's> {
                 self.next_moved = true;
                 self.assign(&spent, Rvalue::Use(Operand::Use(fut)), n);
                 let t = self.ty(n)?;
-                self.assign(dest, Rvalue::Use(Operand::Const("await".into(), t)), n);
+                // The output holds what the future held, if the future is
+                // one of a single borrowing argument (or a block).
+                let one = match tcx_kind_owner(self.tcx(), ft) {
+                    Some(owner) => {
+                        let tcx = self.tcx();
+                        let sig = tcx.fn_sig.get(owner.0 as usize).copied().flatten().map(|s| tcx.sig_of(s));
+                        sig.is_some_and(|s| tcx.tys(s.inputs).iter().filter(|&&i| has_region(tcx, i)).count() <= 1)
+                    }
+                    None => matches!(self.tcx().kind(ft), TyKind::Closure(..) | TyKind::AsyncBlock(..)),
+                };
+                if one {
+                    self.assign(dest, Rvalue::Cast(Operand::Use(spent), t), n);
+                } else {
+                    self.assign(dest, Rvalue::Use(Operand::Const("await".into(), t)), n);
+                }
             }
             // `move(x)`: x is moved (into the closure, and from there).
             Kind::MoveExpr => self.expr_into(kids[0], dest)?,

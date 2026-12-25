@@ -3210,6 +3210,10 @@ fn build_closure_body(b: &mut Builder, owner: DefId, node: NodeId) -> R<()> {
         _ => return Err("closure of no closure type".into()),
     };
     b.cfg.closure = Some(c);
+    // (An `async` closure's own: errors of what its body moves out of are at it.)
+    if ast.kind(node) == Kind::Closure && ast.children(node).iter().any(|&k| ast.kind(k) == Kind::Keyword && ast.token(k).0 == "async") {
+        b.cfg.async_closures.push(c);
+    }
     b.new_local(output, LocalKind::Return, None, true, None);
     let entry = b.new_block();
     b.at(entry);

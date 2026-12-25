@@ -135,6 +135,10 @@ struct An<'a, 'b, 's> {
     key: usize,
     /// The statement being checked gives the return place a value.
     to_ret: bool,
+    /// Where each block is in reverse post-order, and where the errors are.
+    rpo: Vec<u32>,
+    cur: u32,
+    at_rpo: FastMap<(NodeId, Option<Local>, usize), u32>,
 }
 
 /// The errors of moves and initialisation in a body.
@@ -146,7 +150,7 @@ pub fn calls_once<'b, 's>(cfg: &Cfg, tcx: &TyCtxt<'s>, solver: &mut Solver<'b, '
     if cfg.closure.is_none() {
         return false;
     }
-    let mut an = An { sub: 0, hint: 0, key: 0, to_ret: false, pin_reborrow: false, cfg, tcx, solver, paths: Vec::new(), index: FastMap::default(), copy: FastMap::default(), out: Vec::new(), reporting: false, in_guard: false, once: &Default::default(), fn_mut: &Default::default(), repeats: false };
+    let mut an = An { rpo: reverse_post_order(cfg), cur: 0, at_rpo: FastMap::default(), sub: 0, hint: 0, key: 0, to_ret: false, pin_reborrow: false, cfg, tcx, solver, paths: Vec::new(), index: FastMap::default(), copy: FastMap::default(), out: Vec::new(), reporting: false, in_guard: false, once: &Default::default(), fn_mut: &Default::default(), repeats: false };
     let mut types = Vec::new();
     let mut take = |o: &Operand| {
         if let Operand::Use(p) = o
@@ -180,7 +184,7 @@ pub fn calls_once<'b, 's>(cfg: &Cfg, tcx: &TyCtxt<'s>, solver: &mut Solver<'b, '
 }
 
 pub fn check<'b, 's>(cfg: &Cfg, tcx: &TyCtxt<'s>, solver: &mut Solver<'b, 's>, once: &FastSet<ClosureId>, fn_mut: &FastSet<ClosureId>, asked: &FastMap<ClosureId, u8>, order: &dyn Fn(NodeId) -> u32, pin_reborrow: bool) -> Vec<Raw> {
-    let mut an = An { sub: 0, hint: 0, key: 0, to_ret: false, pin_reborrow, cfg, tcx, solver, paths: Vec::new(), index: FastMap::default(), copy: FastMap::default(), out: Vec::new(), reporting: false, in_guard: false, once, fn_mut, repeats: cfg.closure.is_some_and(|c| asked.get(&c).is_some_and(|&k| k < 2)) };
+    let mut an = An { rpo: reverse_post_order(cfg), cur: 0, at_rpo: FastMap::default(), sub: 0, hint: 0, key: 0, to_ret: false, pin_reborrow, cfg, tcx, solver, paths: Vec::new(), index: FastMap::default(), copy: FastMap::default(), out: Vec::new(), reporting: false, in_guard: false, once, fn_mut, repeats: cfg.closure.is_some_and(|c| asked.get(&c).is_some_and(|&k| k < 2)) };
     an.run();
     let mut seen = std::collections::HashSet::new();
     an.out.retain(|r| seen.insert((r.kind.code(), r.node, r.sub, r.local)));
@@ -189,8 +193,11 @@ pub fn check<'b, 's>(cfg: &Cfg, tcx: &TyCtxt<'s>, solver: &mut Solver<'b, 's>, o
     let mut first: FastMap<(Option<Code>, Local, usize), NodeId> = FastMap::default();
     for r in &an.out {
         if let (Some(l), Some(Code::E0381 | Code::E0382)) = (r.local, r.kind.code()) {
+            // (The first in the order rustc visits the blocks: the later branch
+            // of a loop's head, where the loop is left, comes first.)
+            let rk = |n: NodeId| (an.at_rpo.get(&(n, r.local, r.key)).copied().unwrap_or(0), order(n));
             let e = first.entry((r.kind.code(), l, r.key)).or_insert(r.node);
-            if order(r.node) < order(*e) {
+            if rk(r.node) < rk(*e) {
                 *e = r.node;
             }
         }
@@ -463,6 +470,7 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
     }
 
     fn block(&mut self, b: Block, st: &mut State) {
+        self.cur = self.rpo[b.0 as usize];
         let data = &self.cfg.blocks[b.0 as usize];
         for s in &data.stmts {
             self.stmt(s, st);
@@ -476,6 +484,8 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
         if self.reporting {
             let sub = std::mem::take(&mut self.sub);
             let key = std::mem::take(&mut self.key);
+            let at = self.at_rpo.entry((node, local, key)).or_insert(self.cur);
+            *at = (*at).min(self.cur);
             self.out.push(Raw { kind, node, local, sub, key });
         }
     }
@@ -776,12 +786,15 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
                 _ => 0,
             };
             if !self.in_closure_env(p) || self.repeats || derefs > captured {
-                self.err(ErrorKind::MoveOutOfBorrow, node, None);
+                // (Of an `async` closure's captured variable, the error is at the closure.)
+                let at = if self.repeats && self.in_closure_env(p) && self.cfg.closure.is_some_and(|c| self.cfg.async_closures.contains(&c)) { self.cfg.node } else { node };
+                self.err(ErrorKind::MoveOutOfBorrow, at, None);
             }
             return;
         }
         if self.repeats && p.local == Local(1) && matches!(p.proj.first(), Some(Proj::Field(..))) {
-            self.err(ErrorKind::MoveOutOfBorrow, node, None);
+            let at = if self.cfg.closure.is_some_and(|c| self.cfg.async_closures.contains(&c)) { self.cfg.node } else { node };
+            self.err(ErrorKind::MoveOutOfBorrow, at, None);
             return;
         }
         if let Some(v) = sub {
@@ -839,4 +852,33 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
             st.init.set(q, true);
         }
     }
+}
+
+/// Where each block is in a reverse post-order from the entry, the targets of a
+/// branch visited in order.
+fn reverse_post_order(cfg: &Cfg) -> Vec<u32> {
+    let n = cfg.blocks.len();
+    let mut seen = vec![false; n];
+    let mut post = Vec::new();
+    // (block, next successor to visit)
+    let mut stack: Vec<(usize, Vec<Block>, usize)> = Vec::new();
+    seen[0] = true;
+    let succ = |b: usize| cfg.blocks[b].term.as_ref().map(|t| t.0.successors()).unwrap_or_default();
+    stack.push((0, succ(0), 0));
+    while let Some((b, ss, i)) = stack.pop() {
+        if i < ss.len() {
+            let next = ss[i].0 as usize;
+            stack.push((b, ss, i + 1));
+            if !std::mem::replace(&mut seen[next], true) {
+                stack.push((next, succ(next), 0));
+            }
+        } else {
+            post.push(b);
+        }
+    }
+    let mut out = vec![u32::MAX; n];
+    for (k, b) in post.iter().rev().enumerate() {
+        out[*b] = k as u32;
+    }
+    out
 }

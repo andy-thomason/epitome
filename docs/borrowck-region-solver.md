@@ -477,3 +477,17 @@ Rule that unifies 1-7: **unknown means unconstrained, an error needs a known
 witness chain from two known regions**; each step ships behind the gates
 (std zero errors, accept list zero new, todo list monotone: no line that passed
 may fail).
+
+**Step 3: impl-header implied bounds (active; PARTIAL).**
+Fixed, in `solver/shadow.rs` (`impl_header_parts`): the universal-region graph of an impl method no
+longer ties all of its regions together. The header is read from its tokens: the regions written in one
+part (the trait reference before `for`, the self type) are taken as tied among themselves (a safe
+over-approximation of the implied bounds), regions of different parts are unrelated, `'static` counts
+in the part it is written in. An anonymous region (`'_`, `ImplAnon`) or an unreadable header keeps the old
+tie-everything fallback (accept). Where-clauses of the impl were already in `sig.outlives`. Result:
+`borrowck/ice-on-non-ref-sig-ty` now passes (E0521@13 found; removed from the todo list). Gates: std test
+ok, `check_pass_tests_are_accepted` only the three known failures.
+Not done (next): ADT where-clause implied bounds, GAT/assoc-type declared bounds
+(`escaping-bounds-2`), erased `dyn`/cast/annotation constraints (the step 3 target list), and
+`Callee::Value` calls. The other E0521 todo entries (apit, coroutine, hrtb-implied, check-normalized-sig)
+need those.

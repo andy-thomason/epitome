@@ -178,6 +178,8 @@ struct B<'a, 'c, 's> {
     inv: Vec<Vec<bool>>,
     loans: Vec<LoanF>,
     contra: std::cell::RefCell<FastMap<Ty, bool>>,
+    /// The body's own signature (its where-clauses are what a call on a type parameter may rely on).
+    env: Option<std::rc::Rc<crate::regions::sig::FnRegions>>,
 }
 
 impl B<'_, '_, '_> {
@@ -518,6 +520,81 @@ impl B<'_, '_, '_> {
             ys.extend(rs.into_iter().map(Sym::Reg));
             ys.iter().flat_map(|y| expand(s, m, pm, y)).collect()
         };
+        // A method of a trait called on a type parameter of the body (`bar.call((&x,))` with
+        // `F: Fn(&'a ())`): the arguments are what the body's own bound says.
+        if let Some(env) = self.env.clone()
+            && let Some(tr) = crate::mono::trait_of(self.cx.r, def)
+            && let Some(Operand::Use(p0)) = args.first()
+        {
+            let tps = self.cx.tcx.all_params(tr);
+            let mut t0 = p0.ty;
+            while let TyKind::Ref(_, i) = self.cx.tcx.kind(t0) {
+                t0 = i;
+            }
+            if mode() >= 3 {
+                emit(format!("env-call {} self={} bounds={:?}", name(self), self.cx.tcx.display(self.cx.r, t0), env.bounds.iter().map(|(s, b)| (s.clone(), b.trait_def)).collect::<Vec<_>>()));
+            }
+            if let TyKind::Param(pp) = self.cx.tcx.kind(t0) {
+                for (subj, b) in &env.bounds {
+                    if !(matches!(subj, RTy::Param(q) if *q == pp) && b.trait_def == tr) {
+                        continue;
+                    }
+                    if mode() >= 3 {
+                        emit(format!("env-bound match trait={:?} inputs={:?} tps={:?} bargs={:?}", tr, sig.inputs, tps, b.args));
+                    }
+                    for (inp, op) in sig.inputs.iter().zip(args).skip(1) {
+                        let RTy::Param(q) = inp else { continue };
+                        let Some(ix) = tps.iter().position(|x| x == q) else { continue };
+                        let Some(RArg::Ty(bt)) = ix.checked_sub(1).and_then(|i| b.args.get(i)) else { continue };
+                        let Some((p, (st, len))) = self.operand(op) else { continue };
+                        let mut d = Vec::new();
+                        desc(self.cx, bt, p.ty, &mut d);
+                        if d.len() != len as usize {
+                            continue;
+                        }
+                        for (k, y) in d.iter().enumerate() {
+                            if let [Sym::Reg(r)] = y[..]
+                                && let Some(&u) = self.uni.get(&r)
+                            {
+                                self.edge(st + k as u32, u, node);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // The types in a where-clause are well-formed: `&'r T` there means `T: 'r`
+        // (`&'static S: Static` gives `S: 'static`).
+        fn wf(t: &RTy, out: &mut Vec<(Region, RTy)>) {
+            match t {
+                RTy::Ref(r, _, i) => {
+                    out.push((*r, (**i).clone()));
+                    wf(i, out);
+                }
+                RTy::Ptr(_, i) | RTy::Slice(i) | RTy::Array(i) => wf(i, out),
+                RTy::Tuple(ts) => ts.iter().for_each(|t| wf(t, out)),
+                RTy::Adt(_, a) => a.iter().for_each(|x| if let RArg::Ty(t) = x { wf(t, out) }),
+                _ => {}
+            }
+        }
+        for (subj, b) in &sig.bounds {
+            let mut w = Vec::new();
+            wf(subj, &mut w);
+            for a in &b.args {
+                if let RArg::Ty(t) = a {
+                    wf(t, &mut w);
+                }
+            }
+            for (r, inner) in w {
+                if matches!(r, Region::Unknown) {
+                    continue;
+                }
+                let y = get(self, &mut m, r);
+                for x in mentions(self, &mut m, &pm, &inner) {
+                    self.edge(x, y, node);
+                }
+            }
+        }
         // `I: Iterator<Item = X>`: what `X` holds comes from `I`.
         for (subj, b) in &sig.bounds {
             // (Not `FnOnce::Output`: a closure's result does not hold what the closure borrows.)
@@ -599,6 +676,27 @@ fn universals(cx: &Cx<'_, '_>, cfg: &Cfg) -> (FastMap<Region, u32>, Universals, 
     }
     for r in all {
         if r != Region::Unknown {
+            let n = uni.len() as u32;
+            uni.entry(r).or_insert(n);
+        }
+    }
+    // Regions only a where-clause names (`F: Fn(&'a ())`) are universal too: what the body hands
+    // to such a bound must outlive them.
+    let mut from_bounds = Vec::new();
+    for (subj, b) in &sig.bounds {
+        subj.regions(&mut from_bounds);
+        for a in &b.args {
+            if let RArg::Ty(t) = a {
+                t.regions(&mut from_bounds);
+            }
+        }
+    }
+    for (t, r) in &sig.ty_outlives {
+        t.regions(&mut from_bounds);
+        from_bounds.push(*r);
+    }
+    for r in from_bounds {
+        if matches!(r, Region::Param(_)) {
             let n = uni.len() as u32;
             uni.entry(r).or_insert(n);
         }
@@ -688,7 +786,7 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
             v
         })
         .collect();
-    let mut b = B { cx, cfg, uni, nu, start, nv, edges: Vec::new(), base, np, inv, loans: Vec::new(), contra: Default::default() };
+    let mut b = B { cx, cfg, uni, nu, start, nv, edges: Vec::new(), base, np, inv, loans: Vec::new(), contra: Default::default(), env: sig.clone() };
     // Parameters are their declared regions; the result must fit the declared one.
     if let Some(sig) = &sig
         && sig.inputs.len() == cfg.arg_count
@@ -978,6 +1076,14 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
                 w[i as usize] = matches!(r, Region::Elided(_) | Region::ImplAnon(_) | Region::Bound(_));
             }
             if let Some(sig) = &sig {
+                // (A region only a where-clause names: what it implies is not read.)
+                let mut in_sig = Vec::new();
+                sig.inputs.iter().chain(std::iter::once(&sig.output)).for_each(|t| t.regions(&mut in_sig));
+                for (r, &i) in &b.uni {
+                    if !in_sig.contains(r) && *r != Region::Static {
+                        w[i as usize] = true;
+                    }
+                }
                 fn inside(t: &RTy, in_adt: bool, out: &mut Vec<Region>) {
                     match t {
                         RTy::Ref(r, _, i) => {

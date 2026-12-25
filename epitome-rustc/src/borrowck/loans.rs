@@ -2006,9 +2006,10 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                 // what holds it, is in its way.
                 if matches!(acc.kind, Kind::Write | Kind::MutBorrow | Kind::Reserve)
                     && (acc.place.proj.len() <= loan.place.proj.len()
-                        || self.cfg.tested.iter().any(|t| {
+                        || acc.kind == Kind::Write && self.cfg.tested.iter().any(|t| {
                             t.local == loan.place.local
                                 && t.proj.starts_with(&loan.place.proj)
+                                && acc.place.proj.len() > loan.place.proj.len()
                                 && acc.place.proj.len() <= t.proj.len()
                                 && self.overlap(t, &acc.place, false)
                         }))

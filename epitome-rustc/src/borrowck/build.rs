@@ -2283,7 +2283,6 @@ impl<'a, 's> Builder<'a, 's> {
             let arm_dest = holder.clone().unwrap_or_else(|| dest.clone());
             self.push_scope(true);
             let mark = self.binds.len();
-            self.match_pat(ak[0], scrut.clone(), Some(next))?;
             // (Which arm runs is not known to the checker: any arm may be
             // skipped, as if its pattern did not match.)
             if self.cur.is_some() {
@@ -2292,6 +2291,7 @@ impl<'a, 's> Builder<'a, 's> {
                 self.branch(c, cont, next, arm);
                 self.at(cont);
             }
+            self.match_pat(ak[0], scrut.clone(), Some(next))?;
             let mut i = 1;
             if let Some(&g) = ak.get(1)
                 && self.ast.kind(g) == Kind::Guard

@@ -585,3 +585,12 @@ arguments must be copied into the cfg); 5.4 GAT declared bounds (`RTy::Proj` nee
 type's DefId).
 Gates for 5.1: std test ok (solver on 10.9/11.5/14.6 s, off 10.6/12.2/11.3 s, noisy machine: about +8%);
 `check_pass_tests_are_accepted`: 4269 pass, only the three known failures; no new solver rejections.
+
+*5.1b Constants of `fn` type.* `Callee::Value(Operand::Const(text, _))` for a `const FUN: fn(&'static ())`
+(also associated consts, through `typeck::tables.consts`): `Cfg::const_defs` (text -> item, the second
+build hook) gives the item, `sig::item_ty` its declared type (now also for `AssocConst`), and `callable_sig`
+the `fn` pointer signature. If one text names two different items the call is dropped. Fixed:
+`nll/user-annotations/constant-in-expr-inherent-2` (4 x E0597). Table: E0597 found 1/41 -> 1/37 missing
+(5 errors fewer to find, the 4 found are removed from the todo list; the E0597 row counts only remaining entries).
+Not done in this PR (next, in order): closure signatures and closure-body requirements (5.2), user
+annotations/explicit region arguments and erased `dyn` bounds (5.3), assoc-type DefId in `RTy::Proj` (5.4).

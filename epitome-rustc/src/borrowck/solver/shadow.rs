@@ -531,7 +531,19 @@ impl B<'_, '_, '_> {
     /// The signature of a callee that is a value (`f(x)` with `f: &dyn Fn(&'static u8)`, a `fn`
     /// pointer, `F: Fn(&'a T)`), where the declared type of the value is known.
     fn value_sig(&self, o: &Operand) -> Option<std::rc::Rc<crate::regions::sig::FnRegions>> {
-        let Operand::Use(p) = o else { return None };
+        let p = match o {
+            Operand::Use(p) => p,
+            Operand::Const(text, _) => {
+                // (A constant named by text: only if every use of the text names one item.)
+                let mut ds = self.cfg.const_defs.iter().filter(|(t, _)| t == text).map(|(_, d)| *d);
+                let d = ds.next()?;
+                if ds.any(|x| x != d) {
+                    return None;
+                }
+                let t = crate::regions::sig::item_ty(self.cx.crates, self.cx.r, self.cx.tcx, d)?;
+                return self.callable_sig(&t, false);
+            }
+        };
         self.callable_sig(&self.place_rty(p)?, false)
     }
 

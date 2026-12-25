@@ -238,7 +238,7 @@ impl<'a, 's> Builder<'a, 's> {
             types: &cx.res.types[k as usize][file as usize],
             k,
             file,
-            cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new(), thread_locals: Vec::new(), fakes: Vec::new(), tested: Vec::new(), guard_locals: Vec::new(), promoted_temps: Vec::new(), super_lets: Vec::new(), cell_temps: Vec::new(), move_closures: Vec::new(), async_blocks: Vec::new(), moved_caps: Vec::new(), async_closures: Vec::new(), fn_paths: Vec::new(), call_paths: Vec::new(), static_defs: Vec::new() },
+            cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new(), thread_locals: Vec::new(), fakes: Vec::new(), tested: Vec::new(), guard_locals: Vec::new(), promoted_temps: Vec::new(), super_lets: Vec::new(), cell_temps: Vec::new(), move_closures: Vec::new(), async_blocks: Vec::new(), moved_caps: Vec::new(), async_closures: Vec::new(), fn_paths: Vec::new(), call_paths: Vec::new(), static_defs: Vec::new(), const_defs: Vec::new() },
             static_pats: Vec::new(),
             cur: None,
             scopes: Vec::new(),
@@ -861,6 +861,13 @@ impl<'a, 's> Builder<'a, 's> {
             Kind::Paren => self.const_operand(kids[0])?,
             Kind::PathExpr => {
                 let t = self.ty(n)?;
+                if let Some(&(d, _)) = self.tables.consts.get(&n) {
+                    self.cfg.const_defs.push((self.text(n), d));
+                } else if let Some(Res::Def(d)) = self.res(kids[0])
+                    && matches!(self.cx.r.defs[d.0 as usize].kind, DefKind::Const | DefKind::AssocConst)
+                {
+                    self.cfg.const_defs.push((self.text(n), *d));
+                }
                 match self.res(kids[0]) {
                     Some(Res::Local(_)) => None,
                     _ if self.tables.consts.contains_key(&n) => Some(Operand::Const(self.text(n), t)),

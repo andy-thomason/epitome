@@ -87,7 +87,6 @@ nll/polonius/lending-iterator-sanity-checks.rs#polonius: no diagnostics (missing
 nll/polonius/nll-legacy-unnecessary-error.rs#legacy: no diagnostics (missing E0506@20)
 nll/polonius/nll-problem-case-3-issue-68934.rs#nll: no diagnostics (missing E0505@36)
 nll/relate_tys/var-appears-twice.rs: no diagnostics (missing E0597@20)
-nll/user-annotations/constant-in-expr-inherent-2.rs: no diagnostics (missing E0597@23 E0597@24 E0597@25 E0597@26)
 nll/user-annotations/method-ufcs-1.rs: no diagnostics (missing E0597@51)
 nll/user-annotations/method-ufcs-2.rs: no diagnostics (missing E0597@51)
 nll/user-annotations/normalization.rs: no diagnostics (missing E0597@10 E0597@13)

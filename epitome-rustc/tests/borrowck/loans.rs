@@ -361,3 +361,50 @@ fn may_dangle_manually_drop() {
     x = 2;
     take(x);
 }
+
+// A path written with `'static` in a type argument fixes the type for the
+// other arguments of the call.
+enum Opt<T> {
+    Some(T),
+    None,
+}
+fn same<T>(_: T, _: T) {}
+
+fn annotated_path_shares_type<'a>(d: &'a u32) {
+    let c = 66;
+    same(Opt::Some(core::cell::Cell::new(&c)), Opt::None::<core::cell::Cell<&u32>>);
+    same(
+        Opt::Some(core::cell::Cell::new(&c)), //~ E0597
+        Opt::None::<core::cell::Cell<&'static u32>>,
+    );
+    same(Opt::Some(core::cell::Cell::new(d)), Opt::None::<core::cell::Cell<&'a u32>>);
+}
+
+// A path with a written lifetime, bound outside a closure and called in it.
+fn annotated_fn_across_closure<'a>(_: &'a u32) {
+    let f = Wrap::<&'a u32>;
+    let _g = || {
+        let c = 66;
+        f(&c); //~ E0597
+    };
+}
+
+// The self type and the trait arguments of a qualified path.
+trait Tr<T>: Sized {
+    fn m(self, _a: T) {}
+}
+impl<T, U> Tr<U> for T {}
+
+fn qualified_path_annotations<'a>(_d: &'a u32) {
+    let a = 22;
+    let b = 44;
+    <&'a u32 as Tr<_>>::m(&a, b); //~ E0597
+    <_ as Tr<&'a u32>>::m(a, &b); //~ E0597
+}
+
+// A reference to a function with written type arguments, called.
+fn ref_to_annotated_fn<'a>() {
+    let x = 0;
+    let f = &drop::<&'a i32>;
+    f(&x); //~ E0597
+}

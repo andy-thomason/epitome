@@ -1681,6 +1681,21 @@ impl<'a, 's> Builder<'a, 's> {
     fn call_expr(&mut self, n: NodeId, kids: &[NodeId], dest: &Place) -> R<()> {
         let tcx = self.tcx();
         let arg_nodes = self.kids(kids[1]);
+        // (`let f = &drop::<&'a T>; f(..)`: a call of the function, with what the path says.)
+        if let Ok(ct) = self.ty(kids[0])
+            && let TyKind::Ref(_, inner) = tcx.kind(ct)
+            && let TyKind::FnDef(d, l) = tcx.kind(inner)
+            && self.cx.r.defs[d.0 as usize].kind == DefKind::Fn
+            && self.ast.kind(kids[0]) == Kind::PathExpr
+            && let Some(Res::Local(lp)) = self.ast.children(kids[0]).first().and_then(|&path| self.res(path))
+            && let Ok(pl) = self.place_of_local(*lp)
+            && let Some(&(_, pn)) = self.cfg.fn_paths.iter().find(|x| x.0 == pl.local)
+        {
+            let args = self.operands(&arg_nodes)?;
+            self.cfg.call_paths.push((n, pn));
+            self.call_into(Callee::Fn(d, l), args, dest, n);
+            return Ok(());
+        }
         if let Some(&(m, margs)) = self.tables.methods.get(&n) {
             // Through the `Fn` traits: `f(a, b)` is `Fn::call(&f, (a, b))`.
             let mut name = self.cx.r.defs[m.0 as usize].name;
@@ -1749,6 +1764,26 @@ impl<'a, 's> Builder<'a, 's> {
                 && let Some(&(_, pn)) = self.cfg.fn_paths.iter().find(|x| x.0 == pl.local)
             {
                 self.cfg.call_paths.push((n, pn));
+            } else if self.ast.kind(kids[0]) == Kind::PathExpr
+                && self.cfg.closure.is_some()
+                && let Some(p) = self.ast.children(kids[0]).first().and_then(|&path| self.res(path))
+                && let Res::Local(lp) = p
+                && let Some(&decl) = {
+                    let k = self.canon(*lp);
+                    self.upvars.get(&k).map(|_| lp)
+                }
+            {
+                // (A `let f = S::<&'a u32>;` of the enclosing body, called here.)
+                let ast = self.ast;
+                let init = (0..ast.nodes.len() as u32).map(NodeId).find_map(|x| {
+                    let c = ast.children(x);
+                    (ast.kind(x) == Kind::LetStmt && c.first() == Some(&decl) && c.len() >= 2).then(|| *c.last().unwrap())
+                });
+                if let Some(i) = init
+                    && ast.kind(i) == Kind::PathExpr
+                {
+                    self.cfg.call_paths.push((n, i));
+                }
             }
         }
         match tcx.kind(ct) {

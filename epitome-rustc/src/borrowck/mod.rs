@@ -127,6 +127,10 @@ impl Session {
                             if std::env::var_os("EPITOME_NO_LOANS").is_none() {
                                 v.extend(loans::check(&lcx, cfg, &mut solver, &|n| ast.is_original(n) || written_by_caller(ast, n)));
                                 solver::shadow::observe(self, ast, &lcx, cfg, &mut solver, &v);
+                                if solver::shadow::active() {
+                                    let extra = solver::shadow::active_errors(self, ast, &lcx, cfg, &mut solver, &v);
+                                    v.extend(extra);
+                                }
                             }
                             v
                         }))

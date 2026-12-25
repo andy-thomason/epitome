@@ -116,6 +116,32 @@ pub fn observe(sess: &Session, ast: &Ast<'_>, cx: &Cx<'_, '_>, cfg: &Cfg, solver
     }
 }
 
+/// Active mode (default; `EPITOME_REGION_SOLVER=0` turns it off): the solver's E0597 and E0515
+/// errors are added to the old checker's in a body where the old checker has none of that code (rustc reports one error per local, a node here is not).
+pub fn active() -> bool {
+    static M: OnceLock<bool> = OnceLock::new();
+    *M.get_or_init(|| std::env::var("EPITOME_REGION_SOLVER").as_deref() != Ok("0"))
+}
+
+pub fn active_errors(sess: &Session, ast: &Ast<'_>, cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, old: &[Raw]) -> Vec<Raw> {
+    let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| analyze(cx, cfg, solver, &|n| ast.is_original(n))));
+    let Ok(Some(a)) = found else { return Vec::new() };
+    let at = |kind: &ErrorKind, node: NodeId| {
+        let d = sess.diagnostic_at(ast, node, cfg.krate, kind.clone());
+        (d.code, d.line)
+    };
+    let have: Vec<_> = old.iter().map(|r| at(&r.kind, r.node)).collect();
+    let mut out: Vec<Raw> = Vec::new();
+    for (k, n) in a.errors {
+        let (c, l) = at(&k, n);
+        if !matches!(c, Code::E0597 | Code::E0515) || have.iter().any(|h| h.0 == c) || out.iter().any(|r| at(&r.kind, r.node) == (c, l)) {
+            continue;
+        }
+        out.push(Raw { kind: k, node: n, local: None, sub: 0, key: 0 });
+    }
+    out
+}
+
 /// Called once, after the last body.
 pub fn finish() {
     if mode() == 0 {

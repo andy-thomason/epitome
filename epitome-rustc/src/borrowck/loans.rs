@@ -339,7 +339,7 @@ pub(crate) fn desc(cx: &Cx, t: &RTy, ty: Ty, out: &mut Vec<Vec<Sym>>) {
     out.resize(start + want, Vec::new());
 }
 
-fn params(t: &RTy, out: &mut Vec<Sym>) {
+pub(crate) fn params(t: &RTy, out: &mut Vec<Sym>) {
     let args = |a: &[RArg], out: &mut Vec<Sym>| {
         for x in a {
             if let RArg::Ty(t) = x {

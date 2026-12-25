@@ -691,3 +691,21 @@ Not done: `hrtb-implied-1/2/3` (`for<'a> I::Item<'a>: Debug` as "for all 'a", a 
 of paths and turbofish types in the cfg) was not started.
 Gates: std ok; `check_pass_tests_are_accepted` 4269 pass, only the three known failures; std test solver off/on x3:
 6.90/6.75/8.11 vs 8.37/7.09/7.36 s (about +6%).
+
+*5.5 Explicit types of calls (infrastructure; no todo entry changes).* No typeck change was needed: the solver reads the
+written types from the AST of the call node (as `user_args` does for the old checker). `B::user_types` collects the turbofish
+type arguments and the `<T as Trait<X>>` qself arguments of a call, lowers each with `sig::annot_ty` and keeps those that name
+`'static` or a lifetime of the function; `call_sig` ties the slots of the callee's parameter to those universals (both ways).
+For a trait method resolved to an impl, the trait method's signature is used when such types exist (they are written for it).
+Also in `call_sig`: `T: 'r` for a type parameter now gives edges from every slot of the type given for `T` to `'r` (before only
+region-only subjects were read), and `U: TryAsDynCompatible<'a>` (a built-in impl: `dyn Trait + 'd` implements it only for
+`'a == 'd`) ties `'a` to `U`'s object region. Closure bodies are skipped.
+Result: `method-ufcs-1/2` now give the E0597 of the non-closure functions but the todo entry is the closure one (`@51`, a capture:
+out of scope, see 5.2b); `any_static` and `static_method_bound` have the edge `'1 -> 'static` in the solver, but the
+parameter is an *elided* region (`a: &Payload`), which the universal check treats as weak (never E0521). Letting an elided region
+that must outlive `'static` give E0521 was tried and gave std false positives (reverted): the elided weak rule hides cases where
+implied bounds are not read. The E0521-vs-E0597 split therefore stays. `normalization`, `issue-55511` (a pattern const),
+`var-appears-twice` (an alias whose `_` argument must be one shared region; here it is `Unknown`, dropped),
+`local-outlives-static-via-hrtb`, `issue-44454-2` and `issue-74684-1` (normalising GAT equalities) were not reached.
+Gates: std ok; `check_pass_tests_are_accepted` 4269 pass, the three known failures only; std test solver off/on x3:
+10.04/10.18/10.60 vs 10.56/11.13/10.94 s (+6%).

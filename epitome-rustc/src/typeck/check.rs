@@ -395,6 +395,13 @@ pub(super) struct FnCtxt<'a, 's> {
     pat_derefs: FastMap<NodeId, u32>,
     /// `#![feature(deref_patterns)]`: a pattern of what a `Box` holds matches the `Box`.
     deref_patterns: bool,
+    /// `#![feature(pin_ergonomics)]`: `Pin<&mut T>` is matched as the `&mut T` it holds.
+    pin_ergonomics: bool,
+    /// Inside a pattern matched through a `Pin<&mut T>` (`pin_ergonomics`): bindings by reference are `Pin`s.
+    pin_peeled: Option<Mutbl>,
+    /// `#![feature(ref_pat_eat_one_layer_2024)]` (not its `_structural`
+    /// form): a `&` pattern may match a `&mut`, and eats an inherited reference.
+    ref_pat_eat: bool,
     bindings: FastMap<NodeId, BindingMode>,
     /// The patterns of the parameters, whose types are judged with the
     /// signature.
@@ -505,6 +512,15 @@ impl<'a, 's> FnCtxt<'a, 's> {
             deref_patterns: crates[k as usize].files.first().is_some_and(|f| {
                 let a = &f.ast;
                 a.children(a.root).iter().any(|&c| a.kind(c) == Kind::InnerAttribute && a.text(c).contains("deref_patterns"))
+            }),
+            pin_peeled: None,
+            pin_ergonomics: crates[k as usize].files.first().is_some_and(|f| {
+                let a = &f.ast;
+                a.children(a.root).iter().any(|&c| a.kind(c) == Kind::InnerAttribute && a.text(c).contains("pin_ergonomics"))
+            }),
+            ref_pat_eat: crates[k as usize].files.first().is_some_and(|f| {
+                let a = &f.ast;
+                a.children(a.root).iter().any(|&c| a.kind(c) == Kind::InnerAttribute && a.text(c).contains("ref_pat_eat_one_layer_2024") && !a.text(c).contains("_structural"))
             }),
             bindings: FastMap::default(),
             param_pats: FastSet::default(),
@@ -2032,7 +2048,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 // arguments may be settled by the one impl that fits.
                 if let Some(tr) = self.trait_of(d) {
                     let n = tcx.all_params(tr).len().min(args.len());
-                    if n > 1 && args[1..n].iter().any(|&a| tcx.has_infer(self.infer.resolve(a))) {
+                    if n >= 1 && (args[1..n].iter().any(|&a| tcx.has_infer(self.infer.resolve(a))) || n == 1 && tcx.has_infer(self.infer.resolve(args[0]))) {
                         self.pending_traits.push((args[0], tr, tcx.list(args[1..n].to_vec())));
                     }
                 }
@@ -5175,12 +5191,36 @@ impl<'a, 's> FnCtxt<'a, 's> {
             *self.pat_derefs.entry(p).or_default() += 1;
             return self.pat(p, inner, bm, true);
         }
+        // `pin_ergonomics`: a constructor pattern of a `#[pin_v2]` type
+        // matches through a `Pin<&mut T>` to the `T`, its bindings `Pin`s.
+        if self.pin_ergonomics
+            && matches!(kind, Kind::TupleStructPat | Kind::StructPat)
+            && let TyKind::Adt(a, l) = tcx.kind(self.infer.shallow(t))
+            && Some(a) == self.lang("pin")
+            && let TyKind::Ref(m, inner) = tcx.kind(self.infer.shallow(tcx.tys(l)[0]))
+        {
+            let pk = self.kids(p);
+            let head = match pk.first().and_then(|&c| self.res(c)) {
+                Some(&Res::Def(d)) => match self.r.defs[d.0 as usize].kind {
+                    DefKind::Variant => tcx.generics[d.0 as usize].parent,
+                    DefKind::Struct => Some(d),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if head.is_some_and(|h| h != a) {
+                let was = self.pin_peeled.replace(m);
+                self.pat(p, inner, m, true);
+                self.pin_peeled = was;
+                return;
+            }
+        }
         // `deref_patterns`: a slice or constructor pattern matches through a
         // smart pointer to the value it describes.
         if self.deref_patterns
             && matches!(kind, Kind::SlicePat | Kind::TupleStructPat | Kind::StructPat)
             && let TyKind::Adt(a, _) = tcx.kind(self.infer.shallow(t))
-            && Some(a) != self.lang("pin")
+            && (Some(a) != self.lang("pin") || !self.pin_ergonomics)
         {
             let head = if kind != Kind::SlicePat {
                 let pk = self.kids(p);
@@ -5254,6 +5294,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     BindingMode::Value
                 };
                 let bt = match mode {
+                    BindingMode::Ref(m) if self.pin_peeled == Some(m) && !has_ref => {
+                        let r = self.mk(TyKind::Ref(m, t));
+                        tcx.pin(r)
+                    }
                     BindingMode::Ref(m) => self.mk(TyKind::Ref(m, t)),
                     BindingMode::Value => t,
                 };
@@ -5293,8 +5337,34 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let inner = *kids.last().unwrap();
                 let keyword = |k: &str| kids.iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == k);
                 let m = if keyword("mut") { Mutbl::Mut } else { Mutbl::Not };
+                // `ref_pat_eat_one_layer_2024`: in edition 2024, under an
+                // inherited reference, `&` matches it (not the value's own
+                // type), and the bindings inside bind by value again.
+                if self.ref_pat_eat
+                    && by_ref
+                    && !keyword("pin")
+                    && (self.env.crates[self.k as usize].edition >= crate::lexer::Edition::E2024
+                        || !matches!(tcx.kind(self.infer.shallow(t)), TyKind::Ref(..)))
+                {
+                    if m == Mutbl::Mut && bm == Mutbl::Not {
+                        self.err(p, ErrorKind::RefPatternNotRef);
+                    }
+                    self.pat(inner, t, Mutbl::Not, false);
+                    return;
+                }
                 let it = self.infer.fresh();
                 let rt = self.mk(TyKind::Ref(m, it));
+                // `&` may match a `&mut` too.
+                if self.ref_pat_eat
+                    && m == Mutbl::Not
+                    && let TyKind::Ref(Mutbl::Mut, x) = tcx.kind(self.infer.shallow(t))
+                {
+                    self.pat(inner, x, Mutbl::Not, false);
+                    return;
+                }
+                // A type-alias `impl Trait` this body defines is its hidden
+                // type, which the pattern says is a reference.
+                let t = if matches!(tcx.kind(self.infer.shallow(t)), TyKind::Opaque(..)) { self.reveal_defined(self.infer.shallow(t)) } else { t };
                 // `&pin mut p`: through a `Pin<&mut T>`.
                 let rt = if keyword("pin") { tcx.pin(rt) } else { rt };
                 if !self.infer.unify(rt, t) {

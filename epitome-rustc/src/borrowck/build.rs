@@ -2327,7 +2327,8 @@ impl<'a, 's> Builder<'a, 's> {
             self.extending = false;
             let p = p?;
             // `let _ = r;` of a reference still reads `r` (keeps its loan live).
-            if self.ast.kind(pat) == Kind::WildPat && matches!(self.tcx().kind(p.ty), TyKind::Ref(..)) {
+            // (So does `let _ = *r;`: the place is mentioned, and `r` is used.)
+            if self.ast.kind(pat) == Kind::WildPat && (matches!(self.tcx().kind(p.ty), TyKind::Ref(..)) || p.proj.contains(&Proj::Deref)) {
                 let d = self.temp(self.usize_ty(), s);
                 self.assign(&d, Rvalue::Discriminant(p.clone()), s);
             }

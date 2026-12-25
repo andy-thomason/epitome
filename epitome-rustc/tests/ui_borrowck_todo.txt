@@ -60,7 +60,6 @@ inline-const/const-expr-lifetime-err.rs: no diagnostics (missing E0597@20)
 inline-const/dont-eval-const-block-during-promotion.rs#fail: no diagnostics (missing E0716@48 E0716@50 E0716@52)
 iterators/generator_capture_.rs: before borrowck: type check: call of something that is not a function
 iterators/generator_capture_fail.rs: before borrowck: type check: call of something that is not a function
-match/privately-uninhabited-issue-137999.rs: no diagnostics (missing E0503@25)
 nll/check-normalized-sig-for-wf.rs#current: no diagnostics (missing E0521@19 E0521@27 E0597@11)
 nll/check-normalized-sig-for-wf.rs#next: no diagnostics (missing E0521@19 E0521@27 E0597@11)
 nll/closure-requirements/propagate-multiple-requirements.rs: no diagnostics (missing E0597@15)

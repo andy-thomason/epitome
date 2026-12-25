@@ -707,7 +707,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let mut stack = vec![pat];
         let mut moves = false;
         while let Some(q) = stack.pop() {
-            if ast.kind(q) == Kind::IdentPat && !ast.tokens_of(q).iter().any(|t| t.0 == "ref") {
+            if ast.kind(q) == Kind::IdentPat && self.res(q).is_none() && !ast.tokens_of(q).iter().any(|t| t.0 == "ref") {
                 let ty = self.types.get(&q).copied().map(|t| self.infer.resolve(t));
                 moves |= match (ty, copy) {
                     (Some(t), Some(cp)) => !matches!(self.tcx.kind(t), TyKind::Ref(Mutbl::Not, _)) && !self.select(t, cp, &[], 0).holds(),

@@ -133,8 +133,13 @@ pub fn active_errors(sess: &Session, ast: &Ast<'_>, cx: &Cx<'_, '_>, cfg: &Cfg, 
     };
     let have: Vec<_> = old.iter().map(|r| at(&r.kind, r.node)).collect();
     let mut out: Vec<Raw> = Vec::new();
+    // (Return type notation, `T: Trait<method(..): 'static>`, is not read: no conflict errors where it is written.)
+    let mut rtn = None;
     for (k, n) in a.errors {
         let (c, l) = at(&k, n);
+        if CONFLICTS.contains(&c) && *rtn.get_or_insert_with(|| ast.tokens.windows(5).any(|w| w[0].0 == "(" && w[1].0 == "." && w[2].0 == "." && w[3].0 == ")" && w[4].0 == ":")) {
+            continue;
+        }
         if !matches!(c, Code::E0597 | Code::E0515 | Code::E0713 | Code::E0521 | Code::E0716 | Code::E0499 | Code::E0502 | Code::E0503 | Code::E0505 | Code::E0506) || have.contains(&(c, l)) || (CONFLICTS.contains(&c) && have.iter().any(|h| CONFLICTS.contains(&h.0) && h.1 == l)) || (c != Code::E0515 && have.iter().any(|h| h.0 == c)) || out.iter().any(|r| at(&r.kind, r.node) == (c, l)) {
             continue;
         }
@@ -1496,6 +1501,7 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
             succ_blocks(bl as usize).into_iter().map(|s| b.base[s.0 as usize]).collect()
         }
     };
+    let skip_scopes = b.env.as_ref().is_some_and(|sg| sg.ty_outlives.iter().any(|(t, _)| !matches!(t, RTy::Param(_))));
     let mut nloans = 0;
     for l in &b.loans {
         let p = &l.place;
@@ -1603,6 +1609,11 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
         let escapes = owned && !ends.is_empty();
         if escapes {
             report(true, false, &mut errors);
+        }
+        // (A where-clause that bounds an associated type or opaque result by a region, such as
+        // `for<'a> T::Assoc<'a>: 'static`, is not read: what the call returns holds no loan.)
+        if skip_scopes {
+            continue;
         }
         // Where it is in scope.
         let mut seen = BitSet::new(np as usize);

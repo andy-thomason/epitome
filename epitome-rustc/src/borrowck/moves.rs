@@ -613,7 +613,9 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
                 return;
             }
             if let Some(Proj::Subslice(_, _, _, e)) = p.proj.last()
-                && self.sub_paths(p).is_some()
+                && (self.sub_paths(p).is_some()
+                    // (Of an array behind a reference: a move out of it.)
+                    || !self.in_closure_env(p) && p.proj.contains(&Proj::Deref) && matches!(self.tcx.kind(self.type_before(p, p.proj.len() - 1)), TyKind::Array(..)))
             {
                 // (An array's part has a size: it moves unless its elements copy.)
                 if self.is_copy(*e) {

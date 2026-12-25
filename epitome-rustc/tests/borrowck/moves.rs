@@ -178,3 +178,8 @@ fn unreachable_after_never() {
     loop {}
     x;
 }
+
+fn subarray_out_of_a_ref(a: &[S; 4]) -> [S; 2] {
+    let [_, s @ .., _] = *a; //~ E0508
+    s
+}

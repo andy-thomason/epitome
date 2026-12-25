@@ -62,6 +62,7 @@ pub struct Cx<'a, 's> {
     reqs: RefCell<FastMap<ClosureId, Vec<Req>>>,
     sigs: RefCell<FastMap<DefId, Option<Rc<FnRegions>>>>,
     fields: RefCell<FastMap<DefId, Option<Rc<Vec<Vec<RTy>>>>>>,
+    adt_bnds: RefCell<FastMap<DefId, Option<Rc<sig::FnRegions>>>>,
     counts: RefCell<FastMap<Ty, u32>>,
 }
 
@@ -98,7 +99,7 @@ fn cx_param_slots(cx: &Cx<'_, '_>, t: Ty, out: &mut Vec<bool>) {
 
 impl<'a, 's> Cx<'a, 's> {
     pub fn new(tcx: &'a TyCtxt<'s>, r: &'a Resolver<'s>, crates: &'a [ParsedCrate<'s>], var: &'a Variances, closures: &'a FastMap<ClosureId, Vec<UpvarUse>>, hr: &'a FastMap<ClosureId, Vec<bool>>, hr_tys: &'a FastMap<ClosureId, Vec<RTy>>) -> Self {
-        Cx { tcx, r, crates, var, closures, hr, hr_tys, polonius: Vec::new(), ties: FastSet::default(), reqs: Default::default(), sigs: Default::default(), fields: Default::default(), counts: Default::default() }
+        Cx { tcx, r, crates, var, closures, hr, hr_tys, polonius: Vec::new(), ties: FastSet::default(), reqs: Default::default(), sigs: Default::default(), fields: Default::default(), adt_bnds: Default::default(), counts: Default::default() }
     }
 
     pub(crate) fn sig(&self, d: DefId) -> Option<Rc<FnRegions>> {
@@ -107,6 +108,11 @@ impl<'a, 's> Cx<'a, 's> {
 
     pub(crate) fn adt_fields(&self, d: DefId) -> Option<Rc<Vec<Vec<RTy>>>> {
         self.fields.borrow_mut().entry(d).or_insert_with(|| sig::adt_fields(self.crates, self.r, self.tcx, d).map(Rc::new)).clone()
+    }
+
+    /// What the ADT `d` declares about its parameters (`struct S<T: 'static>`).
+    pub(crate) fn adt_bounds(&self, d: DefId) -> Option<Rc<sig::FnRegions>> {
+        self.adt_bnds.borrow_mut().entry(d).or_insert_with(|| sig::adt_bounds(self.crates, self.r, self.tcx, d).map(Rc::new)).clone()
     }
 
     /// Whether the item `d` (an associated type) declares a lifetime parameter.

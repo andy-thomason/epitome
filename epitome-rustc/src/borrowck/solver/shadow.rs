@@ -134,7 +134,7 @@ pub fn active_errors(sess: &Session, ast: &Ast<'_>, cx: &Cx<'_, '_>, cfg: &Cfg, 
     let mut out: Vec<Raw> = Vec::new();
     for (k, n) in a.errors {
         let (c, l) = at(&k, n);
-        if !matches!(c, Code::E0597 | Code::E0515 | Code::E0713 | Code::E0521) || have.contains(&(c, l)) || (c != Code::E0515 && have.iter().any(|h| h.0 == c)) || out.iter().any(|r| at(&r.kind, r.node) == (c, l)) {
+        if !matches!(c, Code::E0597 | Code::E0515 | Code::E0713 | Code::E0521 | Code::E0716) || have.contains(&(c, l)) || (c != Code::E0515 && have.iter().any(|h| h.0 == c)) || out.iter().any(|r| at(&r.kind, r.node) == (c, l)) {
             continue;
         }
         out.push(Raw { kind: k, node: n, local: None, sub: 0, key: 0, upvar: None });
@@ -615,24 +615,67 @@ impl B<'_, '_, '_> {
         }
         // The types in a where-clause are well-formed: `&'r T` there means `T: 'r`
         // (`&'static S: Static` gives `S: 'static`).
-        fn wf(t: &RTy, out: &mut Vec<(Region, RTy)>) {
+        fn wf(cx: &Cx<'_, '_>, refs: bool, t: &RTy, out: &mut Vec<(Region, RTy)>) {
             match t {
                 RTy::Ref(r, _, i) => {
-                    out.push((*r, (**i).clone()));
-                    wf(i, out);
+                    if refs {
+                        out.push((*r, (**i).clone()));
+                    }
+                    wf(cx, refs, i, out);
                 }
-                RTy::Ptr(_, i) | RTy::Slice(i) | RTy::Array(i) => wf(i, out),
-                RTy::Tuple(ts) => ts.iter().for_each(|t| wf(t, out)),
-                RTy::Adt(_, a) => a.iter().for_each(|x| if let RArg::Ty(t) = x { wf(t, out) }),
+                RTy::Ptr(_, i) | RTy::Slice(i) | RTy::Array(i) => wf(cx, refs, i, out),
+                RTy::Tuple(ts) => ts.iter().for_each(|t| wf(cx, refs, t, out)),
+                RTy::Adt(d, a) => {
+                    a.iter().for_each(|x| if let RArg::Ty(t) = x { wf(cx, refs, t, out) });
+                    // The ADT's own where-clauses (`struct S<T: 'static>`, `T: 'a`).
+                    if let Some(bs) = cx.adt_bounds(*d)
+                        && !bs.ty_outlives.is_empty()
+                    {
+                        let regs: Vec<Region> = a.iter().filter_map(|x| if let RArg::Region(r) = x { Some(*r) } else { None }).collect();
+                        let others: Vec<&RArg> = a.iter().filter(|x| !matches!(x, RArg::Region(_))).collect();
+                        let ps: Vec<_> = cx.tcx.all_params(*d);
+                        for (subj, r) in &bs.ty_outlives {
+                            let r = match r {
+                                Region::Static => Region::Static,
+                                Region::Param(i) => match regs.get(*i as usize) {
+                                    Some(r) => *r,
+                                    None => continue,
+                                },
+                                _ => continue,
+                            };
+                            if let RTy::Param(p) = subj
+                                && let Some(ix) = ps.iter().position(|q| q == p)
+                                && let Some(RArg::Ty(t)) = others.get(ix).copied()
+                            {
+                                out.push((r, t.clone()));
+                            }
+                        }
+                    }
+                }
                 _ => {}
+            }
+        }
+        // The instantiated argument and result types are well-formed (`S<&'a T>` with `struct S<T: 'static>`).
+        {
+            let mut w = Vec::new();
+            sig.inputs.iter().for_each(|t| wf(self.cx, false, t, &mut w));
+            wf(self.cx, false, &sig.output, &mut w);
+            for (r, inner) in w {
+                if matches!(r, Region::Unknown) {
+                    continue;
+                }
+                let y = get(self, &mut m, r);
+                for x in mentions(self, &mut m, &pm, &inner) {
+                    self.edge(x, y, node);
+                }
             }
         }
         for (subj, b) in &sig.bounds {
             let mut w = Vec::new();
-            wf(subj, &mut w);
+            wf(self.cx, true, subj, &mut w);
             for a in &b.args {
                 if let RArg::Ty(t) = a {
-                    wf(t, &mut w);
+                    wf(self.cx, true, t, &mut w);
                 }
             }
             for (r, inner) in w {
@@ -936,6 +979,15 @@ fn static_annotation(ast: &Ast<'_>, n: NodeId) -> bool {
         return false;
     }
     toks[end + 1..].iter().take(30).take_while(|t| !matches!(t.0, "=" | ";" | ")" | "{")).any(|t| t.0 == "'static")
+}
+
+/// Whether a call is of a `const fn` (its result may be promoted when its arguments are constants:
+/// a call of anything else is a temporary of its own).
+fn is_const_fn(cx: &Cx<'_, '_>, f: &Callee) -> bool {
+    let Callee::Fn(d, _) = f else { return false };
+    let def = &cx.r.defs[d.0 as usize];
+    let ast = &cx.crates[def.krate as usize].files[def.file as usize].ast;
+    ast.children(def.node).iter().any(|&c| ast.kind(c) == crate::ast::Kind::Keyword && ast.token(c).0 == "const")
 }
 
 fn contiguous(m: &[u32]) -> Option<u32> {
@@ -1415,7 +1467,7 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
         .iter()
         .filter_map(|bl| match &cfg.blocks[bl.0 as usize].term {
             // (A call of constants only may be promoted.)
-            Some((Term::Call { dest, args, .. }, _)) if dest.proj.is_empty() && args.iter().any(|a| matches!(a, Operand::Use(p) if !cfg.fn_paths.iter().any(|f| f.0 == p.local) && !matches!(cx.tcx.kind(p.ty), TyKind::FnDef(..) | TyKind::FnPtr(..)))) => Some(dest.local.0),
+            Some((Term::Call { dest, args, func, .. }, _)) if dest.proj.is_empty() && (!is_const_fn(cx, func) || args.iter().any(|a| matches!(a, Operand::Use(p) if !cfg.fn_paths.iter().any(|f| f.0 == p.local) && !matches!(cx.tcx.kind(p.ty), TyKind::FnDef(..) | TyKind::FnPtr(..))))) => Some(dest.local.0),
             _ => None,
         })
         .collect();

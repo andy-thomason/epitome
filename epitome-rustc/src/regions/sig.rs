@@ -1094,6 +1094,43 @@ impl<'c, 's> B<'c, 's> {
     }
 }
 
+/// What an ADT declares about its parameters: `T: 'a` and `'a: 'b` of its generics and `where` clause
+/// (lifetimes are the ADT's own, numbered in order; `Param` is the ADT's own parameter).
+pub fn adt_bounds<'s>(crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt<'s>, d: DefId) -> Option<FnRegions> {
+    let def = &r.defs[d.0 as usize];
+    if !matches!(def.kind, DefKind::Struct | DefKind::Enum | DefKind::Union) {
+        return None;
+    }
+    let (k, f) = (def.krate as usize, def.file as usize);
+    let ast = &crates[k].files[f].ast;
+    let mut b = B {
+        r,
+        crates,
+        tcx,
+        k,
+        file: f,
+        scope: Vec::new(),
+        subst: FastMap::default(),
+        elide_to: None,
+        elided: 0,
+        bound: 0,
+        seen: Vec::new(),
+        inputs: false,
+        under_ref: 0,
+        under_box: 0,
+        self_by_ref: false,
+        tie_output: false,
+        header: None,
+        expanding: Vec::new(),
+    };
+    for (i, (name, _)) in lifetime_params(ast, def.node).into_iter().enumerate() {
+        b.scope.push((name, Region::Param(i as u32)));
+    }
+    let mut out = FnRegions::default();
+    predicates(&mut b, def.node, &mut out);
+    Some(out)
+}
+
 /// The field types of a struct, union or enum, with their regions: one list
 /// per variant. The lifetimes are the ADT's own, numbered in order.
 pub fn adt_fields<'s>(crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt<'s>, d: DefId) -> Option<Vec<Vec<RTy>>> {

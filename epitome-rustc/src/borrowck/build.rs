@@ -2072,7 +2072,7 @@ impl<'a, 's> Builder<'a, 's> {
             match self.ast.kind(s) {
                 Kind::LetStmt => self.let_stmt(s)?,
                 Kind::ExprStmt => {
-                    let Some(&e) = self.ast.children(s).first() else { continue };
+                    let Some(&e) = self.kids(s).first() else { continue };
                     self.push_scope(false);
                     let t = self.ty(e)?;
                     let sink = self.temp(t, s);

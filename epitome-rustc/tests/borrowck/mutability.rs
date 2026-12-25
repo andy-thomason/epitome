@@ -169,3 +169,12 @@ fn pattern_parameter((ref mut a, ref b): (u32, u32)) {}
 fn plain_parameter(x: u32) {
     let y = &mut x; //~ E0596
 }
+
+// An attribute on an expression statement does not hide it.
+fn attributed_statement() {
+    let x = 0;
+    #[allow(unused)]
+    move || {
+        x = 1; //~ E0594
+    };
+}

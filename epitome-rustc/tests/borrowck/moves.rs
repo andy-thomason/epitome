@@ -321,3 +321,12 @@ fn takes_slice<T: ?Sized>(_x: T) {}
 fn slice_by_value(r: &[u8]) {
     takes_slice::<[u8]>(*r); //~ E0508
 }
+
+// A `Copy` impl that needs itself overflows: the type is not `Copy`.
+struct Cyc<T: 'static>(Option<&'static T>);
+impl<T: 'static> Copy for Cyc<T> where Cyc<T>: Copy + Clone {}
+impl<T: 'static> Clone for Cyc<T> {
+    fn clone(&self) -> Self {
+        *self //~ E0507
+    }
+}

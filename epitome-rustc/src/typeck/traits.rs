@@ -678,7 +678,15 @@ impl<'a, 's> FnCtxt<'a, 's> {
             return Select::Ambiguous;
         }
         self.select_nesting += 1;
+        let key = (self.infer.resolve(t), tr);
+        if targs.is_empty() && depth > 0 && self.select_stack.contains(&key) && !self.assumed(t, tr, targs) {
+            self.select_nesting -= 1;
+            self.select_cycle = true;
+            return Select::Ambiguous;
+        }
+        self.select_stack.push(key);
         let sel = self.select_inner(t, tr, targs, depth);
+        self.select_stack.pop();
         self.select_nesting -= 1;
         sel
     }

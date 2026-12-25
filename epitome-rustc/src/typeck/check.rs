@@ -377,6 +377,9 @@ pub(super) struct FnCtxt<'a, 's> {
     pub(super) revealed: Option<&'a crate::hash::FastMap<crate::ty::OpaqueId, Ty>>,
     /// How many `select`s are open, one in another.
     pub(super) select_nesting: u32,
+    /// The `(type, trait)` selections in progress, and whether one came back to itself.
+    pub(super) select_stack: Vec<(Ty, DefId)>,
+    pub(super) select_cycle: bool,
     /// Selecting for a projection's trait: a bound that could be any of
     /// several is not taken (see `select`).
     pub(super) projecting: bool,
@@ -552,6 +555,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
             where_depth: 2,
             revealed: None,
             select_nesting: 0,
+            select_stack: Vec::new(),
+            select_cycle: false,
             projecting: false,
             proj_nest: 0,
             skip_assumed: false,

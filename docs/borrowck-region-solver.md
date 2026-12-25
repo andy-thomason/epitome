@@ -254,6 +254,22 @@ lifetime extension (`pin!`: `self/arbitrary_self_types_pin_getref.rs`,
 Gates: (a) and (b) above are met; (c) is the table above (re-run the script, it is not a CI
 artifact yet); (d) recorded above.
 
+**Step 1a: ADT region flow (shadow only; PARTIAL, this is what was done).**
+Added to `solver/shadow.rs`: field projections of ADT places (`walk` maps a field's slots to the
+ADT's slots with `field_map`, from `adt_fields`; used only when the slots are one contiguous run,
+otherwise the place is unknown and unconstrained) and ADT aggregates (struct/enum constructors:
+per-slot edges from each operand into the destination's slots). Hooks in `loans.rs`: `adt_fields`
+and `lifetimes` made `pub(crate)`. Measured: std 0 solver-only errors, time 0.33 s over 30817
+bodies (as before); the todo table is unchanged from step 0 (entries with errors 171; fixed
+completely 5; E0499 7/25, E0597 1/64, E0515 0/22, E0521 0/14, E0716 0/21; family nll 8/57, borrowck 0/48).
+Conclusion: ADT fields alone do not find more entries, because the sampled E0597/E0515 entries need
+calls through generic trait bounds (`Vec<&[u8]>::extend(I: IntoIterator<Item = &'a [u8]>)`,
+`collect`, closures and `for_each`), i.e. projection normalisation and closure bodies, not fields.
+Not done yet (no behaviour risk, nothing switched over): implied bounds (1), variance of
+contravariant ADTs (3), `super let` (4), closure bodies (5). **No error family is ready to switch
+to the solver in step 1b**: the solver still finds no E0521/E0597/E0515/E0716 entry the checker misses.
+Next, in order: normalised projections in `call` (`desc` for `Proj` signature types), then implied bounds.
+
 **Step 1: 'must outlive' family (target about 50 entries).**
 Universal check and loan-to-universal/`'static`: E0521 (13), E0597/E0716 where
 the borrowed value's region reaches `'static` or a universal (about 30 of the

@@ -214,6 +214,7 @@ impl B<'_, '_, '_> {
         }
         let mut cur = Some((self.start[p.local.0 as usize], self.slots(t)));
         let mut refs = Vec::new();
+        let mut variant = 0u32;
         for pr in &p.proj {
             match pr {
                 Proj::Deref => match cx.tcx.kind(t) {
@@ -228,10 +229,15 @@ impl B<'_, '_, '_> {
                     }
                     _ => cur = None,
                 },
-                Proj::Downcast(_) => {}
+                Proj::Downcast(v) => variant = *v,
                 Proj::Field(_, f) => {
                     cur = match (cur, cx.tcx.kind(t)) {
                         (_, _) if self.slots(*f) == 0 => cur.map(|c| (c.0, 0)),
+                        (Some(c), TyKind::Adt(d, args)) if !cx.is_box(t) => {
+                            let Proj::Field(i, _) = pr else { unreachable!() };
+                            let m = self.field_map(d, args, variant, *i, *f, c.1);
+                            contiguous(&m).map(|first| (c.0 + first, m.len() as u32))
+                        }
                         (Some(c), TyKind::Tuple(l)) => {
                             let Proj::Field(i, _) = pr else { unreachable!() };
                             let tys = cx.tcx.tys(l);
@@ -249,6 +255,47 @@ impl B<'_, '_, '_> {
         }
         let c = cur.filter(|c| c.1 == self.slots(p.ty))?;
         Some((c, refs))
+    }
+
+    /// The slots of field `i` of variant `v` of an ADT value (`n` slots), relative to the value's first slot.
+    fn field_map(&self, d: crate::resolve::DefId, args: crate::ty::List, v: u32, i: u32, fty: Ty, n: u32) -> Vec<u32> {
+        let cx = self.cx;
+        let want = self.slots(fty) as usize;
+        let none = vec![u32::MAX; want];
+        if cx.tcx.lang.get("owned_box") == Some(&d) || cx.r.defs[d.0 as usize].kind == crate::resolve::DefKind::Union {
+            return none;
+        }
+        let Some(fields) = cx.adt_fields(d) else { return none };
+        let Some(rty) = fields.get(v as usize).and_then(|f| f.get(i as usize)) else { return none };
+        let targs = cx.tcx.tys(args);
+        let mut ds = Vec::new();
+        desc(cx, rty, fty, &mut ds);
+        if ds.len() != want {
+            return none;
+        }
+        let nl = cx.lifetimes(d);
+        let mut starts = Vec::new();
+        let mut at = nl;
+        for &a in &targs {
+            starts.push(at);
+            at += cx.slots(a);
+        }
+        if at != n {
+            return none;
+        }
+        ds.into_iter()
+            .map(|syms| match syms.first() {
+                Some(Sym::Reg(Region::Param(k))) if syms.len() == 1 && *k < nl => *k,
+                Some(Sym::Par(p, k)) if syms.len() == 1 => {
+                    let ai = cx.tcx.params[p.0 as usize].index as usize;
+                    match starts.get(ai) {
+                        Some(s) if s + k < n => s + k,
+                        _ => u32::MAX,
+                    }
+                }
+                _ => u32::MAX,
+            })
+            .collect()
     }
 
     /// Whether a type has a contravariant argument somewhere (not modelled: it is left unconstrained).
@@ -327,6 +374,20 @@ impl B<'_, '_, '_> {
                     for (r, off, n) in rs {
                         if let Some((_, r)) = r {
                             self.relate(r, (dr.0 + off, n), dl, node);
+                        }
+                    }
+                }
+            }
+            Rvalue::Aggregate(AggKind::Adt(d, v, args), ops) => {
+                for (fi, o) in ops.iter().enumerate() {
+                    let Some((p, r)) = self.operand(o) else { continue };
+                    let m = self.field_map(*d, *args, *v, fi as u32, p.ty, dr.1);
+                    if m.len() != r.1 as usize {
+                        continue;
+                    }
+                    for (k, &t) in m.iter().enumerate() {
+                        if t != u32::MAX {
+                            self.relate((r.0 + k as u32, 1), (dr.0 + t, 1), dl, node);
                         }
                     }
                 }
@@ -502,6 +563,11 @@ fn universals(cx: &Cx<'_, '_>, cfg: &Cfg) -> (FastMap<Region, u32>, Universals, 
     }
     rel.close();
     (uni, rel, Some(sig))
+}
+
+fn contiguous(m: &[u32]) -> Option<u32> {
+    let f = *m.first()?;
+    (f != u32::MAX && m.iter().enumerate().all(|(k, &x)| x == f + k as u32)).then_some(f)
 }
 
 fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &dyn Fn(NodeId) -> bool) -> Option<Analysis> {

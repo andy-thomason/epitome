@@ -105,7 +105,7 @@ impl<'a, 's> Cx<'a, 's> {
         self.sigs.borrow_mut().entry(d).or_insert_with(|| sig::fn_regions(self.crates, self.r, self.tcx, d).map(Rc::new)).clone()
     }
 
-    fn adt_fields(&self, d: DefId) -> Option<Rc<Vec<Vec<RTy>>>> {
+    pub(crate) fn adt_fields(&self, d: DefId) -> Option<Rc<Vec<Vec<RTy>>>> {
         self.fields.borrow_mut().entry(d).or_insert_with(|| sig::adt_fields(self.crates, self.r, self.tcx, d).map(Rc::new)).clone()
     }
 
@@ -123,7 +123,7 @@ impl<'a, 's> Cx<'a, 's> {
         ast.child(def.node, crate::ast::Kind::Generics).is_some_and(|g| ast.children(g).iter().any(|&p| ast.kind(p) == crate::ast::Kind::LifetimeParam && ast.child(p, crate::ast::Kind::Bounds).is_some()))
     }
 
-    fn lifetimes(&self, d: DefId) -> u32 {
+    pub(crate) fn lifetimes(&self, d: DefId) -> u32 {
         self.var.of(d).map_or(0, |ps| ps.iter().filter(|p| p.kind == ParamKind::Lifetime).count() as u32)
     }
 

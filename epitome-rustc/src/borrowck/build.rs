@@ -548,7 +548,15 @@ impl<'a, 's> Builder<'a, 's> {
     }
 
     fn deref(&mut self, p: &Place) -> R<Place> {
-        let pty = self.norm(p.ty);
+        let mut pty = self.norm(p.ty);
+        // A reference pattern on a type-alias `impl Trait` looks through it
+        // to what it is (the body that defines it knows).
+        if let TyKind::Opaque(o, l) = self.tcx().kind(pty)
+            && self.tcx().tys(l).is_empty()
+            && let Some(&h) = self.cx.res.hidden.get(&o)
+        {
+            pty = self.norm(h);
+        }
         let t = self.pointee(pty).ok_or_else(|| format!("deref of {}", self.tcx().display(self.cx.r, p.ty)))?;
         let t = self.norm(t);
         Ok(p.project(Proj::Deref, t))

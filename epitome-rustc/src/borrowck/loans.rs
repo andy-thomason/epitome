@@ -263,7 +263,7 @@ impl<'a, 's> Cx<'a, 's> {
             },
             Proj::Downcast(_) => t,
             Proj::Field(_, f) => *f,
-            Proj::Index(_, e) | Proj::ConstIndex(_, _, e) | Proj::Subslice(_, _, _, e) => *e,
+            Proj::Index(_, e) | Proj::ConstIndex(_, _, e, _) | Proj::Subslice(_, _, _, e) => *e,
         }
     }
 }
@@ -2118,7 +2118,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             };
             let norm = |p: &Proj| -> Proj {
                 match (p, len) {
-                    (Proj::ConstIndex(i, true, e), Some(l)) if *i <= l => Proj::ConstIndex(l - *i, false, *e),
+                    (Proj::ConstIndex(i, true, e, _), Some(l)) if *i <= l => Proj::ConstIndex(l - *i, false, *e, 0),
                     (Proj::Subslice(f, to, true, e), Some(l)) if *to <= l => Proj::Subslice(*f, l - *to, false, *e),
                     _ => p.clone(),
                 }
@@ -2130,12 +2130,12 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
             match (&pa, &pb) {
                 (Proj::Field(i, _), Proj::Field(j, _)) if i != j && !in_union => return false,
                 (Proj::Downcast(i), Proj::Downcast(j)) if i != j => return false,
-                (Proj::ConstIndex(i, e1, _), Proj::ConstIndex(j, e2, _)) if i != j && e1 == e2 => return false,
+                (Proj::ConstIndex(i, e1, _, _), Proj::ConstIndex(j, e2, _, _)) if i != j && e1 == e2 => return false,
                 // (From the start against from the end, of a length not known: a
                 // pattern that has both asks for a length that tells them apart.)
-                (Proj::ConstIndex(_, e1, _), Proj::ConstIndex(_, e2, _)) if e1 != e2 => return false,
+                (Proj::ConstIndex(i, e1, _, m1), Proj::ConstIndex(j, e2, _, m2)) if e1 != e2 && { let (s, e) = if *e1 { (*j, *i) } else { (*i, *j) }; s + e < (*m1).max(*m2) } => return false,
                 (Proj::Subslice(f1, t1, false, _), Proj::Subslice(f2, t2, false, _)) if t1 <= f2 || t2 <= f1 => return false,
-                (Proj::ConstIndex(i, ie, _), Proj::Subslice(from, to, se, _)) | (Proj::Subslice(from, to, se, _), Proj::ConstIndex(i, ie, _))
+                (Proj::ConstIndex(i, ie, _, _), Proj::Subslice(from, to, se, _)) | (Proj::Subslice(from, to, se, _), Proj::ConstIndex(i, ie, _, _))
                     if parts_disjoint(*i, *ie, *from, *to, *se) =>
                 {
                     return false;
@@ -2458,7 +2458,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     }
                     _ => {}
                 },
-                Proj::Index(_, e) | Proj::ConstIndex(_, _, e) => ty = *e,
+                Proj::Index(_, e) | Proj::ConstIndex(_, _, e, _) => ty = *e,
                 Proj::Subslice(_, _, _, e) => ty = tcx.mk(TyKind::Slice(*e)),
                 Proj::Downcast(_) => {}
             }

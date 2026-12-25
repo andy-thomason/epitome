@@ -3113,6 +3113,7 @@ impl<'a, 's> Builder<'a, 's> {
             self.assign(&ok, Rvalue::Binary(op.into(), Operand::Use(len), Operand::Const(fixed.to_string(), self.usize_ty())), node);
             self.require(Operand::Use(ok), fail, node);
         }
+        let min_len = fixed as u64;
         for (i, &sp) in kids.iter().enumerate() {
             let ep = match rest {
                 Some(r) if i == r => {
@@ -3125,8 +3126,8 @@ impl<'a, 's> Builder<'a, 's> {
                     }
                     continue;
                 }
-                Some(r) if i > r => p.project(Proj::ConstIndex((kids.len() - i) as u64, true, elem), elem),
-                _ => p.project(Proj::ConstIndex(i as u64, false, elem), elem),
+                Some(r) if i > r => p.project(Proj::ConstIndex((kids.len() - i) as u64, true, elem, min_len), elem),
+                _ => p.project(Proj::ConstIndex(i as u64, false, elem, min_len), elem),
             };
             self.match_pat(sp, ep, fail)?;
         }

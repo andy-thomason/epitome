@@ -263,7 +263,7 @@ impl<'a, 's> An<'a, 's> {
             ty = match pr {
                 Proj::Field(_, t) => *t,
                 Proj::Deref => self.pointee(ty).unwrap_or(ty),
-                Proj::Index(_, e) | Proj::ConstIndex(_, _, e) => *e,
+                Proj::Index(_, e) | Proj::ConstIndex(_, _, e, _) => *e,
                 Proj::Subslice(_, _, _, e) => self.tcx.mk(TyKind::Slice(*e)),
                 Proj::Downcast(_) => ty,
             };

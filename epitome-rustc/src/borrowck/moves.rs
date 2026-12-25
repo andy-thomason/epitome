@@ -275,7 +275,7 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
                         return (steps, Stop::Deref);
                     }
                 }
-                Proj::ConstIndex(k, from_end, e) => match self.array_len(ty) {
+                Proj::ConstIndex(k, from_end, e, _) => match self.array_len(ty) {
                     Some(n) if *k <= n && (*from_end && *k >= 1 || !*from_end && *k < n) => {
                         let idx = if *from_end { n - *k } else { *k };
                         steps.push(Step::Field(None, ELEM + idx as u32));
@@ -723,7 +723,7 @@ impl<'a, 'b, 's> An<'a, 'b, 's> {
             ty = match pr {
                 Proj::Field(_, t) => *t,
                 Proj::Deref => self.pointee(ty).unwrap_or(ty),
-                Proj::Index(_, e) | Proj::ConstIndex(_, _, e) => *e,
+                Proj::Index(_, e) | Proj::ConstIndex(_, _, e, _) => *e,
                 Proj::Subslice(_, _, _, e) => self.tcx.mk(TyKind::Slice(*e)),
                 Proj::Downcast(_) => ty,
             };

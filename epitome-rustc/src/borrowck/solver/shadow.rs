@@ -276,7 +276,7 @@ impl B<'_, '_, '_> {
                         _ => None,
                     }
                 }
-                Proj::Index(_, e) | Proj::ConstIndex(_, _, e) | Proj::Subslice(_, _, _, e) => {
+                Proj::Index(_, e) | Proj::ConstIndex(_, _, e, _) | Proj::Subslice(_, _, _, e) => {
                     cur = cur.map(|c| (c.0, self.slots(*e)));
                 }
             }

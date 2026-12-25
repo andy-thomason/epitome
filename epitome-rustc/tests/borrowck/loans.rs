@@ -505,3 +505,17 @@ fn single_variant_with_guard() {
     let _moved = sv;
     _a();
 }
+
+// Slice patterns of two matches: an element from the start and one from the
+// end may be the same one, if the slice is short.
+fn slice_start_against_end(s: &mut [i32]) {
+    if let [.., _, ref from_end2, _] = *s {
+        if let [_, ref mut from_begin1, ..] = *s { //~ E0502
+            let _ = (from_end2, from_begin1);
+        }
+        // (Two from the end are different elements.)
+        if let [.., ref mut last] = *s {
+            let _ = (from_end2, last);
+        }
+    }
+}

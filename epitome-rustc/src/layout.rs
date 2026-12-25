@@ -472,7 +472,7 @@ impl<'a, 's> LayoutCx<'a, 's> {
                 return self.layout_of(n).map(|l| (*l).clone());
             }
             // An `async` block or function: its state, what it captured, and room for its locals.
-            TyKind::AsyncBlock(c, _, l) | TyKind::GenBlock(c, _, l, _) => {
+            TyKind::AsyncBlock(c, _, l) | TyKind::GenBlock(c, _, l, _) | TyKind::Coroutine(c, _, l) => {
                 let Some((upvars, _)) = self.async_parts(c, l) else { return Err(LayoutError::Unsupported("async block (captures not known)")) };
                 let state = self.layout_of(tcx.mk(TyKind::Uint(crate::ty::UintTy::U32)))?;
                 // The frame: the room for the locals kept across a suspension, inside the future.

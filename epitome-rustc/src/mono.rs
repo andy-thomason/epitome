@@ -427,7 +427,7 @@ impl<'a, 's> Walk<'a, 's> {
             }
         }
         // A `gen` body drops what it captured, as a tuple, when it finishes.
-        if let TyKind::GenBlock(..) = tcx.kind(t) {
+        if let TyKind::GenBlock(..) | TyKind::Coroutine(..) = tcx.kind(t) {
             let ups = tcx.mk(TyKind::Tuple(tcx.list(crate::drops::parts(tcx, self.typeck, &mut self.solver, t))));
             if self.needs_drop(ups) {
                 self.found.push(Item::DropGlue(ups));
@@ -522,7 +522,7 @@ impl<'a, 's> Walk<'a, 's> {
                 }
                 Kind::Closure => {
                     if let Some(Some(t)) = types.get(n.0 as usize)
-                        && let TyKind::Closure(c, _, _) = tcx.kind(*t)
+                        && let TyKind::Closure(c, _, _) | TyKind::Coroutine(c, _, _) = tcx.kind(*t)
                     {
                         let l = tcx.list(args.to_vec());
                         if let Some(d) = owner.or_else(|| self.typeck.closure_owners.get(&c).copied()) {
@@ -660,7 +660,7 @@ impl<'a, 's> Walk<'a, 's> {
         };
         match tcx.kind(inner) {
             TyKind::FnDef(f, fargs) => self.call(f, tcx.tys(fargs)),
-            TyKind::Closure(..) | TyKind::AsyncBlock(..) | TyKind::GenBlock(..) | TyKind::FnPtr(_) | TyKind::Dyn(_) => {}
+            TyKind::Closure(..) | TyKind::AsyncBlock(..) | TyKind::GenBlock(..) | TyKind::Coroutine(..) | TyKind::FnPtr(_) | TyKind::Dyn(_) => {}
             _ => {
                 let name = self.r.def_path(d);
                 self.miss(format!("no impl for {name} on {}", tcx.display(self.r, self_ty)));

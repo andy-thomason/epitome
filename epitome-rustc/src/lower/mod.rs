@@ -609,7 +609,7 @@ impl<'a, 's> Cx<'a, 's> {
                 let tys = self.lcx.upvar_tys(c, l).ok_or("closure captures not known")?;
                 tys.get(i).copied().ok_or_else(|| "no such capture".into())
             }
-            TyKind::AsyncBlock(c, _, l) | TyKind::GenBlock(c, _, l, _) => {
+            TyKind::AsyncBlock(c, _, l) | TyKind::GenBlock(c, _, l, _) | TyKind::Coroutine(c, _, l) => {
                 let (upvars, _) = self.lcx.async_parts(c, l).ok_or("async captures not known")?;
                 Ok(match i {
                     0 => tcx.mk(TyKind::Uint(crate::ty::UintTy::U32)),
@@ -704,6 +704,7 @@ impl<'a, 's> Cx<'a, 's> {
     pub fn is_async_closure(&self, c: crate::ty::ClosureId) -> bool {
         let (k, f, n) = self.tcx.closure_at(c);
         self.crates[k as usize].files[f as usize].ast.kind(n) != crate::ast::Kind::Closure
+            || self.typeck.types[k as usize][f as usize].get(n.0 as usize).copied().flatten().is_some_and(|t| matches!(self.tcx.kind(t), TyKind::Coroutine(..)))
     }
 
     /// The function an `async` body is written in (an `async fn` is its own).
@@ -729,6 +730,15 @@ impl<'a, 's> Cx<'a, 's> {
             let opt = *tcx.lang.get("Option").ok_or("no `Option`")?;
             let inputs = vec![tcx.mk(TyKind::Ref(crate::ty::Mutbl::Mut, t))];
             let output = tcx.mk(TyKind::Adt(opt, tcx.list(vec![y])));
+            return self.abi(m, inputs, output, false, false);
+        }
+        // A coroutine's `resume`: `fn(&mut Coroutine, Resume) -> CoroutineState<Yield, Return>`.
+        if let TyKind::Coroutine(_, parts, _) = tcx.kind(t) {
+            let TyKind::Tuple(pl) = tcx.kind(parts) else { return Err("coroutine without its types".into()) };
+            let pl = tcx.tys(pl);
+            let st = *tcx.lang.get("coroutine_state").ok_or("no `CoroutineState`")?;
+            let inputs = vec![tcx.mk(TyKind::Ref(crate::ty::Mutbl::Mut, t)), pl[0]];
+            let output = tcx.mk(TyKind::Adt(st, tcx.list(vec![pl[1], pl[2]])));
             return self.abi(m, inputs, output, false, false);
         }
         let TyKind::AsyncBlock(_, out, _) = tcx.kind(t) else { return Err("async body of no future type".into()) };
@@ -779,7 +789,7 @@ impl<'a, 's> Cx<'a, 's> {
                 out.push_str(&format!("closure@{k}:{f}:{}", n.0));
                 list(self, l, out);
             }
-            TyKind::AsyncBlock(c, _, l) | TyKind::GenBlock(c, _, l, _) => {
+            TyKind::AsyncBlock(c, _, l) | TyKind::GenBlock(c, _, l, _) | TyKind::Coroutine(c, _, l) => {
                 let (k, f, n) = tcx.closure_at(c);
                 out.push_str(&format!("async@{k}:{f}:{}", n.0));
                 list(self, l, out);

@@ -415,6 +415,8 @@ pub(super) struct FnCtxt<'a, 's> {
     param_pats: FastSet<NodeId>,
     /// The type of an adjusted expression after its adjustments.
     adjusted: FastMap<NodeId, Ty>,
+    /// Types written that are an `impl Trait` this body defines, as written.
+    opaque_written: Vec<(NodeId, Ty)>,
     /// Calls a node makes without writing them.
     implicit: FastMap<NodeId, Vec<(DefId, Vec<Ty>)>>,
     /// The `impl Trait` types this body defines, and the variables that
@@ -422,6 +424,8 @@ pub(super) struct FnCtxt<'a, 's> {
     hidden: Vec<(crate::ty::OpaqueId, Ty)>,
     /// The closures written in this body.
     pub(super) closures: Vec<crate::ty::ClosureId>,
+    /// For the borrow checker: what closures written in a body (the `DefId`) hold by value.
+    pub(super) held_upvars: Option<std::rc::Rc<FastMap<crate::ty::ClosureId, (DefId, Vec<Ty>)>>>,
     /// Closures coerced to function pointers, with where.
     pub(super) fn_ptr_closures: Vec<(NodeId, crate::ty::ClosureId)>,
     cast_closures: Vec<(NodeId, crate::ty::ClosureId)>,
@@ -538,9 +542,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
             bindings: FastMap::default(),
             param_pats: FastSet::default(),
             adjusted: FastMap::default(),
+            opaque_written: Vec::new(),
             implicit: FastMap::default(),
             hidden: Vec::new(),
             closures: Vec::new(),
+            held_upvars: None,
             fn_ptr_closures: Vec::new(),
             cast_closures: Vec::new(),
             where_depth: 2,
@@ -1218,6 +1224,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         for a in &mut adjusted {
             a.1 = fin(&mut self, a.1);
         }
+        let opaque_written = std::mem::take(&mut self.opaque_written);
         let mut implicit: Vec<(NodeId, DefId, crate::ty::List)> = Vec::new();
         let mut calls: Vec<_> = std::mem::take(&mut self.implicit).into_iter().collect();
         calls.sort_by_key(|x| x.0);
@@ -1244,6 +1251,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             pat_eats,
             bindings,
             adjusted,
+            opaque_written,
             implicit,
             errors: self.errors,
             located: self.located,
@@ -1336,7 +1344,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let t = self.fill_holes(t);
         self.wf_projections(t);
         self.written.push((n, t));
-        self.reveal_defined(t)
+        let revealed = self.reveal_defined(t);
+        if revealed != t && matches!(self.tcx.kind(t), TyKind::Opaque(..)) {
+            self.opaque_written.push((n, t));
+        }
+        revealed
     }
 
     /// For each projection in a written type with unknowns in it (`<_ as

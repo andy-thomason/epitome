@@ -244,6 +244,8 @@ pub struct Cfg {
     pub thread_locals: Vec<Local>,
     /// The static item each `LocalKind::Static` local stands for.
     pub static_defs: Vec<(Local, DefId)>,
+    /// The `const` item each constant operand (by its text) names.
+    pub const_defs: Vec<(String, DefId)>,
     /// Temporaries holding the fake borrow of a scrutinee that guards run under.
     pub fakes: Vec<Local>,
     /// The places the patterns of matches look at.
@@ -252,6 +254,8 @@ pub struct Cfg {
     pub guard_locals: Vec<Local>,
     /// Temporaries of an inline `const { .. }` block: promoted to `'static`.
     pub promoted_temps: Vec<Local>,
+    /// The variables of `super let`s: kept like temporaries, but never promoted.
+    pub super_lets: Vec<Local>,
     /// Temporaries holding a named constant whose value may hold a `Cell`:
     /// a borrow of one is not promoted.
     pub cell_temps: Vec<Local>,

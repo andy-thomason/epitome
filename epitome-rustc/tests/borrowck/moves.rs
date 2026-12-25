@@ -1,6 +1,7 @@
 //! Moves and initialisation. A line with `//~ E0382` (and so on) is where that
 //! error is; no other line has one.
 #![no_std]
+#![feature(type_alias_impl_trait)]
 #![allow(unused)]
 
 struct S(u32);
@@ -270,4 +271,22 @@ mod macro_field {
         let foo = FooF { x: NonCopyF(1) };
         two(foo.x, copy_legacy!(foo));
     }
+}
+
+// A local of a type alias `impl Trait` the body defines is as `Copy` as its
+// bounds say, not as its hidden type is.
+type Hidden = impl core::fmt::Debug;
+type HiddenCopy = impl Copy;
+#[define_opaque(Hidden)]
+fn opaque_is_not_copy() -> (u32, Hidden) {
+    let x: Hidden = 22_u32;
+    let y: Hidden = x;
+    let z: Hidden = x; //~ E0382
+    (y, z)
+}
+#[define_opaque(HiddenCopy)]
+fn opaque_copy() -> (HiddenCopy, HiddenCopy) {
+    let x: HiddenCopy = 22_u32;
+    let y: HiddenCopy = x;
+    (x, y)
 }

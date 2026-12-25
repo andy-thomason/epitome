@@ -1,4 +1,4 @@
-#![feature(dropck_eyepatch)]
+#![feature(dropck_eyepatch, super_let)]
 // Loans: borrows that conflict with what is done while they are in use.
 // `//~ E0xxx` says the error that line has; there are no others.
 fn use_ref<T>(_: &T) {}
@@ -557,3 +557,30 @@ fn non_exhaustive_discriminant() {
     }
     drop(y);
 }
+
+// A `move` closure that holds a value that is not `Copy` is not `Copy`: it is
+// borrowed by a call of it, and an argument that moves it is in error.
+struct Holds;
+impl Holds {
+    fn len(&self) -> usize { 0 }
+}
+fn call_borrows_the_closure() {
+    let s = Holds;
+    let mut f = move |_: &dyn Fn()| {
+        let _ = s.len();
+    };
+    f(&|| { //~ E0505
+        take(f);
+    });
+}
+
+// A `super let` keeps its variable as a temporary where the block is, not in the block.
+fn super_let_in_an_argument() {
+    let r = identity_ref({ super let x = Holds; &x }); //~ E0716
+    take(r);
+}
+fn super_let_extended() {
+    let r = { super let x = Holds; &x };
+    take(r);
+}
+fn identity_ref<T>(x: &T) -> &T { x }

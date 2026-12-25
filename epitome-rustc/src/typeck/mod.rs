@@ -166,6 +166,9 @@ pub struct Tables {
     /// The type of an adjusted expression after its adjustments (an
     /// unsizing's target, say).
     pub adjusted: FastMap<NodeId, Ty>,
+    /// A written type that is an `impl Trait` the body defines, as written (the
+    /// types of the body have it as its hidden type).
+    pub opaque_written: FastMap<NodeId, Ty>,
     /// Calls a node makes without writing them, in order: a `for`'s
     /// `IntoIterator::into_iter` and `Iterator::next`, a `?`'s
     /// `Try::branch` and `FromResidual::from_residual`.
@@ -199,6 +202,7 @@ struct BodyResult {
     pat_eats: Vec<NodeId>,
     bindings: Vec<(NodeId, BindingMode)>,
     adjusted: Vec<(NodeId, Ty)>,
+    opaque_written: Vec<(NodeId, Ty)>,
     implicit: Vec<(NodeId, DefId, List)>,
     hidden: Vec<(crate::ty::OpaqueId, Ty)>,
     closures: Vec<(crate::ty::ClosureId, DefId)>,
@@ -242,6 +246,12 @@ impl<'a, 's> Solver<'a, 's> {
     /// Makes opaque result types of functions the types they hide, when selecting `Fn` impls.
     pub fn set_hidden(&mut self, h: &'a FastMap<crate::ty::OpaqueId, Ty>) {
         self.cx.revealed = Some(h);
+    }
+
+    /// Tells the solver what closures hold by value, so that one is `Copy` only
+    /// when those are (where it is checked in the body that holds it).
+    pub fn set_held_upvars(&mut self, h: std::rc::Rc<FastMap<crate::ty::ClosureId, (DefId, Vec<Ty>)>>) {
+        self.cx.held_upvars = Some(h);
     }
 
     /// A solver for the body of `owner`: what it may assume (its `where`
@@ -764,6 +774,7 @@ impl TypeckResults {
         t.pat_eats.extend(res.pat_eats);
         t.bindings.extend(res.bindings);
         t.adjusted.extend(res.adjusted);
+        t.opaque_written.extend(res.opaque_written);
         for (n, d, l) in res.implicit {
             t.implicit.entry(n).or_default().push((d, l));
         }

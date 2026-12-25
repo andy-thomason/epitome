@@ -1268,7 +1268,7 @@ impl FnRegions {
 /// The declared type of a `static` or `const` (elided regions are `'static`).
 pub fn item_ty<'s>(crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt<'s>, d: DefId) -> Option<RTy> {
     let def = &r.defs[d.0 as usize];
-    if !matches!(def.kind, DefKind::Static | DefKind::Const) {
+    if !matches!(def.kind, DefKind::Static | DefKind::Const | DefKind::AssocConst) {
         return None;
     }
     let (k, f) = (def.krate as usize, def.file as usize);

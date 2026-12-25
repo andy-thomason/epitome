@@ -1013,6 +1013,46 @@ impl Session {
         target: Target,
         evals: &[eval::Target],
     ) -> (Lowered, Vec<Result<image::Image, image::Stop>>) {
+        // A future holds its frame, whose size is what its body needs: found
+        // by lowering, so lowering is repeated, with the sizes the last pass
+        // found (kept in `tcx`), until no body needs more than its future was
+        // laid out with.
+        let mut pass = 0;
+        loop {
+            let (lowered, outcomes, need) = self.lower_pass(crates, r, tcx, index, typeck, mono, target, evals);
+            pass += 1;
+            if need.is_empty() || pass >= 12 {
+                return (lowered, outcomes);
+            }
+            let mut sizes = tcx.frame_sizes.lock().unwrap();
+            for (k, v) in need {
+                let e = sizes.entry(k).or_insert(0);
+                *e = (*e).max(v);
+            }
+        }
+    }
+
+    /// Whether `mono` has an `async` or `gen` body, and so futures whose layouts need frame sizes.
+    pub(crate) fn has_futures(tcx: &TyCtxt, crates: &[ParsedCrate], mono: &MonoItems) -> bool {
+        mono.items.iter().any(|it| {
+            let Item::Closure(c, ..) = *it else { return false };
+            let (k, f, n) = tcx.closure_at(c);
+            crates[k as usize].files[f as usize].ast.kind(n) != crate::ast::Kind::Closure
+        })
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn lower_pass<'s>(
+        &'s self,
+        crates: &[ParsedCrate<'s>],
+        r: &Resolver<'s>,
+        tcx: &TyCtxt<'s>,
+        index: &Index<'s>,
+        typeck: &TypeckResults,
+        mono: &MonoItems,
+        target: Target,
+        evals: &[eval::Target],
+    ) -> (Lowered, Vec<Result<image::Image, image::Stop>>, FastMap<(crate::ty::ClosureId, crate::ty::List), u64>) {
         let mut lcx = LayoutCx::new(tcx, r, crates, index, TargetData { ptr_size: target.ptr_size });
         lcx.typeck = Some(typeck);
         let mut m = Module {
@@ -1398,7 +1438,8 @@ impl Session {
         }
         mark_unnamed_addr(&mut m);
         let decls = cx.fns.iter().map(|(&it, d)| (it, d.g)).collect();
-        (Lowered { module: m, functions, failures, partial, notes, titles, decls }, outcomes)
+        let need = std::mem::take(&mut *cx.lcx.frame_need.lock().unwrap());
+        (Lowered { module: m, functions, failures, partial, notes, titles, decls }, outcomes, need)
     }
 }
 

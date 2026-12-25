@@ -486,7 +486,8 @@ fn lower_async(cx: &Cx, m: &mut Module, it: Item, decl: &Decl) -> R<Lowered> {
     let lp_at = fx.offset(frame, lp_off);
     fx.b.cond_br(fresh, init, enter);
     fx.b.at(enter);
-    let lp = fx.load_imm(ptr, lp_at, 8);
+    // The frame is inside the future.
+    let lp = lp_at;
     let running = fx.b.const_int(i32t, 2);
     fx.store_imm(running, at, 4);
     fx.asy = Some(AsyncFrame { frame, cx: cxp, state_off, enter, lp, cursor: 0, awaits: Vec::new(), root: body_node, own: c, gen_body });
@@ -571,7 +572,7 @@ fn lower_async(cx: &Cx, m: &mut Module, it: Item, decl: &Decl) -> R<Lowered> {
     let notes = std::mem::take(&mut fx.notes);
     let traps = std::mem::take(&mut fx.traps);
     let (moved, unknown) = (fx.moved_capture, fx.unknown_closure);
-    fx.finish_async(dispatch, init, lp_at)?;
+    fx.finish_async(dispatch, init, lp_at, (c, l), fl.size)?;
     Ok((notes, traps, moved, unknown))
 }
 
@@ -838,7 +839,7 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
     /// As `finish`, for an `async` body: after what is left open is closed,
     /// the values that the way back in (to where an `.await` resumes) lets
     /// control skip the definition of are kept in the frame.
-    pub fn finish_async(mut self, first: BlockId, init: BlockId, lp_at: Value) -> R<()> {
+    pub fn finish_async(mut self, first: BlockId, init: BlockId, lp_at: Value, key: (crate::ty::ClosureId, crate::ty::List), _future_size: u64) -> R<()> {
         self.finish_cleanups()?;
         self.close_open_blocks();
         let entry = self.entry;
@@ -852,13 +853,16 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
         // (Closed as unreachable, being empty, until now.)
         self.b.function_mut().blocks[init.index()].insts.pop();
         self.b.at(init);
-        let ptr = self.ptr_t();
-        let i64t = self.b.module().types.int(64);
-        let one = self.b.const_int(i64t, 1);
-        let size = self.b.const_int(i64t, cursor.max(1) as i64);
-        let calloc = self.b.module().declare("calloc", ptr, &[i64t, i64t], false);
-        let room = self.b.call(calloc, &[one, size]).ok_or("calloc has no value")?;
-        self.store_imm(room, lp_at, 8);
+        // (More than the future was laid out with: the next pass lays it out with this.)
+        let have = self.cx.lcx.frame_size(key.0, key.1);
+        if cursor > have {
+            let mut need = self.cx.lcx.frame_need.lock().unwrap();
+            let e = need.entry(key).or_insert(0);
+            *e = (*e).max(cursor.next_multiple_of(16));
+        }
+        if have > 0 {
+            self.memset(lp_at, 0, have);
+        }
         self.b.br(enter);
         self.b.finish()?;
         Ok(())
@@ -2907,10 +2911,6 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
         let i32t = self.b.module().types.int(32);
         let zero = self.int_const(i32t, 0);
         self.store_imm(zero, state.addr, 4);
-        let lp = self.field(p, 0, 1)?;
-        let ptr = self.ptr_t();
-        let null = self.b.module().const_zero(ptr);
-        self.store_imm(null, lp.addr, 8);
         let ups = self.field(p, 0, 2)?;
         for (i, cap) in caps.iter().enumerate() {
             let key = (self.body.k, self.body.f, cap.local);

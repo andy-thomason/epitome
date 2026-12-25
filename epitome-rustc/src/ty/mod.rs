@@ -339,6 +339,9 @@ pub struct TyCtxt<'s> {
     pub(crate) evaluated: std::sync::Mutex<crate::hash::FastMap<(u32, u32, NodeId), u128>>,
     /// The values of constants at their arguments, likewise.
     pub(crate) const_images: std::sync::Mutex<crate::hash::FastMap<(crate::resolve::DefId, List), std::sync::Arc<crate::lower::Image>>>,
+    /// The bytes of frame each future type (an `async` or `gen` body's closure
+    /// at its arguments) is laid out with: what lowering its body needed.
+    pub(crate) frame_sizes: std::sync::Mutex<crate::hash::FastMap<(ClosureId, List), u64>>,
     /// How many items have a signature, and how many contain an error.
     pub sig_count: usize,
     pub sig_errors: usize,
@@ -371,6 +374,7 @@ impl<'s> TyCtxt<'s> {
             unfound: Default::default(),
             evaluated: Default::default(),
             const_images: Default::default(),
+            frame_sizes: Default::default(),
             sig_count: 0,
             sig_errors: 0,
         }

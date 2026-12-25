@@ -240,6 +240,8 @@ pub struct LayoutCx<'a, 's> {
     cache: Mutex<FastMap<Ty, Result<Arc<Layout>, LayoutError>>>,
     pub(crate) const_cache: Mutex<FastMap<DefId, Option<Value>>>,
     reprs: Mutex<FastMap<DefId, Repr>>,
+    /// What the bodies lowered in this pass needed, where more than `frame_sizes`.
+    pub frame_need: Mutex<FastMap<(crate::ty::ClosureId, crate::ty::List), u64>>,
 }
 
 fn round_up(x: u64, a: u64) -> u64 {
@@ -258,6 +260,7 @@ impl<'a, 's> LayoutCx<'a, 's> {
             cache: Mutex::new(FastMap::default()),
             const_cache: Mutex::new(FastMap::default()),
             reprs: Mutex::new(FastMap::default()),
+            frame_need: Mutex::new(FastMap::default()),
         }
     }
 
@@ -310,6 +313,11 @@ impl<'a, 's> LayoutCx<'a, 's> {
         };
         let _ = (owner, body, ast, k, f);
         Some((upvars, 0))
+    }
+
+    /// The bytes of frame the future of closure `c` at `l` is laid out with.
+    pub fn frame_size(&self, c: crate::ty::ClosureId, l: crate::ty::List) -> u64 {
+        self.tcx.frame_sizes.lock().unwrap().get(&(c, l)).copied().unwrap_or(0)
     }
 
     pub fn ptr_bits(&self) -> u32 {
@@ -467,9 +475,18 @@ impl<'a, 's> LayoutCx<'a, 's> {
             TyKind::AsyncBlock(c, _, l) | TyKind::GenBlock(c, _, l, _) => {
                 let Some((upvars, _)) = self.async_parts(c, l) else { return Err(LayoutError::Unsupported("async block (captures not known)")) };
                 let state = self.layout_of(tcx.mk(TyKind::Uint(crate::ty::UintTy::U32)))?;
-                let locals = self.layout_of(tcx.mk(TyKind::Ptr(crate::ty::Mutbl::Mut, tcx.mk(TyKind::Uint(crate::ty::UintTy::U8)))))?;
+                // The frame: the room for the locals kept across a suspension, inside the future.
+                let n = self.frame_size(c, l);
+                let frame = Layout {
+                    size: n,
+                    align: 16,
+                    abi: Abi::Aggregate { sized: true },
+                    fields: Fields::Array { stride: 1, count: n },
+                    variants: Variants::Single { index: 0 },
+                    niche: None,
+                };
                 let caps = self.layout_of(tcx.mk(TyKind::Tuple(tcx.list(upvars))))?;
-                let mut lay = self.univariant(&[state, locals, caps], Repr::default(), 0, true)?;
+                let mut lay = self.univariant(&[state, Arc::new(frame), caps], Repr::default(), 0, true)?;
                 // (Not a scalar: always held in memory.)
                 lay.abi = Abi::Aggregate { sized: true };
                 lay

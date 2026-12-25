@@ -19,7 +19,6 @@ async-await/for-await.rs: no build: could not lower _Rfor_await.real_main.eaeda.
 async-await/future-sizes/future-as-arg.rs: exit status Some(101), not Some(0)
 async-await/in-trait/async-default-fn-overridden.rs: no build: could not lower _Rasync_default_fn_overridden.AsyncTrait.call_default_impl.AsyncType..cdef.closure.: async bod
 async-await/interior-with-const-generic-expr.rs: no build: could not lower _R.T.N.as.core.ops.index.Index..index.f.RangeFull..expr..adafceda: unsizing &[f; {expr}] to &[
-async-await/issue-73137.rs: exit status None, not Some(0)
 coroutine/addassign-yield.rs: no build: could not lower _Raddassign_yield.foo.adfcdfc: closure of no closure type
 coroutine/async_gen_fn_iter.rs: no build: could not lower _R.Pin.P.as.core.async_iter.async_iter.AsyncIterator..poll_next.mut.async.gen.block...i..adcdb
 coroutine/borrow-in-tail-expr.rs: no build: could not lower _Rborrow_in_tail_expr.main.eaaedade: closure of no closure type

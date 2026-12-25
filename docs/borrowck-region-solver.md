@@ -691,3 +691,37 @@ Not done: `hrtb-implied-1/2/3` (`for<'a> I::Item<'a>: Debug` as "for all 'a", a 
 of paths and turbofish types in the cfg) was not started.
 Gates: std ok; `check_pass_tests_are_accepted` 4269 pass, only the three known failures; std test solver off/on x3:
 6.90/6.75/8.11 vs 8.37/7.09/7.36 s (about +6%).
+
+## Polonius (step 5; alpha, `-Zpolonius=next`)
+
+Design. The harness sets cfg `epitome_polonius_alpha` for `-Zpolonius=next` only (and still
+`epitome_polonius` for every non-off flag; `legacy` and bare `-Zpolonius` keep today's behaviour:
+NLL without sticky scopes, no solver). On alpha crates the solver runs, with one change in `analyze`:
+every subset edge now remembers the point of the statement or call that made it (`edge_pt`; edges
+from signatures and environments hold everywhere, `u32::MAX`). A loan taken at `p` in origin `r` is
+then followed by a forward dataflow over the CFG (`polonius_scope`): the set of origins holding it
+starts as `{r}`, at each point the edges made there (and the global ones) are applied to a fixpoint
+(`a: b` moves the loan from `a` to `b`), and the sets flow to successors. The loan is in scope at a
+point where an origin holding it is live (use-live from the existing liveness, universals live
+everywhere); a universal origin ever holding it is an escape. The access checks, kills (assignment to
+a prefix of the borrowed place), two-phase activation and StorageDead handling are the NLL ones
+unchanged. Active mode uses the same union rule as NLL (errors added only where the old checker found
+none of that code). `EPITOME_POLONIUS=0` turns the alpha mode off.
+
+Implemented: all of the above, in `solver/shadow.rs` (about 100 lines; hooks `polonius_alpha` in
+`Cx`, `mod.rs`, the test harness). Not implemented: location-sensitive universal checks (E0521 is
+still insensitive), `legacy` (datalog) mode, Polonius-specific kill of origin contents on reassignment
+of the holding variable.
+
+Result (todo list, fast run): 4 entries removed: `nll/polonius/boring-local-liveness#polonius_next`,
+`iterating-updating-cursor-issue-108704#polonius`, `-57165#polonius`, `-63908#polonius`. No
+regressions: `borrowck_accepts_the_standard_library` ok (non-alpha path only pushes one `u32` per edge),
+`check_pass_tests_are_accepted`: only the three known failures.
+
+Remaining polonius entries (not got): `alias-liveness/*#polonius_alpha` (E0515/E0597 from hidden
+lifetimes in opaque/GAT/RPITIT results: needs the opaque-type liveness of step 2, not Polonius),
+`gat-outlives-env#polonius_alpha` (extra E0499: the GAT-in-environment edge is global in this model),
+`issue-46589#polonius` (E0499 with a loan held through a reassigned slot: needs content kill on
+reassignment), `lending-iterator-sanity-checks`, `nll-legacy-unnecessary-error` (`legacy` revisions).
+Next: kill origin contents on reassignment of a local, point-tag the closure and GAT edges, then a
+sensitive E0521 check.

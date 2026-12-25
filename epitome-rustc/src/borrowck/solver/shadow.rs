@@ -227,6 +227,9 @@ struct B<'a, 'c, 's> {
     start: Vec<u32>,
     nv: u32,
     edges: Vec<(u32, u32, u32)>,
+    /// The point each edge was made at (`u32::MAX`: holds everywhere); the polonius mode reads it.
+    edge_pt: Vec<u32>,
+    cur: u32,
     base: Vec<u32>,
     np: u32,
     inv: Vec<Vec<bool>>,
@@ -255,6 +258,7 @@ impl B<'_, '_, '_> {
     fn edge(&mut self, a: u32, b: u32, node: u32) {
         if a != b {
             self.edges.push((a, b, node));
+            self.edge_pt.push(self.cur);
         }
     }
 
@@ -1545,7 +1549,9 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
     if matches!(cx.r.defs[cfg.owner.0 as usize].kind, crate::resolve::DefKind::Const | crate::resolve::DefKind::Static | crate::resolve::DefKind::AssocConst) {
         return None;
     }
-    if cx.polonius.get(cfg.krate as usize).copied().unwrap_or(false) {
+    let polonius = cx.polonius.get(cfg.krate as usize).copied().unwrap_or(false);
+    let alpha = cx.polonius_alpha.get(cfg.krate as usize).copied().unwrap_or(false);
+    if polonius && !(alpha && polonius_on()) {
         return None;
     }
     let order = cfg.reachable();
@@ -1575,7 +1581,7 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
             v
         })
         .collect();
-    let mut b = B { cx, cfg, uni, nu, start, nv, edges: Vec::new(), base, np, inv, loans: Vec::new(), contra: Default::default(), env: sig.clone(), rtys: Default::default(), envf: Default::default(), env_scan: Default::default(), env_n: Default::default(), env_pending: Default::default() };
+    let mut b = B { cx, cfg, uni, nu, start, nv, edges: Vec::new(), edge_pt: Vec::new(), cur: u32::MAX, base, np, inv, loans: Vec::new(), contra: Default::default(), env: sig.clone(), rtys: Default::default(), envf: Default::default(), env_scan: Default::default(), env_n: Default::default(), env_pending: Default::default() };
     // Parameters are their declared regions; the result must fit the declared one.
     if let Some(sig) = &sig
         && sig.inputs.len() == cfg.arg_count
@@ -1662,9 +1668,12 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
                 if cfg.fakes.contains(&d.local) {
                     continue;
                 }
+                b.cur = b.point(blk.0, i as u32);
                 b.assign(d, rv, st, blk.0, i as u32);
+                b.cur = u32::MAX;
             }
         }
+        b.cur = b.point(blk.0, data.stmts.len() as u32);
         if let Some((Term::Call { func: Callee::Fn(def, targs), args, dest, .. }, node)) = &data.term {
             // A trait method: the signature of the impl method it runs (it relates `Self` and the
             // trait's parameters as the impl says), else the trait's.
@@ -1696,6 +1705,7 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
                 _ => emit("skip: callee-not-fn other".to_string()),
             }
         }
+        b.cur = u32::MAX;
     }
     if mode() >= 3 {
         let who = |v: u32| -> String {
@@ -1929,7 +1939,32 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
     }
     // Solve.
     let nvt = b.nv as usize;
+    let edge_pt = std::mem::take(&mut b.edge_pt);
     let problem = Problem { nu: nu as usize, nv: nvt, np: np as usize, edges: std::mem::take(&mut b.edges), live };
+    // Polonius: edges by point, and which variables are live at each point.
+    let (pt_edges, global_edges, live_at) = if polonius {
+        let mut pe: Vec<Vec<(u32, u32)>> = vec![Vec::new(); np as usize];
+        let mut ge = Vec::new();
+        for (e, &q) in problem.edges.iter().zip(&edge_pt) {
+            if q == u32::MAX {
+                ge.push((e.0, e.1));
+            } else {
+                pe[q as usize].push((e.0, e.1));
+            }
+        }
+        let mut la: Vec<BitSet> = (0..np).map(|_| BitSet::new(nvt)).collect();
+        for &(v, q) in &problem.live {
+            la[q as usize].insert(v as usize);
+        }
+        for l in la.iter_mut() {
+            for u in 0..nu as usize {
+                l.insert(u);
+            }
+        }
+        (pe, ge, la)
+    } else {
+        (Vec::new(), Vec::new(), Vec::new())
+    };
     let sol = solve(&problem);
     let mut errors: Vec<(ErrorKind, NodeId)> = Vec::new();
     // The universal check.
@@ -2136,9 +2171,17 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
                 }
             }
         }
-        let pts = sol.points(l.vid as usize);
-        let ends = sol.ends(l.vid as usize);
         let origin = b.point(l.blk, l.idx);
+        let pol_pts;
+        let pol_ends;
+        let (pts, ends) = if polonius {
+            let (p, e) = polonius_scope(np, nvt, nu, &succs, origin, l.vid, &pt_edges, &global_edges, &live_at);
+            pol_pts = p;
+            pol_ends = e;
+            (&pol_pts, &pol_ends)
+        } else {
+            (sol.points(l.vid as usize), sol.ends(l.vid as usize))
+        };
         // Where the loan reaches the returned value (not through a universal region: that would
         // join every use of `'static`), and the node of the edge that gets it there.
         let reach = ret_reach.get_or_insert_with(|| {
@@ -2288,6 +2331,64 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
 }
 
 /// Whether an access of kind `k` to `a` conflicts with a loan of `l`.
+fn polonius_on() -> bool {
+    static M: OnceLock<bool> = OnceLock::new();
+    *M.get_or_init(|| std::env::var("EPITOME_POLONIUS").as_deref() != Ok("0"))
+}
+
+/// The location-sensitive scope of a loan (Polonius alpha): the loan sits in origin `r` after
+/// `origin`; a subset edge `a: b` made at a point moves the loan from `a` to `b` there and on; the
+/// loan is in scope at a point where an origin that holds it is live. Returns those points, and
+/// the universal regions (as a set) that ever hold it.
+#[allow(clippy::too_many_arguments)]
+fn polonius_scope(np: u32, nv: usize, nu: u32, succs: &dyn Fn(u32) -> Vec<u32>, origin: u32, r: u32, pt_edges: &[Vec<(u32, u32)>], global: &[(u32, u32)], live_at: &[BitSet]) -> (BitSet, BitSet) {
+    let closure = |s: &mut BitSet, q: u32| loop {
+        let mut ch = false;
+        for &(a, b) in global.iter().chain(pt_edges[q as usize].iter()) {
+            if s.contains(a as usize) && s.insert(b as usize) {
+                ch = true;
+            }
+        }
+        if !ch {
+            break;
+        }
+    };
+    let mut ins: Vec<Option<BitSet>> = vec![None; np as usize];
+    let mut ends = BitSet::new(nu as usize);
+    let mut work = Vec::new();
+    let mut flow = |out: &BitSet, from: u32, ins: &mut Vec<Option<BitSet>>, work: &mut Vec<u32>, ends: &mut BitSet| {
+        for u in 0..nu as usize {
+            if out.contains(u) {
+                ends.insert(u);
+            }
+        }
+        for s in succs(from) {
+            let slot = ins[s as usize].get_or_insert_with(|| BitSet::new(nv));
+            if slot.union(out) || !work.contains(&s) && false {
+                work.push(s);
+            }
+        }
+    };
+    let mut start = BitSet::new(nv);
+    start.insert(r as usize);
+    closure(&mut start, origin);
+    flow(&start, origin, &mut ins, &mut work, &mut ends);
+    while let Some(q) = work.pop() {
+        let mut out = ins[q as usize].clone().unwrap();
+        closure(&mut out, q);
+        flow(&out, q, &mut ins, &mut work, &mut ends);
+    }
+    let mut pts = BitSet::new(np as usize);
+    for q in 0..np as usize {
+        if let Some(s) = &ins[q]
+            && s.iter().any(|v| live_at[q].contains(v))
+        {
+            pts.insert(q);
+        }
+    }
+    (pts, ends)
+}
+
 fn conflicts(cx: &Cx<'_, '_>, cfg: &Cfg, l: &Place, a: &Place, k: Acc) -> bool {
     if l.local != a.local {
         return false;

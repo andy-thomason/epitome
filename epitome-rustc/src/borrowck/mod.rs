@@ -108,6 +108,7 @@ impl Session {
                     );
                     let mut lcx = loans::Cx::new(tcx, r, crates, &var, &uses, &hr, &hr_tys);
                     lcx.ties = loans::closure_ties(&built.cfgs);
+                    lcx.polonius_alpha = (0..crates.len()).map(|k| self.cfg_of(k).is_some_and(|c| c.is_set("epitome_polonius_alpha"))).collect();
                     lcx.polonius = (0..crates.len()).map(|k| self.cfg_of(k).is_some_and(|c| c.is_set("epitome_polonius"))).collect();
                     // (What is only asked to be `FnOnce` is no more than that.)
                     let mut once: crate::hash::FastSet<_> = asked.iter().filter(|x| *x.1 == 2).map(|x| *x.0).collect();

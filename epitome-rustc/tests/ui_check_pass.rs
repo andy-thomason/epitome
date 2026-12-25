@@ -788,6 +788,10 @@ fn cfg_with(options: &[String]) -> Option<CfgSet> {
     if options.iter().any(|c| c.strip_prefix("rustc:-Zpolonius").is_some_and(|v| v != "=off")) {
         cfg.set("epitome_polonius");
     }
+    // (`-Zpolonius=next`, the alpha: the region solver's location-sensitive mode.)
+    if options.iter().any(|c| c == "rustc:-Zpolonius=next") {
+        cfg.set("epitome_polonius_alpha");
+    }
     // (`-Znext-solver`: an `impl Trait` the body defines is its hidden type there.)
     if options.iter().any(|c| c.strip_prefix("rustc:-Znext-solver").is_some_and(|v| v != "=no")) {
         cfg.set("epitome_next_solver");

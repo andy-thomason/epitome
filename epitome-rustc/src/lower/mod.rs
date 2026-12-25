@@ -570,6 +570,10 @@ impl<'a, 's> Cx<'a, 's> {
         match &l.fields {
             Fields::Arbitrary { offsets, .. } => {
                 for (i, &o) in offsets.iter().enumerate() {
+                    // (A future's frame is room for bytes, not a value.)
+                    if i == 1 && matches!(self.tcx.kind(t), TyKind::AsyncBlock(..) | TyKind::GenBlock(..) | TyKind::Coroutine(..)) {
+                        continue;
+                    }
                     let ft = self.field_ty(solver, t, 0, i)?;
                     self.scalar_leaves(solver, ft, at + o, out)?;
                 }

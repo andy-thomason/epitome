@@ -242,6 +242,8 @@ pub struct Cfg {
     pub static_vars: Vec<Local>,
     /// Locals standing for `#[thread_local]` statics.
     pub thread_locals: Vec<Local>,
+    /// The static item each `LocalKind::Static` local stands for.
+    pub static_defs: Vec<(Local, DefId)>,
     /// Temporaries holding the fake borrow of a scrutinee that guards run under.
     pub fakes: Vec<Local>,
     /// The places the patterns of matches look at.

@@ -238,7 +238,7 @@ impl<'a, 's> Builder<'a, 's> {
             types: &cx.res.types[k as usize][file as usize],
             k,
             file,
-            cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new(), thread_locals: Vec::new(), fakes: Vec::new(), tested: Vec::new(), guard_locals: Vec::new(), promoted_temps: Vec::new(), super_lets: Vec::new(), cell_temps: Vec::new(), move_closures: Vec::new(), async_blocks: Vec::new(), moved_caps: Vec::new(), async_closures: Vec::new(), fn_paths: Vec::new(), call_paths: Vec::new() },
+            cfg: Cfg { owner, krate: k, file, node, closure, name, locals: Vec::new(), arg_count: 0, blocks: Vec::new(), upvars: Vec::new(), static_vars: Vec::new(), thread_locals: Vec::new(), fakes: Vec::new(), tested: Vec::new(), guard_locals: Vec::new(), promoted_temps: Vec::new(), super_lets: Vec::new(), cell_temps: Vec::new(), move_closures: Vec::new(), async_blocks: Vec::new(), moved_caps: Vec::new(), async_closures: Vec::new(), fn_paths: Vec::new(), call_paths: Vec::new(), static_defs: Vec::new() },
             static_pats: Vec::new(),
             cur: None,
             scopes: Vec::new(),
@@ -1007,6 +1007,7 @@ impl<'a, 's> Builder<'a, 's> {
             let sast = &self.cx.crates[def.krate as usize].files[def.file as usize].ast;
             let mutable = sast.children(def.node).iter().any(|&c| sast.kind(c) == Kind::Keyword && sast.token(c).0 == "mut");
             let l = self.new_local(t, LocalKind::Static, Some(def.name.to_string()), mutable, None);
+            self.cfg.static_defs.push((l, *d));
             if crate::session::has_attribute(sast, def.node, "thread_local") {
                 self.cfg.thread_locals.push(l);
             }

@@ -214,6 +214,8 @@ struct B<'a, 'c, 's> {
     contra: std::cell::RefCell<FastMap<Ty, bool>>,
     /// The body's own signature (its where-clauses are what a call on a type parameter may rely on).
     env: Option<std::rc::Rc<crate::regions::sig::FnRegions>>,
+    /// The declared types of some locals (`place_rty`).
+    rtys: FastMap<u32, RTy>,
 }
 
 impl B<'_, '_, '_> {
@@ -481,8 +483,130 @@ impl B<'_, '_, '_> {
     }
 
     fn call(&mut self, def: crate::resolve::DefId, args: &[Operand], dest: &Place, node: u32) {
-        let name = |s: &Self| s.cx.r.defs[def.0 as usize].name.to_string();
-        let Some(sig) = self.cx.sig(def) else {
+        let sig = self.cx.sig(def);
+        self.call_sig(Some(def), sig, args, dest, node)
+    }
+
+    /// The declared type (with regions) of the value in a place, where it is known: a parameter,
+    /// a static, or what a once-assigned temporary copies or reborrows from those.
+    fn place_rty(&self, p: &Place) -> Option<RTy> {
+        let mut t = self.rtys.get(&p.local.0)?.clone();
+        for pr in &p.proj {
+            if !matches!(pr, crate::borrowck::cfg::Proj::Deref) {
+                return None;
+            }
+            t = match t {
+                RTy::Ref(_, _, i) => *i,
+                _ => return None,
+            };
+        }
+        Some(t)
+    }
+
+    /// The signature a callable type declares: `fn(&'a u8)`, `dyn Fn(&'static u8)`, `F: Fn(&'a T)`.
+    fn callable_sig(&self, t: &RTy, dyn_only: bool) -> Option<std::rc::Rc<crate::regions::sig::FnRegions>> {
+        use crate::regions::sig::{FnRegions, RBound};
+        let mut t = t;
+        while let RTy::Ref(_, _, i) = t {
+            t = i;
+        }
+        let from_bound = |b: &RBound| -> Option<FnRegions> {
+            if !matches!(&*self.cx.r.defs[b.trait_def.0 as usize].name, "Fn" | "FnMut" | "FnOnce") {
+                return None;
+            }
+            let Some(RArg::Ty(RTy::Tuple(ins))) = b.args.first() else { return None };
+            let out = b.assoc.iter().find(|(n, _)| n == "Output").map(|(_, t)| t.clone()).unwrap_or(RTy::Plain);
+            Some(FnRegions { inputs: ins.clone(), output: out, bound: 64, ..Default::default() })
+        };
+        let sig = match t {
+            RTy::Dyn(_, bs) => bs.iter().find_map(from_bound)?,
+            _ if dyn_only => return None,
+            RTy::FnPtr(_, ins, out) => FnRegions { inputs: ins.clone(), output: (**out).clone(), bound: 64, ..Default::default() },
+            RTy::Param(q) => self.env.as_ref()?.bounds.iter().filter(|(s, _)| matches!(s, RTy::Param(x) if x == q)).find_map(|(_, b)| from_bound(b))?,
+            _ => return None,
+        };
+        Some(std::rc::Rc::new(sig))
+    }
+
+    /// The signature of a callee that is a value (`f(x)` with `f: &dyn Fn(&'static u8)`, a `fn`
+    /// pointer, `F: Fn(&'a T)`), where the declared type of the value is known.
+    fn value_sig(&self, o: &Operand) -> Option<std::rc::Rc<crate::regions::sig::FnRegions>> {
+        let Operand::Use(p) = o else { return None };
+        self.callable_sig(&self.place_rty(p)?, false)
+    }
+
+    /// `Fn::call(&*f, (args,))` with `f: dyn Fn(..)` of known declared type: the signature as the
+    /// call of a value (the arguments are one tuple).
+    fn dyn_call_sig(&self, def: crate::resolve::DefId, args: &[Operand]) -> Option<std::rc::Rc<crate::regions::sig::FnRegions>> {
+        let tr = crate::mono::trait_of(self.cx.r, def)?;
+        if !matches!(&*self.cx.r.defs[tr.0 as usize].name, "Fn" | "FnMut" | "FnOnce") || args.len() != 2 {
+            return None;
+        }
+        let Operand::Use(p) = &args[0] else { return None };
+        let sg = self.callable_sig(&self.place_rty(p)?, true)?;
+        let mut sg = (*sg).clone();
+        sg.inputs = vec![RTy::Plain, RTy::Tuple(std::mem::take(&mut sg.inputs))];
+        Some(std::rc::Rc::new(sg))
+    }
+
+    /// Fill `rtys` (see `place_rty`).
+    fn build_rtys(&mut self, order: &[crate::borrowck::cfg::Block]) {
+        let cfg = self.cfg;
+        let mut assigned = vec![0u32; cfg.locals.len()];
+        for blk in order {
+            let data = &cfg.blocks[blk.0 as usize];
+            for st in &data.stmts {
+                match &st.kind {
+                    StmtKind::Assign(d, _) | StmtKind::MaybeInit(d) if d.proj.is_empty() => assigned[d.local.0 as usize] += 1,
+                    _ => {}
+                }
+            }
+            if let Some((Term::Call { dest, .. }, _)) = &data.term
+                && dest.proj.is_empty()
+            {
+                assigned[dest.local.0 as usize] += 1;
+            }
+        }
+        if cfg.closure.is_none()
+            && let Some(sg) = self.env.clone()
+            && sg.inputs.len() == cfg.arg_count
+        {
+            for k in 1..=cfg.arg_count {
+                if assigned[k] == 0 {
+                    self.rtys.insert(k as u32, sg.inputs[k - 1].clone());
+                }
+            }
+        }
+        for &(l, d) in &cfg.static_defs {
+            if assigned[l.0 as usize] <= 1
+                && let Some(t) = crate::regions::sig::item_ty(self.cx.crates, self.cx.r, self.cx.tcx, d)
+            {
+                self.rtys.insert(l.0, t);
+            }
+        }
+        for _ in 0..2 {
+            for blk in order {
+                for st in &cfg.blocks[blk.0 as usize].stmts {
+                    let StmtKind::Assign(d, rv) = &st.kind else { continue };
+                    if !d.proj.is_empty() || assigned[d.local.0 as usize] != 1 || self.rtys.contains_key(&d.local.0) {
+                        continue;
+                    }
+                    let t = match rv {
+                        Rvalue::Use(Operand::Use(p)) => self.place_rty(p),
+                        Rvalue::Ref(m, p) => self.place_rty(p).map(|t| RTy::Ref(Region::Unknown, *m, Box::new(t))),
+                        _ => None,
+                    };
+                    if let Some(t) = t {
+                        self.rtys.insert(d.local.0, t);
+                    }
+                }
+            }
+        }
+    }
+
+    fn call_sig(&mut self, def: Option<crate::resolve::DefId>, sig: Option<std::rc::Rc<crate::regions::sig::FnRegions>>, args: &[Operand], dest: &Place, node: u32) {
+        let name = |s: &Self| def.map_or("<value>".to_string(), |def| s.cx.r.defs[def.0 as usize].name.to_string());
+        let Some(sig) = sig else {
             if mode() >= 3 {
                 emit(format!("skip: no-sig {}", name(self)));
             }
@@ -512,7 +636,7 @@ impl B<'_, '_, '_> {
             }
         };
         let mut inv_pm: Vec<(u32, Sym)> = Vec::new();
-        let late = self.cx.crates[self.cx.r.defs[def.0 as usize].krate as usize].edition >= crate::lexer::Edition::E2024 || matches!(sig.output, RTy::Proj(_));
+        let late = def.is_some_and(|d| self.cx.crates[self.cx.r.defs[d.0 as usize].krate as usize].edition >= crate::lexer::Edition::E2024) || matches!(sig.output, RTy::Proj(_));
         for (a, inp) in args.iter().zip(sig.inputs.iter()) {
             let Some((p, (s, len))) = self.operand(a) else { continue };
             let mut d = Vec::new();
@@ -589,7 +713,7 @@ impl B<'_, '_, '_> {
         // A method of a trait called on a type parameter of the body (`bar.call((&x,))` with
         // `F: Fn(&'a ())`): the arguments are what the body's own bound says.
         if let Some(env) = self.env.clone()
-            && let Some(tr) = crate::mono::trait_of(self.cx.r, def)
+            && let Some(tr) = def.and_then(|d| crate::mono::trait_of(self.cx.r, d))
             && let Some(Operand::Use(p0)) = args.first()
         {
             let tps = self.cx.tcx.all_params(tr);
@@ -1045,7 +1169,7 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
             v
         })
         .collect();
-    let mut b = B { cx, cfg, uni, nu, start, nv, edges: Vec::new(), base, np, inv, loans: Vec::new(), contra: Default::default(), env: sig.clone() };
+    let mut b = B { cx, cfg, uni, nu, start, nv, edges: Vec::new(), base, np, inv, loans: Vec::new(), contra: Default::default(), env: sig.clone(), rtys: Default::default() };
     // Parameters are their declared regions; the result must fit the declared one.
     if let Some(sig) = &sig
         && sig.inputs.len() == cfg.arg_count
@@ -1098,6 +1222,7 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
             }
         }
     }
+    b.build_rtys(&order);
     // Constraints from the statements.
     for blk in &order {
         let data = &cfg.blocks[blk.0 as usize];
@@ -1118,11 +1243,23 @@ fn analyze(cx: &Cx<'_, '_>, cfg: &Cfg, solver: &mut Solver<'_, '_>, original: &d
             } else {
                 *def
             };
-            b.call(target, args, dest, node.0);
+            if let Some(sg) = b.dyn_call_sig(*def, args) {
+                b.call_sig(None, Some(sg), args, dest, node.0);
+            } else {
+                b.call(target, args, dest, node.0);
+            }
+        } else if let Some((Term::Call { func: Callee::Value(o), args, dest, .. }, node)) = &data.term
+            && let Some(sg) = b.value_sig(o)
+        {
+            b.call_sig(None, Some(sg), args, dest, node.0);
         } else if let Some((Term::Call { func, .. }, _)) = &data.term
             && mode() >= 3
         {
-            emit(format!("skip: callee-not-fn {}", if matches!(func, Callee::Value(..)) { "value" } else { "other" }));
+            match func {
+                Callee::Value(Operand::Use(p)) => emit(format!("skip: callee-not-fn value local{} nproj{} argc{} in {} ty {}", p.local.0, p.proj.len(), cfg.arg_count, cfg.name, cx.tcx.display(cx.r, p.ty))),
+                Callee::Value(Operand::Const(c, t)) => emit(format!("skip: callee-not-fn value const {c} in {} ty {}", cfg.name, cx.tcx.display(cx.r, *t))),
+                _ => emit("skip: callee-not-fn other".to_string()),
+            }
         }
     }
     if mode() >= 3 {

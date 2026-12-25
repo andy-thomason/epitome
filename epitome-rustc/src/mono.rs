@@ -426,6 +426,13 @@ impl<'a, 's> Walk<'a, 's> {
                 self.found.push(Item::DropGlue(p));
             }
         }
+        // A `gen` body drops what it captured, as a tuple, when it finishes.
+        if let TyKind::GenBlock(..) = tcx.kind(t) {
+            let ups = tcx.mk(TyKind::Tuple(tcx.list(crate::drops::parts(tcx, self.typeck, &mut self.solver, t))));
+            if self.needs_drop(ups) {
+                self.found.push(Item::DropGlue(ups));
+            }
+        }
     }
 
     /// Walks the body of `d` at `args`.

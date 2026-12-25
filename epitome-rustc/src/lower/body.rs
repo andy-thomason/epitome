@@ -559,14 +559,7 @@ fn lower_async(cx: &Cx, m: &mut Module, it: Item, decl: &Decl) -> R<Lowered> {
         let a = fx.asy.as_ref().unwrap();
         (a.cursor, a.awaits.clone())
     };
-    fx.b.at(init);
-    let i64t = fx.b.module().types.int(64);
-    let one = fx.b.const_int(i64t, 1);
-    let size = fx.b.const_int(i64t, cursor.max(1) as i64);
-    let calloc = fx.b.module().declare("calloc", ptr, &[i64t, i64t], false);
-    let room = fx.b.call(calloc, &[one, size]).ok_or("calloc has no value")?;
-    fx.store_imm(room, lp_at, 8);
-    fx.b.br(enter);
+    let _ = cursor;
     let bad = fx.new_block("async.bad");
     fx.b.at(enter);
     let mut cases = vec![(0i64, start)];
@@ -578,7 +571,7 @@ fn lower_async(cx: &Cx, m: &mut Module, it: Item, decl: &Decl) -> R<Lowered> {
     let notes = std::mem::take(&mut fx.notes);
     let traps = std::mem::take(&mut fx.traps);
     let (moved, unknown) = (fx.moved_capture, fx.unknown_closure);
-    fx.finish_async(dispatch)?;
+    fx.finish_async(dispatch, init, lp_at)?;
     Ok((notes, traps, moved, unknown))
 }
 
@@ -845,13 +838,28 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
     /// As `finish`, for an `async` body: after what is left open is closed,
     /// the values that the way back in (to where an `.await` resumes) lets
     /// control skip the definition of are kept in the frame.
-    pub fn finish_async(mut self, first: BlockId) -> R<()> {
+    pub fn finish_async(mut self, first: BlockId, init: BlockId, lp_at: Value) -> R<()> {
         self.finish_cleanups()?;
         self.close_open_blocks();
         let entry = self.entry;
         self.b.at(entry);
         self.b.br(first);
         self.demote_live_values()?;
+        // The room for the slots (as many bytes as the body made, the
+        // values kept across a suspension too), zeroed, made by the first poll.
+        let cursor = self.asy.as_ref().ok_or("not an async body")?.cursor;
+        let enter = self.asy.as_ref().unwrap().enter;
+        // (Closed as unreachable, being empty, until now.)
+        self.b.function_mut().blocks[init.index()].insts.pop();
+        self.b.at(init);
+        let ptr = self.ptr_t();
+        let i64t = self.b.module().types.int(64);
+        let one = self.b.const_int(i64t, 1);
+        let size = self.b.const_int(i64t, cursor.max(1) as i64);
+        let calloc = self.b.module().declare("calloc", ptr, &[i64t, i64t], false);
+        let room = self.b.call(calloc, &[one, size]).ok_or("calloc has no value")?;
+        self.store_imm(room, lp_at, 8);
+        self.b.br(enter);
         self.b.finish()?;
         Ok(())
     }

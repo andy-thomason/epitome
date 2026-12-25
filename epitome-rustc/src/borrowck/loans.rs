@@ -643,6 +643,7 @@ pub fn check<'b, 's>(cx: &Cx<'_, 's>, cfg: &Cfg, solver: &mut Solver<'b, 's>, or
             }
         }
     }
+    if std::env::var_os("EPITOME_LOANS_TRACE").is_some() { eprintln!("check {}", cfg.name); }
     let mut an = An::new(cx, cfg, &droppy);
     an.const_mode = const_mode;
     an.original = Some(original);
@@ -1781,7 +1782,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         let n = self.cx.slots(dest.ty) as usize;
         let argv: Vec<Vec<Set>> = args.iter().map(|a| self.operand(st, a)).collect();
         let mut result = vec![Vec::new(); n];
-        let mut writes: Vec<(usize, usize, Vec<u32>)> = Vec::new();
+        let mut writes: Vec<(usize, usize, Vec<u32>, Vec<(usize, usize)>)> = Vec::new();
         match func {
             Callee::Fn(d, targs) => self.call_flow(*d, *targs, dest.ty, args, &argv, n, &mut result, &mut writes),
             Callee::Value(o) => {
@@ -1874,14 +1875,54 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                                 }
                             }
                             if !loans.is_empty() {
-                                writes.push((j, k - 1, loans));
+                                writes.push((j, k - 1, loans, Vec::new()));
                             }
                         }
                     }
                 }
             }
         }
-        for (j, k, loans) in writes {
+        // `&'a D<'a>` stored where one region `'a` is of both its parts:
+        // what the reference borrows is held by what it points to too.
+        let mut ties: Vec<(usize, usize, u32)> = Vec::new();
+        for (j, k, _, srcs) in &writes {
+            let Operand::Use(p) = &args[*j] else { continue };
+            let Some(outer) = self.read(st, p).first().cloned() else { continue };
+            let TyKind::Ref(_, pointee_ty) = self.cx.tcx.kind(p.ty) else { continue };
+            for &l in &outer {
+                let loan = &self.loans[l as usize];
+                let target = Place { local: loan.place.local, proj: loan.place.proj.clone(), ty: pointee_ty, at: None };
+                if let Some(&at) = self.place_slots(&target).get(*k) {
+                    for &(j2, k2) in srcs {
+                        ties.push((j2, k2, at | (loan.place.local.0 << 8)));
+                    }
+                }
+            }
+        }
+        for &(j2, k2, at) in &ties {
+            if k2 != 0 {
+                continue;
+            }
+            for &(j3, k3, at3) in &ties {
+                if j3 != j2 || k3 == 0 || at3 != at {
+                    continue;
+                }
+                let Operand::Use(q) = &args[j2] else { continue };
+                let TyKind::Ref(_, inner) = self.cx.tcx.kind(q.ty) else { continue };
+                let Some(outer) = self.read(st, q).first().cloned() else { continue };
+                for l in outer {
+                    let loan = &self.loans[l as usize];
+                    let target = Place { local: loan.place.local, proj: loan.place.proj.clone(), ty: inner, at: None };
+                    let idx = self.place_slots(&target);
+                    let mut vals = vec![Vec::new(); idx.len()];
+                    if let Some(v) = vals.get_mut(k3 - 1) {
+                        *v = argv[j2][0].clone();
+                    }
+                    self.write(st, &target, vals, false, 0);
+                }
+            }
+        }
+        for (j, k, loans, _) in writes {
             // Through the `&mut` that is argument `j`: into what it
             // points to (slot `k` of it).
             let Operand::Use(p) = &args[j] else { continue };
@@ -1917,7 +1958,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
     /// What a call to `d` gives its result, and what it adds to what its
     /// `&mut` arguments point to, from the signature.
     #[allow(clippy::too_many_arguments)]
-    fn call_flow(&self, d: DefId, targs: crate::ty::List, dest_ty: Ty, args: &[Operand], argv: &[Vec<Set>], n: usize, result: &mut [Set], writes: &mut Vec<(usize, usize, Vec<u32>)>) {
+    fn call_flow(&self, d: DefId, targs: crate::ty::List, dest_ty: Ty, args: &[Operand], argv: &[Vec<Set>], n: usize, result: &mut [Set], writes: &mut Vec<(usize, usize, Vec<u32>, Vec<(usize, usize)>)>) {
         let cx = self.cx;
         let Some(sig) = cx.sig(d) else { return };
         if sig.inputs.len() != args.len() {
@@ -2034,6 +2075,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     continue;
                 }
                 let mut loans: Set = Vec::new();
+                let mut srcs: Vec<(usize, usize)> = Vec::new();
                 // (`&'a mut Foo<'a>`: what it borrows lasts as long as what
                 // it borrows holds.)
                 // (A `dyn` bound is covariant, whatever the reference's region.)
@@ -2049,11 +2091,12 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                     for (k2, s2) in d2.iter().enumerate() {
                         if syms.iter().any(|a| s2.iter().any(|b| a.ties(b))) {
                             union_into(&mut loans, &argv[j2][k2]);
+                            srcs.push((j2, k2));
                         }
                     }
                 }
                 if !loans.is_empty() {
-                    writes.push((j, k - 1, loans));
+                    writes.push((j, k - 1, loans, srcs));
                 }
             }
         }

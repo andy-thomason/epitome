@@ -561,6 +561,12 @@ mod tests {
         assert_errors_as_annotated("tests/borrowck/loans.rs");
     }
 
+    /// Drop check: what a destructor may read must outlive the value.
+    #[test]
+    fn dropck() {
+        assert_errors_as_annotated("tests/borrowck/dropck.rs");
+    }
+
     /// The rendering is Rust: `rustc` takes it (for numbers and references).
     #[test]
     fn rendered_bodies_compile() {

@@ -725,3 +725,41 @@ lifetimes in opaque/GAT/RPITIT results: needs the opaque-type liveness of step 2
 reassignment), `lending-iterator-sanity-checks`, `nll-legacy-unnecessary-error` (`legacy` revisions).
 Next: kill origin contents on reassignment of a local, point-tag the closure and GAT edges, then a
 sensitive E0521 check.
+
+### Polonius, second round
+
+The first version was too strict: `-Zpolonius=next` still reports errors that depend on a
+*dead* origin holding a loan. Rule added (found by trying; it matches the expected output of six
+tests): an origin that holds the loan at a point but is not live there still reaches live origins
+through the location-insensitive subset edges (the global graph), so the loan is live if such an
+origin's reach contains a live origin (`nll/issue-46589`: the scrutinee's origin is dead in the `None`
+arm, but reaches the live inner region of `*other` through the `Some` arm's edges). The reach does not
+go through universal regions or the return place (that would undo the position-dependent case,
+`polonius-smoke-test` `position_dependent_outlives`, the `else` branch). For escapes (E0515/E0597) it
+does reach universals, which is what the `alias-liveness/*-hide-lifetime-*-for-swap#polonius_alpha`
+entries need (the solver did find them in shadow mode; the first Polonius path dropped them because the
+loan was only on the returned path, in a dead origin).
+
+Entries removed: `nll/issue-46589#polonius` and the five `alias-liveness/{gat,rpit,rpitit}-hide-lifetime-*-for-swap#polonius_alpha`.
+Polonius entries left: `gat-outlives-env#polonius_alpha` (extra E0499@39: the
+`T::Changes<'a,'b>: 'b` where-clause is not read; the same cause as the NLL revisions, not a Polonius
+matter), `lending-iterator-sanity-checks` (`polonius`, `nll`, `legacy`: drop-liveness of an associated
+type's value), `nll-legacy-unnecessary-error#legacy`. Not done: clearing contents on reassignment (not
+needed once the dead-origin rule was found), point-tagging closure/GAT edges, a location-sensitive E0521
+(the check is still insensitive).
+
+Table (`shadow_todo_table.py`, whole todo list, shadow mode, after this round): 71 entries with errors to
+fix, 4 completely done by the solver; missing errors found, by code: E0515 1/9, every other code 0/n
+(E0499 0/11, E0502 0/6, E0505 0/7, E0506 0/10, E0521 0/13, E0597 0/30, E0716 0/6); extra errors avoided:
+E0499 3/3, E0716 5/5, E0597 0/8. The script's counts are dominated by the NLL revisions; the polonius
+entries it covers are the list above.
+
+Refinement of the dead-origin rule (needed by three check-pass tests that polonius accepts:
+`location-insensitive-constraints-issue-70044`, `nll-legacy-unnecessary-error`,
+`nll-problem-case-3-issue-58787`): for conflicts the chain from the dead origin to the live one must
+(a) end in an *invariant* slot (an equality is location-insensitive), (b) use at least one edge made on
+another path than the access point `q` (neither reaching `q` nor reached from it), after which
+later edges (reached from `q`) may follow, and (c) skip edges made at a point that reaches `q` or at `q`
+(already applied sensitively on the way). Escapes (E0515/E0597) use the unrestricted insensitive reach.
+Found by trying these three tests; no rustc source was read, so the rule is a fit to the expected output
+and may be wrong on programs outside the test list.

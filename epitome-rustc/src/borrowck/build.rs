@@ -1455,6 +1455,10 @@ impl<'a, 's> Builder<'a, 's> {
                 self.goto(join, n);
                 self.at(join);
             }
+            // `_ = v;` names the place without using it: nothing moves.
+            "=" if self.ast.kind(kids[0]) == Kind::Underscore && self.ast.kind(kids[2]) == Kind::PathExpr && matches!(self.res(self.kids(kids[2])[0]), Some(Res::Local(_))) => {
+                self.assign(dest, Rvalue::Aggregate(AggKind::Tuple, Vec::new()), n);
+            }
             "=" => {
                 let rhs = self.expr_operand(kids[2])?;
                 // (Read before the place assigned to is made: `v[0] = v[1]`.)

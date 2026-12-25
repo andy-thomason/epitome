@@ -101,14 +101,21 @@ pub(crate) struct AsyncFrame {
     /// loaded and each slot's address made; it ends in the dispatch.
     pub enter: BlockId,
     pub lp: Value,
-    /// How many bytes of locals the body has made slots for.
-    pub cursor: u64,
+    /// The bytes of the state tag.
+    pub tag: u64,
+    /// Where the first poll begins.
+    pub start: BlockId,
+    /// The slots the body made (stack slots, until `finish_async` finds which must be in the frame).
+    pub slots: Vec<super::frame::Slot>,
+    /// For each suspension: its state, the block that returns `Pending` (or yields), and the block that resumes.
+    pub suspends: Vec<(i64, BlockId, BlockId)>,
     /// For each `.await`: the state that resumes at it, and its block.
     pub awaits: Vec<(i64, BlockId)>,
     /// The `async` block (or function body) being lowered: not itself a new future.
     pub root: NodeId,
     /// Its own future (what a recursive call makes: held in a stack slot for a moment, not across a suspension).
     pub own: crate::ty::ClosureId,
+    pub own_args: crate::ty::List,
     /// A `gen` body: it yields `Some(value)` and finishes with `None`, not `Poll`.
     pub gen_body: bool,
     /// A coroutine body: it yields `Yielded(value)` and finishes with `Complete(value)`, and is resumed with an argument (kept in `rslot` for this call).
@@ -508,7 +515,8 @@ fn lower_async(cx: &Cx, m: &mut Module, it: Item, decl: &Decl) -> R<Lowered> {
     let fl = fx.layout(fty)?;
     let (state_off, lp_off, ups_off) = (fl.offset(0), fl.offset(1), fl.offset(2));
     let gen_body = matches!(tcx.kind(fty), TyKind::GenBlock(..));
-    let i32t = fx.b.module().types.int(32);
+    let tag = fx.cx.lcx.async_tag(c, l);
+    let i32t = fx.b.module().types.int(8 * tag as u32);
     // The dispatch: a first poll makes the room for the slots, then
     // everything enters through `enter`, which finds it and jumps to where
     // the state says.
@@ -516,7 +524,7 @@ fn lower_async(cx: &Cx, m: &mut Module, it: Item, decl: &Decl) -> R<Lowered> {
     let enter = fx.new_block("async.enter");
     let start = fx.new_block("async.start");
     let at = fx.offset(frame, state_off);
-    let st = fx.load_imm(i32t, at, 4);
+    let st = fx.load_imm(i32t, at, tag);
     let zero = fx.b.const_int(i32t, 0);
     let fresh = fx.b.icmp(ICmpPred::Eq, st, zero);
     let ptr = fx.ptr_t();
@@ -526,8 +534,8 @@ fn lower_async(cx: &Cx, m: &mut Module, it: Item, decl: &Decl) -> R<Lowered> {
     // The frame is inside the future.
     let lp = lp_at;
     let running = fx.b.const_int(i32t, 2);
-    fx.store_imm(running, at, 4);
-    fx.asy = Some(AsyncFrame { frame, cx: cxp, state_off, enter, lp, cursor: 0, awaits: Vec::new(), root: body_node, own: c, gen_body, co, rslot });
+    fx.store_imm(running, at, tag);
+    fx.asy = Some(AsyncFrame { frame, cx: cxp, state_off, tag, enter, start, lp, slots: Vec::new(), suspends: Vec::new(), awaits: Vec::new(), root: body_node, own: c, own_args: l, gen_body, co, rslot });
     let ups_ty = fx.field_ty(fty, 0, 2)?;
     let ups_addr = fx.offset(frame, ups_off);
     let ups = Place { addr: ups_addr, meta: None, ty: ups_ty };
@@ -626,7 +634,7 @@ fn lower_async(cx: &Cx, m: &mut Module, it: Item, decl: &Decl) -> R<Lowered> {
     // made by the first poll; and the dispatch.
     let (cursor, awaits) = {
         let a = fx.asy.as_ref().unwrap();
-        (a.cursor, a.awaits.clone())
+        (0u64, a.awaits.clone())
     };
     let _ = cursor;
     let bad = fx.new_block("async.bad");
@@ -915,23 +923,32 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
         self.b.at(entry);
         self.b.br(first);
         self.demote_live_values()?;
-        // The room for the slots (as many bytes as the body made, the
-        // values kept across a suspension too), zeroed, made by the first poll.
-        let cursor = self.asy.as_ref().ok_or("not an async body")?.cursor;
-        let enter = self.asy.as_ref().unwrap().enter;
+        let (enter, start, lp, tag_needed, slots, suspends) = {
+            let a = self.asy.as_mut().ok_or("not an async body")?;
+            let states = 3 + a.awaits.len() as u64;
+            let tag = if states <= 255 { 1 } else if states <= 65535 { 2 } else { 4 };
+            (a.enter, a.start, a.lp, tag, std::mem::take(&mut a.slots), a.suspends.clone())
+        };
+        // What is live across a suspension is kept in the frame; the rest stays in the stack.
+        let ptr_bytes = self.cx.lcx.target.ptr_size;
+        let plan = {
+            let (m, f) = self.b.parts();
+            super::frame::allocate(m, f, &slots, &suspends, enter, start, lp, ptr_bytes)?
+        };
         // (Closed as unreachable, being empty, until now.)
         self.b.function_mut().blocks[init.index()].insts.pop();
         self.b.at(init);
         // (More than the future was laid out with: the next pass lays it out with this.)
-        let have = self.cx.lcx.frame_size(key.0, key.1);
-        if cursor > have {
+        let (have, have_align, have_tag) = self.cx.lcx.frame_shape(key.0, key.1);
+        if plan.size > have || plan.align > have_align || tag_needed > have_tag {
             let mut need = self.cx.lcx.frame_need.lock().unwrap();
             let e = need.entry(key).or_insert(0);
-            *e = (*e).max(cursor.next_multiple_of(16));
+            *e = crate::layout::merge_shape(*e, crate::layout::pack_shape(plan.size, plan.align, tag_needed));
         }
         if have > 0 {
             self.memset(lp_at, 0, have);
         }
+        let enter = self.asy.as_ref().unwrap().enter;
         self.b.br(enter);
         self.b.finish()?;
         Ok(())
@@ -985,8 +1002,8 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             return Ok(());
         }
         // A slot for each, made in the entry block (before its branch).
-        let enter = self.asy.as_ref().ok_or("not an async body")?.enter;
-        let entry_branch = self.b.function_mut().blocks[enter.index()].insts.pop().ok_or("enter without a dispatch")?;
+        let entry = self.entry;
+        let entry_branch = self.b.function_mut().blocks[entry.index()].insts.pop().ok_or("entry without a branch")?;
         let mut slots: Vec<(LocalId, Value, TypeId)> = Vec::new();
         for &x in bad.keys() {
             let x = LocalId(x);
@@ -998,10 +1015,10 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
                 epitome_ir::types::Type::Half => 2,
                 other => return Err(format!("a value of type {other:?} lives across an `.await`")),
             };
-            let addr = self.frame_slot(size, size.next_power_of_two().min(16))?;
+            let addr = self.frame_slot(size, size.next_power_of_two().min(16), false)?;
             slots.push((x, addr, ty));
         }
-        self.b.function_mut().blocks[enter.index()].insts.push(entry_branch);
+        self.b.function_mut().blocks[entry.index()].insts.push(entry_branch);
         let f = self.b.function_mut();
         for (x, slot, ty) in slots {
             let LocalDef::Inst(d) = f.locals[x.index()].def else { continue };
@@ -1178,8 +1195,8 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
         let here = self.b.current_block();
         let i8t = self.i8t();
         // In an `async` body: a slot of the frame, which lasts while it waits.
-        if self.asy.as_ref().is_some_and(|a| !matches!(self.cx.tcx.kind(t), TyKind::AsyncBlock(c2, _, _) | TyKind::GenBlock(c2, _, _, _) | TyKind::Coroutine(c2, _, _) if c2 == a.own)) {
-            let addr = self.frame_slot(l.size.max(1), l.align.max(1))?;
+        if self.asy.as_ref().is_some_and(|a| !matches!(self.cx.tcx.kind(t), TyKind::AsyncBlock(c2, _, l2) | TyKind::GenBlock(c2, _, l2, _) | TyKind::Coroutine(c2, _, l2) if c2 == a.own && l2 == a.own_args)) {
+            let addr = self.frame_slot(l.size.max(1), l.align.max(1), false)?;
             return Ok(Place { addr, meta: None, ty: t });
         }
         let arr = self.b.module().types.array(l.size.max(1), i8t);
@@ -1195,25 +1212,27 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
         Ok(Place { addr, meta: None, ty: t })
     }
 
-    /// `size` bytes of the frame of the `async` body being lowered, aligned
-    /// to `align`: its address, made in the entry block.
-    pub fn frame_slot(&mut self, size: u64, align: u64) -> R<Value> {
+    /// A slot for `size` bytes aligned to `align` in an `async` body: made
+    /// as a stack slot in the entry block, and put in the frame by
+    /// `finish_async` if it must live across a suspension. `flag`: a drop
+    /// flag (a byte).
+    pub fn frame_slot(&mut self, size: u64, align: u64, flag: bool) -> R<Value> {
         let here = self.b.current_block();
         let i8t = self.i8t();
-        let Some(a) = &mut self.asy else { return Err("a frame slot outside an `async` body".into()) };
-        if align > 16 {
-            return Err("an `async` body with a value aligned to more than 16".into());
+        if self.asy.is_none() {
+            return Err("a frame slot outside an `async` body".into());
         }
-        let off = a.cursor.div_ceil(align) * align;
-        a.cursor = off + size;
-        let (lp, enter) = (a.lp, a.enter);
-        self.b.at(enter);
-        let i64t = self.b.module().types.int(64);
-        let k = self.b.const_int(i64t, off as i64);
-        let addr = self.b.gep(i8t, lp, &[k]);
+        let arr = self.b.module().types.array(size.max(1), i8t);
+        self.b.at(self.entry);
+        let ptr = self.ptr_t();
+        let addr = self
+            .b
+            .push(Op::Alloca { inalloca: false, ty: arr, count: None, align: Align::new(align.max(1)), addrspace: None }, Some(ptr))
+            .unwrap();
         if let Some(h) = here {
             self.b.at(h);
         }
+        self.asy.as_mut().unwrap().slots.push(super::frame::Slot { addr, size: size.max(1), align: align.max(1), flag });
         Ok(addr)
     }
 
@@ -2384,11 +2403,11 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
     /// The state of the future being polled (`async` bodies).
     pub fn set_state(&mut self, state: i64) {
         let Some(a) = &self.asy else { return };
-        let (frame, off) = (a.frame, a.state_off);
-        let i32t = self.b.module().types.int(32);
-        let v = self.b.const_int(i32t, state);
+        let (frame, off, tag) = (a.frame, a.state_off, a.tag);
+        let it = self.b.module().types.int(8 * tag as u32);
+        let v = self.b.const_int(it, state);
         let at = self.offset(frame, off);
-        self.store_imm(v, at, 4);
+        self.store_imm(v, at, tag);
     }
 
     /// `Poll::Ready(o)`, or `Poll::Pending` without one, as the result of `poll`.
@@ -3023,10 +3042,13 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
         self.co_yielding = co;
         let some = self.poll_value(Some(v));
         self.co_yielding = false;
-        self.ret_operand(some?, false)?;
+        let some = some?;
+        let suspend = self.b.current_block().ok_or("yield outside a block")?;
+        self.ret_operand(some, false)?;
         let resume = self.new_block("yield.resume");
         self.b.at(resume);
         self.asy.as_mut().unwrap().awaits.push((state, resume));
+        self.asy.as_mut().unwrap().suspends.push((state, suspend, resume));
         if co {
             // The value of `yield` is what the coroutine was resumed with.
             let rs = self.asy.as_ref().unwrap().rslot.ok_or("coroutine without a resume slot")?;
@@ -3077,7 +3099,9 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
         self.b.at(wait);
         self.set_state(state);
         let pending = self.poll_value(None)?;
+        let suspend = self.b.current_block().ok_or("await outside a block")?;
         self.ret_operand(pending, false)?;
+        self.asy.as_mut().unwrap().suspends.push((state, suspend, head));
         self.b.at(done);
         let vp = self.field(rp, ready, 0)?;
         let v = self.load(vp)?;
@@ -4715,6 +4739,43 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
         Ok(m.global_value(g))
     }
 
+    /// Whether a callee given a value of type `t` cannot write through it:
+    /// a scalar, or a shared reference to what has no interior mutability.
+    fn readonly_arg(&mut self, t: Ty) -> bool {
+        match self.cx.tcx.kind(t) {
+            TyKind::Bool | TyKind::Char | TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Never => true,
+            TyKind::Ref(Mutbl::Not, p) => self.frozen(p, 3),
+            _ => false,
+        }
+    }
+
+    /// Whether a value of type `t` has no interior mutability (`depth`: how far to look).
+    fn frozen(&mut self, t: Ty, depth: u32) -> bool {
+        let tcx = self.cx.tcx;
+        match tcx.kind(t) {
+            TyKind::Bool | TyKind::Char | TyKind::Str | TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Never | TyKind::Ref(..) | TyKind::Ptr(..) | TyKind::FnPtr(_) | TyKind::FnDef(..) => true,
+            TyKind::Slice(e) | TyKind::Array(e, _) => self.frozen(e, depth),
+            TyKind::Tuple(l) => tcx.tys(l).into_iter().all(|e| self.frozen(e, depth)),
+            TyKind::Adt(d, _) if depth > 0 => {
+                if tcx.lang.get("unsafe_cell") == Some(&d) || tcx.lang.get("unsafe_pinned") == Some(&d) {
+                    return false;
+                }
+                let Some(adt) = tcx.adts.get(&d) else { return false };
+                let counts: Vec<usize> = adt.variants.iter().map(|v| v.fields.len()).collect();
+                for (v, n) in counts.into_iter().enumerate() {
+                    for i in 0..n {
+                        match self.field_ty(t, v as u32, i) {
+                            Ok(ft) if self.frozen(ft, depth - 1) => {}
+                            _ => return false,
+                        }
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Emits a call with `abi`, passing `args`.
     pub fn emit_call(&mut self, abi: &super::FnAbi, call: impl FnOnce(&mut FunctionBuilder<'m>, &[Value]) -> Option<Value>, args: Vec<Operand>) -> R<Pv> {
         if self.terminated() {
@@ -4723,6 +4784,7 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
         let mut ir_args = Vec::new();
         // The `sret` and `byval` arguments, by index, with their types.
         let mut attrs = Vec::new();
+        let mut ro_args = Vec::new();
         let dst = if abi.sret() {
             let p = self.temp(abi.output)?;
             if let Pass::Indirect { ty, .. } = abi.pass_ret {
@@ -4767,7 +4829,12 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             }
             match abi.args.get(i) {
                 Some(Repr::Zst) => {}
-                Some(Repr::Imm(_)) => ir_args.push(self.imm(*o)?),
+                Some(Repr::Imm(_)) => {
+                    if self.asy.is_some() && self.readonly_arg(o.ty) {
+                        ro_args.push(ir_args.len());
+                    }
+                    ir_args.push(self.imm(*o)?)
+                }
                 Some(Repr::Mem) => ir_args.push(self.mem(*o)?),
                 // A variadic argument: as itself.
                 None => match self.repr(o.ty)? {
@@ -4780,6 +4847,10 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             ir_args.push(self.caller_location()?);
         }
         let got = call(&mut self.b, &ir_args);
+        // (What the call cannot write through, for `frame.rs`.)
+        for k in ro_args {
+            attrs.push((k, epitome_ir::module::Attr::Str { key: super::frame::READONLY.to_vec(), value: None }));
+        }
         if !attrs.is_empty()
             && let Some(bb) = self.b.current_block()
         {

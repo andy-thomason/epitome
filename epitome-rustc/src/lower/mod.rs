@@ -49,6 +49,7 @@ mod asm;
 mod body;
 mod drop;
 mod eval;
+mod frame;
 mod image;
 pub(crate) use image::Image;
 pub(crate) use body::parse_str;
@@ -616,7 +617,11 @@ impl<'a, 's> Cx<'a, 's> {
             TyKind::AsyncBlock(c, _, l) | TyKind::GenBlock(c, _, l, _) | TyKind::Coroutine(c, _, l) => {
                 let (upvars, _) = self.lcx.async_parts(c, l).ok_or("async captures not known")?;
                 Ok(match i {
-                    0 => tcx.mk(TyKind::Uint(crate::ty::UintTy::U32)),
+                    0 => tcx.mk(TyKind::Uint(match self.lcx.async_tag(c, l) {
+                        1 => crate::ty::UintTy::U8,
+                        2 => crate::ty::UintTy::U16,
+                        _ => crate::ty::UintTy::U32,
+                    })),
                     1 => tcx.mk(TyKind::Ptr(crate::ty::Mutbl::Mut, tcx.mk(TyKind::Uint(crate::ty::UintTy::U8)))),
                     _ => tcx.mk(TyKind::Tuple(tcx.list(upvars))),
                 })
@@ -1041,7 +1046,7 @@ impl Session {
             let mut sizes = tcx.frame_sizes.lock().unwrap();
             for (k, v) in need {
                 let e = sizes.entry(k).or_insert(0);
-                *e = (*e).max(v);
+                *e = crate::layout::merge_shape(*e, v);
             }
         }
     }

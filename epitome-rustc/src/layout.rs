@@ -229,6 +229,21 @@ struct Repr {
 type FieldLayouts<'f> = dyn Fn(&crate::ty::VariantDef) -> Result<Vec<Arc<Layout>>, LayoutError> + 'f;
 
 /// Works out and keeps layouts (and constants' values).
+/// A frame's size, alignment and state-tag bytes, kept in one number.
+pub(crate) fn pack_shape(size: u64, align: u64, tag: u64) -> u64 {
+    size << 16 | tag << 8 | align
+}
+
+pub(crate) fn unpack_shape(v: u64) -> (u64, u64, u64) {
+    (v >> 16, (v & 0xff).max(1), ((v >> 8) & 0xff).max(1))
+}
+
+/// The frame that holds what both need.
+pub(crate) fn merge_shape(a: u64, b: u64) -> u64 {
+    let (x, y) = (unpack_shape(a), unpack_shape(b));
+    pack_shape(x.0.max(y.0), x.1.max(y.1), x.2.max(y.2))
+}
+
 pub struct LayoutCx<'a, 's> {
     pub tcx: &'a TyCtxt<'s>,
     pub r: &'a Resolver<'s>,
@@ -317,7 +332,18 @@ impl<'a, 's> LayoutCx<'a, 's> {
 
     /// The bytes of frame the future of closure `c` at `l` is laid out with.
     pub fn frame_size(&self, c: crate::ty::ClosureId, l: crate::ty::List) -> u64 {
-        self.tcx.frame_sizes.lock().unwrap().get(&(c, l)).copied().unwrap_or(0)
+        self.frame_shape(c, l).0
+    }
+
+    /// The frame the future of closure `c` at `l` is laid out with: its
+    /// size, its alignment and the bytes of its state tag.
+    pub fn frame_shape(&self, c: crate::ty::ClosureId, l: crate::ty::List) -> (u64, u64, u64) {
+        unpack_shape(self.tcx.frame_sizes.lock().unwrap().get(&(c, l)).copied().unwrap_or(0))
+    }
+
+    /// The bytes of the state tag of the future of closure `c` at `l`.
+    pub fn async_tag(&self, c: crate::ty::ClosureId, l: crate::ty::List) -> u64 {
+        self.frame_shape(c, l).2
     }
 
     pub fn ptr_bits(&self) -> u32 {
@@ -474,12 +500,16 @@ impl<'a, 's> LayoutCx<'a, 's> {
             // An `async` block or function: its state, what it captured, and room for its locals.
             TyKind::AsyncBlock(c, _, l) | TyKind::GenBlock(c, _, l, _) | TyKind::Coroutine(c, _, l) => {
                 let Some((upvars, _)) = self.async_parts(c, l) else { return Err(LayoutError::Unsupported("async block (captures not known)")) };
-                let state = self.layout_of(tcx.mk(TyKind::Uint(crate::ty::UintTy::U32)))?;
+                let (n, frame_align, tag) = self.frame_shape(c, l);
+                let state = self.layout_of(tcx.mk(TyKind::Uint(match tag {
+                    1 => crate::ty::UintTy::U8,
+                    2 => crate::ty::UintTy::U16,
+                    _ => crate::ty::UintTy::U32,
+                })))?;
                 // The frame: the room for the locals kept across a suspension, inside the future.
-                let n = self.frame_size(c, l);
                 let frame = Layout {
                     size: n,
-                    align: 16,
+                    align: frame_align,
                     abi: Abi::Aggregate { sized: true },
                     fields: Fields::Array { stride: 1, count: n },
                     variants: Variants::Single { index: 0 },
@@ -489,6 +519,8 @@ impl<'a, 's> LayoutCx<'a, 's> {
                 let mut lay = self.univariant(&[state, Arc::new(frame), caps], Repr::default(), 0, true)?;
                 // (Not a scalar: always held in memory.)
                 lay.abi = Abi::Aggregate { sized: true };
+                // (No niches: the state is not one, and a captured value's must not be taken while it runs.)
+                lay.niche = None;
                 lay
             }
             // A closure is a tuple of what it captures.

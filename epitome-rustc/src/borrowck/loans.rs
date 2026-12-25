@@ -1294,7 +1294,7 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
         let cx = self.cx;
         let want = cx.slots(t) as usize;
         let mut m: Vec<bool> = Vec::with_capacity(want);
-        if want > 0 && depth <= 3 {
+        if want > 0 && depth <= 5 {
             match cx.tcx.kind(t) {
                 TyKind::Adt(d, _) if cx.tcx.lang.get("manually_drop") == Some(&d) => {}
                 TyKind::Adt(d, args) => {
@@ -2026,6 +2026,18 @@ impl<'a, 'c, 's> An<'a, 'c, 's> {
                                 }
                             }
                             _ => {}
+                        }
+                    }
+                }
+            }
+            // `T: 'a`: what a `T` holds outlives `'a`, so it is tied to it.
+            for (ot, g) in &sig.ty_outlives {
+                if let RTy::Param(q) = ot
+                    && !matches!(g, Region::Static)
+                {
+                    for sl in ds.iter_mut() {
+                        if sl.iter().any(|x| matches!(x, Sym::Par(pp, _) if pp == q)) && !sl.contains(&Sym::Reg(*g)) {
+                            sl.push(Sym::Reg(*g));
                         }
                     }
                 }

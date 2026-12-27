@@ -174,6 +174,13 @@ impl<'a> Parser<'a> {
     /// Prefix operators, then a primary expression and its postfix forms.
     fn prefix_expr(&mut self, r: Restrict) -> PResult<'a> {
         let m = self.mark();
+        // A doc comment is an attribute (`stmt_expr_attributes`).
+        if self.tok(0).is_doc_comment() && !self.tok(0).is_inner_doc_comment() {
+            self.outer_attributes()?;
+            self.expr_bp(PREC_PREFIX, r)?;
+            self.finish(m, Kind::AttrExpr);
+            return Ok(());
+        }
         match self.tok(0).0 {
             "-" | "!" | "*" => {
                 self.leaf(Kind::Op, 1);

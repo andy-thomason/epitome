@@ -399,6 +399,8 @@ pub(super) struct FnCtxt<'a, 's> {
     pat_eats: Vec<NodeId>,
     /// `#![feature(deref_patterns)]`: a pattern of what a `Box` holds matches the `Box`.
     deref_patterns: bool,
+    /// `#![feature(yeet_expr)]`: without it `do yeet` is only the gate's error.
+    yeet_expr: bool,
     /// `#![feature(pin_ergonomics)]`: `Pin<&mut T>` is matched as the `&mut T` it holds.
     pin_ergonomics: bool,
     /// Inside a pattern matched through a `Pin<&mut T>` (`pin_ergonomics`): bindings by reference are `Pin`s.
@@ -527,6 +529,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
             deref_patterns: crates[k as usize].files.first().is_some_and(|f| {
                 let a = &f.ast;
                 a.children(a.root).iter().any(|&c| a.kind(c) == Kind::InnerAttribute && a.text(c).contains("deref_patterns"))
+            }),
+            yeet_expr: crates[k as usize].files.first().is_some_and(|f| {
+                let a = &f.ast;
+                a.children(a.root).iter().any(|&c| a.kind(c) == Kind::InnerAttribute && a.text(c).contains("yeet_expr"))
             }),
             pin_peeled: None,
             pin_ergonomics: crates[k as usize].files.first().is_some_and(|f| {
@@ -3651,6 +3657,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
             Kind::UseExpr if kids.len() == 1 && is_expr(ast.kind(kids[0])) => self.expr(kids[0], expect),
             // `move(x)`: `x`, moved into the closure.
             Kind::MoveExpr => self.expr(kids[0], expect),
+            Kind::Yeet if !self.yeet_expr => {
+                for &c in &kids {
+                    if is_expr(ast.kind(c)) {
+                        self.expr(c, None);
+                    }
+                }
+                self.mk(TyKind::Never)
+            }
             Kind::Yield | Kind::Become | Kind::Yeet | Kind::UseExpr => {
                 for &c in &kids {
                     if is_expr(ast.kind(c)) {

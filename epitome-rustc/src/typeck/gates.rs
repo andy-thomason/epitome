@@ -196,6 +196,7 @@ fn syntax(ast: &Ast, n: NodeId, parent: Kind, constant: bool, need: &mut Vec<&'s
         Kind::Fn if keyword(ast, n, "final") => want("final_associated_functions"),
         Kind::Const if keyword(ast, n, "type") => want("min_generic_const_args"),
         Kind::ImplRestriction => want("impl_restriction"),
+        Kind::FnSugar if kids.iter().any(|&c| ast.kind(c) == Kind::Op && ast.text(c) == ":") => want("named_fn_trait_parameters"),
         Kind::FieldDef => {
                 if keyword(ast, n, "unsafe") {
                     want("unsafe_fields");
@@ -369,6 +370,21 @@ impl Walk<'_, '_> {
         let (k, f) = (self.k as usize, self.f as usize);
         let ast = &self.crates[k].files[f].ast;
         let kind = ast.kind(n);
+        // An attribute on a constant's value, outer or (of a block) inner,
+        // is on an expression. (As expanded: not where `cfg` took it away.)
+        if matches!(parent, Kind::Const | Kind::Static) && !self.enabled.contains("stmt_expr_attributes") {
+            if kind == Kind::AttrExpr && ast.is_original(n) {
+                let d = self.session.diagnostic_at(ast, n, self.k, ErrorKind::Unstable);
+                self.out.push(d);
+            }
+            for &c in ast.children(n).iter().filter(|_| kind == Kind::Block) {
+                let inner = ast.kind(c) == Kind::InnerAttribute || ast.kind(c) == Kind::DocComment && ast.tokens_of(c).first().is_some_and(|t| t.is_inner_doc_comment());
+                if inner && ast.is_original(c) {
+                    let d = self.session.diagnostic_at(ast, c, self.k, ErrorKind::Unstable);
+                    self.out.push(d);
+                }
+            }
+        }
         // `macro_rules!` with `attr` or `derive` rules.
         if kind == Kind::MacroRules && ast.is_original(n) {
             let all: Vec<&str> = words(ast, n).collect();

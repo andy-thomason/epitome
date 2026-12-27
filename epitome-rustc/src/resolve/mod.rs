@@ -153,6 +153,8 @@ pub struct Import<'s> {
     /// `use ::a::b`.
     pub rooted: bool,
     pub kind: ImportKind<'s>,
+    /// `use a::b::{self}`: of the type namespace only.
+    pub module_only: bool,
     pub vis: Vis,
     /// Where it is, to record what it resolved to.
     pub file: u32,
@@ -203,6 +205,9 @@ pub struct Resolver<'s> {
     pub imports: Vec<Import<'s>>,
     /// Imports that never resolved.
     pub failed_imports: Vec<usize>,
+    /// The modules (and crate roots) with `#![no_implicit_prelude]` or
+    /// `#[no_implicit_prelude]`.
+    pub no_prelude: Vec<ModId>,
     /// Each crate's `#[prelude_import]` import, if it has one.
     pub prelude_imports: Vec<Option<usize>>,
     /// Whether each crate has `#![no_core]` or `#![no_std]`.
@@ -282,6 +287,18 @@ impl<'s> Resolver<'s> {
         let Some(m) = fmt.and_then(|d| d.parent) else { return };
         self.def_site.extend(texts.iter().map(|&(s, e)| (s, e, m)));
         self.def_site.sort_by_key(|x| x.0);
+    }
+
+    /// Whether `m` or a module around it has `no_implicit_prelude`.
+    pub(crate) fn without_prelude(&self, m: ModId) -> bool {
+        let mut cur = (!self.no_prelude.is_empty()).then_some(m);
+        while let Some(id) = cur {
+            if self.no_prelude.contains(&id) {
+                return true;
+            }
+            cur = self.modules[id.0 as usize].parent;
+        }
+        false
     }
 
     /// What path (or pattern) `node` of file `file` of crate `krate`

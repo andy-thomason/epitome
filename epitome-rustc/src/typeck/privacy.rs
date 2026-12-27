@@ -116,6 +116,24 @@ impl Walk<'_, '_> {
         let types = &self.res.types[k][f];
         let mut found = Vec::new();
         match ast.kind(n) {
+            // `offset_of!(S, a.b)`: each field on the way (of what was passed
+            // to the macro of `core`).
+            Kind::Builtin if kids.len() > 2 && ast.token(kids[0]).0 == "offset_of" => {
+                let mut path = crate::ty::lower::field_path(&ast.text(kids[2]));
+                let mut cur = types[kids[1].0 as usize];
+                while let Some(t) = cur
+                    && !path.is_empty()
+                {
+                    let Some((_, _, ft, used)) = self.tcx.field_step(t, &path) else { break };
+                    if let TyKind::Adt(d, _) = self.tcx.kind(t)
+                        && self.hidden_field(d, &path[0], module)
+                    {
+                        found.push((n, ErrorKind::PrivateField));
+                    }
+                    path.drain(..used);
+                    cur = Some(ft);
+                }
+            }
             // (What a macro wrote is seen from where the macro is.)
             _ if self.r.def_site_module(ast.token(n).0).is_some() => {}
             Kind::Field if !callee => {
@@ -135,16 +153,26 @@ impl Walk<'_, '_> {
                     found.push((n, ErrorKind::PrivateItem));
                 }
             }
-            Kind::PathExpr if self.private_ctor(n, module) => {
+            Kind::PathExpr | Kind::TupleStructPat if self.private_ctor(n, module) => {
                 // (Written as a path through modules it is the constructor that is private; as a name in scope there is no such function.)
-                let text = ast.text(n);
+                let pattern = ast.kind(n) == Kind::TupleStructPat;
+                let text = if pattern { ast.text(kids[0]) } else { ast.text(n) };
                 let mut segs = text.rsplit("::").skip(1);
                 // (Through its own module; by a re-export it is a name with no such function.)
                 let own = segs.next().is_some_and(|m| {
                     let Some(&crate::resolve::Res::Def(d)) = self.r.res_of(self.k as usize, self.f as usize, ast.children(n).first().copied().unwrap_or(n)) else { return false };
-                    self.r.defs[d.0 as usize].parent.and_then(|p| self.r.modules[p.0 as usize].def).is_some_and(|md| self.r.defs[md.0 as usize].name == m.trim())
+                    let def = &self.r.defs[d.0 as usize];
+                    def.parent.and_then(|p| self.r.modules[p.0 as usize].def).is_some_and(|md| {
+                        let md = &self.r.defs[md.0 as usize];
+                        // (A crate root has its crate's name, or the one `extern crate` gave.)
+                        md.name == m.trim() || md.parent.is_none() && self.r.extern_prelude(self.k, m.trim()) == def.parent
+                    })
                 });
-                let kind = if own { ErrorKind::PrivateName } else { ErrorKind::StructAsValue };
+                let kind = match (own, pattern) {
+                    (true, _) => ErrorKind::PrivateName,
+                    (false, false) => ErrorKind::StructAsValue,
+                    (false, true) => ErrorKind::NotAPatternCtor,
+                };
                 found.push((n, kind));
             }
             Kind::PathExpr => {
@@ -167,7 +195,14 @@ impl Walk<'_, '_> {
                 }
             }
             Kind::StructExpr | Kind::StructPat => {
-                if let Some(d) = types[n.0 as usize].and_then(|t| self.adt(t)) {
+                // (A box is no struct a pattern of one reaches through.)
+                let of = types[n.0 as usize].map(|mut t| {
+                    while let TyKind::Ref(_, to) = self.tcx.kind(t) {
+                        t = to;
+                    }
+                    t
+                });
+                if let Some(d) = of.and_then(|t| if let TyKind::Adt(d, _) = self.tcx.kind(t) { Some(d) } else { None }) {
                     // (One error says every private field the expression names or takes.)
                     let mut hidden: Vec<NodeId> = Vec::new();
                     // `S { a, ..base }` takes the fields it leaves out from `base`.

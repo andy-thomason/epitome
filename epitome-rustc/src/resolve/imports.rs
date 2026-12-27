@@ -53,7 +53,7 @@ impl<'s> Resolver<'s> {
     /// A crate in crate `krate`'s extern prelude: a crate of the session by
     /// its name (one of its deps, if it has a list of them), or an `extern
     /// crate` (perhaps renamed) at the crate root.
-    pub(super) fn extern_prelude(&self, krate: u32, name: &str) -> Option<ModId> {
+    pub(crate) fn extern_prelude(&self, krate: u32, name: &str) -> Option<ModId> {
         self.extern_prelude_in(krate, name, false)
     }
 
@@ -104,10 +104,10 @@ impl<'s> Resolver<'s> {
         }
         match first {
             "crate" => Some((self.roots[krate as usize], 1)),
-            "self" => Some((normal, 1)),
-            "super" => {
+            "self" if path.get(1) != Some(&"super") => Some((normal, 1)),
+            "self" | "super" => {
                 let mut cur = normal;
-                let mut used = 0;
+                let mut used = usize::from(first == "self");
                 while path.get(used) == Some(&"super") {
                     cur = self.modules[cur.0 as usize].parent.map(|p| self.modules[p.0 as usize].normal)?;
                     used += 1;
@@ -132,6 +132,20 @@ impl<'s> Resolver<'s> {
                 Some((self.module_of_res(&res)?, 1))
             }
         }
+    }
+
+    /// Whether the macro `name` of module `m` is a `#[macro_export]`
+    /// `macro_rules!` written there: a path finds it at the crate root,
+    /// not here.
+    pub(super) fn textual_export(&self, m: ModId, name: &str) -> bool {
+        let module = &self.modules[m.0 as usize];
+        let root = self.roots[module.krate as usize];
+        let Some(b) = module.names.get(&(name, Ns::Macro)) else { return false };
+        let Res::Def(d) = b.res else { return false };
+        m != root
+            && self.defs[d.0 as usize].parent == Some(m)
+            && b.vis == Vis::Restricted(module.normal)
+            && self.modules[root.0 as usize].names.get(&(name, Ns::Macro)).is_some_and(|at| at.res == b.res)
     }
 
     /// Follows module names from `start` along `segs`.
@@ -241,6 +255,9 @@ fn try_import(r: &mut Resolver, i: usize) -> Outcome {
                     let last = *path.last().unwrap();
                     let mut found = Vec::new();
                     for ns in [Ns::Type, Ns::Value, Ns::Macro] {
+                        if ns == Ns::Macro && r.textual_export(target, last) {
+                            continue;
+                        }
                         if let Some(res) = r.lookup(target, last, ns, m) {
                             found.push((ns, res));
                         }
@@ -248,15 +265,33 @@ fn try_import(r: &mut Resolver, i: usize) -> Outcome {
                     (found, last)
                 }
             };
-            let _ = last;
             let mut found = found;
+            if r.imports[i].module_only {
+                found.retain(|f| f.0 == Ns::Type);
+            }
             if empty {
                 found.retain(|(_, res)| !matches!(res, Res::Def(d) if matches!(r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Union | DefKind::Fn | DefKind::Const | DefKind::Static | DefKind::TypeAlias | DefKind::Variant)));
             }
             if found.is_empty() {
                 return Outcome::Wait;
             }
+            // `pub use super::foo;` of a `foo` whose module is private and
+            // whose function is not: each no further than it is seen.
+            let mut narrower = None;
+            if path.len() > 1
+                && vis == Vis::Public
+                && found.len() > 1
+                && let Some((start, used)) = r.path_start(&path, rooted, m, krate, edition)
+                && used < path.len()
+                && let Some(target) = r.follow(start, &path[used..path.len() - 1], m)
+                && let Some(b) = r.modules[target.0 as usize].names.get(&(name, Ns::Type))
+                && b.vis != Vis::Public
+                && matches!(b.res, Res::Def(d) if r.defs[d.0 as usize].kind == DefKind::Mod)
+            {
+                narrower = Some(b.vis);
+            }
             for (ns, res) in found {
+                let vis = narrower.filter(|_| ns == Ns::Type).unwrap_or(vis);
                 r.bind(m, name, ns, res, vis);
             }
             Outcome::Done

@@ -812,6 +812,20 @@ impl<'s> Walk<'_, 's> {
             if !ast.is_original(imp.node) || imp.vis == Vis::Restricted(imp.module) {
                 continue;
             }
+            // `pub use super;`, `pub use self::super as up;`: a module.
+            if imp.path.iter().all(|&s| s == "self" || s == "super") {
+                if let Some((m, used)) = r.path_start(&imp.path, imp.rooted, imp.module, k, imp.edition)
+                    && used == imp.path.len()
+                    && let Some(d) = r.modules[m.0 as usize].def
+                {
+                    let def = &r.defs[d.0 as usize];
+                    // (The crate root may be: `pub use crate as root;`.)
+                    if def.parent.is_some() && def.vis != Vis::Public && imp.vis == Vis::Public {
+                        self.report(imp.node, ErrorKind::CannotReexportModule);
+                    }
+                }
+                continue;
+            }
             let (mut at, last, middle): (_, &str, &[&str]) = if imp.path.len() == 1 && !matches!(imp.path[0], "crate" | "self" | "super") {
                 // (A name in scope here.)
                 (r.modules[imp.module.0 as usize].normal, imp.path[0], &[])
@@ -865,7 +879,13 @@ impl<'s> Walk<'_, 's> {
                 let Some(b) = r.modules[at.0 as usize].names.get(&(last, ns)) else { continue };
                 any = true;
                 let def = if let Res::Def(d) = b.res { Some(d) } else { None };
-                if wide(b.vis, def) {
+                // (A variant is as visible as its enum.)
+                let have = def
+                    .filter(|d| r.defs[d.0 as usize].kind == DefKind::Variant)
+                    .and_then(|d| r.defs[d.0 as usize].parent)
+                    .and_then(|p| r.modules[p.0 as usize].def)
+                    .map_or(b.vis, |e| r.defs[e.0 as usize].vis);
+                if wide(have, def) {
                     all_narrow = false;
                 }
                 // (One that cannot be reached is said so by `E0603`.)

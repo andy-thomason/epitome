@@ -37,6 +37,8 @@ pub(super) fn collect<'s>(session: &Session, crates: &[ParsedCrate<'s>]) -> Reso
         file_modules: Vec::new(),
         module_of: FastMap::default(),
         imports: Vec::new(),
+        
+        no_prelude: Vec::new(),
         failed_imports: Vec::new(),
         prelude_imports: vec![None; crates.len()],
         no_core: vec![false; crates.len()],
@@ -64,6 +66,9 @@ pub(super) fn collect<'s>(session: &Session, crates: &[ParsedCrate<'s>]) -> Reso
             };
             r.no_core[k] = inner("no_core");
             r.no_std[k] = inner("no_std");
+            if inner("no_implicit_prelude") {
+                r.no_prelude.push(root);
+            }
         }
     }
     // `my_api::utils`: a module `my_api` whose `utils` is that crate.
@@ -311,6 +316,9 @@ impl<'c, 'r, 's> Collector<'c, 'r, 's> {
                 let d = self.def(DefKind::Mod, name, m, item, vis, Some(sub));
                 self.r.modules[sub.0 as usize].def = Some(d);
                 self.r.module_of.insert((self.krate, self.file, item), sub);
+                if has_attribute(self.ast, item, "no_implicit_prelude") {
+                    self.r.no_prelude.push(sub);
+                }
                 self.r.bind(m, name, Ns::Type, Res::Def(d), vis);
                 self.items(item, sub);
             }
@@ -617,6 +625,8 @@ impl<'c, 'r, 's> Collector<'c, 'r, 's> {
         let mut tail = None;
         for &k in self.ast.children(tree) {
             match self.ast.kind(k) {
+                // (`a::{::b}`: the crate root, where it cannot be.)
+                Kind::PathRoot if !path.is_empty() => path.push("crate"),
                 Kind::PathRoot => {
                     rooted = true;
                     edition = edition.max(self.r.path_edition(self.krate, Some(self.ast.token(k))));
@@ -632,7 +642,7 @@ impl<'c, 'r, 's> Collector<'c, 'r, 's> {
         }
         let (krate, file) = (self.krate, self.file);
         let import = |r: &mut Resolver<'s>, path: Vec<&'s str>, kind: ImportKind<'s>| {
-            r.imports.push(Import { module: m, krate, path, rooted, kind, vis, file, node: tree, edition });
+            r.imports.push(Import { module: m, krate, path, rooted, kind, module_only: false, vis, file, node: tree, edition });
         };
         match tail.map(|t| (t, self.ast.kind(t))) {
             Some((_, Kind::UseGlob)) => import(self.r, path, ImportKind::Glob),
@@ -649,11 +659,15 @@ impl<'c, 'r, 's> Collector<'c, 'r, 's> {
                 let rename =
                     other.and_then(|(rn, _)| self.ast.child(rn, Kind::Name)).map(|n| self.ast.token(n).ident_name());
                 // `a::b::{self}` names `b`.
-                if path.last() == Some(&"self") && path.len() > 1 {
+                let module_only = path.last() == Some(&"self") && path.len() > 1;
+                if module_only {
                     path.pop();
                 }
                 let Some(&last) = path.last() else { return };
                 import(self.r, path, ImportKind::Single(rename.unwrap_or(last)));
+                if let Some(i) = self.r.imports.last_mut() {
+                    i.module_only = module_only;
+                }
             }
         }
     }

@@ -23,6 +23,8 @@ struct Check<'a, 's> {
     /// In the return type of an `async fn` or one with `impl Trait`: lowered twice, so what is wrong there is said twice.
     twice: bool,
     fn_twice: bool,
+    /// The lifetimes of the items around that the one being walked does not see.
+    around: Vec<&'s str>,
 }
 
 /// A name as hygiene compares it.
@@ -256,11 +258,13 @@ impl<'s> Check<'_, 's> {
         let member = matches!(parent, Kind::Impl | Kind::Trait);
         let mark = lifetimes.len();
         let mut outer = Vec::new();
+        let around = self.around.len();
         let mut inner = generics.to_vec();
         if item {
             // Only the members of an impl or trait see its parameters.
             if !member {
                 outer = std::mem::take(lifetimes);
+                self.around.extend(outer.iter().copied());
                 inner = Vec::new();
             }
             inner = self.generics_of(n, &inner);
@@ -359,7 +363,8 @@ impl<'s> Check<'_, 's> {
                 let t = ast.token(n).0;
                 let used = !matches!(parent, Kind::Block | Kind::Loop | Kind::While | Kind::For | Kind::Break | Kind::Continue | Kind::LifetimeParam | Kind::UnsafeBinderType);
                 if used && t != "'static" && t != "'_" && !lifetimes.contains(&t) {
-                    self.report(n, ErrorKind::UndeclaredLifetime);
+                    let why = if self.around.contains(&t) { ErrorKind::OuterGeneric } else { ErrorKind::UndeclaredLifetime };
+                    self.report(n, why);
                 }
             }
             Kind::Path => match parent {
@@ -388,6 +393,7 @@ impl<'s> Check<'_, 's> {
             self.walk(c, kind, lifetimes, &inner);
         }
         (self.twice, self.fn_twice) = saved;
+        self.around.truncate(around);
         if item && !member {
             *lifetimes = outer;
         } else {
@@ -533,7 +539,7 @@ impl Session {
         let mut out = Vec::new();
         for &k in only {
             for (f, file) in crates[k as usize].files.iter().enumerate() {
-                let mut c = Check { session: self, r, crates, ast: &file.ast, k, f: f as u32, out: Vec::new(), twice: false, fn_twice: false };
+                let mut c = Check { session: self, r, crates, ast: &file.ast, k, f: f as u32, out: Vec::new(), twice: false, fn_twice: false, around: Vec::new() };
                 c.walk(file.ast.root, Kind::Mod, &mut Vec::new(), &[]);
                 out.append(&mut c.out);
             }
@@ -562,7 +568,7 @@ impl Session {
             ast.children(def.node).iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == "default")
         };
         let partial: FastSet<DefId> = tcx.impls.iter().filter(|i| is_default(i.def)).filter_map(|i| i.trait_ref.as_ref().map(|t| t.def)).collect();
-        let check = |k: u32, f: u32| Check { session: self, r, crates, ast: &crates[k as usize].files[f as usize].ast, k, f, out: Vec::new(), twice: false, fn_twice: false };
+        let check = |k: u32, f: u32| Check { session: self, r, crates, ast: &crates[k as usize].files[f as usize].ast, k, f, out: Vec::new(), twice: false, fn_twice: false, around: Vec::new() };
         for i in &tcx.impls {
             let def = &r.defs[i.def.0 as usize];
             if let Some(t) = &i.trait_ref

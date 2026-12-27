@@ -50,7 +50,7 @@ impl<'s> Resolver<'s> {
     /// A crate in crate `krate`'s extern prelude: a crate of the session by
     /// its name (one of its deps, if it has a list of them), or an `extern
     /// crate` (perhaps renamed) at the crate root.
-    pub(super) fn extern_prelude(&self, krate: u32, name: &str) -> Option<ModId> {
+    pub(crate) fn extern_prelude(&self, krate: u32, name: &str) -> Option<ModId> {
         self.extern_prelude_in(krate, name, false)
     }
 

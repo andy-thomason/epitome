@@ -81,7 +81,8 @@ impl<'s> Check<'_, 's> {
             }
             for &value in namespaces {
                 if !seen.insert((name, value)) {
-                    self.report(at, ErrorKind::DefinedTwice);
+                    // (An item is said from its visibility on.)
+                    self.report(ast.child(c, Kind::Visibility).unwrap_or(at), ErrorKind::DefinedTwice);
                     break;
                 }
             }

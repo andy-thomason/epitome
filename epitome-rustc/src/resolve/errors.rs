@@ -540,7 +540,11 @@ fn private(r: &Resolver, k: u32, module: ModId, rooted: bool, names: &[&str], ed
     let Some((mut cur, used)) = start else { return false };
     let mut hidden = false;
     for (i, &name) in names.iter().enumerate().skip(used) {
-        let spaces: &[Ns] = if i + 1 == names.len() { &[Ns::Type, Ns::Value, Ns::Macro] } else { &[Ns::Type] };
+        let spaces: &[Ns] = match i + 1 == names.len() {
+            true if !r.textual_export(cur, name) => &[Ns::Type, Ns::Value, Ns::Macro],
+            true => &[Ns::Type, Ns::Value],
+            false => &[Ns::Type],
+        };
         let seen = spaces.iter().find_map(|&ns| r.lookup(cur, name, ns, module));
         let res = match seen {
             Some(res) => res,

@@ -640,7 +640,7 @@ impl<'c, 'r, 's> Collector<'c, 'r, 's> {
         }
         let (krate, file) = (self.krate, self.file);
         let import = |r: &mut Resolver<'s>, path: Vec<&'s str>, kind: ImportKind<'s>| {
-            r.imports.push(Import { module: m, krate, path, rooted, kind, vis, file, node: tree, edition });
+            r.imports.push(Import { module: m, krate, path, rooted, kind, module_only: false, vis, file, node: tree, edition });
         };
         match tail.map(|t| (t, self.ast.kind(t))) {
             Some((_, Kind::UseGlob)) => import(self.r, path, ImportKind::Glob),
@@ -657,11 +657,15 @@ impl<'c, 'r, 's> Collector<'c, 'r, 's> {
                 let rename =
                     other.and_then(|(rn, _)| self.ast.child(rn, Kind::Name)).map(|n| self.ast.token(n).ident_name());
                 // `a::b::{self}` names `b`.
-                if path.last() == Some(&"self") && path.len() > 1 {
+                let module_only = path.last() == Some(&"self") && path.len() > 1;
+                if module_only {
                     path.pop();
                 }
                 let Some(&last) = path.last() else { return };
                 import(self.r, path, ImportKind::Single(rename.unwrap_or(last)));
+                if let Some(i) = self.r.imports.last_mut() {
+                    i.module_only = module_only;
+                }
             }
         }
     }

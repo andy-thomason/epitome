@@ -131,6 +131,20 @@ impl<'s> Resolver<'s> {
         }
     }
 
+    /// Whether the macro `name` of module `m` is a `#[macro_export]`
+    /// `macro_rules!` written there: a path finds it at the crate root,
+    /// not here.
+    pub(super) fn textual_export(&self, m: ModId, name: &str) -> bool {
+        let module = &self.modules[m.0 as usize];
+        let root = self.roots[module.krate as usize];
+        let Some(b) = module.names.get(&(name, Ns::Macro)) else { return false };
+        let Res::Def(d) = b.res else { return false };
+        m != root
+            && self.defs[d.0 as usize].parent == Some(m)
+            && b.vis == Vis::Restricted(module.normal)
+            && self.modules[root.0 as usize].names.get(&(name, Ns::Macro)).is_some_and(|at| at.res == b.res)
+    }
+
     /// Follows module names from `start` along `segs`.
     pub(super) fn follow(&self, start: ModId, segs: &[&str], from: ModId) -> Option<ModId> {
         let mut cur = start;
@@ -238,6 +252,9 @@ fn try_import(r: &mut Resolver, i: usize) -> Outcome {
                     let last = *path.last().unwrap();
                     let mut found = Vec::new();
                     for ns in [Ns::Type, Ns::Value, Ns::Macro] {
+                        if ns == Ns::Macro && r.textual_export(target, last) {
+                            continue;
+                        }
                         if let Some(res) = r.lookup(target, last, ns, m) {
                             found.push((ns, res));
                         }
@@ -246,6 +263,9 @@ fn try_import(r: &mut Resolver, i: usize) -> Outcome {
                 }
             };
             let mut found = found;
+            if r.imports[i].module_only {
+                found.retain(|f| f.0 == Ns::Type);
+            }
             if empty {
                 found.retain(|(_, res)| !matches!(res, Res::Def(d) if matches!(r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Union | DefKind::Fn | DefKind::Const | DefKind::Static | DefKind::TypeAlias | DefKind::Variant)));
             }

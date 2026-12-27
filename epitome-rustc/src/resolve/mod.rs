@@ -153,6 +153,8 @@ pub struct Import<'s> {
     /// `use ::a::b`.
     pub rooted: bool,
     pub kind: ImportKind<'s>,
+    /// `use a::b::{self}`: of the type namespace only.
+    pub module_only: bool,
     pub vis: Vis,
     /// Where it is, to record what it resolved to.
     pub file: u32,

@@ -625,6 +625,8 @@ impl<'c, 'r, 's> Collector<'c, 'r, 's> {
         let mut tail = None;
         for &k in self.ast.children(tree) {
             match self.ast.kind(k) {
+                // (`a::{::b}`: the crate root, where it cannot be.)
+                Kind::PathRoot if !path.is_empty() => path.push("crate"),
                 Kind::PathRoot => {
                     rooted = true;
                     edition = edition.max(self.r.path_edition(self.krate, Some(self.ast.token(k))));

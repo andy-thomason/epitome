@@ -272,7 +272,23 @@ fn try_import(r: &mut Resolver, i: usize) -> Outcome {
             if found.is_empty() {
                 return Outcome::Wait;
             }
+            // `pub use super::foo;` of a `foo` whose module is private and
+            // whose function is not: each no further than it is seen.
+            let mut narrower = None;
+            if path.len() > 1
+                && vis == Vis::Public
+                && found.len() > 1
+                && let Some((start, used)) = r.path_start(&path, rooted, m, krate, edition)
+                && used < path.len()
+                && let Some(target) = r.follow(start, &path[used..path.len() - 1], m)
+                && let Some(b) = r.modules[target.0 as usize].names.get(&(name, Ns::Type))
+                && b.vis != Vis::Public
+                && matches!(b.res, Res::Def(d) if r.defs[d.0 as usize].kind == DefKind::Mod)
+            {
+                narrower = Some(b.vis);
+            }
             for (ns, res) in found {
+                let vis = narrower.filter(|_| ns == Ns::Type).unwrap_or(vis);
                 r.bind(m, name, ns, res, vis);
             }
             Outcome::Done

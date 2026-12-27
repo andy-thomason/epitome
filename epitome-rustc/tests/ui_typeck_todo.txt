@@ -497,7 +497,6 @@ error-codes/E0038.rs: wrong diagnostics (missing ; extra E0277@7)
 error-codes/E0277-4.rs: no diagnostics (missing E0277@37 E0277@39)
 error-codes/E0308-2.rs: no diagnostics (missing E0308@9)
 error-codes/E0308.rs: no diagnostics (missing E0308@5)
-error-codes/E0601.rs: crash: panic: index out of bounds: the len is 0 but the index is 0 (ast.rs:101:74)
 errors/dynless-turbofish-e0191-issue-91997.rs: wrong diagnostics (missing E0191@5; extra E0425@5)
 errors/span-format_args-issue-140578.rs: wrong diagnostics (missing E0282@26; extra E0282@22)
 errors/traits/blame-trait-error-spans-on-exprs.rs: wrong diagnostics (missing E0277@128; extra E0277@127)
@@ -507,7 +506,6 @@ expr/if/assert-macro-without-else.rs: wrong diagnostics (missing E0308@26; extra
 expr/if/attrs/stmt-expr-gated.rs: no diagnostics (missing E0658@2)
 extern-flag/multiple-opts.rs: no diagnostics (missing E0433@19)
 extern-flag/noprelude.rs: no diagnostics (missing E0433@6)
-extern/extern-macro.rs: before type check: macro not found: bar!
 extern/extern-type-diag-not-similar.rs: wrong diagnostics (missing E0277@23; extra E0117@18)
 extern/extern-types-size_of_val.rs: no diagnostics (missing E0277@14 E0277@16)
 extern/extern-types-unsized.rs: no diagnostics (missing E0277@28 E0277@32)
@@ -782,8 +780,6 @@ macros/issue-58490.rs: no diagnostics (missing E0428@18)
 macros/macro-attr-feature-gate-cross-crate.rs: no diagnostics (missing E0658@6)
 macros/macro-backtrace-nested.rs: no diagnostics (missing E0425@5)
 macros/macro-hygiene-scope-15167.rs: no diagnostics (missing E0425@6 E0425@6 E0425@6)
-macros/macro-path-prelude-fail-1.rs: before type check: macro not found: clone!
-macros/macro-path-prelude-fail-2.rs: before type check: macro not found: Ok!
 macros/macro-span-issue-116502.rs: no diagnostics (missing E0121@7 E0121@7)
 macros/macro-stability.rs: no diagnostics (missing E0658@22 E0658@23 E0658@24)
 macros/meta-item-absolute-path.rs: no diagnostics (missing E0433@2 E0433@2)
@@ -886,7 +882,6 @@ pin-ergonomics/pin-coercion-check.rs#pin_ergonomics: wrong diagnostics (missing 
 pin-ergonomics/pinned-drop-unsafety-check.rs: no diagnostics (missing E0133@14 E0133@20)
 privacy/crate-private-reexport.rs: no diagnostics (missing E0364@11 E0364@26 E0364@42)
 privacy/ctor-not-accessible-due-to-inaccessible-field-in-reexport.rs: no diagnostics (missing E0423@12 E0532@12)
-privacy/decl-macro.rs: before type check: macro not found: mac!
 privacy/destructure-box-private-fields.rs: wrong diagnostics (missing E0532@5; extra E0425@5 E0614@12)
 privacy/issue-111220-2-tuple-struct-fields-projection.rs: cannot check: `Self` used as a value
 privacy/issue-111220-tuple-struct-fields.rs: cannot check: `Self` used as a value
@@ -1067,7 +1062,6 @@ suggestions/ice-unwrap-probe-many-result-125876.rs: no diagnostics (missing E059
 suggestions/if-let-typo.rs: wrong diagnostics (missing E0308@4; extra E0070@7)
 suggestions/impl-trait-missing-lifetime-gated.rs: no diagnostics (missing E0658@6 E0658@9 E0658@24 E0658@27 E0658@44 E0658@47 E0658@55 E0658@58 E0658@66 E0658@69)
 suggestions/incompatible-types-in-try-expression-59756.rs: wrong diagnostics (missing E0308@13; extra E0308@18)
-suggestions/issue-103112.rs: before type check: macro not found: abort!
 suggestions/issue-104287.rs: no diagnostics (missing E0107@10)
 suggestions/issue-84973-blacklist.rs: no diagnostics (missing E0277@18)
 suggestions/issue-85347.rs: no diagnostics (missing E0107@3 E0229@3)

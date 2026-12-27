@@ -227,6 +227,8 @@ pub enum ErrorKind {
     // ---- macro expansion ----
     NoProcMacroServer,
     RecursionLimit,
+    /// A macro call by path (`Vec::clone!`) whose path names no macro.
+    MacroPathNotFound,
     NotFunctionLike(String),
     AsmTemplate,
     /// An error in a macro's expansion.
@@ -472,6 +474,7 @@ impl ErrorKind {
             PrivateFieldNamed => Code::E0451,
             PrivateItem => Code::E0624,
             PrivateName => Code::E0603,
+            MacroPathNotFound => Code::E0433,
             Unstable => Code::E0658,
             Overlap => Code::E0119,
             Orphan => Code::E0117,
@@ -625,6 +628,7 @@ impl fmt::Display for ErrorKind {
             PrivateFieldNamed => "a private field named",
             PrivateItem => "a private associated item",
             PrivateName => "a private item",
+            MacroPathNotFound => "cannot find a macro at this path",
             Unstable => "use of an unstable feature",
             Overlap => "conflicting implementations",
             Orphan => "only traits of this crate may be implemented for types outside it",

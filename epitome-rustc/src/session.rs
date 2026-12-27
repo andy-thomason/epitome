@@ -618,6 +618,19 @@ pub struct NativeLib {
 }
 
 impl Session {
+    /// The errors with a rustc code that loading and expanding crates
+    /// `only` found, as the checkers give theirs.
+    pub fn early_diagnostics(&self, crates: &[ParsedCrate], only: &[u32]) -> Vec<crate::borrowck::Diagnostic> {
+        only.iter()
+            .flat_map(|&k| crates[k as usize].errors.iter().map(move |e| (k, e)))
+            .filter_map(|(k, e)| {
+                let code = e.kind.code()?;
+                let at = self.sources.find(e.at)?.locate(e.at);
+                Some(crate::borrowck::Diagnostic { krate: k, file: at.name, line: at.line, col: at.col, code, kind: e.kind.clone() })
+            })
+            .collect()
+    }
+
     /// The native libraries the `extern` blocks of `crates` link with, each
     /// once: the last crate's (the program's) first, then those it uses;
     /// those whose own `cfg(..)` does not hold left out.

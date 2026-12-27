@@ -64,7 +64,12 @@ impl Session {
                         let kind = ErrorKind::MainNotFound;
                         out.push(Diagnostic { krate: k, file: at.name, line: at.line, col: at.col, code: kind.code().expect("a diagnostic has a code"), kind });
                     }
-                    None => out.push(self.diagnostic_at(ast, ast.root, k, ErrorKind::MainNotFound)),
+                    // (A crate with no tokens: after its last comment.)
+                    None => {
+                        let at = file.source.locate(&file.source.text[file.source.text.trim_end().len()..]);
+                        let kind = ErrorKind::MainNotFound;
+                        out.push(Diagnostic { krate: k, file: at.name, line: at.line, col: at.col, code: kind.code().expect("a diagnostic has a code"), kind });
+                    }
                 }
             }
         }
@@ -415,8 +420,12 @@ fn find(r: &Resolver, ast: &Ast, at: (u32, u32), n: NodeId, module: ModId, out: 
     if kind == Kind::Path && r.res_of(at.0 as usize, at.1 as usize, n).is_none() {
         out.push((n, module));
     }
+    // (A macro's path that names none is the expander's error.)
+    let call = matches!(kind, Kind::MacroCall | Kind::TypeMacro | Kind::PatMacro);
     for &c in ast.children(n) {
-        find(r, ast, at, c, module, out);
+        if !(call && ast.kind(c) == Kind::Path) {
+            find(r, ast, at, c, module, out);
+        }
     }
 }
 

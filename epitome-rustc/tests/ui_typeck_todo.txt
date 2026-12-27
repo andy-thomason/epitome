@@ -588,7 +588,6 @@ generic-const-items/unsatisfied-evaluatable-bounds.rs: no diagnostics (missing E
 generics/bad-mid-path-type-params.rs: wrong diagnostics (missing E0107@36 E0107@39 E0107@39; extra E0308@30 E0308@36)
 generics/enum-definition-with-outer-generic-parameter-5997.rs: wrong diagnostics (missing E0401@3; extra E0425@3)
 generics/generic-arg-mismatch-recover.rs: wrong diagnostics (missing E0107@9; extra E0308@6)
-generics/generic-struct-self-unconstrained-inference-vars-69306.rs: cannot check: `Self` used as a value
 generics/impl-block-params-declared-in-wrong-spot-issue-113073.rs: wrong diagnostics (missing E0229@3 E0229@7 E0229@13 E0229@17 E0229@23 E0229@27; extra E0107@3 E0107@7 E0107@13 E0107@17 E0107@23 E0207@13 E0220@3 E0220@7 E0220@13 E0220@17 E0220@23 E0220@23 E0220@27)
 generics/issue-61631-default-type-param-can-reference-self-in-trait.rs: no diagnostics (missing E0277@19)
 generics/post_monomorphization_error_backtrace.rs: no diagnostics (missing E0080@6)
@@ -875,8 +874,6 @@ pin-ergonomics/pinned-drop-unsafety-check.rs: no diagnostics (missing E0133@14 E
 privacy/crate-private-reexport.rs: no diagnostics (missing E0364@11 E0364@26 E0364@42)
 privacy/ctor-not-accessible-due-to-inaccessible-field-in-reexport.rs: no diagnostics (missing E0423@12 E0532@12)
 privacy/destructure-box-private-fields.rs: wrong diagnostics (missing E0532@5; extra E0425@5 E0614@12)
-privacy/issue-111220-2-tuple-struct-fields-projection.rs: cannot check: `Self` used as a value
-privacy/issue-111220-tuple-struct-fields.rs: cannot check: `Self` used as a value
 privacy/issue-119463.rs: no diagnostics (missing E0407@11)
 privacy/locally-pub-private-module-access.rs: no diagnostics (missing E0433@5)
 privacy/privacy-in-paths.rs: cannot check: trait in qualified path not found

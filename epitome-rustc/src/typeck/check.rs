@@ -2412,6 +2412,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
             Res::SelfTy(f, s) => {
                 // `Self` as a unit struct value or tuple constructor.
                 let Some(&st) = tcx.self_ty.get(&(self.k, *f, *s)) else { return self.err(n, ErrorKind::SelfNoType) };
+                // (`impl Tr for <T as Id>::Assoc`: what the projection is.)
+                let st = self.norm(st);
                 match tcx.kind(st) {
                     TyKind::Adt(d, l) => match tcx.adts.get(&d).and_then(|a| a.variants.first()).map(|v| v.kind) {
                         Some(CtorKind::Tuple) => self.mk(TyKind::FnDef(d, l)),
@@ -5827,7 +5829,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
                 _ => (None, None),
             },
-            Some(Res::SelfTy(f, s)) => match tcx.self_ty.get(&(self.k, *f, *s)).map(|&t| tcx.kind(t)) {
+            Some(Res::SelfTy(f, s)) => match tcx.self_ty.get(&(self.k, *f, *s)).map(|&t| tcx.kind(self.norm(t))) {
                 Some(TyKind::Adt(a, _)) => (Some(a), tcx.adts.get(&a).and_then(|x| x.variants.first().cloned())),
                 _ => (None, None),
             },

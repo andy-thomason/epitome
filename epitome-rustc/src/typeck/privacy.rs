@@ -156,6 +156,16 @@ impl Walk<'_, '_> {
                     found.push((n, ErrorKind::PrivateItem));
                 }
             }
+            // `Self(a)` of a tuple struct with private fields: its
+            // constructor is not to be had here.
+            Kind::TupleStructPat if kids.first().is_some_and(|&p| ast.text(p) == "Self") => {
+                if let Some(d) = types[n.0 as usize].and_then(|t| self.adt(t))
+                    && let Some(v) = self.tcx.adts.get(&d).and_then(|a| a.variants.first())
+                    && v.fields.iter().any(|x| x.name.parse::<usize>().is_ok() && self.hidden_field(d, x.name, module))
+                {
+                    found.push((n, ErrorKind::PrivateName));
+                }
+            }
             Kind::StructExpr | Kind::StructPat => {
                 if let Some(d) = types[n.0 as usize].and_then(|t| self.adt(t)) {
                     // (One error says every private field the expression names or takes.)

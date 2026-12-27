@@ -876,9 +876,7 @@ privacy/ctor-not-accessible-due-to-inaccessible-field-in-reexport.rs: no diagnos
 privacy/destructure-box-private-fields.rs: wrong diagnostics (missing E0532@5; extra E0425@5 E0614@12)
 privacy/issue-119463.rs: no diagnostics (missing E0407@11)
 privacy/locally-pub-private-module-access.rs: no diagnostics (missing E0433@5)
-privacy/privacy-in-paths.rs: cannot check: trait in qualified path not found
 privacy/privacy-ns2.rs: no diagnostics (missing E0423@21 E0423@27)
-privacy/privacy-ufcs.rs: cannot check: trait in qualified path not found
 privacy/privacy1.rs: no diagnostics (missing E0603@139 E0624@112 E0624@115)
 privacy/privacy5.rs: wrong diagnostics (missing E0603@56 E0603@57 E0603@58 E0603@59 E0603@61 E0603@62 E0603@63 E0603@64 E0603@65 E0603@65 E0603@68 E0603@69 E0603@70 E0603@71 E0603@72 E0603@73 E0603@74 E0603@75 E0603@90 E0603@91 E0603@92 E0603@95 E0603@96 E0603@97 E0603@98 E0603@100 E0603@101 E0603@102 E0603@103 E0603@104 E0603@105 E0603@107 E0603@108 E0603@109 E0603@110 E0603@111 E0603@112 E0603@113 E0603@114 E0603@122 E0603@123 E0603@124; extra E0423@90 E0423@91 E0423@92 E0423@122 E0423@123 E0423@124)
 privacy/private-field-deref-confusion-issue-149546.rs: wrong diagnostics (missing E0277@50 E0277@54 E0277@59 E0277@64 E0277@68; extra E0308@50 E0308@54 E0308@59 E0308@64 E0369@68)
@@ -1150,7 +1148,6 @@ traits/error-reporting/ambiguity-in-dropck-err-reporting.rs: wrong diagnostics (
 traits/error-reporting/leaking-vars-in-cause-code-1.rs: no diagnostics (missing E0277@32)
 traits/explicit-reference-cast-unrelated-leaf.rs: wrong diagnostics (missing E0277@18 E0277@18; extra E0282@18)
 traits/explicit-reference-cast.rs: no diagnostics (missing E0277@40 E0277@43 E0277@43)
-traits/fully-qualified-syntax-cast.rs: cannot check: trait in qualified path not found
 traits/ice-with-dyn-pointee-errors.rs: no diagnostics (missing E0038@10 E0038@10)
 traits/inheritance/repeated-supertrait-ambig.rs: no diagnostics (missing E0277@26 E0277@30 E0277@34 E0277@38)
 traits/issue-106072.rs: no diagnostics (missing E0782@1 E0782@2)

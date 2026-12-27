@@ -2454,7 +2454,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     && let Some(&tp) = self.ast.children(tr).first()
                 {
                     let Some((self_ty, trait_ref)) = self.qualified_trait_ref(q, tp) else {
-                        return self.err(n, ErrorKind::QualifiedTraitNotFound);
+                        return self.qualified_trait_unfound(n, tp);
                     };
                     let Some(a) = self.trait_item(trait_ref.def, mid, Ns::Type) else {
                         return self.err(n, ErrorKind::AssocTypeNotFound);
@@ -2566,7 +2566,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let tcx = self.tcx;
         let Some(&tp) = self.ast.children(tr).first() else { return self.err(n, ErrorKind::BadQualifiedPath) };
         let Some((self_ty, trait_ref)) = self.qualified_trait_ref(q, tp) else {
-            return self.err(n, ErrorKind::QualifiedTraitNotFound);
+            return self.qualified_trait_unfound(n, tp);
         };
         let Some(item) = self.trait_item(trait_ref.def, name, Ns::Value) else {
             return self.err(n, ErrorKind::NoSuchQualifiedItem);
@@ -2614,6 +2614,16 @@ impl<'a, 's> FnCtxt<'a, 's> {
             failed: false,
         };
         Some((self_ty, l.trait_ref(tp)?))
+    }
+
+    /// `<T as Trait>::x` with no such trait. A path that does not resolve
+    /// (private, or a type: `<T as str>`) is name resolution's error.
+    fn qualified_trait_unfound(&mut self, n: NodeId, tp: NodeId) -> Ty {
+        match self.res(tp) {
+            Some(Res::Def(d)) if self.r.defs[d.0 as usize].kind == DefKind::Trait => self.err(n, ErrorKind::QualifiedTraitNotFound),
+            Some(Res::PrimTy(_)) => self.err(tp, ErrorKind::BoundNotTrait),
+            _ => self.tcx.error(),
+        }
     }
 
     /// The type a path's base names, for `Type::item`.

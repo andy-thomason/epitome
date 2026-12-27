@@ -1327,7 +1327,6 @@ typeck/rhs-ty-hint-134162.rs#e2018: wrong diagnostics (missing E0369@16; extra E
 typeck/rhs-ty-hint-134162.rs#e2021: wrong diagnostics (missing E0369@16; extra E0308@16)
 typeck/rhs-ty-hint-134162.rs#e2024: wrong diagnostics (missing E0369@16; extra E0308@16)
 typeck/sugg-swap-equality-in-macro-issue-139050.rs: no diagnostics (missing E0308@15 E0308@31)
-typeck/suggestions/suggest-clone-in-macro-issue-139253.rs: before type check: error: expanding `dbg!`: expected the end of the input, found `{` (suggest-clone-in-macro-issue-139253.rs:14:21)
 typeck/typeck-builtin-bound-type-parameters.rs: no diagnostics (missing E0107@4 E0107@4 E0107@15)
 typeck/typeck_type_placeholder_item_help.rs: no diagnostics (missing E0308@29 E0308@30)
 typeck/unsized-rvalue-issue-41139.rs: wrong diagnostics (missing E0618@10; extra E0308@10)

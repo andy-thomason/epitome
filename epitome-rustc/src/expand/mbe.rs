@@ -722,6 +722,9 @@ fn transcribe<'a>(
                     // passed to takes whole: grouped, where it is an argument of
                     // a macro call (`inner!($e rest)`).
                     let wrap = wrap && (kind.is_some_and(|k| !is_operand(k)) || (*e - *s > 1 && in_macro_args(out)));
+                    // A struct literal before a `{` of the transcriber's
+                    // (`match $e {`) stays one expression only in parentheses.
+                    let wrap = wrap || *kind == Some(Kind::StructExpr) && out.last().is_some_and(|t| matches!(t.0, "match" | "if" | "while" | "in"));
                     if wrap {
                         out.push(cx.parens.0);
                     }

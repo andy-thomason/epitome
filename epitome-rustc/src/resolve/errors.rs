@@ -75,6 +75,8 @@ impl Session {
     /// that failed would have bound is not reported again.
     pub fn name_diagnostics(&self, crates: &[ParsedCrate<'_>], r: &Resolver<'_>, only: &[u32]) -> Vec<Diagnostic> {
         let mut out = Vec::new();
+        // Those of a macro's body: one for each time it is expanded.
+        let mut expanded = Vec::new();
         for &k in only {
             // What failed imports would have bound; whether a glob failed.
             let mut unbound: FastSet<&str> = FastSet::default();
@@ -103,7 +105,16 @@ impl Session {
                 // One through another that failed says nothing new.
                 let first = imp.path.first().copied().unwrap_or("");
                 let own = matches!(imp.kind, ImportKind::Single(n) if n == first);
-                if !own && unbound.contains(first) {
+                // (Nothing else has the name, and it is not a cycle
+                // of which this is the first.)
+                let binds = |j: usize, n: &str| matches!(r.imports[j].kind, ImportKind::Single(x) if x == n);
+                if !own
+                    && unbound.contains(first)
+                    && r.lookup(imp.module, first, Ns::Type, imp.module).is_none()
+                    && !failed.iter().any(|&j| {
+                        j > i && binds(j, first) && r.imports[j].path.first().is_some_and(|&f| binds(i, f))
+                    })
+                {
                     continue;
                 }
                 // `use y::x` where `y`'s own import of `x` failed.
@@ -112,10 +123,13 @@ impl Session {
                 let goes_through = |i: usize, j: usize| {
                     let (imp, other) = (&r.imports[i], &r.imports[j]);
                     let module = r.modules[other.module.0 as usize].def;
-                    imp.path.len() > 1
-                        && j != i
+                    j != i
                         && matches!(other.kind, ImportKind::Single(n) if Some(&n) == imp.path.last())
-                        && module.is_some_and(|d| r.defs[d.0 as usize].name == imp.path[imp.path.len() - 2])
+                        && if imp.path.len() > 1 {
+                            module.is_some_and(|d| r.defs[d.0 as usize].name == imp.path[imp.path.len() - 2])
+                        } else {
+                            imp.edition == Edition::E2015 && other.module == r.roots[k as usize] && imp.module != other.module
+                        }
                 };
                 let through = failed.iter().any(|&j| goes_through(i, j) && (j < i || !goes_through(j, i)));
                 if through {
@@ -139,7 +153,8 @@ impl Session {
                         Some((start, 0)) => r.lookup(start, first, Ns::Type, imp.module).is_none() && r.lookup(imp.module, first, Ns::Type, imp.module).is_none(),
                         Some(_) => false,
                     };
-                let kind = if supers > depth || misplaced || unknown {
+                let global = imp.rooted && imp.path.iter().any(|&s| s == "super" || s == "self" || s == "crate");
+                let kind = if supers > depth || misplaced || unknown || global {
                     ErrorKind::UnresolvedPrefix
                 } else if private(r, k, imp.module, imp.rooted, &imp.path, imp.edition) {
                     ErrorKind::PrivateName
@@ -179,6 +194,15 @@ impl Session {
                     }
                 }
                 out.push(self.diagnostic_at(ast, at, k, kind));
+            }
+            for &(i, module) in &r.wide_reexports {
+                let imp = &r.imports[i];
+                if imp.krate != k {
+                    continue;
+                }
+                let ast = &crates[k as usize].files[imp.file as usize].ast;
+                let at = if ast.kind(imp.node) == Kind::Use { ast.child(imp.node, Kind::UseTree).unwrap_or(imp.node) } else { imp.node };
+                out.push(self.diagnostic_at(ast, at, k, if module { ErrorKind::PrivateModuleReexport } else { ErrorKind::PrivateReexport }));
             }
             for (f, file) in crates[k as usize].files.iter().enumerate() {
                 let ast = &file.ast;
@@ -333,13 +357,21 @@ impl Session {
                         classify(r, k, module, rooted, &names, value, crates[k as usize].edition)
                     };
                     let parent = ast.kind(parents[&n]);
+                    // A pattern: `x::Y` and `Y(..)` name what is there, or nothing.
+                    let pattern = matches!(parent, Kind::PathPat | Kind::TupleStructPat);
                     let kind = match kind {
+                        ErrorKind::UnresolvedPath | ErrorKind::TypeAsValue if pattern && names.len() == 1 => {
+                            let prelude = super::imports::prelude_module(r, k as usize).filter(|_| !r.without_prelude(module));
+                            let exists = names[0] == "crate"
+                                || [Ns::Type, Ns::Value].iter().any(|&ns| r.lookup(module, names[0], ns, module).is_some() || prelude.is_some_and(|p| r.lookup(p, names[0], ns, module).is_some()));
+                            if exists { ErrorKind::NotAPatternCtor } else if let Some(why) = outer(ast, &parents, n, names[0]) { why } else { ErrorKind::NoSuchPatternCtor }
+                        }
+                        ErrorKind::UnresolvedPath if pattern => ErrorKind::NoSuchPatternCtor,
                         ErrorKind::UnresolvedPath if names.len() == 1 && outer(ast, &parents, n, names[0]).is_some() => outer(ast, &parents, n, names[0]).unwrap(),
                         // `T::C` where `T` is a parameter of an item around, not this one.
                         ErrorKind::UnresolvedPrefix if names.len() > 1 && outer(ast, &parents, n, names[0]) == Some(ErrorKind::OuterGeneric) => ErrorKind::OuterGeneric,
                         ErrorKind::UnresolvedPath if names == ["self"] && outer(ast, &parents, n, "self").is_some() => outer(ast, &parents, n, "self").unwrap(),
                         ErrorKind::UnresolvedPath if names == ["self"] => ErrorKind::SelfOutside,
-                        ErrorKind::TypeAsValue | ErrorKind::UnresolvedPath if parent == Kind::TupleStructPat && r.lookup(module, names[names.len() - 1], Ns::Type, module).is_some() => ErrorKind::NotAPatternCtor,
                         // `Enum::Missing { .. }`: no such variant.
                         ErrorKind::UnresolvedPrefix | ErrorKind::UnresolvedPath
                             if matches!(parent, Kind::StructExpr | Kind::StructPat)
@@ -349,7 +381,14 @@ impl Session {
                             ErrorKind::AssocItemNotFound
                         }
                         ErrorKind::UnresolvedPath if matches!(parent, Kind::StructExpr | Kind::StructPat) => ErrorKind::NoSuchStruct,
-                        ErrorKind::UnresolvedPath if parent == Kind::PathType && names.len() == 1 && r.lookup(module, names[0], Ns::Value, module).is_some() => ErrorKind::NotAType,
+                        // (A variant is not in scope inside its enum.)
+                        ErrorKind::UnresolvedPath
+                            if parent == Kind::PathType
+                                && names.len() == 1
+                                && r.lookup(module, names[0], Ns::Value, module).is_some_and(|res| !matches!(res, Res::Def(d) if r.defs[d.0 as usize].kind == DefKind::Variant)) =>
+                        {
+                            ErrorKind::NotAType
+                        }
                         // A parameter of the function or closure around, or the name of a built-in attribute: no type.
                         ErrorKind::UnresolvedPath
                             if parent == Kind::PathType
@@ -359,7 +398,7 @@ impl Session {
                                         let mut at = n;
                                         let mut found = false;
                                         while let Some(&up) = parents.get(&at) {
-                                            if matches!(ast.kind(up), Kind::Fn | Kind::Closure)
+                                            if (ast.kind(up) == Kind::Closure || ast.kind(up) == Kind::Fn && ast.child(up, Kind::Block).is_some())
                                                 && let Some(ps) = ast.child(up, Kind::Params).or_else(|| ast.child(up, Kind::ClosureParams))
                                             {
                                                 let mut stack = vec![ps];
@@ -389,6 +428,27 @@ impl Session {
                         ErrorKind::TypeAsValue if bound => ErrorKind::NotATrait,
                         _ => kind,
                     };
+                    let d = self.diagnostic_at(ast, n, k, kind);
+                    if r.ctx_of(ast.token(n).0) != 0 { expanded.push(d) } else { out.push(d) }
+                }
+                // Paths that resolve, to what cannot be there.
+                for (&n, &up) in parents.iter() {
+                    if ast.kind(n) != Kind::Path {
+                        continue;
+                    }
+                    let Some(res) = r.res_of(k as usize, f, n) else { continue };
+                    let def = match res {
+                        Res::Def(d) => Some(r.defs[d.0 as usize].kind),
+                        _ => None,
+                    };
+                    let kind = match ast.kind(up) {
+                        Kind::PathPat if matches!(def, Some(DefKind::Fn | DefKind::Static | DefKind::Mod | DefKind::Trait)) => ErrorKind::NotAPatternCtor,
+                        Kind::TupleStructPat if matches!(def, Some(DefKind::Fn | DefKind::Static | DefKind::Mod | DefKind::Trait | DefKind::Const | DefKind::Enum)) => ErrorKind::NotAPatternCtor,
+                        Kind::TraitBound if matches!(res, Res::PrimTy(_)) => ErrorKind::NotATrait,
+                        // A local, where a type goes (`|x: bool| -> x`).
+                        Kind::PathType if matches!(res, Res::Local(_)) && parents.get(&up).is_some_and(|&g| matches!(ast.kind(g), Kind::Closure | Kind::Fn | Kind::Param)) => ErrorKind::NotAType,
+                        _ => continue,
+                    };
                     out.push(self.diagnostic_at(ast, n, k, kind));
                 }
             }
@@ -398,6 +458,8 @@ impl Session {
         out.retain(|d| d.kind != ErrorKind::UnresolvedImport || seen.insert((d.krate, d.file.clone(), d.line), ()).is_none());
         out.sort_by(|a, b| (a.krate, &a.file, a.line, a.col).cmp(&(b.krate, &b.file, b.line, b.col)));
         out.dedup();
+        out.extend(expanded);
+        out.sort_by(|a, b| (a.krate, &a.file, a.line, a.col).cmp(&(b.krate, &b.file, b.line, b.col)));
         out
     }
 }
@@ -461,13 +523,21 @@ fn private(r: &Resolver, k: u32, module: ModId, rooted: bool, names: &[&str], ed
 fn outer(ast: &Ast, parents: &FastMap<NodeId, NodeId>, n: NodeId, name: &str) -> Option<ErrorKind> {
     let mut at = n;
     let mut crossed = None;
+    // Whether an item that does not see the generics around was left.
+    let mut item = false;
     while let Some(&up) = parents.get(&at) {
         let kind = ast.kind(up);
+        let generic = ast.child(up, Kind::Generics).is_some_and(|g| ast.children(g).iter().any(|&p| ast.child(p, Kind::Name).is_some_and(|x| ast.token(x).ident_name() == name)));
+        if generic && item {
+            return Some(ErrorKind::OuterGeneric);
+        }
+        // (A parameter of its own, not a value.)
+        if generic && !item {
+            return Some(ErrorKind::TypeAsValue);
+        }
+        let member = parents.get(&up).is_some_and(|&g| matches!(ast.kind(g), Kind::Impl | Kind::Trait));
+        item |= matches!(kind, Kind::Struct | Kind::Enum | Kind::Union | Kind::Impl | Kind::Trait) || matches!(kind, Kind::Fn | Kind::Const | Kind::Static | Kind::TypeAlias) && !member;
         if let Some(why) = crossed.clone() {
-            let generic = ast.child(up, Kind::Generics).is_some_and(|g| ast.children(g).iter().any(|&p| ast.child(p, Kind::Name).is_some_and(|x| ast.token(x).ident_name() == name)));
-            if generic {
-                return Some(ErrorKind::OuterGeneric);
-            }
             // A `let` earlier in a block, or a parameter.
             let binds = |p: NodeId| {
                 let mut stack = vec![p];
@@ -517,9 +587,12 @@ fn classify(r: &Resolver, k: u32, module: ModId, rooted: bool, names: &[&str], v
     if names == ["super"] {
         return ErrorKind::UnresolvedPrefix;
     }
-    // `::name` of 2015 is a name in the crate root: a type or value, not a crate.
-    if names.len() == 1 && rooted && edition == Edition::E2015 {
+    // `::name` is a name not found (in the root, or of a crate).
+    if names.len() == 1 && rooted {
         return ErrorKind::UnresolvedPath;
+    }
+    if rooted && matches!(names[0], "crate" | "self" | "super") {
+        return ErrorKind::UnresolvedPrefix;
     }
     if names.len() == 1 && !rooted {
         // (A primitive type, a macro or a built-in attribute is no value either.)
@@ -558,6 +631,8 @@ fn classify(r: &Resolver, k: u32, module: ModId, rooted: bool, names: &[&str], v
                 Some(res) => r.module_of_res(&res),
                 // A type of the prelude has items that are not in a module.
                 None => match r.path_start(names, rooted, module, k, edition) {
+                    // (2015: only `::a` starts at the crate root.)
+                    Some((_, 0)) if !rooted => None,
                     Some((start, 0)) => r.lookup(start, first, Ns::Type, module).and_then(|res| r.module_of_res(&res)),
                     Some((start, _)) => Some(start),
                     None => None,

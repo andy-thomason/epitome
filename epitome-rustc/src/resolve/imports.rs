@@ -245,7 +245,6 @@ fn try_import(r: &mut Resolver, i: usize) -> Outcome {
                     (found, last)
                 }
             };
-            let _ = last;
             let mut found = found;
             if empty {
                 found.retain(|(_, res)| !matches!(res, Res::Def(d) if matches!(r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Union | DefKind::Fn | DefKind::Const | DefKind::Static | DefKind::TypeAlias | DefKind::Variant)));
@@ -253,12 +252,67 @@ fn try_import(r: &mut Resolver, i: usize) -> Outcome {
             if found.is_empty() {
                 return Outcome::Wait;
             }
+            if !empty
+                && let Some(module) = wide_reexport(r, i, &found, last)
+            {
+                r.wide_reexports.push((i, module));
+            }
             for (ns, res) in found {
                 r.bind(m, name, ns, res, vis);
             }
             Outcome::Done
         }
     }
+}
+
+/// Whether import `i` of `found` (the name `last`) gives it to more than
+/// could see it, in every namespace; if so, whether it is a module.
+fn wide_reexport(r: &Resolver, i: usize, found: &[(Ns, Res)], last: &str) -> Option<bool> {
+    let imp = &r.imports[i];
+    // The module the name is in.
+    let target = if imp.path.len() == 1 {
+        let mut cur = imp.module;
+        loop {
+            let module = &r.modules[cur.0 as usize];
+            if found.iter().any(|(ns, _)| module.names.contains_key(&(last, *ns))) {
+                break Some(cur);
+            }
+            match module.parent {
+                Some(p) if module.block => cur = p,
+                _ => break None,
+            }
+        }
+    } else {
+        let (start, used) = r.path_start(&imp.path, imp.rooted, imp.module, imp.krate, imp.edition)?;
+        if used == imp.path.len() { None } else { r.follow(start, &imp.path[used..imp.path.len() - 1], imp.module) }
+    };
+    let itself = imp.path.iter().all(|&s| matches!(s, "self" | "super" | "crate"));
+    let mut module = true;
+    for &(ns, ref res) in found {
+        let Res::Def(d) = *res else { return None };
+        let def = &r.defs[d.0 as usize];
+        let own = target.and_then(|t| r.modules[t.0 as usize].names.get(&(last, ns)));
+        let item = match own {
+            // (A variant is as visible as its enum.)
+            _ if def.kind == DefKind::Variant => def.parent.and_then(|p| r.modules[p.0 as usize].def).map(|e| r.defs[e.0 as usize].vis)?,
+            // (`macro_rules!` is seen by text, not by this.)
+            _ if def.kind == DefKind::Macro => return None,
+            Some(b) => b.vis,
+            None if itself => def.module.map(|own| if def.parent.is_none() { Vis::Restricted(own) } else { def.vis })?,
+            // (Through a glob, or the extern prelude.)
+            None => return None,
+        };
+        let wide = match (item, imp.vis) {
+            (Vis::Public, _) => false,
+            (Vis::Restricted(_), Vis::Public) => true,
+            (seen, Vis::Restricted(to)) => !r.visible(seen, to),
+        };
+        if !wide {
+            return None;
+        }
+        module &= def.kind == DefKind::Mod;
+    }
+    (!found.is_empty()).then_some(module)
 }
 
 /// Each crate's prelude: what `#[prelude_import]` imports, or else

@@ -116,7 +116,15 @@ impl<'w, 's> Walker<'w, 's> {
                 };
                 // (A procedural macro's hygienic names have no definition
                 // site to see locals of.)
-                let fallback = ctx != 0 && ctx < super::PROC_CTX;
+                // (`self` is seen only by a macro written inside the method.)
+                let fallback = ctx != 0
+                    && ctx < super::PROC_CTX
+                    && (name != "self" || body_start.is_some_and(|b| {
+                        self.ribs.iter().rev().flat_map(|rib| &rib.values).find(|v| v.0 == "self").is_some_and(|v| match v.2 {
+                            Res::Local(p) => b.wrapping_sub(self.ast.token(p).0.as_ptr() as usize) < 1 << 20,
+                            _ => true,
+                        })
+                    }));
                 if let Some(res) = find(ctx).or_else(|| if fallback { find(0) } else { None }) {
                     return Some(res);
                 }
@@ -155,6 +163,7 @@ impl<'w, 's> Walker<'w, 's> {
             return Some(Res::Def(r.modules[root.0 as usize].def.unwrap()));
         }
         if let Some(p) = r.preludes[self.krate as usize]
+            && !r.without_prelude(self.module)
             && let Some(res) = r.lookup(p, name, ns, self.module)
         {
             return Some(res);

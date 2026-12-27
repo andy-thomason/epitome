@@ -37,6 +37,8 @@ pub(super) fn collect<'s>(session: &Session, crates: &[ParsedCrate<'s>]) -> Reso
         file_modules: Vec::new(),
         module_of: FastMap::default(),
         imports: Vec::new(),
+        wide_reexports: Vec::new(),
+        no_prelude: Vec::new(),
         failed_imports: Vec::new(),
         prelude_imports: vec![None; crates.len()],
         no_core: vec![false; crates.len()],
@@ -64,6 +66,9 @@ pub(super) fn collect<'s>(session: &Session, crates: &[ParsedCrate<'s>]) -> Reso
             };
             r.no_core[k] = inner("no_core");
             r.no_std[k] = inner("no_std");
+            if inner("no_implicit_prelude") {
+                r.no_prelude.push(root);
+            }
         }
     }
     // `my_api::utils`: a module `my_api` whose `utils` is that crate.
@@ -311,6 +316,9 @@ impl<'c, 'r, 's> Collector<'c, 'r, 's> {
                 let d = self.def(DefKind::Mod, name, m, item, vis, Some(sub));
                 self.r.modules[sub.0 as usize].def = Some(d);
                 self.r.module_of.insert((self.krate, self.file, item), sub);
+                if has_attribute(self.ast, item, "no_implicit_prelude") {
+                    self.r.no_prelude.push(sub);
+                }
                 self.r.bind(m, name, Ns::Type, Res::Def(d), vis);
                 self.items(item, sub);
             }

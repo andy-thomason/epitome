@@ -57,6 +57,8 @@ short) has to do to work like LLVM. They are split into two halves:
   key for each instruction.
 - [Combines](combine.md): the rule language, the discrimination tree that
   matches rules, and the combiner pass.
+- [Caching the standard library: a plan](std-cache.md): `core`, `alloc`
+  and `std` compiled once, as object code and IR.
 - [Code generation: what is left](backend-plan.md): the gap to clang,
   measured, and the plan for allocation, scheduling and machine passes.
 - [Code size on real crates](crate-sizes.md): epitome-rustc's programs

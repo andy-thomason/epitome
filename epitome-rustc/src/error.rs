@@ -180,10 +180,6 @@ pub enum ErrorKind {
     Refutable,
     /// An import of a name there is not.
     UnresolvedImport,
-    /// A `use` wider than what it names (`pub use` of a private item).
-    PrivateReexport,
-    /// The same of a module or an `extern crate`.
-    PrivateModuleReexport,
     /// A path through a module or type there is not.
     UnresolvedPrefix,
     /// Evaluating a constant panicked (or overflowed).
@@ -545,8 +541,6 @@ impl ErrorKind {
             UnknownAttributePath => Code::E0433,
             SizeUnknown => Code::E0277,
             UnresolvedImport => Code::E0432,
-            PrivateReexport => Code::E0364,
-            PrivateModuleReexport => Code::E0365,
             UnresolvedPrefix => Code::E0433,
             MissingGenericArg => Code::E0107,
             InferInSignature => Code::E0121,
@@ -701,8 +695,6 @@ impl fmt::Display for ErrorKind {
             UnknownAttributePath => "cannot find the module an attribute is in",
             SizeUnknown => "the size for values of this type cannot be known",
             UnresolvedImport => "unresolved import",
-            PrivateReexport => "a private item cannot be re-exported",
-            PrivateModuleReexport => "a private module cannot be re-exported",
             UnresolvedPrefix => "cannot find a module or type of the path",
             UnterminatedBlockComment => "unterminated block comment",
             UnexpectedCharacter(c) => return write!(f, "unexpected character {c:?}"),

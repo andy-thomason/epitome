@@ -37,7 +37,7 @@ pub(super) fn collect<'s>(session: &Session, crates: &[ParsedCrate<'s>]) -> Reso
         file_modules: Vec::new(),
         module_of: FastMap::default(),
         imports: Vec::new(),
-        wide_reexports: Vec::new(),
+        
         no_prelude: Vec::new(),
         failed_imports: Vec::new(),
         prelude_imports: vec![None; crates.len()],

@@ -195,15 +195,6 @@ impl Session {
                 }
                 out.push(self.diagnostic_at(ast, at, k, kind));
             }
-            for &(i, module) in &r.wide_reexports {
-                let imp = &r.imports[i];
-                if imp.krate != k {
-                    continue;
-                }
-                let ast = &crates[k as usize].files[imp.file as usize].ast;
-                let at = if ast.kind(imp.node) == Kind::Use { ast.child(imp.node, Kind::UseTree).unwrap_or(imp.node) } else { imp.node };
-                out.push(self.diagnostic_at(ast, at, k, if module { ErrorKind::PrivateModuleReexport } else { ErrorKind::PrivateReexport }));
-            }
             for (f, file) in crates[k as usize].files.iter().enumerate() {
                 let ast = &file.ast;
                 let mut missing = Vec::new();

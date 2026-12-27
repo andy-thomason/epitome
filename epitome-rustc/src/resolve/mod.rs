@@ -206,9 +206,6 @@ pub struct Resolver<'s> {
     /// The modules (and crate roots) with `#![no_implicit_prelude]` or
     /// `#[no_implicit_prelude]`.
     pub no_prelude: Vec<ModId>,
-    /// Imports that re-export more widely than what they name is visible,
-    /// and whether what they name is a module (E0365) or not (E0364).
-    pub wide_reexports: Vec<(usize, bool)>,
     /// Each crate's `#[prelude_import]` import, if it has one.
     pub prelude_imports: Vec<Option<usize>>,
     /// Whether each crate has `#![no_core]` or `#![no_std]`.

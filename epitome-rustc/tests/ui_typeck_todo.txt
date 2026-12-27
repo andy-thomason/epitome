@@ -948,7 +948,7 @@ rfcs/rfc-1937-termination-trait/termination-trait-test-wrong-type.rs: no diagnos
 rfcs/rfc-2008-non-exhaustive/enum-as-cast.rs: no diagnostics (missing E0606@9)
 rfcs/rfc-2126-crate-paths/crate-path-non-absolute.rs: wrong diagnostics (missing E0433@7; extra E0425@7)
 rfcs/rfc-2126-crate-paths/keyword-crate-as-identifier.rs: wrong diagnostics (missing E0532@2; extra E0425@2)
-rfcs/rfc-2396-target_feature-11/fn-ptr.rs: before type check: macro not found: is_x86_feature_detected!
+rfcs/rfc-2396-target_feature-11/fn-ptr.rs: wrong diagnostics (missing E0308@12 E0308@21; extra E0433@16)
 rfcs/rfc-2528-type-changing-struct-update/feature-gate.rs: no diagnostics (missing E0658@22)
 rfcs/rfc-2528-type-changing-struct-update/type-generic-update.rs: wrong diagnostics (missing E0308@45; extra E0308@26 E0308@32 E0308@44)
 self/arbitrary_self_types_not_allow_call_with_no_deref.rs: wrong diagnostics (missing ; extra E0599@37)

@@ -359,13 +359,13 @@ impl Session {
                     // A pattern: `x::Y` and `Y(..)` name what is there, or nothing.
                     let pattern = matches!(parent, Kind::PathPat | Kind::TupleStructPat);
                     let kind = match kind {
-                        ErrorKind::UnresolvedPath | ErrorKind::TypeAsValue if pattern && names.len() == 1 => {
+                        ErrorKind::UnresolvedPath | ErrorKind::TypeAsValue if pattern && names.len() == 1 && names[0] != "self" => {
                             let prelude = super::imports::prelude_module(r, k as usize).filter(|_| !r.without_prelude(module));
                             let exists = names[0] == "crate"
                                 || [Ns::Type, Ns::Value].iter().any(|&ns| r.lookup(module, names[0], ns, module).is_some() || prelude.is_some_and(|p| r.lookup(p, names[0], ns, module).is_some()));
                             if exists { ErrorKind::NotAPatternCtor } else if let Some(why) = outer(ast, &parents, n, names[0]) { why } else { ErrorKind::NoSuchPatternCtor }
                         }
-                        ErrorKind::UnresolvedPath if pattern => ErrorKind::NoSuchPatternCtor,
+                        ErrorKind::UnresolvedPath if pattern && names != ["self"] => ErrorKind::NoSuchPatternCtor,
                         ErrorKind::UnresolvedPath if names.len() == 1 && outer(ast, &parents, n, names[0]).is_some() => outer(ast, &parents, n, names[0]).unwrap(),
                         // `T::C` where `T` is a parameter of an item around, not this one.
                         ErrorKind::UnresolvedPrefix if names.len() > 1 && outer(ast, &parents, n, names[0]) == Some(ErrorKind::OuterGeneric) => ErrorKind::OuterGeneric,
@@ -449,8 +449,8 @@ impl Session {
                     let kind = match ast.kind(up) {
                         Kind::PathPat if matches!(def, Some(DefKind::Fn | DefKind::Static | DefKind::Mod | DefKind::Trait)) => ErrorKind::NotAPatternCtor,
                         Kind::TupleStructPat if matches!(def, Some(DefKind::Fn | DefKind::Static | DefKind::Mod | DefKind::Trait | DefKind::Const | DefKind::Enum)) => ErrorKind::NotAPatternCtor,
-                        Kind::TraitBound if matches!(res, Res::PrimTy(_)) => ErrorKind::NotATrait,
-                        Kind::TraitBound | Kind::ImplTrait if matches!(res, Res::Generic(_)) => ErrorKind::NotATrait,
+                        // (A closure's `for<>` binder takes no constants: E0658.)
+                        Kind::TraitBound if matches!(res, Res::PrimTy(_)) && !std::iter::successors(Some(&up), |&x| parents.get(x)).any(|&x| ast.kind(x) == Kind::ForLifetimes) => ErrorKind::NotATrait,
                         // `S::Missing` where `S` is a struct.
                         Kind::TraitBound if matches!(res, Res::Partial(base, _) if matches!(**base, Res::Def(d) if r.defs[d.0 as usize].kind == DefKind::Struct)) => ErrorKind::NoSuchTrait,
                         // A local, where a type goes (`|x: bool| -> x`).

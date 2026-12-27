@@ -980,6 +980,7 @@ fn run(library: &Path, tests: &[&Test], want: Want) -> Vec<Option<String>> {
             v.extend(session.privacy_diagnostics(&crates, &r, &tcx, &res, &only));
             v.extend(session.constant_diagnostics(&crates, &r, &tcx, &mut res, &only));
             v.extend(session.main_diagnostics(&crates, &r, &only));
+            v.extend(session.early_diagnostics(&crates, &only));
             epitome_rustc::typeck::quiet_ambiguity(&mut v);
             // (A binding that may not be one says nothing of coverage.)
             let shadowing: std::collections::HashSet<_> = v.iter().filter(|d| d.code == epitome_rustc::error::Code::E0530).map(|d| (d.file.clone(), d.line)).collect();
@@ -1002,7 +1003,10 @@ fn run(library: &Path, tests: &[&Test], want: Want) -> Vec<Option<String>> {
             return parse_errors[k].clone();
         }
         let c = &crates[k];
-        if let Some(e) = c.errors.first() {
+        // (Of a test of type errors, errors with a code found before type
+        // checking are among what is compared.)
+        let compared = |e: &epitome_rustc::source::Error| want == Want::Typeck && k >= first && e.kind.code().is_some();
+        if let Some(e) = c.errors.iter().find(|e| !compared(e)) {
             // `file:line:col: error: message`: the message, then where.
             let line = e.render_in(&session.sources).lines().next().unwrap_or("").to_string();
             return Some(match line.split_once(": error: ") {

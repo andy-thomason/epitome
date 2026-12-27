@@ -48,6 +48,7 @@ fn frag_of(name: &str, edition: Edition) -> Option<Frag> {
         "item" => Frag::Parsed(FragKind::Item),
         "meta" => Frag::Parsed(FragKind::Meta),
         "vis" => Frag::Parsed(FragKind::Vis),
+        "guard" => Frag::Parsed(FragKind::Guard),
         _ => return None,
     })
 }
@@ -73,6 +74,8 @@ enum T<'a> {
     Count(&'a str, usize),
     /// `${index()}`, `${index(depth)}`.
     Index(usize),
+    /// `${len()}`, `${len(depth)}`: how many times the repetition runs.
+    Len(usize),
     /// `${ignore(x)}`: uses `x` (so a repetition repeats with it) and
     /// gives nothing.
     Ignore(&'a str),
@@ -207,7 +210,7 @@ impl<'a> Rules<'a> {
             let mut b = Bindings::default();
             if st.go(matcher, 0, 0, input.len(), (0, input.len()), true, &mut b).is_some() {
                 let mut out = Vec::new();
-                transcribe(transcriber, &b, input, &mut Vec::new(), cx, &mut out)?;
+                transcribe(transcriber, &b, input, &mut Vec::new(), &mut Vec::new(), cx, &mut out)?;
                 return Ok(out);
             }
         }
@@ -351,6 +354,7 @@ fn meta_expr<'a>(toks: &[Token<'a>], at: Token<'a>) -> Result<T<'a>, Error<'a>> 
     Ok(match name {
         "count" => T::Count(var.ok_or_else(bad)?, depth),
         "index" => T::Index(depth),
+        "len" => T::Len(depth),
         "ignore" => T::Ignore(var.ok_or_else(bad)?),
         "concat" => {
             let mut pieces = Vec::new();
@@ -703,6 +707,7 @@ fn transcribe<'a>(
     b: &Bindings<'a>,
     input: &[Token<'a>],
     idx: &mut Vec<usize>,
+    lens: &mut Vec<usize>,
     cx: &mut Transcribe<'_, 'a>,
     out: &mut Vec<Token<'a>>,
 ) -> Result<(), ErrorKind> {
@@ -717,6 +722,9 @@ fn transcribe<'a>(
                     // passed to takes whole: grouped, where it is an argument of
                     // a macro call (`inner!($e rest)`).
                     let wrap = wrap && (kind.is_some_and(|k| !is_operand(k)) || (*e - *s > 1 && in_macro_args(out)));
+                    // A struct literal before a `{` of the transcriber's
+                    // (`match $e {`) stays one expression only in parentheses.
+                    let wrap = wrap || *kind == Some(Kind::StructExpr) && out.last().is_some_and(|t| matches!(t.0, "match" | "if" | "while" | "in"));
                     if wrap {
                         out.push(cx.parens.0);
                     }
@@ -739,7 +747,9 @@ fn transcribe<'a>(
                         out.extend_from_slice(sep);
                     }
                     idx.push(k);
-                    transcribe(sub, b, input, idx, cx, out)?;
+                    lens.push(n);
+                    transcribe(sub, b, input, idx, lens, cx, out)?;
+                    lens.pop();
                     idx.pop();
                 }
             }
@@ -751,6 +761,10 @@ fn transcribe<'a>(
             T::Index(depth) => {
                 let k = idx.len().checked_sub(1 + depth).map(|d| idx[d]).ok_or(ErrorKind::IndexOutsideRepetition)?;
                 out.push((cx.make)(k.to_string()));
+            }
+            T::Len(depth) => {
+                let n = lens.len().checked_sub(1 + depth).map(|d| lens[d]).ok_or(ErrorKind::IndexOutsideRepetition)?;
+                out.push((cx.make)(n.to_string()));
             }
             T::Ignore(_) => {}
             T::Concat(pieces) => {

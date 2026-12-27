@@ -278,6 +278,9 @@ impl CfgSet {
     }
 }
 
+/// The release of rustc whose language this is, for `cfg(version(..))`.
+const RUSTC_VERSION: (u32, u32) = (1, 99);
+
 /// A predicate being read.
 struct Pred<'t, 'a> {
     toks: &'t [Token<'a>],
@@ -327,6 +330,17 @@ impl<'t, 'a> Pred<'t, 'a> {
                 }
             }
             return Ok(all);
+        }
+        // `version("1.42")`: the compiler is at least that (`cfg_version`).
+        if name == "version" && self.toks.get(self.pos + 1).is_some_and(|t| t.is_string()) && self.eat("(") {
+            let v = string_value(self.tok().0);
+            self.pos += 1;
+            if !self.eat(")") {
+                return Err(Error::new(self.tok().0, ErrorKind::CfgCommaOrParen));
+            }
+            let mut parts = v.split('.').map(|p| p.parse::<u32>().ok());
+            let (major, minor) = (parts.next().flatten(), parts.next().flatten());
+            return Ok(major.zip(minor).is_some_and(|wanted| wanted <= RUSTC_VERSION));
         }
         if self.eat("(") {
             let mut values = Vec::new();

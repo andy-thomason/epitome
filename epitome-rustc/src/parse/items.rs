@@ -274,10 +274,32 @@ impl<'a> Parser<'a> {
             self.ret_type(true)?;
         }
         self.where_clause()?;
+        self.contracts()?;
         if !self.eat(";") {
             self.block_expr()?;
         }
         self.finish(m, Kind::Fn);
+        Ok(())
+    }
+
+    /// `contract_requires { .. }` and `contract_ensures { .. }` before a
+    /// body (`contracts_internals`): the word is kept, for the gate, and
+    /// its block skipped, as contracts are not checked.
+    fn contracts(&mut self) -> PResult<'a> {
+        while (self.at("contract_requires") || self.at("contract_ensures")) && self.at_n(1, "{") {
+            self.leaf(Kind::Keyword, 1);
+            let mut depth = 0;
+            loop {
+                if self.at_eof() {
+                    return self.error(Expected::Token("}".into()));
+                }
+                depth += i32::from(self.at("{")) - i32::from(self.at("}"));
+                self.bump();
+                if depth == 0 {
+                    break;
+                }
+            }
+        }
         Ok(())
     }
 

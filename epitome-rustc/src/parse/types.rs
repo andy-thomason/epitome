@@ -203,6 +203,12 @@ impl<'a> Parser<'a> {
             self.leaf(Kind::Op, 2);
         } else {
             while !self.at(")") {
+                // `Fn(name: T)` (`named_fn_trait_parameters`): the name is
+                // dropped, the `:` left for the gate to see.
+                if self.tok(0).is_ident() && self.at_n(1, ":") && !self.at_n(2, ":") {
+                    self.bump();
+                    self.leaf(Kind::Op, 1);
+                }
                 self.ty()?;
                 if !self.eat(",") {
                     break;

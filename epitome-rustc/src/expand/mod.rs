@@ -798,6 +798,16 @@ impl<'x, 's> Expander<'x, 's> {
                 }
             },
             None if builtin::is_builtin(name) => self.builtin(file, call, name, &input, place)?,
+            // A path written out that names no macro is an error of the
+            // program; other names not found (and paths a macro wrote) may
+            // be what Epitome does not yet provide.
+            None if segs.len() > 1 && ast.is_original(call) => {
+                let at = ast.token(path).0;
+                let private = self.mods.last().is_some_and(|&m| self.resolver.resolve_macro_as(self.krate as u32, m, &segs, root, true).is_some());
+                let kind = if private { ErrorKind::PrivateName } else { ErrorKind::MacroPathNotFound };
+                self.result.errors.push(Error::new(at, kind));
+                return None;
+            }
             None => {
                 self.result.unresolved.push(name);
                 return None;

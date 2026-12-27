@@ -516,6 +516,8 @@ pub enum FragKind {
     Item,
     Meta,
     Vis,
+    /// `guard`: `if` and an expression.
+    Guard,
 }
 
 /// Parses fragments at chosen positions of one token list, for matching
@@ -559,6 +561,13 @@ impl<'a> FragmentParser<'a> {
             FragKind::Item => p.item(),
             FragKind::Meta => p.meta(),
             FragKind::Vis => p.visibility(),
+            FragKind::Guard => {
+                if !p.at("if") {
+                    return None;
+                }
+                p.pos += 1;
+                p.expr()
+            }
         };
         ok.ok()?;
         let kind = p.stack.last().map_or(Kind::Visibility, |&id| p.ast.kind(id));

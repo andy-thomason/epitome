@@ -815,9 +815,16 @@ impl<'w, 's> Walker<'w, 's> {
             }
             Kind::Let => self.condition(n),
             Kind::Field => {
-                // `a.b`: only the receiver has names.
-                if let Some(&e) = self.ast.children(n).first() {
+                // `a.b`: only the receiver has names (and the generic
+                // arguments of `a.b::<T>` written with no call).
+                let kids = self.ast.children(n).to_vec();
+                if let Some(&e) = kids.first() {
                     self.walk(e);
+                }
+                if let Some(&s) = kids.get(1) {
+                    for a in self.ast.children(s).to_vec().into_iter().skip(1) {
+                        self.walk(a);
+                    }
                 }
             }
             Kind::MethodCall => {

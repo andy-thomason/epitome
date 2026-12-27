@@ -463,6 +463,12 @@ impl<'s> Resolver<'s> {
     /// path and imports (text-order `macro_rules!` scope is expansion's).
     /// `root` is the path's leading `::`, if it has one.
     pub(crate) fn resolve_macro(&self, krate: u32, m: ModId, segs: &[&str], root: Option<Token>) -> Option<DefId> {
+        self.resolve_macro_as(krate, m, segs, root, false)
+    }
+
+    /// `resolve_macro`; with `private`, a macro named by path is found
+    /// though `m` cannot see it (to say that it is private).
+    pub(crate) fn resolve_macro_as(&self, krate: u32, m: ModId, segs: &[&str], root: Option<Token>, private: bool) -> Option<DefId> {
         let rooted = root.is_some();
         let res = if segs.len() == 1 && !rooted {
             let name = segs[0];
@@ -510,7 +516,7 @@ impl<'s> Resolver<'s> {
                 }
                 let from = if from_crate { start } else { m };
                 let target = self.follow(start, &segs[used..segs.len() - 1], from)?;
-                self.lookup(target, segs[segs.len() - 1], Ns::Macro, if from_crate { target } else { m })
+                self.lookup(target, segs[segs.len() - 1], Ns::Macro, if from_crate || private { target } else { m })
             };
             let (start, used) = self.path_start(segs, rooted, m, krate, edition)?;
             match by_path(start, used) {

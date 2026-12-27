@@ -399,6 +399,8 @@ pub(super) struct FnCtxt<'a, 's> {
     pat_eats: Vec<NodeId>,
     /// `#![feature(deref_patterns)]`: a pattern of what a `Box` holds matches the `Box`.
     deref_patterns: bool,
+    /// `#![feature(yeet_expr)]`: without it `do yeet` is only the gate's error.
+    yeet_expr: bool,
     /// `#![feature(pin_ergonomics)]`: `Pin<&mut T>` is matched as the `&mut T` it holds.
     pin_ergonomics: bool,
     /// Inside a pattern matched through a `Pin<&mut T>` (`pin_ergonomics`): bindings by reference are `Pin`s.
@@ -527,6 +529,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
             deref_patterns: crates[k as usize].files.first().is_some_and(|f| {
                 let a = &f.ast;
                 a.children(a.root).iter().any(|&c| a.kind(c) == Kind::InnerAttribute && a.text(c).contains("deref_patterns"))
+            }),
+            yeet_expr: crates[k as usize].files.first().is_some_and(|f| {
+                let a = &f.ast;
+                a.children(a.root).iter().any(|&c| a.kind(c) == Kind::InnerAttribute && a.text(c).contains("yeet_expr"))
             }),
             pin_peeled: None,
             pin_ergonomics: crates[k as usize].files.first().is_some_and(|f| {
@@ -2406,6 +2412,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
             Res::SelfTy(f, s) => {
                 // `Self` as a unit struct value or tuple constructor.
                 let Some(&st) = tcx.self_ty.get(&(self.k, *f, *s)) else { return self.err(n, ErrorKind::SelfNoType) };
+                // (`impl Tr for <T as Id>::Assoc`: what the projection is.)
+                let st = self.norm(st);
                 match tcx.kind(st) {
                     TyKind::Adt(d, l) => match tcx.adts.get(&d).and_then(|a| a.variants.first()).map(|v| v.kind) {
                         Some(CtorKind::Tuple) => self.mk(TyKind::FnDef(d, l)),
@@ -2446,7 +2454,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     && let Some(&tp) = self.ast.children(tr).first()
                 {
                     let Some((self_ty, trait_ref)) = self.qualified_trait_ref(q, tp) else {
-                        return self.err(n, ErrorKind::QualifiedTraitNotFound);
+                        return self.qualified_trait_unfound(n, tp);
                     };
                     let Some(a) = self.trait_item(trait_ref.def, mid, Ns::Type) else {
                         return self.err(n, ErrorKind::AssocTypeNotFound);
@@ -2558,7 +2566,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let tcx = self.tcx;
         let Some(&tp) = self.ast.children(tr).first() else { return self.err(n, ErrorKind::BadQualifiedPath) };
         let Some((self_ty, trait_ref)) = self.qualified_trait_ref(q, tp) else {
-            return self.err(n, ErrorKind::QualifiedTraitNotFound);
+            return self.qualified_trait_unfound(n, tp);
         };
         let Some(item) = self.trait_item(trait_ref.def, name, Ns::Value) else {
             return self.err(n, ErrorKind::NoSuchQualifiedItem);
@@ -2606,6 +2614,16 @@ impl<'a, 's> FnCtxt<'a, 's> {
             failed: false,
         };
         Some((self_ty, l.trait_ref(tp)?))
+    }
+
+    /// `<T as Trait>::x` with no such trait. A path that does not resolve
+    /// (private, or a type: `<T as str>`) is name resolution's error.
+    fn qualified_trait_unfound(&mut self, n: NodeId, tp: NodeId) -> Ty {
+        match self.res(tp) {
+            Some(Res::Def(d)) if self.r.defs[d.0 as usize].kind == DefKind::Trait => self.err(n, ErrorKind::QualifiedTraitNotFound),
+            Some(Res::PrimTy(_)) => self.err(tp, ErrorKind::BoundNotTrait),
+            _ => self.tcx.error(),
+        }
     }
 
     /// The type a path's base names, for `Type::item`.
@@ -3651,6 +3669,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
             Kind::UseExpr if kids.len() == 1 && is_expr(ast.kind(kids[0])) => self.expr(kids[0], expect),
             // `move(x)`: `x`, moved into the closure.
             Kind::MoveExpr => self.expr(kids[0], expect),
+            Kind::Yeet if !self.yeet_expr => {
+                for &c in &kids {
+                    if is_expr(ast.kind(c)) {
+                        self.expr(c, None);
+                    }
+                }
+                self.mk(TyKind::Never)
+            }
             Kind::Yield | Kind::Become | Kind::Yeet | Kind::UseExpr => {
                 for &c in &kids {
                     if is_expr(ast.kind(c)) {
@@ -4461,7 +4487,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     let targs = args[1..params.len() - own].to_vec();
                     let holds = self.select(t, tr, &targs, 0).holds();
                     self.rollback(p);
-                    if holds && matches!(tcx.kind(t), TyKind::Dyn(_) | TyKind::Param(_)) {
+                    // (`x.f::<T>` can only be a method, of whatever type.)
+                    if holds && (self.ast.child(n, Kind::Segment).is_some() || matches!(tcx.kind(t), TyKind::Dyn(_) | TyKind::Param(_))) {
                         found = true;
                         break;
                     }
@@ -5813,7 +5840,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
                 _ => (None, None),
             },
-            Some(Res::SelfTy(f, s)) => match tcx.self_ty.get(&(self.k, *f, *s)).map(|&t| tcx.kind(t)) {
+            Some(Res::SelfTy(f, s)) => match tcx.self_ty.get(&(self.k, *f, *s)).map(|&t| tcx.kind(self.norm(t))) {
                 Some(TyKind::Adt(a, _)) => (Some(a), tcx.adts.get(&a).and_then(|x| x.variants.first().cloned())),
                 _ => (None, None),
             },

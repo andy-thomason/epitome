@@ -4572,9 +4572,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let path = kids[0];
         // `<Foo as A>::Assoc { br: 2 }`: the struct the type is (failing
         // that, as below: `<T as Tr>::Variant { .. }`).
-        let qualified = if matches!(self.res(path), Some(Res::Partial(..)))
-            && self.ast.child(path, Kind::QSelf).is_some()
-        {
+        // (`Self::Output { }` is one too: the associated type of `Self`.)
+        let qualified = if matches!(self.res(path), Some(Res::Partial(base, _)) if matches!(**base, Res::SelfTy(..)) || self.ast.child(path, Kind::QSelf).is_some()) {
             let mut l = Lower {
                 tcx,
                 env: &self.env,
@@ -4624,8 +4623,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         DefKind::TypeAlias => match tcx.type_of(d) {
                             Some(t) => {
                                 let all = tcx.all_params(d);
-                                let args = self.infer.instantiate(&all);
+                                // (Those written, `Mapped::<()>`, or to be found.)
+                                let written = has_projection_ty(tcx, t).then(|| self.item_args(d, path));
+                                let args = written.filter(|a| a.len() == all.len()).unwrap_or_else(|| self.infer.instantiate(&all));
                                 let t = subst(tcx, t, &all, &args);
+                                // (`type Mapped<T> = <T as Tr>::Out;`)
+                                let t = if has_projection_ty(tcx, t) { self.normalize(t, 0) } else { t };
                                 let v = match tcx.kind(t) {
                                     TyKind::Adt(a, _) => tcx.adts.get(&a).and_then(|x| x.variants.first().cloned()),
                                     _ => None,

@@ -335,7 +335,14 @@ impl Session {
                     // (Only a path that starts at a name an import failed to bind is the import's error; `a::f` is its own.)
                     let here = r.modules[module.0 as usize].normal.0 as usize;
                     let starts_unbound = unbound_in.contains(&(here, names[0]));
-                    let through_unbound = names.len() > 1 && r.lookup(module, names[0], Ns::Type, module).is_some() && names.iter().skip(1).any(|n| unbound.contains(n));
+                    // (Through modules of this crate, a name an import of
+                    // that module failed to bind.)
+                    let mut at = names.len().gt(&1).then(|| r.lookup(module, names[0], Ns::Type, module)).flatten();
+                    let through_unbound = names.iter().skip(1).any(|name| {
+                        let Some(m) = at.as_ref().and_then(|res| r.module_of_res(res)) else { return false };
+                        at = r.lookup(m, name, Ns::Type, module);
+                        if r.modules[m.0 as usize].krate == k { unbound_in.contains(&(m.0 as usize, *name)) } else { unbound.contains(name) }
+                    });
                     let starts_unbound_local = std::iter::successors(Some(module), |&m| r.modules[m.0 as usize].parent.filter(|_| r.modules[m.0 as usize].block)).any(|m| unbound_local.contains(&(m.0, names[0])));
                     if glob && first != "self" || starts_unbound || starts_unbound_local || through_unbound {
                         continue;
@@ -443,6 +450,9 @@ impl Session {
                         Kind::PathPat if matches!(def, Some(DefKind::Fn | DefKind::Static | DefKind::Mod | DefKind::Trait)) => ErrorKind::NotAPatternCtor,
                         Kind::TupleStructPat if matches!(def, Some(DefKind::Fn | DefKind::Static | DefKind::Mod | DefKind::Trait | DefKind::Const | DefKind::Enum)) => ErrorKind::NotAPatternCtor,
                         Kind::TraitBound if matches!(res, Res::PrimTy(_)) => ErrorKind::NotATrait,
+                        Kind::TraitBound | Kind::ImplTrait if matches!(res, Res::Generic(_)) => ErrorKind::NotATrait,
+                        // `S::Missing` where `S` is a struct.
+                        Kind::TraitBound if matches!(res, Res::Partial(base, _) if matches!(**base, Res::Def(d) if r.defs[d.0 as usize].kind == DefKind::Struct)) => ErrorKind::NoSuchTrait,
                         // A local, where a type goes (`|x: bool| -> x`).
                         Kind::PathType if matches!(res, Res::Local(_)) && parents.get(&up).is_some_and(|&g| matches!(ast.kind(g), Kind::Closure | Kind::Fn | Kind::Param | Kind::RetType)) => ErrorKind::NotAType,
                         _ => continue,

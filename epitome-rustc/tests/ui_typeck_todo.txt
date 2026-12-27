@@ -534,7 +534,6 @@ feature-gates/feature-gate-freeze-impls.rs: no diagnostics (missing E0658@7 E065
 feature-gates/feature-gate-frontmatter.rs: no diagnostics (missing E0658@1)
 feature-gates/feature-gate-import-trait-associated-functions.rs: no diagnostics (missing E0658@4 E0658@4 E0658@7 E0658@64)
 feature-gates/feature-gate-log_syntax2.rs: no diagnostics (missing E0658@2)
-feature-gates/feature-gate-macro-metavar-expr-concat.rs: no diagnostics (missing E0658@3)
 feature-gates/feature-gate-mgca-type-const-syntax.rs: no diagnostics (missing E0658@1 E0658@6 E0658@12)
 feature-gates/feature-gate-offset-of-slice.rs: no diagnostics (missing E0277@17 E0277@21 E0277@25)
 feature-gates/feature-gate-reborrow-coerce-shared.rs: no diagnostics (missing E0658@1 E0658@7 E0658@7)

@@ -668,6 +668,37 @@ impl Session {
                     }
                 }
             }
+            // What only a feature allows in a macro's rules: metavariable
+            // expressions (`$$`, `${..}`) and `guard` fragments.
+            for file in &crates[k as usize].files {
+                if enabled.contains("staged_api") {
+                    break;
+                }
+                let Ok(toks) = crate::lexer::lex(&file.source.text) else { continue };
+                for (i, t) in toks.iter().enumerate() {
+                    let next = |j: usize| toks.get(i + j).map_or("", |x| x.0);
+                    // (`$$` is one of its own: its second `$` starts nothing.)
+                    let paired = i > 0 && toks[i - 1].0 == "$" && toks[..i].iter().rev().take_while(|x| x.0 == "$").count() % 2 == 1;
+                    if t.0 != "$" || paired {
+                        continue;
+                    }
+                    let (at, feature) = if next(1) == "$" {
+                        (t.0, "macro_metavar_expr")
+                    } else if next(1) == "{" {
+                        (t.0, if next(2) == "concat" { "macro_metavar_expr_concat" } else { "macro_metavar_expr" })
+                    } else if next(2) == ":" && next(3) == "guard" {
+                        (toks[i].0, "macro_guard_matcher")
+                    } else {
+                        continue;
+                    };
+                    if !enabled.contains(feature)
+                        && let Some(at) = self.sources.find(at).map(|s| s.locate(at))
+                    {
+                        let kind = ErrorKind::Unstable;
+                        out.push(Diagnostic { krate: k, file: at.name, line: at.line, col: at.col, code: kind.code().expect("a diagnostic has a code"), kind });
+                    }
+                }
+            }
             // (`waits` is asked from each crate.)
             // The names imports go through.
             let mut paths = FastSet::default();

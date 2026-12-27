@@ -340,7 +340,7 @@ impl Session {
                     if glob && first != "self" || starts_unbound || starts_unbound_local || through_unbound {
                         continue;
                     }
-                    let value = ast.kind(parents[&n]) == Kind::PathExpr;
+                    let value = matches!(ast.kind(parents[&n]), Kind::PathExpr | Kind::PathPat);
                     let bound = matches!(ast.kind(parents[&n]), Kind::TraitBound | Kind::ImplTrait)
                         || ast.kind(parents[&n]) == Kind::PathType && parents.get(&parents[&n]).is_some_and(|&g| ast.kind(g) == Kind::ImplTrait);
                     let kind = if private(r, k, module, rooted, &names, crates[k as usize].edition) {
@@ -420,6 +420,12 @@ impl Session {
                         ErrorKind::TypeAsValue if bound => ErrorKind::NotATrait,
                         _ => kind,
                     };
+                    // `Trait::missing` before 2021: `<dyn Trait>::missing`, which
+                    // needs the trait's associated types and dyn compatibility.
+                    let kind = match kind {
+                        ErrorKind::UnresolvedPath if value && names.len() > 1 && crates[k as usize].edition < Edition::E2021 => dyn_path(r, crates, module, &names).unwrap_or(kind),
+                        _ => kind,
+                    };
                     let d = self.diagnostic_at(ast, n, k, kind);
                     if r.ctx_of(ast.token(n).0) != 0 { expanded.push(d) } else { out.push(d) }
                 }
@@ -472,6 +478,50 @@ fn find(r: &Resolver, ast: &Ast, at: (u32, u32), n: NodeId, module: ModId, out: 
     for &c in ast.children(n) {
         find(r, ast, at, c, module, out);
     }
+}
+
+/// What `Trait::x` is, `x` not of the trait itself: an error of the type
+/// `dyn Trait`, if that is no type.
+fn dyn_path(r: &Resolver, crates: &[ParsedCrate<'_>], module: ModId, names: &[&str]) -> Option<ErrorKind> {
+    let mut m = Some(module);
+    let mut found = None;
+    while let (Some(id), None) = (m, &found) {
+        found = r.lookup(id, names[0], Ns::Type, module);
+        m = r.modules[id.0 as usize].parent;
+    }
+    for &name in &names[1..names.len() - 1] {
+        found = r.lookup(r.module_of_res(&found?)?, name, Ns::Type, module);
+    }
+    let Some(Res::Def(d)) = found else { return None };
+    // The trait and its supertraits.
+    let mut traits = vec![d];
+    let (mut receiverless, mut i) = (false, 0);
+    while i < traits.len() {
+        let def = &r.defs[traits[i].0 as usize];
+        i += 1;
+        if def.kind != DefKind::Trait {
+            return None;
+        }
+        let ast = &crates[def.krate as usize].files[def.file as usize].ast;
+        for &c in ast.children(def.node) {
+            match ast.kind(c) {
+                // (An associated type with no default has to be given.)
+                Kind::TypeAlias if !ast.children(c).iter().any(|&t| ast.kind(t) == Kind::PathType) => return Some(ErrorKind::AssocNotGiven),
+                Kind::Fn => receiverless |= ast.child(c, Kind::Params).is_some_and(|p| ast.child(p, Kind::SelfParam).is_none()) && !ast.text(c).contains("Sized"),
+                Kind::Bounds => {
+                    for &b in ast.children(c) {
+                        if let Some(Res::Def(s)) = ast.child(b, Kind::Path).and_then(|p| r.res_of(def.krate as usize, def.file as usize, p))
+                            && !traits.contains(s)
+                        {
+                            traits.push(*s);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    receiverless.then_some(ErrorKind::NotDynCompatible)
 }
 
 /// Whether a path fails only because a name on it is private.

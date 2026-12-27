@@ -4732,8 +4732,22 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
         if variant.is_none() {
             // `Enum::Missing { .. }`: no such variant.
-            let enum_path = matches!(self.res(kids[0]), Some(Res::Partial(base, 1)) if matches!(**base, Res::Def(d) if self.r.defs[d.0 as usize].kind == DefKind::Enum));
-            return self.err(n, if enum_path { ErrorKind::AssocItemNotFound } else { ErrorKind::StructLiteralOfNonStruct });
+            let of = match self.res(kids[0]) {
+                Some(Res::Partial(base, 1)) => match **base {
+                    Res::Def(d) => Some(self.r.defs[d.0 as usize].kind),
+                    _ => None,
+                },
+                _ => None,
+            };
+            // (`Struct::Missing { }`: no associated type of a struct.)
+            return self.err(
+                n,
+                match of {
+                    Some(DefKind::Enum) => ErrorKind::AssocItemNotFound,
+                    Some(DefKind::Struct) => ErrorKind::AmbiguousAssoc,
+                    _ => ErrorKind::StructLiteralOfNonStruct,
+                },
+            );
         }
         adt_ty
     }

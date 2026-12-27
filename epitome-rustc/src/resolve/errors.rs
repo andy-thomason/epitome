@@ -81,7 +81,7 @@ impl Session {
             // What failed imports would have bound; whether a glob failed.
             let mut unbound: FastSet<&str> = FastSet::default();
             // (Those of a function's own `use`, which a path through a module does not see.)
-            let mut unbound_local: FastSet<&str> = FastSet::default();
+            let mut unbound_local: FastSet<(u32, &str)> = FastSet::default();
             // (And where: a module's own names are not those of another.)
             let mut unbound_in: FastSet<(usize, &str)> = FastSet::default();
             let mut glob = false;
@@ -91,7 +91,7 @@ impl Session {
                 match r.imports[i].kind {
                     ImportKind::Single(n) => {
                         if r.modules[r.imports[i].module.0 as usize].block {
-                            unbound_local.insert(n);
+                            unbound_local.insert((r.imports[i].module.0, n));
                         } else {
                             unbound.insert(n);
                             unbound_in.insert((r.modules[r.imports[i].module.0 as usize].normal.0 as usize, n));
@@ -336,7 +336,8 @@ impl Session {
                     let here = r.modules[module.0 as usize].normal.0 as usize;
                     let starts_unbound = unbound_in.contains(&(here, names[0]));
                     let through_unbound = names.len() > 1 && r.lookup(module, names[0], Ns::Type, module).is_some() && names.iter().skip(1).any(|n| unbound.contains(n));
-                    if glob && first != "self" || starts_unbound || unbound_local.contains(names[0]) || through_unbound {
+                    let starts_unbound_local = std::iter::successors(Some(module), |&m| r.modules[m.0 as usize].parent.filter(|_| r.modules[m.0 as usize].block)).any(|m| unbound_local.contains(&(m.0, names[0])));
+                    if glob && first != "self" || starts_unbound || starts_unbound_local || through_unbound {
                         continue;
                     }
                     let value = ast.kind(parents[&n]) == Kind::PathExpr;

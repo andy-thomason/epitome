@@ -885,7 +885,6 @@ privacy/issue-111220-tuple-struct-fields.rs: cannot check: `Self` used as a valu
 privacy/issue-119463.rs: no diagnostics (missing E0407@11)
 privacy/locally-pub-private-module-access.rs: no diagnostics (missing E0433@5)
 privacy/privacy-in-paths.rs: cannot check: trait in qualified path not found
-privacy/privacy-ns2.rs: no diagnostics (missing E0423@21 E0423@27)
 privacy/privacy-ufcs.rs: cannot check: trait in qualified path not found
 privacy/privacy1.rs: no diagnostics (missing E0603@139 E0624@112 E0624@115)
 privacy/privacy5.rs: wrong diagnostics (missing E0603@56 E0603@57 E0603@58 E0603@59 E0603@61 E0603@62 E0603@63 E0603@64 E0603@65 E0603@65 E0603@68 E0603@69 E0603@70 E0603@71 E0603@72 E0603@73 E0603@74 E0603@75 E0603@90 E0603@91 E0603@92 E0603@95 E0603@96 E0603@97 E0603@98 E0603@100 E0603@101 E0603@102 E0603@103 E0603@104 E0603@105 E0603@107 E0603@108 E0603@109 E0603@110 E0603@111 E0603@112 E0603@113 E0603@114 E0603@122 E0603@123 E0603@124; extra E0423@90 E0423@91 E0423@92 E0423@122 E0423@123 E0423@124)

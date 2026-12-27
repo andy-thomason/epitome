@@ -116,6 +116,24 @@ impl Walk<'_, '_> {
         let types = &self.res.types[k][f];
         let mut found = Vec::new();
         match ast.kind(n) {
+            // `offset_of!(S, a.b)`: each field on the way (of what was passed
+            // to the macro of `core`).
+            Kind::Builtin if kids.len() > 2 && ast.token(kids[0]).0 == "offset_of" => {
+                let mut path = crate::ty::lower::field_path(&ast.text(kids[2]));
+                let mut cur = types[kids[1].0 as usize];
+                while let Some(t) = cur
+                    && !path.is_empty()
+                {
+                    let Some((_, _, ft, used)) = self.tcx.field_step(t, &path) else { break };
+                    if let TyKind::Adt(d, _) = self.tcx.kind(t)
+                        && self.hidden_field(d, &path[0], module)
+                    {
+                        found.push((n, ErrorKind::PrivateField));
+                    }
+                    path.drain(..used);
+                    cur = Some(ft);
+                }
+            }
             // (What a macro wrote is seen from where the macro is.)
             _ if self.r.def_site_module(ast.token(n).0).is_some() => {}
             Kind::Field if !callee => {
@@ -157,7 +175,14 @@ impl Walk<'_, '_> {
                 }
             }
             Kind::StructExpr | Kind::StructPat => {
-                if let Some(d) = types[n.0 as usize].and_then(|t| self.adt(t)) {
+                // (A box is no struct a pattern of one reaches through.)
+                let of = types[n.0 as usize].map(|mut t| {
+                    while let TyKind::Ref(_, to) = self.tcx.kind(t) {
+                        t = to;
+                    }
+                    t
+                });
+                if let Some(d) = of.and_then(|t| if let TyKind::Adt(d, _) = self.tcx.kind(t) { Some(d) } else { None }) {
                     // (One error says every private field the expression names or takes.)
                     let mut hidden: Vec<NodeId> = Vec::new();
                     // `S { a, ..base }` takes the fields it leaves out from `base`.

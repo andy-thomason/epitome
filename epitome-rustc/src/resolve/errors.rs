@@ -444,7 +444,7 @@ impl Session {
                         Kind::TupleStructPat if matches!(def, Some(DefKind::Fn | DefKind::Static | DefKind::Mod | DefKind::Trait | DefKind::Const | DefKind::Enum)) => ErrorKind::NotAPatternCtor,
                         Kind::TraitBound if matches!(res, Res::PrimTy(_)) => ErrorKind::NotATrait,
                         // A local, where a type goes (`|x: bool| -> x`).
-                        Kind::PathType if matches!(res, Res::Local(_)) && parents.get(&up).is_some_and(|&g| matches!(ast.kind(g), Kind::Closure | Kind::Fn | Kind::Param)) => ErrorKind::NotAType,
+                        Kind::PathType if matches!(res, Res::Local(_)) && parents.get(&up).is_some_and(|&g| matches!(ast.kind(g), Kind::Closure | Kind::Fn | Kind::Param | Kind::RetType)) => ErrorKind::NotAType,
                         _ => continue,
                     };
                     out.push(self.diagnostic_at(ast, n, k, kind));

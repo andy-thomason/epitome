@@ -532,6 +532,10 @@ pub struct Target {
     pub masks: std::sync::Mutex<Vec<Vec<i32>>>,
     decode_index: std::sync::OnceLock<Vec<DecodeBucket>>,
     folds: std::sync::OnceLock<HashMap<usize, Vec<Fold>>>,
+    /// The description's runtime entries (`runtime.rs`), found once.
+    pub(crate) runtime_entries: std::sync::OnceLock<Vec<crate::runtime::Described>>,
+    /// The first instruction of each role (`role`).
+    roles: std::sync::OnceLock<HashMap<String, usize>>,
 }
 
 /// A register operand that a memory form can read from memory instead
@@ -934,6 +938,8 @@ impl Target {
             masks: Default::default(),
             decode_index: Default::default(),
             folds: Default::default(),
+            runtime_entries: Default::default(),
+            roles: Default::default(),
         };
         t.read()?;
         t.abis = crate::abi::read(&t.module, "abi.", &t.machine)?;
@@ -1281,7 +1287,20 @@ impl Target {
     /// The instruction with this role, if one has it. (`"role"` may list
     /// several, with commas.)
     pub fn role(&self, role: &str) -> Option<usize> {
-        self.instrs.iter().position(|i| i.role.as_deref().is_some_and(|r| r.split(',').any(|x| x == role)))
+        // (Asked many times for every function compiled: by an index, made
+        // the first time, not a search of every instruction.)
+        self.roles
+            .get_or_init(|| {
+                let mut by_role = HashMap::new();
+                for (i, ins) in self.instrs.iter().enumerate() {
+                    for r in ins.role.as_deref().into_iter().flat_map(|r| r.split(',')) {
+                        by_role.entry(r.to_string()).or_insert(i);
+                    }
+                }
+                by_role
+            })
+            .get(role)
+            .copied()
     }
 
     /// Does instruction `i` have this role?

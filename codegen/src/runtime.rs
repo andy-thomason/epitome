@@ -54,15 +54,46 @@ fn str_attr<'a>(attrs: &'a [Attr], key: &str) -> Option<&'a str> {
     })
 }
 
+/// A description function that is an entry, whatever function is being
+/// compiled.
+pub(crate) struct Described {
+    func: GlobalId,
+    /// The function of its `"lower"`; none for a `"libcall"`.
+    body: Option<GlobalId>,
+}
+
+/// Every entry of the description, in its order. This looks through the whole
+/// description (and again for each `"lower"`), so it is done once a target,
+/// not once a function compiled.
+fn described(d: &Module) -> Vec<Described> {
+    let mut by_name = std::collections::HashMap::new();
+    for (id, _) in d.functions() {
+        if let Some(n) = d.global(id).name.as_deref() {
+            by_name.entry(n).or_insert(id);
+        }
+    }
+    d.functions()
+        .filter_map(|(func, f)| {
+            if str_attr(&f.fn_attrs, "libcall").is_some() {
+                return Some(Described { func, body: None });
+            }
+            let body = *by_name.get(str_attr(&f.fn_attrs, "lower")?)?;
+            Some(Described { func, body: Some(body) })
+        })
+        .collect()
+}
+
 /// The description's entries usable in this function.
 fn entries<'t>(cx: &mut Ctx<'t>, syntax: Syntax) -> Vec<Entry<'t>> {
-    let d: &'t Module = &cx.t.module;
+    let target: &'t crate::target::Target = cx.t;
+    let d: &'t Module = &target.module;
+    let function = |id: GlobalId| match &d.global(id).kind {
+        GlobalKind::Function(f) => f,
+        _ => unreachable!("an entry is a function"),
+    };
     let mut out = Vec::new();
-    for (_, f) in d.functions() {
-        let (call, body) = (str_attr(&f.fn_attrs, "libcall"), str_attr(&f.fn_attrs, "lower"));
-        if call.is_none() && body.is_none() {
-            continue;
-        }
+    for e in target.runtime_entries.get_or_init(|| described(d)) {
+        let f = function(e.func);
         if let Some(fs) = str_attr(&f.fn_attrs, "feature")
             && !fs.split(',').all(|x| cx.features.contains(x.trim()))
         {
@@ -75,15 +106,9 @@ fn entries<'t>(cx: &mut Ctx<'t>, syntax: Syntax) -> Vec<Entry<'t>> {
         }
         let insts: Vec<&Inst> = f.insts_in_order().map(|i| &f.insts[i.index()]).collect();
         let Some(root) = insts.iter().find(|i| !matches!(i.op, Op::Ret(_))) else { continue };
-        let target = match (call, body) {
-            (Some(c), _) => Replacement::Call(c),
-            (None, Some(g)) => {
-                let Some((_, gf)) = d.functions().find(|(id, _)| d.global(*id).name.as_deref() == Some(g)) else {
-                    continue;
-                };
-                Replacement::Body(gf)
-            }
-            _ => unreachable!(),
+        let target = match e.body {
+            Some(g) => Replacement::Body(function(g)),
+            None => Replacement::Call(str_attr(&f.fn_attrs, "libcall").expect("an entry with no body calls")),
         };
         // (None for a call of no result.)
         let result_ty = root.result.map(|r| import_ty(d, cx.m, f.locals[r.index()].ty));

@@ -4487,7 +4487,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     let targs = args[1..params.len() - own].to_vec();
                     let holds = self.select(t, tr, &targs, 0).holds();
                     self.rollback(p);
-                    if holds && matches!(tcx.kind(t), TyKind::Dyn(_) | TyKind::Param(_)) {
+                    // (`x.f::<T>` can only be a method, of whatever type.)
+                    if holds && (self.ast.child(n, Kind::Segment).is_some() || matches!(tcx.kind(t), TyKind::Dyn(_) | TyKind::Param(_))) {
                         found = true;
                         break;
                     }

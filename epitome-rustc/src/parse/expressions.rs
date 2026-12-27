@@ -250,11 +250,16 @@ impl<'a> Parser<'a> {
                         self.bump_n(2);
                         self.generic_args()?;
                     }
-                    if turbofish || self.at("(") {
+                    // (`x.f::<T>` with no `(` is a field, with arguments
+                    // that only the error about it needs to have read.)
+                    if self.at("(") {
                         self.finish(sm, Kind::Segment);
                         self.args()?;
                         self.finish(m, Kind::MethodCall);
                     } else {
+                        if turbofish {
+                            self.finish(sm, Kind::Segment);
+                        }
                         self.finish(m, Kind::Field);
                     }
                 } else {

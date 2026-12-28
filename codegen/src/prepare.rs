@@ -135,13 +135,8 @@ impl Ctx<'_> {
     }
 
     fn selects(&self, want: impl Fn(&Head) -> bool) -> bool {
-        fn has(t: &Tree, want: &dyn Fn(&Head) -> bool) -> bool {
-            match t {
-                Tree::Op(h, kids) => want(h) || kids.iter().any(|k| has(k, want)),
-                _ => false,
-            }
-        }
-        self.t.patterns.iter().any(|p| has(&p.tree, &want) && p.emit.iter().all(|e| self.enabled(e.instr)))
+        let on = |p: &usize| self.t.patterns[*p].emit.iter().all(|e| self.enabled(e.instr));
+        self.t.heads().iter().any(|(h, patterns)| want(h) && patterns.iter().any(on))
     }
 
     /// Is there a pattern, of instructions that are on, that is `head`

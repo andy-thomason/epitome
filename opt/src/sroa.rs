@@ -352,6 +352,8 @@ fn split_round(sh: &Shared, f: &mut Function, entry: BlockId, stats: &mut Stats,
     let candidates: Vec<InstId> = f.blocks[entry.index()].insts.clone();
     let mut names = Names::new(f);
     let mut erased: Vec<InstId> = Vec::new();
+    // Which of `erased` (by instruction), to skip when gathering uses.
+    let mut is_erased: Vec<bool> = Vec::new();
     let mut new_allocas: Vec<InstId> = Vec::new();
     let big_endian = sh.layout.big_endian;
     let ptr = sh.intern_type(Type::Ptr(0));
@@ -368,12 +370,17 @@ fn split_round(sh: &Shared, f: &mut Function, entry: BlockId, stats: &mut Stats,
         let a = f.insts[i.index()].result.unwrap();
         let found = users.get_or_insert_with(|| {
             let mut users: HashMap<LocalId, Vec<InstId>> = HashMap::default();
+            is_erased.resize(f.insts.len(), false);
+            erased.iter().for_each(|x| is_erased[x.index()] = true);
             for x in f.insts_in_order() {
-                if erased.contains(&x) {
+                if is_erased[x.index()] {
                     continue;
                 }
                 f.insts[x.index()].op.for_each_value(|v| {
-                    if let Value::Local(l) = v {
+                    // Only pointers' uses are asked for.
+                    if let Value::Local(l) = v
+                        && matches!(sh.types().get(f.locals[l.index()].ty), Type::Ptr(_))
+                    {
                         users.entry(*l).or_default().push(x);
                     }
                 });
@@ -491,6 +498,10 @@ fn split_round(sh: &Shared, f: &mut Function, entry: BlockId, stats: &mut Stats,
             continue;
         }
 
+        // Accesses only repointed, each of its own type, change no other
+        // pointer's uses: those gathered still hold.
+        let only_repoints = uses.copies.is_empty()
+            && parts.iter().zip(&kinds).all(|(p, k)| matches!(k, Kind::Uniform(t) if p.accesses.iter().all(|a| a.ty == *t)));
         let base_name = f.locals[a.index()].name.clone().unwrap_or_else(|| "sroa".into());
         let at = f.blocks[entry.index()].insts.iter().position(|&x| x == i).unwrap();
         let mut pieces: Vec<(Value, TypeId)> = Vec::new();
@@ -524,7 +535,9 @@ fn split_round(sh: &Shared, f: &mut Function, entry: BlockId, stats: &mut Stats,
         erased.extend(uses.others);
         stats.split += 1;
         stats.pieces += parts.len();
-        users = None;
+        if !only_repoints {
+            users = None;
+        }
     }
     if !erased.is_empty() {
         let mut gone = vec![false; f.insts.len()];

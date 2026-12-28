@@ -285,13 +285,10 @@ fn clean_bools(cx: &Ctx, f: &Function) -> HashSet<LocalId> {
     // condition alone zeroes the rest of it (AArch64's cset; not x86's
     // setcc, which writes a byte).
     // (Operand 0 is the result.)
-    let makers: Vec<u32> =
-        cx.t.instrs
-            .iter()
-            .filter(|i| i.has_result && i.operands.len() == 2 && i.operands[1].kind == Kind::Cond)
-            .map(|i| i.zext)
-            .collect();
-    let cmp_clean = !makers.is_empty() && makers.iter().all(|&z| z <= 1);
+    let cmp_clean = *cx.t.zeroing_conditions.get_or_init(|| {
+        let mut makers = cx.t.instrs.iter().filter(|i| i.has_result && i.operands.len() == 2 && i.operands[1].kind == Kind::Cond).peekable();
+        makers.peek().is_some() && makers.all(|i| i.zext <= 1)
+    });
     let mut set: HashSet<LocalId> = HashSet::new();
     for i in f.insts_in_order() {
         let Some(r) = f.insts[i.index()].result else { continue };

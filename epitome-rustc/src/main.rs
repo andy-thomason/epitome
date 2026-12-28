@@ -975,17 +975,24 @@ fn build(
         }
     };
     trace("start");
-    if let Some(level) = level {
-        epitome_opt::pipeline::run(m, &epitome_opt::pipeline::Options { level, ..Default::default() });
-    }
-    trace("optimised");
-    let t = if target.triple.starts_with("x86_64") {
-        epitome_codegen::target::Target::x86_64()
-    } else if target.triple.starts_with("riscv64") {
-        epitome_codegen::target::Target::riscv64()
-    } else {
-        epitome_codegen::target::Target::aarch64()
-    };
+    // The machine's description is read while the module is optimised:
+    // both take a while, and the reading uses one thread.
+    let t = std::thread::scope(|s| {
+        let description = s.spawn(|| {
+            if target.triple.starts_with("x86_64") {
+                epitome_codegen::target::Target::x86_64()
+            } else if target.triple.starts_with("riscv64") {
+                epitome_codegen::target::Target::riscv64()
+            } else {
+                epitome_codegen::target::Target::aarch64()
+            }
+        });
+        if let Some(level) = level {
+            epitome_opt::pipeline::run(m, &epitome_opt::pipeline::Options { level, ..Default::default() });
+        }
+        trace("optimised");
+        description.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
+    });
     // The object is encoded from the machine code, so the assembly text
     // (which `compile` writes for every function otherwise, and that nothing
     // here reads) is not made: as `epitome-llc` does for an object.

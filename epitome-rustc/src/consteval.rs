@@ -543,7 +543,7 @@ pub fn prim_named(name: &str) -> Option<TyKind> {
 }
 
 /// An integer, `bool` or `char` literal (a suffix is ignored).
-fn literal(t: &str) -> Option<Value> {
+pub(crate) fn literal(t: &str) -> Option<Value> {
     match t {
         "true" => return Some(Value::Bool(true)),
         "false" => return Some(Value::Bool(false)),

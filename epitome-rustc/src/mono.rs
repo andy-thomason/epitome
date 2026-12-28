@@ -101,7 +101,39 @@ impl Session {
         typeck: &mut TypeckResults,
         roots: Vec<Item>,
     ) -> MonoItems {
+        self.collect_lazily(crates, r, tcx, index, typeck, roots, false)
+    }
+
+    /// `collect_mono_items_lazily` for evaluating constants: functions that
+    /// only panic or unwind are listed but not walked. The evaluator never
+    /// runs them, and walking them reaches all of formatting
+    /// and the panic runtime.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn collect_const_items<'s>(
+        &'s self,
+        crates: &[ParsedCrate<'s>],
+        r: &Resolver<'s>,
+        tcx: &TyCtxt<'s>,
+        index: &Index<'s>,
+        typeck: &mut TypeckResults,
+        roots: Vec<Item>,
+    ) -> MonoItems {
+        self.collect_lazily(crates, r, tcx, index, typeck, roots, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn collect_lazily<'s>(
+        &'s self,
+        crates: &[ParsedCrate<'s>],
+        r: &Resolver<'s>,
+        tcx: &TyCtxt<'s>,
+        index: &Index<'s>,
+        typeck: &mut TypeckResults,
+        roots: Vec<Item>,
+        const_eval: bool,
+    ) -> MonoItems {
         let mut c = Collect::new(tcx, &roots);
+        c.const_eval = const_eval;
         let mut pending = roots;
         while !pending.is_empty() {
             let (waiting, needs) = c.round(self, crates, r, tcx, index, typeck, pending, true);
@@ -124,11 +156,13 @@ struct Collect {
     unresolved: FastMap<String, usize>,
     uses: usize,
     drops: crate::drops::DropInfo,
+    /// Whether this is for evaluating constants (`collect_const_items`).
+    const_eval: bool,
 }
 
 impl Collect {
     fn new(tcx: &TyCtxt, roots: &[Item]) -> Collect {
-        Collect { seen: roots.iter().copied().collect(), unresolved: FastMap::default(), uses: 0, drops: crate::drops::DropInfo::new(tcx) }
+        Collect { seen: roots.iter().copied().collect(), unresolved: FastMap::default(), uses: 0, drops: crate::drops::DropInfo::new(tcx), const_eval: false }
     }
 
     /// Walks `items` and everything they lead to. With `lazy`, an item
@@ -151,6 +185,7 @@ impl Collect {
         let uses = std::sync::atomic::AtomicUsize::new(0);
         let waiting: Mutex<(Vec<Item>, FastSet<DefId>)> = Mutex::new((Vec::new(), FastSet::default()));
         let drops = &self.drops;
+        let const_eval = self.const_eval;
         pool::run(session.threads(), items, |item, q| {
             let mut w = Walk {
                 tcx,
@@ -168,7 +203,9 @@ impl Collect {
                 lazy,
                 needs: Vec::new(),
             };
-            w.item(item);
+            if !(const_eval && matches!(item, Item::Fn(d, _) if not_run_when_evaluating(r, tcx, d))) {
+                w.item(item);
+            }
             if !w.needs.is_empty() {
                 let mut wt = waiting.lock().unwrap();
                 wt.0.push(item);
@@ -293,6 +330,24 @@ fn internal_roots(r: &Resolver, tcx: &TyCtxt, crates: &[ParsedCrate], k: u32, de
             .map(|d| Item::Fn(d, empty)),
     );
     out
+}
+
+/// Whether the constant evaluator never runs `d`'s body: a function that
+/// only panics, which `lower/image.rs` recognises by symbol name, or part of
+/// unwinding, which it does not do.
+pub(crate) fn not_run_when_evaluating(r: &Resolver, tcx: &TyCtxt, d: DefId) -> bool {
+    if r.defs[d.0 as usize].kind != DefKind::Fn {
+        return false;
+    }
+    if ["eh_personality", "panic_in_cleanup", "panic_cannot_unwind"].iter().any(|&l| tcx.lang.get(l) == Some(&d)) {
+        return true;
+    }
+    let path = r.def_path(d);
+    path.starts_with("core::panicking::") && !path.starts_with("core::panicking::panic_cannot")
+        || matches!(
+            path.as_str(),
+            "core::option::unwrap_failed" | "core::option::expect_failed" | "core::result::unwrap_failed" | "std::panicking::begin_panic"
+        )
 }
 
 /// What lowering's own checks call: `core`'s `panic_bounds_check` (an

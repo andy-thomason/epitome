@@ -57,6 +57,13 @@ again after loading.
 Each stage is a pull request or a few, and is kept only if the program's output
 matches a build without the snapshot.
 
+**Done since: constants.** Evaluating them took about 7 s on a loaded run
+and now takes 0.9 s, and hello world builds in about 11 s: the panic and
+unwinding functions, which the evaluator never runs, are no longer lowered,
+and literals, newtypes of them and `SizedTypeProperties` are read off without
+running anything (592 of 759). The times above are from before. Performance
+fixes come before any caching.
+
 **0. Before.**
 - Make two builds of one program give the same IR. Now the order of shims and
   some names differ from run to run, so a snapshot cannot be checked by

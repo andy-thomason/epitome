@@ -130,8 +130,15 @@ impl CrateRoot {
 /// One step of a module path: the module's name, and whether its `mod`
 /// item has `#[macro_use]` (so its macros stay in scope after it).
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScopeName {
+    Mod(Arc<str>),
+    /// A block: which source (by address) and which node of its tree.
+    Block(usize, u32),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopeStep {
-    pub name: String,
+    pub name: ScopeName,
     pub macro_use: bool,
 }
 
@@ -529,11 +536,13 @@ fn module_jobs<'s>(
         let mut module = file.module.clone();
         let mut scope = file.scope.clone();
         for step in &m.inline {
-            module.push(step.name.clone());
+            if let ScopeName::Mod(n) = &step.name {
+                module.push(n.to_string());
+            }
             scope.push(step.clone());
         }
         module.push(m.name.to_string());
-        scope.push(ScopeStep { name: m.name.to_string(), macro_use: has_attribute(ast, m.item, "macro_use") });
+        scope.push(ScopeStep { name: ScopeName::Mod(m.name.into()), macro_use: has_attribute(ast, m.item, "macro_use") });
         let decl = Some((file.pos.clone(), m.item, m.name));
         match m.file {
             Ok((path, mod_rs)) => {
@@ -603,7 +612,7 @@ fn scan_into<'s>(
                 Some(p) => dir.join(p),
                 None => dir.join(name),
             };
-            inline.push(ScopeStep { name: name.to_string(), macro_use: has_attribute(ast, item, "macro_use") });
+            inline.push(ScopeStep { name: ScopeName::Mod((&*name).into()), macro_use: has_attribute(ast, item, "macro_use") });
             scan_into(ast, item, file_dir, &sub, false, included_dir, inline, out);
             inline.pop();
             continue;

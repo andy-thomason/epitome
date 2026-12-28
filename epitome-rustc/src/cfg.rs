@@ -574,23 +574,26 @@ impl<'c, 'a> Stripper<'c, 'a> {
 
     /// Strips `id`'s children, then theirs.
     fn visit(&mut self, ast: &mut Ast<'a>, id: NodeId) {
-        let kids = ast.children(id).to_vec();
-        let mut kept = Vec::with_capacity(kids.len());
-        for k in kids {
-            if ast.kind(k) == Kind::TokenTree {
-                kept.push(k);
-                continue;
-            }
-            self.expand_cfg_attrs(ast, k);
-            if self.configured_in(ast, k) {
-                kept.push(k);
+        // The children kept, listed only once one is dropped.
+        let mut kept: Option<Vec<NodeId>> = None;
+        for i in 0..ast.children(id).len() {
+            let k = ast.children(id)[i];
+            let keep = ast.kind(k) == Kind::TokenTree || {
+                self.expand_cfg_attrs(ast, k);
+                self.configured_in(ast, k)
+            };
+            match (&mut kept, keep) {
+                (Some(kept), true) => kept.push(k),
+                (None, false) => kept = Some(ast.children(id)[..i].to_vec()),
+                _ => {}
             }
         }
-        if kept.len() != ast.children(id).len() {
+        if let Some(kept) = kept {
             ast.set_children(id, &kept);
         }
-        for k in kept {
-            if !ast.kind(k).is_leaf() {
+        for i in 0..ast.children(id).len() {
+            let k = ast.children(id)[i];
+            if !ast.kind(k).is_leaf() && ast.kind(k) != Kind::TokenTree {
                 self.visit(ast, k);
             }
         }

@@ -589,8 +589,9 @@ impl<'c, 'r, 's> Collector<'c, 'r, 's> {
     }
 
     fn blocks_in(&mut self, node: NodeId, m: ModId) {
-        for k in self.ast.children(node).to_vec() {
-            let kind = self.ast.kind(k);
+        let ast = self.ast;
+        for &k in ast.children(node) {
+            let kind = ast.kind(k);
             if kind.is_leaf() || is_item(kind) {
                 continue;
             }

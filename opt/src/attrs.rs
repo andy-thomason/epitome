@@ -4,9 +4,13 @@ use epitome_ir::module::{Attr, Linkage, Module};
 
 /// Every attribute in `list`, with `#N` groups expanded.
 fn expanded<'a>(m: &'a Module, list: &'a [Attr]) -> impl Iterator<Item = &'a Attr> {
-    list.iter().flat_map(move |a| match a {
-        Attr::Group(n) => m.attr_groups.iter().filter(|g| g.id == *n).flat_map(|g| g.attrs.iter()).collect::<Vec<_>>(),
-        a => vec![a],
+    list.iter().flat_map(move |a| {
+        let (one, group) = match a {
+            Attr::Group(n) => (None, Some(*n)),
+            a => (Some(a), None),
+        };
+        let grouped = group.into_iter().flat_map(move |n| m.attr_groups.iter().filter(move |g| g.id == n).flat_map(|g| g.attrs.iter()));
+        one.into_iter().chain(grouped)
     })
 }
 

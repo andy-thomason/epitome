@@ -193,6 +193,22 @@ impl<'a> Ast<'a> {
         out
     }
 
+    /// Whether `text` of node `id` is `want`, without making it.
+    pub fn text_is(&self, id: NodeId, want: &str) -> bool {
+        let mut rest = want;
+        let mut prev: Option<Token> = None;
+        for &t in self.tokens_of(id) {
+            if prev.is_some_and(|p| !p.touches(t)) {
+                let Some(r) = rest.strip_prefix(' ') else { return false };
+                rest = r;
+            }
+            let Some(r) = rest.strip_prefix(t.0) else { return false };
+            rest = r;
+            prev = Some(t);
+        }
+        rest.is_empty()
+    }
+
     /// The tree as nested lists, one node per line: `Kind` for a node with
     /// children, `Kind text` for a leaf.
     pub fn dump(&self, id: NodeId) -> String {

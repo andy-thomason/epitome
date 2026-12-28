@@ -1120,10 +1120,10 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
         let line = self.cx.crates[self.body.k as usize]
             .files
             .get(self.body.f as usize)
-            .and_then(|file| file.source.text.find(t.0).filter(|_| self.body.ast.is_original(n)).map(|_| file))
+            .filter(|file| self.body.ast.is_original(n) && (file.source.contains(t.0) || file.source.text.contains(t.0)))
             .map(|file| {
                 let off = t.0.as_ptr() as usize - file.source.text.as_ptr() as usize;
-                file.source.text[..off.min(file.source.text.len())].lines().count().max(1)
+                file.source.lines_before(off.min(file.source.text.len())).max(1)
             });
         let text = self.text(n);
         let note = match line {

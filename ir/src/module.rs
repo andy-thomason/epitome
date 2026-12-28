@@ -70,6 +70,8 @@ pub struct Module {
     /// Attachment kinds that are not built in, in order of first use. See
     /// `metadata::FIXED_KINDS`.
     pub md_kinds: Vec<String>,
+    /// `find_global`'s index of names.
+    pub names: crate::build::NameIndex,
 }
 
 impl Module {

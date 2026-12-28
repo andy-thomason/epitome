@@ -509,6 +509,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         file: u32,
     ) -> Self {
         let ast = &crates[k as usize].files[file as usize].ast;
+        let features = crates[k as usize].root_features();
         let mut cx = FnCtxt {
             tcx,
             r,
@@ -526,27 +527,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
             adjustments: FastMap::default(),
             pat_derefs: FastMap::default(),
             pat_eats: Vec::new(),
-            deref_patterns: crates[k as usize].files.first().is_some_and(|f| {
-                let a = &f.ast;
-                a.children(a.root).iter().any(|&c| a.kind(c) == Kind::InnerAttribute && a.text(c).contains("deref_patterns"))
-            }),
-            yeet_expr: crates[k as usize].files.first().is_some_and(|f| {
-                let a = &f.ast;
-                a.children(a.root).iter().any(|&c| a.kind(c) == Kind::InnerAttribute && a.text(c).contains("yeet_expr"))
-            }),
+            deref_patterns: features.deref_patterns,
+            yeet_expr: features.yeet_expr,
             pin_peeled: None,
-            pin_ergonomics: crates[k as usize].files.first().is_some_and(|f| {
-                let a = &f.ast;
-                a.children(a.root).iter().any(|&c| a.kind(c) == Kind::InnerAttribute && a.text(c).contains("pin_ergonomics"))
-            }),
-            ref_pat_eat: crates[k as usize].files.first().is_some_and(|f| {
-                let a = &f.ast;
-                a.children(a.root).iter().any(|&c| a.kind(c) == Kind::InnerAttribute && a.text(c).contains("ref_pat_eat_one_layer_2024") && !a.text(c).contains("_structural"))
-            }),
-            ref_pat_structural: crates[k as usize].files.first().is_some_and(|f| {
-                let a = &f.ast;
-                a.children(a.root).iter().any(|&c| a.kind(c) == Kind::InnerAttribute && a.text(c).contains("ref_pat_eat_one_layer_2024_structural"))
-            }),
+            pin_ergonomics: features.pin_ergonomics,
+            ref_pat_eat: features.ref_pat_eat,
+            ref_pat_structural: features.ref_pat_structural,
             cap_shared: 0,
             bindings: FastMap::default(),
             param_pats: FastSet::default(),

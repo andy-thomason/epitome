@@ -53,8 +53,11 @@ The executable's count includes the program's own functions and the C
 runtime's, and is after inlining across `std` and the program. Without that
 inlining more of `std` would stay.
 
-The empty program's 587 functions (145 KB) take 8.5 s to generate: about
-14 ms each.
+The empty program's 587 functions (145 KB) took 8.5 s to generate: about
+14 ms each. Two repeated lookups were most of that; with them fixed it is under
+1 s, about 1.5 ms each. So saving machine code (5 below) is now a later step,
+and IR alone is enough to start. The 224 s above was measured before the fix.
+The front end's plan is [here](front-end-snapshot.md).
 
 ## Symbols
 

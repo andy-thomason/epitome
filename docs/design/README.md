@@ -61,6 +61,8 @@ short) has to do to work like LLVM. They are split into two halves:
   and `std` compiled once, as object code and IR.
 - [`.elib`: an investigation](elib.md): `std`'s syntax trees, tables, IR
   and code saved once.
+- [The front-end snapshot: a plan](front-end-snapshot.md): the first part
+  of `.elib`, what the front end works out about `std`.
 - [Code generation: what is left](backend-plan.md): the gap to clang,
   measured, and the plan for allocation, scheduling and machine passes.
 - [Code size on real crates](crate-sizes.md): epitome-rustc's programs

@@ -154,7 +154,7 @@ fn gep_offset(sh: &Shared, source: TypeId, indices: &[Value]) -> Option<i64> {
 
 /// Every access of the alloca `a`, which holds `size` bytes, or `None` if
 /// it is used in a way SROA cannot handle.
-fn collect(sh: &Shared, f: &Function, users: &HashMap<LocalId, Vec<InstId>>, a: LocalId, size: u64) -> Option<Uses> {
+fn collect(sh: &Shared, f: &Function, users: &crate::users::Users, a: LocalId, size: u64) -> Option<Uses> {
     let mut out = Uses { accesses: Vec::new(), copies: Vec::new(), others: Vec::new() };
     let int = |v: Value| -> Option<u64> {
         let Value::Const(c) = v else { return None };
@@ -167,7 +167,7 @@ fn collect(sh: &Shared, f: &Function, users: &HashMap<LocalId, Vec<InstId>>, a: 
     let mut derived: Vec<LocalId> = vec![a];
     while let Some((p, offset)) = work.pop() {
         let me = Value::Local(p);
-        for &u in users.get(&p).map(|v| v.as_slice()).unwrap_or(&[]) {
+        for &u in users.of(p) {
             let inst = &f.insts[u.index()];
             match &inst.op {
                 Op::Gep { source_ty, ptr, indices, .. } if *ptr == me && !indices.contains(&me) => {
@@ -359,7 +359,7 @@ fn split_round(sh: &Shared, f: &mut Function, entry: BlockId, stats: &mut Stats,
     let ptr = sh.intern_type(Type::Ptr(0));
     // Uses, found afresh after each change: splitting one alloca can add
     // accesses to another, when one was copied into the other.
-    let mut users: Option<HashMap<LocalId, Vec<InstId>>> = None;
+    let mut users: Option<crate::users::Users> = None;
 
     for i in candidates {
         let Op::Alloca { inalloca: false, ty, count: None, addrspace: None | Some(0), .. } = f.insts[i.index()].op
@@ -369,23 +369,10 @@ fn split_round(sh: &Shared, f: &mut Function, entry: BlockId, stats: &mut Stats,
         let Some(size) = sh.layout.alloc_size(sh.types(), ty) else { continue };
         let a = f.insts[i.index()].result.unwrap();
         let found = users.get_or_insert_with(|| {
-            let mut users: HashMap<LocalId, Vec<InstId>> = HashMap::default();
             is_erased.resize(f.insts.len(), false);
             erased.iter().for_each(|x| is_erased[x.index()] = true);
-            for x in f.insts_in_order() {
-                if is_erased[x.index()] {
-                    continue;
-                }
-                f.insts[x.index()].op.for_each_value(|v| {
-                    // Only pointers' uses are asked for.
-                    if let Value::Local(l) = v
-                        && matches!(sh.types().get(f.locals[l.index()].ty), Type::Ptr(_))
-                    {
-                        users.entry(*l).or_default().push(x);
-                    }
-                });
-            }
-            users
+            // Only pointers' uses are asked for.
+            crate::users::Users::new(f, &is_erased, |l| matches!(sh.types().get(f.locals[l.index()].ty), Type::Ptr(_)))
         });
         let Some(uses) = collect(sh, f, found, a, size) else { continue };
         let read = uses.accesses.iter().any(|x| !x.is_store)

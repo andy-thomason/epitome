@@ -749,8 +749,15 @@ pub(crate) fn attributes<'p>(ast: &'p Ast, item: NodeId) -> impl Iterator<Item =
     })
 }
 
+/// The first attribute of `item` whose path reads `name`.
+fn attribute_named(ast: &Ast, item: NodeId, name: &str) -> Option<NodeId> {
+    ast.children(item).iter().copied().find(|&a| {
+        ast.kind(a) == Kind::Attribute && ast.child(a, Kind::Path).is_some_and(|p| ast.text_is(p, name))
+    })
+}
+
 pub(crate) fn has_attribute(ast: &Ast, item: NodeId, name: &str) -> bool {
-    attributes(ast, item).any(|(n, _)| n == name)
+    attribute_named(ast, item, name).is_some()
 }
 
 /// The string in `#[name = "value"]`, without quotes.
@@ -769,7 +776,7 @@ fn inner_attribute_value(ast: &Ast, item: NodeId, name: &str) -> Option<String> 
 }
 
 pub(crate) fn attribute_value(ast: &Ast, item: NodeId, name: &str) -> Option<String> {
-    let (_, a) = attributes(ast, item).find(|(n, _)| n == name)?;
+    let a = attribute_named(ast, item, name)?;
     let value = *ast.children(a).last()?;
     if ast.kind(value) != Kind::Literal {
         return None;

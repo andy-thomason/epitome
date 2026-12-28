@@ -645,14 +645,7 @@ impl MemoryEffects {
 /// Allocas and `noalias` call results whose address never leaves the
 /// function's own loads, stores and offsets.
 fn not_captured(sh: &Shared, f: &Function) -> HashSet<LocalId> {
-    let mut users: HashMap<LocalId, Vec<InstId>> = HashMap::default();
-    for i in f.insts_in_order() {
-        f.insts[i.index()].op.for_each_value(|v| {
-            if let Value::Local(l) = v {
-                users.entry(*l).or_default().push(i);
-            }
-        });
-    }
+    let users = crate::users::Users::new(f, &[], |_| true);
     let mut out = HashSet::default();
     let mut candidates: Vec<LocalId> =
         f.params.iter().filter(|p| crate::attrs::has_named(sh.module, &p.attrs, "noalias")).map(|p| p.local).collect();
@@ -677,7 +670,7 @@ fn not_captured(sh: &Shared, f: &Function) -> HashSet<LocalId> {
                 continue;
             }
             let me = Value::Local(p);
-            for &u in users.get(&p).map(|v| v.as_slice()).unwrap_or(&[]) {
+            for &u in users.of(p) {
                 match &f.insts[u.index()].op {
                     Op::Load { ptr, .. } if *ptr == me => {}
                     Op::Store { ptr, value, .. } if *ptr == me && *value != me => {}

@@ -176,6 +176,9 @@ struct Combiner<'s, 'm, 'f> {
     matcher: &'s Matcher,
     /// The instructions using each local, once per operand.
     uses: Vec<Vec<InstId>>,
+    /// An instruction's operands, while the uses they are of change: kept
+    /// to be used again.
+    operands: Vec<Value>,
     erased: Vec<bool>,
     block_of: Vec<Option<BlockId>>,
     /// New instructions to place before an existing one.
@@ -285,6 +288,7 @@ impl<'s, 'm, 'f> Combiner<'s, 'm, 'f> {
         let mut c = Combiner {
             sh,
             uses: vec![Vec::new(); f.locals.len()],
+            operands: Vec::new(),
             erased: vec![false; f.insts.len()],
             block_of: f.inst_blocks(),
             before: HashMap::default(),
@@ -318,15 +322,12 @@ impl<'s, 'm, 'f> Combiner<'s, 'm, 'f> {
     }
 
     fn add_uses(&mut self, i: InstId) {
-        let mut ls = Vec::new();
+        let uses = &mut self.uses;
         self.f.insts[i.index()].op.for_each_value(|v| {
             if let Value::Local(l) = v {
-                ls.push(*l);
+                uses[l.index()].push(i);
             }
         });
-        for l in ls {
-            self.uses[l.index()].push(i);
-        }
     }
 
     fn push(&mut self, i: InstId) {
@@ -1369,9 +1370,9 @@ impl<'s, 'm, 'f> Combiner<'s, 'm, 'f> {
             self.reach = None;
         }
         // Operand uses: the old ones go, the new ones come.
-        let mut old_ops = Vec::new();
-        self.f.insts[i.index()].op.for_each_value(|v| old_ops.push(*v));
-        for v in old_ops {
+        let mut operands = std::mem::take(&mut self.operands);
+        self.f.insts[i.index()].op.for_each_value(|v| operands.push(*v));
+        for v in operands.drain(..) {
             if let Value::Local(l) = v {
                 let list = &mut self.uses[l.index()];
                 if let Some(k) = list.iter().position(|&x| x == i) {
@@ -1380,6 +1381,7 @@ impl<'s, 'm, 'f> Combiner<'s, 'm, 'f> {
                 self.push_def(v);
             }
         }
+        self.operands = operands;
         let old = std::mem::replace(&mut self.f.insts[i.index()].op, new);
         crate::expect::retarget(self.sh, self.f, i, &old);
         self.add_uses(i);
@@ -1895,9 +1897,9 @@ impl<'s, 'm, 'f> Combiner<'s, 'm, 'f> {
             return;
         }
         self.erased[i.index()] = true;
-        let mut operands = Vec::new();
+        let mut operands = std::mem::take(&mut self.operands);
         self.f.insts[i.index()].op.for_each_value(|v| operands.push(*v));
-        for v in operands {
+        for v in operands.drain(..) {
             if let Value::Local(l) = v {
                 let list = &mut self.uses[l.index()];
                 if let Some(k) = list.iter().position(|&x| x == i) {
@@ -1906,6 +1908,7 @@ impl<'s, 'm, 'f> Combiner<'s, 'm, 'f> {
                 self.push_def(v);
             }
         }
+        self.operands = operands;
     }
 
     /// Rebuilds the blocks with new instructions in place and erased ones
@@ -1982,13 +1985,13 @@ impl<'s, 'm, 'f> Combiner<'s, 'm, 'f> {
         // What goes before an instruction is placed first, and may have
         // its own; the chains can be long, so this walks them with a
         // stack instead of recursing. `true` marks one whose list is out.
-        let mut stack = vec![(i, false)];
-        while let Some((i, listed)) = stack.pop() {
-            if !listed {
+        // Only an instruction with something before it needs the stack.
+        let mut stack = Vec::new();
+        let mut next = Some((i, false));
+        while let Some((i, listed)) = next.take().or_else(|| stack.pop()) {
+            if !listed && let Some(list) = self.before.remove(&i) {
                 stack.push((i, true));
-                if let Some(list) = self.before.remove(&i) {
-                    stack.extend(list.into_iter().rev().map(|n| (n, false)));
-                }
+                stack.extend(list.into_iter().rev().map(|n| (n, false)));
                 continue;
             }
             if !self.erased[i.index()] {

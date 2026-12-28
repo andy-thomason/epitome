@@ -350,23 +350,22 @@ impl Function {
         }
     }
 
-    /// Every local name used in the body and the parameter list.
-    pub fn names(&self) -> HashSet<String> {
-        let mut names: HashSet<String> =
-            self.params.iter().filter_map(|p| self.locals[p.local.index()].name.clone()).collect();
+    /// Calls `see` with every local name used in the body and the parameter
+    /// list, and every block's name.
+    pub fn for_each_name(&self, mut see: impl FnMut(&str)) {
+        self.params.iter().filter_map(|p| self.locals[p.local.index()].name.as_deref()).for_each(&mut see);
         for &b in &self.layout {
             if let Some(n) = self.block_name(b) {
-                names.insert(n.to_string());
+                see(n);
             }
             for &i in &self.blocks[b.index()].insts {
                 if let Some(r) = self.insts[i.index()].result
                     && let Some(n) = &self.locals[r.index()].name
                 {
-                    names.insert(n.clone());
+                    see(n);
                 }
             }
         }
-        names
     }
 
     /// Moves the instructions of block `b` after position `at` into a new
@@ -399,9 +398,19 @@ impl Function {
     }
 }
 
+/// The same hash for a name in every run.
+fn name_hash(name: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    name.hash(&mut h);
+    h.finish()
+}
+
 /// Picks fresh local names for a function.
 pub struct Names {
-    used: HashSet<String>,
+    /// Each name taken, as its hash: two names sharing one (in 64 bits)
+    /// would only cost a suffix that was not needed.
+    used: HashSet<u64>,
     /// For each base asked for, a suffix below which every `base{n}` is
     /// taken: where the next search starts, so that asking for the same
     /// base many times (a function inlined thousands of times) costs one
@@ -412,7 +421,11 @@ pub struct Names {
 
 impl Names {
     pub fn new(f: &Function) -> Self {
-        Names { used: f.names(), next: Default::default() }
+        let mut used = HashSet::new();
+        f.for_each_name(|n| {
+            used.insert(name_hash(n));
+        });
+        Names { used, next: Default::default() }
     }
 
     /// `base` if it is free, otherwise `base1`, `base2`, and so on. A name
@@ -420,24 +433,24 @@ impl Names {
     /// in front.
     pub fn fresh(&mut self, base: &str) -> String {
         let base = if base.bytes().all(|c| c.is_ascii_digit()) { format!("v{base}") } else { base.to_string() };
-        if self.used.insert(base.clone()) {
+        if self.used.insert(name_hash(&base)) {
             return base;
         }
         let start = self.next.get(&base).copied().unwrap_or(1);
         let (n, name) =
-            (start..).map(|n| (n, format!("{base}{n}"))).find(|(_, name)| self.used.insert(name.clone())).unwrap();
+            (start..).map(|n| (n, format!("{base}{n}"))).find(|(_, name)| self.used.insert(name_hash(name))).unwrap();
         self.next.insert(base, n + 1);
         name
     }
 
     /// Reserves a name so that `fresh` never returns it.
     pub fn reserve(&mut self, name: &str) {
-        self.used.insert(name.to_string());
+        self.used.insert(name_hash(name));
     }
 
     /// Makes a name free again, once nothing that will be printed has it.
     pub fn release(&mut self, name: &str) {
-        self.used.remove(name);
+        self.used.remove(&name_hash(name));
         self.next.clear();
     }
 }

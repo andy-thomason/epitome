@@ -532,7 +532,7 @@ fn counters(m: &Module, f: &Function, def: &[Option<InstId>]) -> Vec<(LocalId, L
 fn entry_guard_nonzero(
     m: &Module,
     f: &Function,
-    preds: &[Vec<BlockId>],
+    preds: &[BlockList],
     def: &[Option<InstId>],
     v: Value,
     from: BlockId,

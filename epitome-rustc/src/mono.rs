@@ -714,7 +714,7 @@ impl<'a, 's> Walk<'a, 's> {
             _ => self_ty,
         };
         match tcx.kind(inner) {
-            TyKind::FnDef(f, fargs) => self.call(f, tcx.tys(fargs)),
+            TyKind::FnDef(f, fargs) => self.call(f, tcx.tys(fargs).to_vec()),
             TyKind::Closure(..) | TyKind::AsyncBlock(..) | TyKind::GenBlock(..) | TyKind::Coroutine(..) | TyKind::FnPtr(_) | TyKind::Dyn(_) => {}
             _ => {
                 let name = self.r.def_path(d);
@@ -793,7 +793,7 @@ impl<'a, 's> Walk<'a, 's> {
         }
         // A function item as `dyn Fn…`: the function it names.
         if let TyKind::FnDef(d, l) = self.tcx.kind(t) {
-            self.call(d, self.tcx.tys(l));
+            self.call(d, self.tcx.tys(l).to_vec());
         }
         if self.needs_drop(t) {
             self.found.push(Item::DropGlue(t));

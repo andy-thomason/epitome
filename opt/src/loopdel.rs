@@ -86,7 +86,7 @@ fn is_one(sh: &Shared, v: Value) -> bool {
 }
 
 /// The preheader and the exit of loop `l`, if it does nothing and ends.
-fn deletable(sh: &Shared, f: &Function, l: &Loop, preds: &[Vec<BlockId>]) -> Option<(Vec<BlockId>, BlockId)> {
+fn deletable(sh: &Shared, f: &Function, l: &Loop, preds: &[BlockList]) -> Option<(Vec<BlockId>, BlockId)> {
     let [latch] = l.latches[..] else { return None };
     let pre: Vec<BlockId> = preds[l.header.index()].iter().copied().filter(|p| !l.contains(*p)).collect();
     if pre.is_empty() {

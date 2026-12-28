@@ -4041,7 +4041,7 @@ fn compares_per_use(cx: &Ctx, f: &mut Function) {
 /// algorithm); `None` for the rest.
 fn cycles(f: &Function) -> Vec<Option<usize>> {
     let n = f.blocks.len();
-    let succs: Vec<Vec<BlockId>> = (0..n).map(|b| f.successors(BlockId(b as u32))).collect();
+    let succs: Vec<epitome_ir::module::BlockList> = (0..n).map(|b| f.successors(BlockId(b as u32))).collect();
     let (mut index, mut low, mut on_stack) = (vec![usize::MAX; n], vec![0; n], vec![false; n]);
     let mut stack = Vec::new();
     let mut comp = vec![None; n];

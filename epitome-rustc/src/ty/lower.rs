@@ -464,9 +464,9 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
         {
             return t;
         }
-        let mut args = self.tcx.tys(l);
+        let mut args = self.tcx.tys(l).to_vec();
         args.extend(self.tcx.tys(self.args(assoc, seg)));
-        let l = self.tcx.list(args);
+        let l = self.tcx.list(args.to_vec());
         self.tcx.mk(TyKind::Projection(assoc, l))
     }
 

@@ -170,7 +170,7 @@ struct Walker<'a, 'm> {
     sh: &'a Shared<'m>,
     f: &'a Function,
     dom: DomTree,
-    preds: Vec<Vec<BlockId>>,
+    preds: Vec<BlockList>,
     /// What each value can be, before the facts at a block narrow it.
     ranges: Ranges,
     /// Every fact in force at the current block, oldest first.

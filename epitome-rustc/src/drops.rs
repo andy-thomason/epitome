@@ -74,7 +74,7 @@ impl DropInfo {
 /// holds its pointee too. Nothing for types that hold nothing.
 pub fn parts(tcx: &TyCtxt, typeck: &TypeckResults, solver: &mut Solver, t: Ty) -> Vec<Ty> {
     match tcx.kind(t) {
-        TyKind::Tuple(l) => tcx.tys(l),
+        TyKind::Tuple(l) => tcx.tys(l).to_vec(),
         TyKind::Array(e, _) | TyKind::Slice(e) | TyKind::Pat(e, ..) => vec![e],
         TyKind::Adt(d, l) if tcx.lang.get("owned_box") == Some(&d) => {
             let mut v: Vec<Ty> = tcx.tys(l).first().copied().into_iter().collect();

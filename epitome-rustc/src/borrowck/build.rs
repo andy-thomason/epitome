@@ -682,7 +682,7 @@ impl<'a, 's> Builder<'a, 's> {
             let declared: Option<Vec<Ty>> = match &func {
                 Callee::Fn(d, _) => {
                     let tcx = self.tcx();
-                    tcx.fn_sig.get(d.0 as usize).copied().flatten().map(|s| tcx.tys(tcx.sig_of(s).inputs))
+                    tcx.fn_sig.get(d.0 as usize).copied().flatten().map(|s| tcx.tys(tcx.sig_of(s).inputs).to_vec())
                 }
                 _ => None,
             };
@@ -3456,7 +3456,7 @@ fn build_fn(b: &mut Builder, owner: DefId) -> R<()> {
     // The result, then the parameters.
     let (ret_ty, inputs) = if fn_like {
         let sig = tcx.sig_of((*tcx.fn_sig.get(owner.0 as usize).ok_or("no signature")?).ok_or("no signature")?);
-        (sig.output, tcx.tys(sig.inputs))
+        (sig.output, tcx.tys(sig.inputs).to_vec())
     } else {
         let e = ast.children(item).iter().rev().copied().find(|&c| !crate::ty::lower::is_type(ast.kind(c))).ok_or("a constant without a value")?;
         // (The declared type: `*const T` for a value of `&T`.)
@@ -3543,7 +3543,7 @@ fn build_closure_body(b: &mut Builder, owner: DefId, node: NodeId) -> R<()> {
     let (c, output, inputs) = match tcx.kind(t) {
         TyKind::Closure(c, sig, _) => {
             let sig = tcx.sig_of(sig);
-            (c, sig.output, tcx.tys(sig.inputs))
+            (c, sig.output, tcx.tys(sig.inputs).to_vec())
         }
         TyKind::AsyncBlock(c, out, _) if ast.kind(node) == Kind::Block => (c, out, Vec::new()),
         TyKind::GenBlock(c, _, _, false) if ast.kind(node) == Kind::Block => (c, tcx.mk(TyKind::Tuple(tcx.list(Vec::new()))), Vec::new()),

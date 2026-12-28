@@ -60,9 +60,9 @@ pub fn merge_blocks(f: &mut Function) {
             let mut succs = f.successors(b);
             succs.sort();
             succs.dedup();
-            for x in succs {
+            for &x in &succs {
                 f.retarget_phis(x, s, b);
-                for p in &mut preds[x.index()] {
+                for p in preds[x.index()].iter_mut() {
                     if *p == s {
                         *p = b;
                     }

@@ -513,7 +513,7 @@ impl Fx<'_, '_, '_, '_> {
                     let fp = self.field(tuple, 0, i)?;
                     inner.push(self.load(fp)?);
                 }
-                self.call_def(f, tcx.tys(l), inner, None)
+                self.call_def(f, tcx.tys(l).to_vec(), inner, None)
             }
             "compare_bytes" => {
                 // libc's `memcmp`.

@@ -263,7 +263,7 @@ pub struct Ranges {
 }
 
 impl Ranges {
-    pub fn compute(sh: &Shared, f: &Function, dom: &DomTree, preds: &[Vec<BlockId>]) -> Ranges {
+    pub fn compute(sh: &Shared, f: &Function, dom: &DomTree, preds: &[BlockList]) -> Ranges {
         let mut r = Ranges { of: vec![None; f.locals.len()], blocks: f.inst_blocks() };
         for p in &f.params {
             let Some(bits) = int_bits(sh, f.locals[p.local.index()].ty) else { continue };
@@ -305,7 +305,7 @@ impl Ranges {
         sh: &Shared,
         f: &Function,
         dom: &DomTree,
-        preds: &[Vec<BlockId>],
+        preds: &[BlockList],
         b: BlockId,
         i: InstId,
         bits: u32,
@@ -388,7 +388,7 @@ impl Ranges {
         sh: &Shared,
         f: &Function,
         dom: &DomTree,
-        preds: &[Vec<BlockId>],
+        preds: &[BlockList],
         h: BlockId,
         phi: InstId,
         bits: u32,

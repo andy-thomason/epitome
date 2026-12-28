@@ -247,7 +247,7 @@ pub(crate) fn lower_fn(cx: &Cx, m: &mut Module, it: Item, decl: &Decl, owns_env:
         types: &cx.typeck.types[k as usize][f as usize],
         tables: &cx.typeck.tables[k as usize][f as usize],
         params: tcx.all_params(owner),
-        args: tcx.tys(l),
+        args: tcx.tys(l).to_vec(),
     };
     let mut fx = Fx::new(cx, b, body, decl.abi.output, &decl.name);
     fx.nounwind = closure.is_none()
@@ -461,7 +461,7 @@ fn lower_async(cx: &Cx, m: &mut Module, it: Item, decl: &Decl) -> R<Lowered> {
         types: &cx.typeck.types[k as usize][f as usize],
         tables: &cx.typeck.tables[k as usize][f as usize],
         params: tcx.all_params(owner),
-        args: tcx.tys(l),
+        args: tcx.tys(l).to_vec(),
     };
     let mut fx = Fx::new(cx, b, body, decl.abi.output, &decl.name);
     let dispatch = fx.b.current_block().expect("the body block");
@@ -1806,7 +1806,7 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
                         Some(&t) => self.sub(t),
                         None => return Err("function pointer without a type".into()),
                     };
-                    let f = self.fn_address(d, tcx.tys(l))?;
+                    let f = self.fn_address(d, tcx.tys(l).to_vec())?;
                     pv = Pv::Val(Operand { ty: to, v: Val::Imm(f) });
                 }
                 Adjust::ClosureFnPointer => {
@@ -3206,7 +3206,7 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             types: &self.cx.typeck.types[k as usize][f as usize],
             tables: &self.cx.typeck.tables[k as usize][f as usize],
             params: tcx.all_params(item.0),
-            args: tcx.tys(item.1),
+            args: tcx.tys(item.1).to_vec(),
         };
         self.const_depth += 1;
         let got = self.operand(init);
@@ -3625,7 +3625,7 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             return self.cast(dop, to);
         }
         if let TyKind::FnDef(d, l) = from_k {
-            let f = self.fn_address(d, tcx.tys(l))?;
+            let f = self.fn_address(d, tcx.tys(l).to_vec())?;
             let fo = Operand { ty: tcx.mk(TyKind::Ptr(Mutbl::Not, tcx.unit())), v: Val::Imm(f) };
             return self.cast(fo, to);
         }
@@ -4175,7 +4175,7 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
                         let v = tcx.adts.get(&e).and_then(|a| a.variants.iter().position(|x| x.def == Some(d))).ok_or("no such variant")? as u32;
                         self.construct(t, d, v, args)
                     }
-                    _ => self.call_def(d, l, args, Some(n)),
+                    _ => self.call_def(d, l.to_vec(), args, Some(n)),
                 }
             }
             TyKind::FnPtr(_) => {
@@ -4249,7 +4249,7 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
                 };
                 self.construct(t, d, v, args)
             }
-            TyKind::FnDef(d, l) => self.call_def(d, tcx.tys(l), args, None),
+            TyKind::FnDef(d, l) => self.call_def(d, tcx.tys(l).to_vec(), args, None),
             TyKind::FnPtr(_) => {
                 let c = self.load(place)?;
                 self.call_fn_ptr(c, args)
@@ -4321,7 +4321,7 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
         let tcx = self.cx.tcx;
         let TyKind::FnPtr(s) = tcx.kind(callee.ty) else { return Err("not a function pointer".into()) };
         let sig = tcx.sig_of(s);
-        let inputs: Vec<Ty> = tcx.tys(sig.inputs);
+        let inputs: Vec<Ty> = tcx.tys(sig.inputs).to_vec();
         let abi = self.cx.abi(self.b.module(), inputs, sig.output, sig.variadic, matches!(sig.abi, crate::ty::Abi::C | crate::ty::Abi::CUnwind | crate::ty::Abi::System | crate::ty::Abi::SystemUnwind))?;
         let (ret, params) = Cx::ir_fn_type(self.b.module(), &abi);
         let fty = self.b.module().types.function(ret, &params, abi.variadic);
@@ -4528,7 +4528,7 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             }
             Resolved::Item(Item::Intrinsic(f, l)) => {
                 let l = tcx.tys(l);
-                self.intrinsic(f, l, args)
+                self.intrinsic(f, l.to_vec(), args)
             }
             Resolved::Builtin => self.builtin(d, targs, args),
             _ => Err(format!("call of `{}` not resolved", r.def_path(d))),

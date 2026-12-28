@@ -245,7 +245,7 @@ impl Fx<'_, '_, '_, '_> {
                     let e = node_of[&(i, 0)];
                     let t = self.ty(e)?;
                     let TyKind::FnDef(d, l) = self.cx.tcx.kind(t) else { return Err("an `asm!` sym operand not a function".into()) };
-                    let f = self.fn_address(d, self.cx.tcx.tys(l))?;
+                    let f = self.fn_address(d, self.cx.tcx.tys(l).to_vec())?;
                     index[i] = Some(outs.len() + in_constraints.len());
                     in_constraints.push("s".into());
                     in_values.push(f);

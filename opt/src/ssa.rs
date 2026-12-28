@@ -27,7 +27,7 @@ struct Var {
 }
 
 pub struct SsaUpdater {
-    preds: Vec<Vec<BlockId>>,
+    preds: Vec<BlockList>,
     vars: Vec<Var>,
     defs: HashMap<(usize, BlockId), Value>,
     /// Blocks with a definition of their own, as opposed to a cached
@@ -42,7 +42,7 @@ pub struct SsaUpdater {
 impl SsaUpdater {
     /// `preds` must describe the final CFG: the updater adds phis but never
     /// changes control flow.
-    pub fn new(preds: Vec<Vec<BlockId>>) -> Self {
+    pub fn new(preds: Vec<BlockList>) -> Self {
         SsaUpdater {
             preds,
             vars: Vec::new(),

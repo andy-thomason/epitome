@@ -138,7 +138,7 @@ fn simplify_loop(
     f: &mut Function,
     names: &mut Names,
     l: &Loop,
-    preds: &[Vec<BlockId>],
+    preds: &[BlockList],
     stats: &mut Stats,
 ) {
     let h = l.header;

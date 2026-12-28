@@ -94,7 +94,7 @@ pub(super) fn run(cx: &Cx, m: &mut Module, i: usize, e: &Target, pending: &FastS
         let zero = m.const_zero(array);
         let g = epitome_ir::module::Global::builder(&format!("epitome.const.{i}")).init(zero).build(m);
         let (params, args) = match e.of {
-            Some((d, l)) => (cx.tcx.all_params(d), cx.tcx.tys(l)),
+            Some((d, l)) => (cx.tcx.all_params(d), cx.tcx.tys(l).to_vec()),
             None => (Vec::new(), Vec::new()),
         };
         let f = match body::lower_value_init(cx, m, (e.k, e.f, e.init), (params, args), e.ty, g, &format!("epitome.const.{i}.init")) {

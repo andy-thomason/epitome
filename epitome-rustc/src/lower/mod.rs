@@ -1178,7 +1178,7 @@ impl Session {
                     if typeck.captures.get(&c).is_none_or(|v| v.is_empty())
                         && let Ok(TyKind::Closure(_, s, _)) = cx.closure_ty(&mut solver, c, d, l).map(|t| tcx.kind(t))
                         && let sig = tcx.sig_of(s)
-                        && let Ok(abi) = cx.abi(&mut m, tcx.tys(sig.inputs), sig.output, false, false)
+                        && let Ok(abi) = cx.abi(&mut m, tcx.tys(sig.inputs).to_vec(), sig.output, false, false)
                     {
                         let fname = format!("{name}.fnptr");
                         let (ret, params) = Cx::ir_fn_type(&mut m, &abi);
@@ -1323,7 +1323,7 @@ impl Session {
         shims.sort_by(|a, b| a.1.name.cmp(&b.1.name));
         for (t, shim) in shims {
             let TyKind::FnDef(d, l) = tcx.kind(t) else { continue };
-            let target = match crate::mono::instance(r, crates, tcx, &mut solver, d, tcx.tys(l)) {
+            let target = match crate::mono::instance(r, crates, tcx, &mut solver, d, tcx.tys(l).to_vec()) {
                 crate::mono::Resolved::Item(it) => cx.fns.get(&it).cloned(),
                 _ => None,
             };

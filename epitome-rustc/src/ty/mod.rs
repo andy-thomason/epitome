@@ -26,6 +26,41 @@ use crate::intern::Interner;
 use crate::resolve::{DefId, Resolver};
 use crate::session::{ParsedCrate, Session};
 
+/// The types of an interned list, lent by the table. Taking them one at a
+/// time gives each by value; `to_vec` copies them, for a caller that keeps
+/// or changes the list.
+#[derive(Clone, Copy, Debug)]
+pub struct Tys<'a>(&'a [Ty]);
+
+impl<'a> Tys<'a> {
+    pub fn as_slice(self) -> &'a [Ty] {
+        self.0
+    }
+}
+
+impl std::ops::Deref for Tys<'_> {
+    type Target = [Ty];
+    fn deref(&self) -> &[Ty] {
+        self.0
+    }
+}
+
+impl<'a> IntoIterator for Tys<'a> {
+    type Item = Ty;
+    type IntoIter = std::iter::Copied<std::slice::Iter<'a, Ty>>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter().copied()
+    }
+}
+
+impl<'b> IntoIterator for &'b Tys<'_> {
+    type Item = &'b Ty;
+    type IntoIter = std::slice::Iter<'b, Ty>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
 macro_rules! id {
     ($name:ident) => {
         #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
@@ -409,15 +444,15 @@ impl<'s> TyCtxt<'s> {
     }
 
     pub fn kind(&self, t: Ty) -> TyKind {
-        self.types.get(t.0)
+        *self.types.get(t.0)
     }
 
     pub fn list(&self, tys: Vec<Ty>) -> List {
         List(self.lists.intern(tys))
     }
 
-    pub fn tys(&self, l: List) -> Vec<Ty> {
-        self.lists.get(l.0)
+    pub fn tys(&self, l: List) -> Tys<'_> {
+        Tys(self.lists.get(l.0))
     }
 
     pub(crate) fn evaluated_const(&self, d: crate::resolve::DefId, args: List) -> Option<std::sync::Arc<crate::lower::Image>> {
@@ -434,7 +469,7 @@ impl<'s> TyCtxt<'s> {
     }
 
     pub fn const_of(&self, c: ConstId) -> Const {
-        self.consts.get(c.0)
+        self.consts.get(c.0).clone()
     }
 
     pub fn sig(&self, s: FnSig) -> SigId {
@@ -442,7 +477,7 @@ impl<'s> TyCtxt<'s> {
     }
 
     pub fn sig_of(&self, s: SigId) -> FnSig {
-        self.sigs.get(s.0)
+        self.sigs.get(s.0).clone()
     }
 
     pub fn dyn_(&self, d: DynData) -> DynId {
@@ -450,7 +485,7 @@ impl<'s> TyCtxt<'s> {
     }
 
     pub fn dyn_of(&self, d: DynId) -> DynData {
-        self.dyns.get(d.0)
+        self.dyns.get(d.0).clone()
     }
 
     /// The id of the closure written at node `at` (crate, file, node).
@@ -459,7 +494,7 @@ impl<'s> TyCtxt<'s> {
     }
 
     pub fn closure_at(&self, c: ClosureId) -> (u32, u32, NodeId) {
-        self.closures.get(c.0)
+        *self.closures.get(c.0)
     }
 
     pub fn unit(&self) -> Ty {

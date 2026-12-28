@@ -368,7 +368,7 @@ fn select_all(sh: &Shared, f: &mut Function, out: &mut Outcome) {
         if then_dest == else_dest {
             continue;
         }
-        let only_from_a = |preds: &[Vec<BlockId>], x: BlockId| preds[x.index()].as_slice() == [a];
+        let only_from_a = |preds: &[BlockList], x: BlockId| preds[x.index()].as_slice() == [a];
         // Where the two ways meet, and the block each value arrives from.
         let (join, from_then, from_else) = match (speculates_to(sh, f, then_dest), speculates_to(sh, f, else_dest)) {
             (Some(j1), Some(j2)) if j1 == j2 && only_from_a(&preds, then_dest) && only_from_a(&preds, else_dest) => {
@@ -382,12 +382,12 @@ fn select_all(sh: &Shared, f: &mut Function, out: &mut Outcome) {
             continue;
         }
         // The join must be reached only these two ways, once each.
-        let mut want = vec![from_then, from_else];
+        let mut want = [from_then, from_else];
         want.sort();
         let mut got = preds[join.index()].clone();
         got.sort();
         let edges_into_join: usize = got.iter().map(|&p| f.successors(p).iter().filter(|&&s| s == join).count()).sum();
-        if got != want || edges_into_join != 2 {
+        if *got != want || edges_into_join != 2 {
             continue;
         }
         let join_phis = phis(f, join);
@@ -461,7 +461,7 @@ fn select_all(sh: &Shared, f: &mut Function, out: &mut Outcome) {
                 preds[x.index()].retain(|&p| p != a);
             }
         }
-        preds[join.index()] = vec![a];
+        preds[join.index()] = std::iter::once(a).collect();
         any = true;
     }
     if !any {

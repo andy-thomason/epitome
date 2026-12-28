@@ -180,7 +180,7 @@ pub(super) fn named(tcx: &TyCtxt, t: Ty, out: &mut Vec<(DefId, Vec<Ty>)>) {
             for &a in &args {
                 named(tcx, a, out);
             }
-            out.push((d, args));
+            out.push((d, args.to_vec()));
         }
         TyKind::Tuple(l) => tcx.tys(l).into_iter().for_each(|x| named(tcx, x, out)),
         TyKind::Ref(_, x) | TyKind::Ptr(_, x) | TyKind::Slice(x) | TyKind::Array(x, _) => named(tcx, x, out),
@@ -193,7 +193,7 @@ pub(super) fn named(tcx: &TyCtxt, t: Ty, out: &mut Vec<(DefId, Vec<Ty>)>) {
             }
             let own = tcx.generics[a.0 as usize].own.len();
             if own > 0 && tcx.all_params(a).len() == args.len() {
-                out.push((a, args));
+                out.push((a, args.to_vec()));
             }
         }
         TyKind::FnPtr(s) => {
@@ -660,7 +660,7 @@ pub(super) fn check_items<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index
                 for p in &tcx.predicates[i] {
                     let Pred::Trait(t, b) = p else { continue };
                     if matches!(tcx.kind(*t), TyKind::Projection(x, _) if x == d) {
-                        bounds.push(Bound { at: (k, f, n), owner: d, ty: value, tr: b.def, args: tcx.tys(b.args), why: ErrorKind::TraitNotImplemented });
+                        bounds.push(Bound { at: (k, f, n), owner: d, ty: value, tr: b.def, args: tcx.tys(b.args).to_vec(), why: ErrorKind::TraitNotImplemented });
                     }
                 }
             }

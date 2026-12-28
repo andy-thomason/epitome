@@ -44,7 +44,7 @@ use crate::session::{ParsedCrate, ParsedFile, ScopeStep, Session, has_attribute,
 use crate::source::Error;
 use mbe::{Rules, Transcribe};
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// How deep expansions may nest, as rustc's default `recursion_limit`.
 const RECURSION_LIMIT: usize = 128;
@@ -86,8 +86,9 @@ pub fn is_synthetic(t: Token) -> bool {
 }
 
 /// What a macro is.
+#[derive(Clone)]
 pub enum MacroKind<'s> {
-    Rules(Rules<'s>),
+    Rules(Arc<Rules<'s>>),
     /// A procedural macro: its library, and which kind it is.
     Proc(std::path::PathBuf, crate::proc_macro::ProcMacroKind),
     /// A built-in, by its name: `#[rustc_builtin_macro]` on a definition,
@@ -96,6 +97,7 @@ pub enum MacroKind<'s> {
 }
 
 /// A macro definition.
+#[derive(Clone)]
 pub struct MacroDef<'s> {
     pub name: &'s str,
     pub krate: usize,
@@ -154,6 +156,10 @@ struct Macros<'s> {
     by_node: FastMap<(usize, u32, NodeId), usize>,
 }
 
+/// The macros each file defines, and the revision of its tree they were
+/// found in: by crate and the file's place in it.
+type FileDefs<'s> = FastMap<(usize, Vec<u32>), ((usize, u32), Vec<MacroDef<'s>>)>;
+
 impl Session {
     /// Expands every macro call it can in `crates`, loading the files of
     /// any modules that expansion declares.
@@ -172,9 +178,10 @@ impl Session {
         let mut round_errors: Vec<(usize, Error<'s>)> = Vec::new();
         let mut emitted_errors: Vec<(usize, Error<'s>)> = Vec::new();
         let procs = self.list_proc_macros(crates);
+        let mut defs_of_files = FileDefs::default();
         for round in 0..MAX_ROUNDS {
             stats.rounds = round + 1;
-            let (mut macros, def_errors) = self.collect_macros(crates, &crate_index, &crate_path);
+            let (mut macros, def_errors) = self.collect_macros(crates, &crate_index, &crate_path, &mut defs_of_files);
             macros.add_proc_macros(&procs);
             if round == 0 {
                 // Definitions that failed to compile, reported once.
@@ -184,6 +191,7 @@ impl Session {
             }
             let results: Mutex<Vec<(usize, FileResult<'s>)>> = Mutex::new(Vec::new());
             let resolver = crate::resolve::module_tree(self, crates);
+            let lookups = Lookups::default();
             let editions: Vec<Edition> = crates.iter().map(|c| c.edition).collect();
             let names: Vec<String> = crates.iter().map(|c| c.name.clone()).collect();
             let dirs: Vec<std::path::PathBuf> = crates.iter().map(|c| c.dir.clone()).collect();
@@ -196,6 +204,7 @@ impl Session {
                 let mut x = Expander {
                     session: self,
                     macros: &macros,
+                    lookups: &lookups,
                     resolver: &resolver,
                     file_index: i as u32,
                     mods: vec![resolver.file_modules[k][i]],
@@ -261,24 +270,31 @@ impl Session {
         crates: &[ParsedCrate<'s>],
         crate_index: &FastMap<String, usize>,
         crate_path: &[Vec<Token<'s>>],
+        known: &mut FileDefs<'s>,
     ) -> (Macros<'s>, Vec<(usize, Vec<Error<'s>>)>) {
-        let found: Mutex<Vec<(usize, Vec<MacroDef<'s>>, Vec<Error<'s>>)>> = Mutex::new(Vec::new());
+        // A file's definitions are found again only if it has changed.
+        type Found<'s> = (usize, u32, (usize, u32), Option<Vec<MacroDef<'s>>>, Vec<Error<'s>>);
+        let found: Mutex<Vec<Found<'s>>> = Mutex::new(Vec::new());
         let jobs: Vec<(usize, u32, &ParsedFile<'s>)> = crates
             .iter()
             .enumerate()
             .flat_map(|(k, c)| c.files.iter().enumerate().map(move |(i, f)| (k, i as u32, f)))
             .collect();
+        let before = &*known;
         pool::run(self.threads(), jobs, |(k, i, f), _| {
-            let mut defs = Vec::new();
+            let revision = f.ast.revision();
             let mut errors = Vec::new();
-            let mut scope = f.scope.clone();
-            let at = (f, k, i, crates[k].edition);
-            collect_defs(&f.ast, f.ast.root, at, &mut scope, &mut defs, &mut errors);
-            found.lock().unwrap().push((k, defs, errors));
+            let defs = before.get(&(k, f.pos.clone())).is_none_or(|x| x.0 != revision).then(|| {
+                let mut defs = Vec::new();
+                let mut scope = f.scope.clone();
+                collect_defs(&f.ast, f.ast.root, (f, k, i, crates[k].edition), &mut scope, &mut defs, &mut errors);
+                defs
+            });
+            found.lock().unwrap().push((k, i, revision, defs, errors));
         });
         let mut found = found.into_inner().unwrap();
         // A fixed order, whatever order the jobs ran in.
-        found.sort_by(|a, b| (a.0, a.1.first().map(|d| &d.pos)).cmp(&(b.0, b.1.first().map(|d| &d.pos))));
+        found.sort_by_key(|x| (x.0, x.1));
         let mut m = Macros {
             defs: Vec::new(),
             by_name: vec![FastMap::default(); crates.len()],
@@ -289,8 +305,13 @@ impl Session {
         };
         let mut errs = Vec::new();
         let mut all: Vec<MacroDef<'s>> = Vec::new();
-        for (k, defs, errors) in found {
-            all.extend(defs);
+        for (k, i, revision, defs, errors) in found {
+            let pos = crates[k].files[i as usize].pos.clone();
+            if let Some(defs) = defs {
+                known.insert((k, pos.clone()), (revision, defs));
+            }
+            // (Loading a module moves the files after it.)
+            all.extend(known[&(k, pos)].1.iter().map(|d| MacroDef { file: i, ..d.clone() }));
             if !errors.is_empty() {
                 errs.push((k, errors));
             }
@@ -459,7 +480,7 @@ fn collect_defs<'s>(
                         _ => continue,
                     };
                     match compiled {
-                        Ok(r) => MacroKind::Rules(r),
+                        Ok(r) => MacroKind::Rules(Arc::new(r)),
                         Err(e) => {
                             errors.push(e);
                             continue;
@@ -534,9 +555,17 @@ enum Place {
     Pattern,
 }
 
+/// What a macro of one name, written without a path, resolves to from a
+/// module of a crate. Neither the module tree nor the definitions change
+/// within a round, so the answer holds for it; most names asked for are
+/// attributes (`inline`, `stable`), which resolve to nothing after a search
+/// of every scope.
+type Lookups<'s> = std::sync::RwLock<FastMap<(usize, crate::resolve::ModId, &'s str), Option<crate::resolve::DefId>>>;
+
 struct Expander<'x, 's> {
     session: &'s Session,
     macros: &'x Macros<'s>,
+    lookups: &'x Lookups<'s>,
     /// The module tree and imports as the round began.
     resolver: &'x crate::resolve::Resolver<'s>,
     file_index: u32,
@@ -580,42 +609,46 @@ impl<'x, 's> Expander<'x, 's> {
             }
             _ => false,
         };
-        let kids = file.ast.children(id).to_vec();
-        let mut out = Vec::with_capacity(kids.len());
-        let mut changed = false;
-        for k in kids {
+        // The new children, made only once one of them changes.
+        let mut out: Option<Vec<NodeId>> = None;
+        for i in 0..file.ast.children(id).len() {
+            let k = file.ast.children(id)[i];
             // Attribute macros and derives on an item.
             if let Some(nodes) = self.expand_item_attrs(file, k, kind) {
-                changed = true;
+                let out = out.get_or_insert_with(|| file.ast.children(id)[..i].to_vec());
                 let place = if kind == Kind::Block { Place::Stmts(false) } else { Place::Items };
                 for n in nodes {
                     if n == k {
                         self.walk_child(file, k, scope, depth);
                         out.push(k);
                     } else {
-                        self.walk_new(file, n, place, scope, depth + 1, &mut out);
+                        self.walk_new(file, n, place, scope, depth + 1, out);
                     }
                 }
                 continue;
             }
-            let place = self.place_of(&file.ast, kind, k);
-            match place {
-                Some((call, place)) => match self.expand_call(file, call, place, scope) {
-                    Some(nodes) => {
-                        changed = true;
-                        for n in nodes {
-                            self.walk_new(file, n, place, scope, depth + 1, &mut out);
-                        }
-                    }
-                    None => out.push(k),
-                },
+            let expanded = match self.place_of(&file.ast, kind, k) {
+                Some((call, place)) => self.expand_call(file, call, place, scope).map(|nodes| (nodes, place)),
                 None => {
                     self.walk_child(file, k, scope, depth);
-                    out.push(k);
+                    None
+                }
+            };
+            match expanded {
+                Some((nodes, place)) => {
+                    let out = out.get_or_insert_with(|| file.ast.children(id)[..i].to_vec());
+                    for n in nodes {
+                        self.walk_new(file, n, place, scope, depth + 1, out);
+                    }
+                }
+                None => {
+                    if let Some(out) = &mut out {
+                        out.push(k);
+                    }
                 }
             }
         }
-        if changed {
+        if let Some(out) = out {
             file.ast.set_children(id, &out);
         }
         if pushed {
@@ -1376,6 +1409,19 @@ impl<'x, 's> Expander<'x, 's> {
     }
 
     /// Finds the macro a call names; `root` is its path's leading `::`.
+    /// `Resolver::resolve_macro` from `here`, remembered for a name alone.
+    fn resolve_in(&self, here: crate::resolve::ModId, segs: &[&'s str], root: Option<Token<'s>>) -> Option<crate::resolve::DefId> {
+        let krate = self.krate as u32;
+        let ([name], None) = (segs, root) else { return self.resolver.resolve_macro(krate, here, segs, root) };
+        let key = (self.krate, here, *name);
+        if let Some(&d) = self.lookups.read().unwrap().get(&key) {
+            return d;
+        }
+        let d = self.resolver.resolve_macro(krate, here, segs, root);
+        self.lookups.write().unwrap().insert(key, d);
+        d
+    }
+
     fn resolve(&self, segs: &[&'s str], root: Option<Token<'s>>, pos: &[u32], module: &[String]) -> Option<usize> {
         let rooted = root.is_some();
         let m = self.macros;
@@ -1403,7 +1449,7 @@ impl<'x, 's> Expander<'x, 's> {
         let call_site = *self.mods.last()?;
         let def_site = self.resolver.def_site_module(segs[0]);
         for here in def_site.into_iter().chain([call_site]) {
-            if let Some(d) = self.resolver.resolve_macro(self.krate as u32, here, segs, root) {
+            if let Some(d) = self.resolve_in(here, segs, root) {
                 let def = &self.resolver.defs[d.0 as usize];
                 if let Some(&i) = m.by_node.get(&(def.krate as usize, def.file, def.node)) {
                     return Some(i);

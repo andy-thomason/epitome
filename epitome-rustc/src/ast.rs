@@ -39,6 +39,8 @@ pub struct Ast<'a> {
     pub tokens: Vec<Token<'a>>,
     pub nodes: Vec<Node>,
     children: Vec<NodeId>,
+    /// How many times nodes have been changed in place (`revision`).
+    edits: u32,
     pub root: NodeId,
     /// How many tokens came from the file itself. Tokens after these were
     /// added by macro expansion.
@@ -51,7 +53,7 @@ pub struct Ast<'a> {
 impl<'a> Ast<'a> {
     pub(crate) fn new(tokens: Vec<Token<'a>>) -> Self {
         let original_len = tokens.len() as u32;
-        Ast { tokens, nodes: Vec::new(), children: Vec::new(), root: NodeId(0), original_len, origin: Vec::new() }
+        Ast { tokens, nodes: Vec::new(), children: Vec::new(), root: NodeId(0), original_len, origin: Vec::new(), edits: 0 }
     }
 
     pub(crate) fn push(&mut self, kind: Kind, first: usize, end: usize, children: &[NodeId]) -> NodeId {
@@ -72,6 +74,7 @@ impl<'a> Ast<'a> {
     /// array, unused. Expansion (`cfg` stripping, macros) changes the tree
     /// only this way, and by adding nodes with `graft`.
     pub fn set_children(&mut self, id: NodeId, children: &[NodeId]) {
+        self.edits += 1;
         let child_start = self.children.len() as u32;
         self.children.extend_from_slice(children);
         let n = &mut self.nodes[id.0 as usize];
@@ -82,7 +85,13 @@ impl<'a> Ast<'a> {
     /// Changes a node's kind (an attribute from `cfg_attr` in an inner
     /// attribute is itself inner).
     pub fn set_kind(&mut self, id: NodeId, kind: Kind) {
+        self.edits += 1;
         self.nodes[id.0 as usize].kind = kind;
+    }
+
+    /// A value that differs after any change to the tree's nodes.
+    pub fn revision(&self) -> (usize, u32) {
+        (self.nodes.len(), self.edits)
     }
 
     /// Adds tokens made by expanding a macro called at token `call`, and
@@ -131,6 +140,7 @@ impl<'a> Ast<'a> {
 
     /// Drops every node from `nodes` on, for backtracking.
     pub(crate) fn truncate(&mut self, nodes: usize, children: usize) {
+        self.edits += 1;
         self.nodes.truncate(nodes);
         self.children.truncate(children);
     }

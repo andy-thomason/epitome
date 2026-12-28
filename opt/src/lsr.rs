@@ -121,7 +121,7 @@ fn int_const(sh: &Shared, v: Value) -> Option<i64> {
     }
 }
 
-fn reduce(sh: &Shared, f: &mut Function, names: &mut Names, l: &Loop, preds: &[Vec<BlockId>], stats: &mut Stats) {
+fn reduce(sh: &Shared, f: &mut Function, names: &mut Names, l: &Loop, preds: &[BlockList], stats: &mut Stats) {
     let h = l.header;
     let [latch] = l.latches[..] else { return };
     let outside: Vec<BlockId> = preds[h.index()].iter().copied().filter(|p| !l.contains(*p)).collect();

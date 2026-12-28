@@ -1280,19 +1280,176 @@ impl Op {
     }
 
     /// The blocks this terminator may branch to, in operand order.
-    pub fn successors(&self) -> Vec<BlockId> {
+    pub fn successors(&self) -> BlockList {
+        let mut out = BlockList::new();
         match self {
-            Op::Br(b) => vec![*b],
-            Op::CondBr { then_dest, else_dest, .. } => vec![*then_dest, *else_dest],
-            Op::Switch { default, cases, .. } => std::iter::once(*default).chain(cases.iter().map(|c| c.1)).collect(),
-            Op::IndirectBr { dests, .. } => dests.to_vec(),
-            Op::Invoke { normal, unwind, .. } => vec![*normal, *unwind],
-            Op::CallBr { default, indirect, .. } => std::iter::once(*default).chain(indirect.iter().copied()).collect(),
-            Op::CatchSwitch { handlers, unwind, .. } => handlers.iter().copied().chain(*unwind).collect(),
-            Op::CatchRet { dest, .. } => vec![*dest],
-            Op::CleanupRet { unwind, .. } => unwind.iter().copied().collect(),
-            _ => Vec::new(),
+            Op::Br(b) | Op::CatchRet { dest: b, .. } => out.push(*b),
+            Op::CondBr { then_dest, else_dest, .. } => out.extend([*then_dest, *else_dest]),
+            Op::Switch { default, cases, .. } => out.extend(std::iter::once(*default).chain(cases.iter().map(|c| c.1))),
+            Op::IndirectBr { dests, .. } => out.extend(dests.iter().copied()),
+            Op::Invoke { normal, unwind, .. } => out.extend([*normal, *unwind]),
+            Op::CallBr { default, indirect, .. } => out.extend(std::iter::once(*default).chain(indirect.iter().copied())),
+            Op::CatchSwitch { handlers, unwind, .. } => out.extend(handlers.iter().copied().chain(*unwind)),
+            Op::CleanupRet { unwind, .. } => out.extend(unwind.iter().copied()),
+            _ => {}
         }
+        out
+    }
+}
+
+/// How many blocks a [`BlockList`] holds without allocating.
+const INLINE: usize = 6;
+
+/// A list of blocks, as a block's successors or predecessors: almost always
+/// few, so held in place, and on the heap only past that.
+#[derive(Clone, Debug)]
+pub enum BlockList {
+    Inline(u8, [BlockId; INLINE]),
+    Heap(Vec<BlockId>),
+}
+
+impl BlockList {
+    pub fn new() -> Self {
+        BlockList::Inline(0, [BlockId(0); INLINE])
+    }
+
+    pub fn push(&mut self, b: BlockId) {
+        match self {
+            BlockList::Inline(n, held) if (*n as usize) < INLINE => {
+                held[*n as usize] = b;
+                *n += 1;
+            }
+            BlockList::Inline(_, held) => {
+                let mut v = held.to_vec();
+                v.push(b);
+                *self = BlockList::Heap(v);
+            }
+            BlockList::Heap(v) => v.push(b),
+        }
+    }
+
+    pub fn as_slice(&self) -> &[BlockId] {
+        self
+    }
+
+    pub fn clear(&mut self) {
+        *self = BlockList::new();
+    }
+
+    /// Takes out the block at `i`, moving those after it down.
+    pub fn remove(&mut self, i: usize) -> BlockId {
+        let taken = self[i];
+        let mut at = 0;
+        self.retain(|_| {
+            at += 1;
+            at != i + 1
+        });
+        taken
+    }
+
+    /// Drops repeats of the block before.
+    pub fn dedup(&mut self) {
+        let mut last = None;
+        self.retain(|&b| last.replace(b) != Some(b));
+    }
+
+    pub fn retain(&mut self, mut keep: impl FnMut(&BlockId) -> bool) {
+        match self {
+            BlockList::Inline(n, held) => {
+                let mut kept = 0;
+                for i in 0..*n as usize {
+                    if keep(&held[i]) {
+                        held[kept] = held[i];
+                        kept += 1;
+                    }
+                }
+                *n = kept as u8;
+            }
+            BlockList::Heap(v) => v.retain(keep),
+        }
+    }
+}
+
+impl Default for BlockList {
+    fn default() -> Self {
+        BlockList::new()
+    }
+}
+
+impl std::ops::Deref for BlockList {
+    type Target = [BlockId];
+    fn deref(&self) -> &[BlockId] {
+        match self {
+            BlockList::Inline(n, held) => &held[..*n as usize],
+            BlockList::Heap(v) => v,
+        }
+    }
+}
+
+impl std::ops::DerefMut for BlockList {
+    fn deref_mut(&mut self) -> &mut [BlockId] {
+        match self {
+            BlockList::Inline(n, held) => &mut held[..*n as usize],
+            BlockList::Heap(v) => v,
+        }
+    }
+}
+
+impl Extend<BlockId> for BlockList {
+    fn extend<T: IntoIterator<Item = BlockId>>(&mut self, items: T) {
+        items.into_iter().for_each(|b| self.push(b));
+    }
+}
+
+impl FromIterator<BlockId> for BlockList {
+    fn from_iter<T: IntoIterator<Item = BlockId>>(items: T) -> Self {
+        let mut out = BlockList::new();
+        out.extend(items);
+        out
+    }
+}
+
+impl PartialEq for BlockList {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl Eq for BlockList {}
+
+impl<'a> IntoIterator for &'a BlockList {
+    type Item = &'a BlockId;
+    type IntoIter = std::slice::Iter<'a, BlockId>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+/// The blocks of a [`BlockList`] taken one at a time.
+pub struct BlockListIter(BlockList, std::ops::Range<usize>);
+
+impl Iterator for BlockListIter {
+    type Item = BlockId;
+    fn next(&mut self) -> Option<BlockId> {
+        self.1.next().map(|i| self.0[i])
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.1.size_hint()
+    }
+}
+
+impl DoubleEndedIterator for BlockListIter {
+    fn next_back(&mut self) -> Option<BlockId> {
+        self.1.next_back().map(|i| self.0[i])
+    }
+}
+
+impl IntoIterator for BlockList {
+    type Item = BlockId;
+    type IntoIter = BlockListIter;
+    fn into_iter(self) -> BlockListIter {
+        let n = self.len();
+        BlockListIter(self, 0..n)
     }
 }
 

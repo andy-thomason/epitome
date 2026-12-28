@@ -100,7 +100,7 @@ pub fn lower_expect(m: &mut Module, f: &mut Function) {
 /// Which of `f`'s blocks are cold, by their place in `f.layout`.
 pub fn blocks(m: &Module, f: &Function) -> Vec<bool> {
     let n = f.blocks.len();
-    let succs: Vec<Vec<BlockId>> = (0..n).map(|b| f.successors(BlockId(b as u32))).collect();
+    let succs: Vec<epitome_ir::module::BlockList> = (0..n).map(|b| f.successors(BlockId(b as u32))).collect();
     let mut preds: Vec<Vec<BlockId>> = vec![Vec::new(); n];
     for &b in &f.layout {
         for &s in &succs[b.index()] {

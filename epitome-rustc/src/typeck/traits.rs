@@ -119,7 +119,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         self.infer.resolve(n)
                     })
                     .collect();
-                if nargs != targs && nargs.iter().all(|&a| !self.tcx.has_infer(a)) {
+                if nargs[..] != targs[..] && nargs.iter().all(|&a| !self.tcx.has_infer(a)) {
                     let ntr = TraitRef { args: self.tcx.list(nargs), ..tr.clone() };
                     let mut more = Vec::new();
                     self.elaborate(t, &ntr, &mut more);
@@ -215,7 +215,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                             let pt = subst(tcx, *pt, &params, &args);
                             // (Its own bound names it by `Self` only: `type A<U>: Tr`.)
                             let pt = match tcx.kind(pt) {
-                                TyKind::Projection(a2, l2) if a2 == a && tcx.tys(l2).len() < args.len() => self.mk(TyKind::Projection(a, tcx.list(args.clone()))),
+                                TyKind::Projection(a2, l2) if a2 == a && tcx.tys(l2).len() < args.len() => self.mk(TyKind::Projection(a, tcx.list(args.clone().to_vec()))),
                                 _ => pt,
                             };
                             if pt == t || self.infer.resolve(pt) == self.infer.resolve(t) {
@@ -470,7 +470,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 continue;
             }
             let s = self.probe();
-            let pargs = self.full_trait_args(tr, pt, tcx.tys(pargs));
+            let pargs = self.full_trait_args(tr, pt, tcx.tys(pargs).to_vec());
             if self.self_matches(pt, t) && self.args_unify(&pargs, targs) {
                 match all.as_deref_mut() {
                     None => return true,
@@ -622,7 +622,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 || matches!(self.r.defs[tr.0 as usize].name, "Send" | "Sync");
         }
         let parts: Vec<Ty> = match tcx.kind(t) {
-            TyKind::Tuple(l) => tcx.tys(l),
+            TyKind::Tuple(l) => tcx.tys(l).to_vec(),
             TyKind::Array(x, _) | TyKind::Slice(x) | TyKind::Ref(_, x) => vec![x],
             TyKind::Adt(d, l) => {
                 // `PhantomData<T>` holds a `T`, for what auto traits say.
@@ -781,7 +781,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 TyKind::FnDef(d, l) => self.callable_sig(d, l),
                 TyKind::FnPtr(s) | TyKind::Closure(_, s, _) => {
                     let s = tcx.sig_of(s);
-                    Some((tcx.tys(s.inputs), s.output))
+                    Some((tcx.tys(s.inputs).to_vec(), s.output))
                 }
                 _ => None,
             };
@@ -805,7 +805,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 TyKind::FnDef(d, l) => self.callable_sig(d, l),
                 TyKind::FnPtr(s) | TyKind::Closure(_, s, _) => {
                     let s = tcx.sig_of(s);
-                    Some((tcx.tys(s.inputs), s.output))
+                    Some((tcx.tys(s.inputs).to_vec(), s.output))
                 }
                 _ => None,
             };
@@ -1096,7 +1096,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let (ia, ib) = (&tcx.impls[a], &tcx.impls[b]);
         let (Some(ta), Some(tb)) = (ia.trait_ref.as_ref(), ib.trait_ref.as_ref()) else { return false };
         let s = self.probe();
-        let mut ha = self.full_trait_args(ta.def, ia.self_ty, tcx.tys(ta.args));
+        let mut ha = self.full_trait_args(ta.def, ia.self_ty, tcx.tys(ta.args).to_vec());
         ha.insert(0, ia.self_ty);
         let params = tcx.all_params(ib.def);
         let args = self.infer.instantiate(&params);
@@ -2642,7 +2642,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                                     })
                         });
                         if !own || inputs.is_none() {
-                            inputs = Some(tcx.tys(l));
+                            inputs = Some(tcx.tys(l).to_vec());
                         }
                     }
                 }

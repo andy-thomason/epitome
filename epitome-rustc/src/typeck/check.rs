@@ -799,7 +799,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         if let Pred::Trait(t, b) = p
                             && *t != own[0]
                         {
-                            preds.push((*t, b.def, tcx.tys(b.args)));
+                            preds.push((*t, b.def, tcx.tys(b.args).to_vec()));
                         }
                     }
                 }
@@ -928,7 +928,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let (params, args) = (self.tcx.all_params(def.owner), self.tcx.tys(l));
                 for tr in def.bounds {
                     let tr = super::traits::subst_trait_ref(self.tcx, &tr, &params, &args);
-                    self.require(at, v, tr.def, self.tcx.tys(tr.args));
+                    self.require(at, v, tr.def, self.tcx.tys(tr.args).to_vec());
                 }
             }
         }
@@ -3591,11 +3591,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     && self.infer.var_kind(self.infer.shallow(r)).is_some()
                     && let TyKind::Adt(d, l) = tcx.kind(self.norm(t))
                 {
-                    let mut args = tcx.tys(l);
+                    let mut args = tcx.tys(l).to_vec();
                     if let Some(first) = args.first_mut() {
                         *first = self.infer.fresh();
                     }
-                    let same = self.mk(TyKind::Adt(d, tcx.list(args)));
+                    let same = self.mk(TyKind::Adt(d, tcx.list(args.to_vec())));
                     self.infer.unify(r, same);
                 }
                 let o = self.try_output(n, t);
@@ -4305,12 +4305,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
             TyKind::FnDef(d, l) => self.callable_sig(d, l),
             TyKind::FnPtr(sig) | TyKind::Closure(_, sig, _) => {
                 let sig = tcx.sig_of(sig);
-                Some((tcx.tys(sig.inputs), sig.output))
+                Some((tcx.tys(sig.inputs).to_vec(), sig.output))
             }
             TyKind::Ref(_, x) => match tcx.kind(self.infer.shallow(x)) {
                 TyKind::FnPtr(sig) | TyKind::Closure(_, sig, _) => {
                     let sig = tcx.sig_of(sig);
-                    Some((tcx.tys(sig.inputs), sig.output))
+                    Some((tcx.tys(sig.inputs).to_vec(), sig.output))
                 }
                 _ => None,
             },
@@ -4328,7 +4328,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         TyKind::FnDef(d, l) => self.callable_sig(d, l),
                         TyKind::FnPtr(sig) | TyKind::Closure(_, sig, _) => {
                             let sig = tcx.sig_of(sig);
-                            Some((tcx.tys(sig.inputs), sig.output))
+                            Some((tcx.tys(sig.inputs).to_vec(), sig.output))
                         }
                         _ if self.infer.var_kind(t).is_none() => self.call_fn_traits(n, t, args.len()),
                         _ => None,
@@ -4679,7 +4679,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
         };
         let (d, args) = match tcx.kind(adt_ty) {
-            TyKind::Adt(d, l) => (Some(d), tcx.tys(l)),
+            TyKind::Adt(d, l) => (Some(d), tcx.tys(l).to_vec()),
             _ => (None, Vec::new()),
         };
         if let Some(d) = d {
@@ -4834,7 +4834,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             Some((_, TyKind::FnPtr(s) | TyKind::Closure(_, s, _))) => {
                 let s = tcx.sig_of(s);
                 expected_ret = Some(s.output);
-                Some(tcx.tys(s.inputs))
+                Some(tcx.tys(s.inputs).to_vec())
             }
             // A variable or parameter with `Fn` bounds on it.
             // `dyn Fn(A) -> B` (a closure cast to `&dyn Fn(A)`); a `dyn` of
@@ -4844,12 +4844,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let direct = tcx.dyn_of(d).traits.iter().find_map(|tr| {
                     let a = *tcx.tys(tr.args).first().filter(|_| fns.contains(&tr.def))?;
                     let TyKind::Tuple(l) = tcx.kind(a) else { return None };
-                    Some((tcx.tys(l), tr.bindings.first().map(|b| b.1)))
+                    Some((tcx.tys(l).to_vec(), tr.bindings.first().map(|b| b.1)))
                 });
                 match direct.or_else(|| self.closure_expectation(e)) {
                     Some((i, r)) => {
                         expected_ret = r;
-                        Some(i)
+                        Some(i.to_vec())
                     }
                     None => None,
                 }
@@ -5508,7 +5508,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let rest = kids.iter().position(|&c| ast.kind(c) == Kind::RestPat);
                 let st = self.infer.shallow(t);
                 let elems: Vec<Ty> = match tcx.kind(st) {
-                    TyKind::Tuple(l) => tcx.tys(l),
+                    TyKind::Tuple(l) => tcx.tys(l).to_vec(),
                     _ if rest.is_none() => {
                         let v: Vec<Ty> = kids.iter().map(|_| self.infer.fresh()).collect();
                         let tt = self.mk(TyKind::Tuple(tcx.list(v.clone())));

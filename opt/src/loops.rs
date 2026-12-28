@@ -52,7 +52,7 @@ impl Loop {
 
     /// The preheader: the header's only predecessor from outside the loop,
     /// if it has just one, and that block's only successor is the header.
-    pub fn preheader(&self, f: &Function, preds: &[Vec<BlockId>]) -> Option<BlockId> {
+    pub fn preheader(&self, f: &Function, preds: &[BlockList]) -> Option<BlockId> {
         let outside: Vec<BlockId> = preds[self.header.index()].iter().copied().filter(|p| !self.contains(*p)).collect();
         match outside.as_slice() {
             [p] if f.successors(*p).iter().all(|&s| s == self.header) => Some(*p),

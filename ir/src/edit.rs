@@ -257,16 +257,16 @@ impl Function {
     }
 
     /// The successors of block `b`, in operand order, possibly repeated.
-    pub fn successors(&self, b: BlockId) -> Vec<BlockId> {
+    pub fn successors(&self, b: BlockId) -> BlockList {
         match self.terminator(b) {
             Some(t) => self.insts[t.index()].op.successors(),
-            None => Vec::new(),
+            None => BlockList::new(),
         }
     }
 
     /// For each block, its distinct predecessors in layout order.
-    pub fn predecessors(&self) -> Vec<Vec<BlockId>> {
-        let mut preds: Vec<Vec<BlockId>> = vec![Vec::new(); self.blocks.len()];
+    pub fn predecessors(&self) -> Vec<BlockList> {
+        let mut preds: Vec<BlockList> = vec![BlockList::new(); self.blocks.len()];
         for &b in &self.layout {
             for s in self.successors(b) {
                 if !preds[s.index()].contains(&b) {

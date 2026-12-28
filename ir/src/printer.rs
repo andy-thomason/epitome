@@ -1178,8 +1178,8 @@ fn print_order(m: &Module) -> Vec<GlobalId> {
 }
 
 /// For each block, the blocks that branch to it, most recent first.
-fn predecessors(f: &Function) -> Vec<Vec<BlockId>> {
-    let mut preds = vec![Vec::new(); f.blocks.len()];
+fn predecessors(f: &Function) -> Vec<BlockList> {
+    let mut preds = vec![BlockList::new(); f.blocks.len()];
     for &b in &f.layout {
         if let Some(&last) = f.blocks[b.index()].insts.last() {
             for s in f.insts[last.index()].op.successors() {

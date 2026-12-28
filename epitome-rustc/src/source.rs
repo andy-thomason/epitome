@@ -17,11 +17,13 @@ use std::sync::Mutex;
 pub struct Source {
     pub name: String,
     pub text: String,
+    /// Where each line after the first begins, found when first asked.
+    line_starts: std::sync::OnceLock<Vec<usize>>,
 }
 
 impl Source {
     pub fn new(name: impl Into<String>, text: impl Into<String>) -> Self {
-        Source { name: name.into(), text: text.into() }
+        Source { name: name.into(), text: text.into(), line_starts: Default::default() }
     }
 
     /// Whether `s` is a slice of this source's text. The empty slice at
@@ -30,6 +32,13 @@ impl Source {
         let start = self.text.as_ptr() as usize;
         let p = s.as_ptr() as usize;
         p >= start && p + s.len() <= start + self.text.len()
+    }
+
+    /// The number of lines `text[..offset].lines()` would give.
+    pub fn lines_before(&self, offset: usize) -> usize {
+        let starts = self.line_starts.get_or_init(|| self.text.match_indices('\n').map(|(i, _)| i + 1).collect());
+        let ended = starts.partition_point(|&s| s <= offset);
+        ended + usize::from(offset > 0 && self.text.as_bytes()[offset - 1] != b'\n')
     }
 
     /// The byte offset of `s` within the text.

@@ -163,6 +163,25 @@ impl Global {
     }
 }
 
+/// Each global's name, for `Module::find_global`: what was indexed, and how
+/// long `globals` and `global_order` were then. A copy of a module starts
+/// with none.
+#[derive(Debug, Default)]
+pub struct NameIndex(std::sync::Mutex<Names>);
+
+#[derive(Debug, Default)]
+struct Names {
+    ids: std::collections::HashMap<String, GlobalId>,
+    globals: usize,
+    order: usize,
+}
+
+impl Clone for NameIndex {
+    fn clone(&self) -> Self {
+        NameIndex::default()
+    }
+}
+
 impl Module {
     /// Adds a global, in order, and returns its id.
     pub fn add_global(&mut self, g: Global) -> GlobalId {
@@ -174,6 +193,24 @@ impl Module {
 
     /// The global named `name`, if there is one.
     pub fn find_global(&self, name: &str) -> Option<GlobalId> {
+        let mut index = self.names.0.lock().unwrap();
+        // Globals are added at the end of `globals` and `global_order`
+        // together; anything else (one taken out of the order) starts again.
+        let (globals, order) = (self.globals.len(), self.global_order.len());
+        if globals < index.globals || order < index.order || order - index.order != globals - index.globals {
+            *index = Names::default();
+        }
+        for &g in &self.global_order[index.order..] {
+            if let Some(n) = &self.global(g).name {
+                index.ids.entry(n.clone()).or_insert(g);
+            }
+        }
+        (index.globals, index.order) = (globals, order);
+        let g = *index.ids.get(name)?;
+        // (A global renamed in place is found the slow way.)
+        if self.global(g).name.as_deref() == Some(name) {
+            return Some(g);
+        }
         self.global_order.iter().copied().find(|&g| self.global(g).name.as_deref() == Some(name))
     }
 

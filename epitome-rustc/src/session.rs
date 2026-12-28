@@ -179,6 +179,36 @@ pub struct ParsedCrate<'s> {
     loaded: FastSet<(Vec<u32>, NodeId)>,
     /// Parent links, by position, for files loaded later.
     parent_pos: Vec<Option<(Vec<u32>, NodeId)>>,
+    root_features: std::sync::OnceLock<RootFeatures>,
+}
+
+/// The `#![feature(..)]`s of a crate's root that change type checking.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct RootFeatures {
+    pub deref_patterns: bool,
+    pub yeet_expr: bool,
+    pub pin_ergonomics: bool,
+    pub ref_pat_eat: bool,
+    pub ref_pat_structural: bool,
+}
+
+impl ParsedCrate<'_> {
+    /// Found once, on first use: after expansion, when the root is settled.
+    pub(crate) fn root_features(&self) -> RootFeatures {
+        *self.root_features.get_or_init(|| {
+            let Some(f) = self.files.first() else { return RootFeatures::default() };
+            let a = &f.ast;
+            let inner: Vec<String> = a.children(a.root).iter().filter(|&&c| a.kind(c) == Kind::InnerAttribute).map(|&c| a.text(c)).collect();
+            let has = |name: &str| inner.iter().any(|t| t.contains(name));
+            RootFeatures {
+                deref_patterns: has("deref_patterns"),
+                yeet_expr: has("yeet_expr"),
+                pin_ergonomics: has("pin_ergonomics"),
+                ref_pat_eat: inner.iter().any(|t| t.contains("ref_pat_eat_one_layer_2024") && !t.contains("_structural")),
+                ref_pat_structural: has("ref_pat_eat_one_layer_2024_structural"),
+            }
+        })
+    }
 }
 
 pub struct Session {
@@ -315,6 +345,7 @@ impl Session {
                 errors: Vec::new(),
                 loaded: FastSet::default(),
                 parent_pos: Vec::new(),
+                root_features: Default::default(),
             })
             .collect();
         let jobs = roots

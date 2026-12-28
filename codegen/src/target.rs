@@ -536,6 +536,15 @@ pub struct Target {
     pub(crate) runtime_entries: std::sync::OnceLock<Vec<crate::runtime::Described>>,
     /// The first instruction of each role (`role`).
     roles: std::sync::OnceLock<HashMap<String, usize>>,
+    /// Every feature the description mentions (`features::known`).
+    pub(crate) known_features: std::sync::OnceLock<crate::features::Features>,
+    /// Each operation some pattern has a node of, with those patterns.
+    heads: std::sync::OnceLock<Vec<(Head, Vec<usize>)>>,
+    /// Whether instructions that set a register from a condition zero the
+    /// rest of it (`isel`'s `clean_bools`).
+    pub(crate) zeroing_conditions: std::sync::OnceLock<bool>,
+    /// Whether any instruction has a swapped form (`overwrite_dying`).
+    pub(crate) swaps: std::sync::OnceLock<bool>,
 }
 
 /// A register operand that a memory form can read from memory instead
@@ -814,6 +823,30 @@ impl Target {
         Target::load_files(AARCH64_FILES).expect("the built-in AArch64 description is valid")
     }
 
+    /// Each distinct operation in the patterns' trees, and which patterns
+    /// have it: asking which operations can be selected walks this rather
+    /// than every tree.
+    pub(crate) fn heads(&self) -> &[(Head, Vec<usize>)] {
+        self.heads.get_or_init(|| {
+            fn visit(t: &Tree, p: usize, at: &mut HashMap<Head, usize>, out: &mut Vec<(Head, Vec<usize>)>) {
+                let Tree::Op(h, kids) = t else { return };
+                let i = *at.entry(*h).or_insert_with(|| {
+                    out.push((*h, Vec::new()));
+                    out.len() - 1
+                });
+                if out[i].1.last() != Some(&p) {
+                    out[i].1.push(p);
+                }
+                kids.iter().for_each(|k| visit(k, p, at, out));
+            }
+            let (mut at, mut out) = (HashMap::new(), Vec::new());
+            for (p, pattern) in self.patterns.iter().enumerate() {
+                visit(&pattern.tree, p, &mut at, &mut out);
+            }
+            out
+        })
+    }
+
     pub fn x86_64() -> Target {
         Target::load_files(X86_64_FILES).expect("the built-in x86-64 description is valid")
     }
@@ -939,6 +972,10 @@ impl Target {
             decode_index: Default::default(),
             folds: Default::default(),
             runtime_entries: Default::default(),
+            known_features: Default::default(),
+            heads: Default::default(),
+            zeroing_conditions: Default::default(),
+            swaps: Default::default(),
             roles: Default::default(),
         };
         t.read()?;

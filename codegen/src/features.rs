@@ -25,8 +25,12 @@ use crate::target::Target;
 
 pub type Features = BTreeSet<String>;
 
-/// Every feature the description mentions.
-pub fn known(t: &Target) -> Features {
+/// Every feature the description mentions, gathered once.
+pub fn known(t: &Target) -> &Features {
+    t.known_features.get_or_init(|| mentioned(t))
+}
+
+fn mentioned(t: &Target) -> Features {
     let mut all: Features = t.instrs.iter().flat_map(|i| i.features.iter().cloned()).collect();
     for (_, f) in &t.machine.cpus {
         all.extend(f.iter().cloned());
@@ -116,10 +120,10 @@ pub fn of_function(
         None => Features::new(),
     };
     if let Some(f) = string_attr(m, attrs, "target-features") {
-        apply(t, &mut set, &known, &f);
+        apply(t, &mut set, known, &f);
     }
     for a in mattr {
-        apply(t, &mut set, &known, a);
+        apply(t, &mut set, known, a);
     }
     Ok(set)
 }

@@ -978,7 +978,7 @@ fn smoke(t: &Target) -> Section {
         .iter()
         .filter_map(|e| e.split_once(": @").map(|(_, f)| f.split(':').next().unwrap_or(f).to_string()))
         .collect();
-    for f in &known {
+    for f in known {
         let opts = Options { abi: first.clone(), mattr: vec![format!("-{f}")], keep_going: true, ..Options::default() };
         let Ok(mut m) = epitome_ir::parse_module(SMOKE) else { break };
         s.checked += 1;

@@ -863,7 +863,7 @@ fn live_out(t: &Target, mf: &MFunc) -> Vec<HashSet<VReg>> {
 /// value) and dies there, the operation reads the copy instead. Before
 /// allocation; each is an elective change (autochop). Returns how many.
 pub fn overwrite_dying(t: &Target, mf: &mut MFunc) -> usize {
-    if !t.instrs.iter().any(|i| i.swap.is_some()) {
+    if !*t.swaps.get_or_init(|| t.instrs.iter().any(|i| i.swap.is_some())) {
         return 0;
     }
     let m = &t.machine;

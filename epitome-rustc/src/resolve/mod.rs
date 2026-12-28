@@ -397,21 +397,29 @@ impl<'s> Resolver<'s> {
     /// The name `name` in `ns` in module `m`, as seen from `from`: its own
     /// names, then its globs' (not following a glob twice).
     pub fn lookup(&self, m: ModId, name: &str, ns: Ns, from: ModId) -> Option<Res> {
-        let mut seen = Vec::new();
-        self.lookup_in(m, name, ns, from, &mut seen)
+        // One list per thread, reused: lookups are far too many to each
+        // make their own.
+        thread_local!(static SEEN: std::cell::Cell<Vec<ModId>> = const { std::cell::Cell::new(Vec::new()) });
+        let mut seen = SEEN.take();
+        seen.clear();
+        let found = self.lookup_in(m, name, ns, from, &mut seen);
+        SEEN.set(seen);
+        found
     }
 
     fn lookup_in(&self, m: ModId, name: &str, ns: Ns, from: ModId, seen: &mut Vec<ModId>) -> Option<Res> {
-        if seen.contains(&m) {
-            return None;
-        }
-        seen.push(m);
         let module = &self.modules[m.0 as usize];
         if let Some(b) = module.names.get(&(name, ns)) {
             // A name of its own shadows its globs' even where it cannot be
             // seen (a private `use` hiding a glob re-export's name).
             return self.visible(b.vis, from).then(|| b.res.clone());
         }
+        // Only a module with globs can lead round in a circle: the others
+        // are not noted, so most lookups note none.
+        if module.globs.is_empty() || seen.contains(&m) {
+            return None;
+        }
+        seen.push(m);
         for &(g, vis) in &module.globs {
             if !self.visible(vis, from) {
                 continue;

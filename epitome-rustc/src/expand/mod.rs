@@ -40,7 +40,7 @@ use crate::hash::FastMap;
 use crate::lexer::{Edition, Token, lex};
 use crate::parse::{Fragment, parse_fragment};
 use crate::pool;
-use crate::session::{ParsedCrate, ParsedFile, ScopeStep, Session, has_attribute, node_pos};
+use crate::session::{ParsedCrate, ParsedFile, ScopeName, ScopeStep, Session, has_attribute, node_pos};
 use crate::source::Error;
 use mbe::{Rules, Transcribe};
 use std::collections::BTreeMap;
@@ -107,7 +107,7 @@ pub struct MacroDef<'s> {
     /// Where it is in the crate's text.
     pub pos: Vec<u32>,
     /// The module path it is visible in (and below), after `#[macro_use]`.
-    pub scope: Vec<String>,
+    pub scope: Vec<ScopeName>,
     /// `#[macro_export]`: at the crate root, for other crates.
     pub exported: bool,
     /// A macro 2.0 (`macro m`), found by path, not by text order.
@@ -210,6 +210,7 @@ impl Session {
                     mods: vec![resolver.file_modules[k][i]],
                     krate: k,
                     found_by_name: std::cell::RefCell::new(Vec::new()),
+                    segs: Vec::new(),
                     dir: &dirs[k],
                     crate_name: &names[k],
                     edition: editions[k],
@@ -431,7 +432,7 @@ fn macro_prelude(c: &ParsedCrate, crate_index: &FastMap<String, usize>) -> Vec<u
 
 /// The module path a definition is visible in: its scope, less any
 /// trailing `#[macro_use]` modules, whose macros reach their parent.
-fn effective_scope(scope: &[ScopeStep]) -> Vec<String> {
+fn effective_scope(scope: &[ScopeStep]) -> Vec<ScopeName> {
     let mut n = scope.len();
     while n > 0 && scope[n - 1].macro_use {
         n -= 1;
@@ -503,7 +504,7 @@ fn collect_defs<'s>(
             }
             Kind::Mod => {
                 let name = ast.child(k, Kind::Name).map_or("", |n| ast.token(n).ident_name());
-                scope.push(ScopeStep { name: name.to_string(), macro_use: has_attribute(ast, k, "macro_use") });
+                scope.push(ScopeStep { name: ScopeName::Mod(name.into()), macro_use: has_attribute(ast, k, "macro_use") });
                 collect_defs(ast, k, at, scope, out, errors);
                 scope.pop();
             }
@@ -520,8 +521,8 @@ fn collect_defs<'s>(
 }
 
 /// A name for a block's scope, unique in the crate.
-fn block_scope(file: &ParsedFile, block: NodeId) -> String {
-    format!("{{{:?}:{}}}", file.pos, block.0)
+fn block_scope(file: &ParsedFile, block: NodeId) -> ScopeName {
+    ScopeName::Block(file.source as *const _ as usize, block.0)
 }
 
 /// The tokens between a token tree's delimiters.
@@ -574,6 +575,8 @@ struct Expander<'x, 's> {
     krate: usize,
     /// Calls found only by searching for their macro's name.
     found_by_name: std::cell::RefCell<Vec<&'s str>>,
+    /// A path's segments, while it is looked up: kept, to be used again.
+    segs: Vec<&'s str>,
     /// The crate root's directory.
     dir: &'x std::path::Path,
     crate_name: &'x str,
@@ -600,7 +603,7 @@ impl<'x, 's> Expander<'x, 's> {
         let pushed = match kind {
             Kind::Mod if id != file.ast.root => {
                 let name = file.ast.child(id, Kind::Name).map_or("", |n| file.ast.token(n).ident_name());
-                scope.push(ScopeStep { name: name.to_string(), macro_use: has_attribute(&file.ast, id, "macro_use") });
+                scope.push(ScopeStep { name: ScopeName::Mod(name.into()), macro_use: has_attribute(&file.ast, id, "macro_use") });
                 true
             }
             Kind::Block => {
@@ -770,8 +773,8 @@ impl<'x, 's> Expander<'x, 's> {
         let name = *segs.last()?;
         let mut pos = file.pos.clone();
         pos.extend(node_pos(ast, call));
-        let module: Vec<String> = scope.iter().map(|s| s.name.clone()).collect();
-        let def = self.resolve(&segs, root, &pos, &module);
+        let module = scope;
+        let def = self.resolve(&segs, root, &pos, module);
         let input: Vec<Token<'s>> = self.desugar_docs(inner(ast, tt));
         let call_tok = ast.node(call).first as usize;
         let eof = ast.tokens_of(tt).last().map_or(Token(""), |t| Token(&t.0[..0]));
@@ -782,7 +785,7 @@ impl<'x, 's> Expander<'x, 's> {
             None => name == "asm",
         };
         if is_asm {
-            self.asm_children(file, call, call_tok, &input, &pos, &module);
+            self.asm_children(file, call, call_tok, &input, &pos, module);
             self.result.builtins_left += 1;
             return None;
         }
@@ -795,9 +798,9 @@ impl<'x, 's> Expander<'x, 's> {
         };
         let input = match builtin_name {
             Some("env" | "option_env" | "include" | "include_bytes" | "include_str") => {
-                self.eager_args(file, call, input, &pos, &module, false, 0)
+                self.eager_args(file, call, input, &pos, module, false, 0)
             }
-            Some("concat") => self.eager_args(file, call, input, &pos, &module, true, 0),
+            Some("concat") => self.eager_args(file, call, input, &pos, module, true, 0),
             _ => input,
         };
         let tokens = match def {
@@ -983,25 +986,35 @@ impl<'x, 's> Expander<'x, 's> {
             return None;
         }
         let place = if parent == Kind::Block { Place::Stmts(false) } else { Place::Items };
-        let attrs: Vec<NodeId> =
-            file.ast.children(item).iter().copied().filter(|&a| file.ast.kind(a) == Kind::Attribute).collect();
-        let ast = &file.ast;
-        let names = |a: NodeId| -> Vec<&'s str> {
-            let Some(p) = ast.child(a, Kind::Path) else { return Vec::new() };
-            ast.children(p)
-                .iter()
+        // The last segment of attribute `a`'s path, and all of them.
+        fn segments<'a, 's>(ast: &'a Ast<'s>, a: NodeId) -> impl Iterator<Item = &'s str> + 'a {
+            ast.child(a, Kind::Path)
+                .into_iter()
+                .flat_map(|p| ast.children(p))
                 .filter(|&&s| ast.kind(s) == Kind::Segment)
                 .map(|&s| ast.token(s).ident_name())
-                .collect()
+        }
+        // Most items have no attribute that is a macro, so nothing is
+        // listed until one is found.
+        let attributes = |ast: &Ast<'s>| {
+            ast.children(item).iter().copied().filter(|&a| ast.kind(a) == Kind::Attribute).collect::<Vec<NodeId>>()
         };
         // An attribute macro: the item becomes its output.
-        for &a in &attrs {
-            let segs = names(a);
-            let Some(&name) = segs.last() else { continue };
+        for i in 0..file.ast.children(item).len() {
+            let a = file.ast.children(item)[i];
+            if file.ast.kind(a) != Kind::Attribute {
+                continue;
+            }
+            let Some(name) = segments(&file.ast, a).last() else { continue };
             if crate::expand::builtin::is_builtin(name) || matches!(name, "cfg" | "cfg_attr" | "derive" | "derive_const") {
                 continue;
             }
-            let Some(d) = self.resolve(&segs, None, &[u32::MAX], &[]) else { continue };
+            let mut segs = std::mem::take(&mut self.segs);
+            segs.clear();
+            segs.extend(segments(&file.ast, a));
+            let found = self.resolve(&segs, None, &[u32::MAX], &[]);
+            self.segs = segs;
+            let Some(d) = found else { continue };
             let MacroKind::Proc(lib, crate::proc_macro::ProcMacroKind::Attr) = &self.macros.defs[d].kind else {
                 continue;
             };
@@ -1010,8 +1023,8 @@ impl<'x, 's> Expander<'x, 's> {
                 file.ast.child(a, Kind::TokenTree).map_or(Vec::new(), |tt| inner(&file.ast, tt).to_vec());
             // A `#[test]` before it has been expanded: the macro does
             // not see it.
-            let mut skip: Vec<NodeId> =
-                attrs.iter().copied().take_while(|&x| x != a).filter(|&x| matches!(names(x).as_slice(), ["test"])).collect();
+            let attrs = attributes(&file.ast);
+            let mut skip: Vec<NodeId> = attrs.iter().copied().take_while(|&x| x != a).filter(|&x| segments(&file.ast, x).eq(["test"])).collect();
             skip.push(a);
             let body = self.item_tokens(file, item, &skip)?;
             let tokens = self.run_proc_macro(file, a, &lib, name, &body, Some(&args))?;
@@ -1025,16 +1038,24 @@ impl<'x, 's> Expander<'x, 's> {
         if file.derived.contains(&item) {
             return None;
         }
+        let derives_something = file.ast.children(item).iter().any(|&a| {
+            file.ast.kind(a) == Kind::Attribute
+                && matches!(segments(&file.ast, a).last(), Some("global_allocator" | "derive" | "derive_const"))
+        });
+        if !derives_something {
+            return None;
+        }
+        let attrs = attributes(&file.ast);
         // Each derive: a proc macro's library, or none for a built-in.
         let mut derives: Vec<(Option<std::path::PathBuf>, &'s str, NodeId)> = Vec::new();
         for &a in &attrs {
             // `#[global_allocator]` adds the allocator shim after its static.
-            if names(a).last() == Some(&"global_allocator") {
+            if segments(&file.ast, a).last() == Some("global_allocator") {
                 derives.push((None, "global_allocator", a));
                 continue;
             }
             // `derive_const` derives `const` impls: the same, to us.
-            if !matches!(names(a).as_slice(), ["derive"] | ["derive_const"]) {
+            if !(segments(&file.ast, a).eq(["derive"]) || segments(&file.ast, a).eq(["derive_const"])) {
                 continue;
             }
             let Some(tt) = file.ast.child(a, Kind::TokenTree) else { continue };
@@ -1136,7 +1157,7 @@ impl<'x, 's> Expander<'x, 's> {
     /// expressions, which `expand::asm::parse` of its tokens says the
     /// meaning of. A template may be a macro's call (`concat!`, or a
     /// `macro_rules!` that gives one), expanded now, as rustc does.
-    fn asm_children(&mut self, file: &mut ParsedFile<'s>, call: NodeId, call_tok: usize, input: &[Token<'s>], pos: &[u32], module: &[String]) {
+    fn asm_children(&mut self, file: &mut ParsedFile<'s>, call: NodeId, call_tok: usize, input: &[Token<'s>], pos: &[u32], module: &[ScopeStep]) {
         let kids: Vec<NodeId> = file.ast.children(call).to_vec();
         if kids.iter().filter(|&&c| !matches!(file.ast.kind(c), Kind::Attribute | Kind::DocComment)).count() > 2 {
             return;
@@ -1186,7 +1207,7 @@ impl<'x, 's> Expander<'x, 's> {
     /// The text of a string literal `tokens` is, or gives once expanded
     /// (a call of `concat!`, or of a `macro_rules!` macro that gives one),
     /// with its escapes as written.
-    fn eager_string(&mut self, file: &ParsedFile<'s>, call: NodeId, tokens: &[Token<'s>], pos: &[u32], module: &[String], depth: u32) -> Option<String> {
+    fn eager_string(&mut self, file: &ParsedFile<'s>, call: NodeId, tokens: &[Token<'s>], pos: &[u32], module: &[ScopeStep], depth: u32) -> Option<String> {
         if depth > 16 {
             return None;
         }
@@ -1269,7 +1290,7 @@ impl<'x, 's> Expander<'x, 's> {
         call: NodeId,
         input: Vec<Token<'s>>,
         pos: &[u32],
-        module: &[String],
+        module: &[ScopeStep],
         all: bool,
         depth: u32,
     ) -> Vec<Token<'s>> {
@@ -1422,7 +1443,7 @@ impl<'x, 's> Expander<'x, 's> {
         d
     }
 
-    fn resolve(&self, segs: &[&'s str], root: Option<Token<'s>>, pos: &[u32], module: &[String]) -> Option<usize> {
+    fn resolve(&self, segs: &[&'s str], root: Option<Token<'s>>, pos: &[u32], module: &[ScopeStep]) -> Option<usize> {
         let rooted = root.is_some();
         let m = self.macros;
         let name = *segs.last()?;
@@ -1432,7 +1453,10 @@ impl<'x, 's> Expander<'x, 's> {
             if let Some(v) = m.by_name[self.krate].get(name) {
                 let found = v.iter().rev().copied().find(|&d| {
                     let def = &m.defs[d];
-                    !def.item && def.pos.as_slice() < pos && module.starts_with(&def.scope)
+                    !def.item
+                        && def.pos.as_slice() < pos
+                        && def.scope.len() <= module.len()
+                        && def.scope.iter().zip(module).all(|(n, step)| *n == step.name)
                 });
                 if found.is_some() {
                     return found;

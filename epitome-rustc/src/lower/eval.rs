@@ -26,6 +26,62 @@ pub(crate) struct Target {
     pub of: Option<(DefId, List)>,
 }
 
+/// The value of a constant that can be read off without running anything:
+/// an integer or `bool` literal, a newtype of one (`DwTag(0x11)`), or one
+/// of `core::mem::SizedTypeProperties`, which follow from a type's layout.
+/// None of these can panic. `None` for any other, which is run.
+fn direct(r: &Resolver, tcx: &TyCtxt, crates: &[ParsedCrate], lcx: &crate::layout::LayoutCx, t: &Target) -> Option<image::Image> {
+    let ptr = lcx.target.ptr_size as usize;
+    let image = |bytes: Vec<u8>| Some(image::Image { allocs: vec![image::Alloc { bytes, ptrs: Vec::new() }] });
+    let word = |v: u64| v.to_le_bytes()[..ptr].to_vec();
+    if let Some((d, l)) = t.of
+        && r.def_path(d).starts_with("core::mem::SizedTypeProperties::")
+    {
+        let layout = lcx.layout_of(*tcx.tys(l).first()?).ok()?;
+        let (size, align) = (layout.size, layout.align);
+        let isize_max = u64::MAX >> (65 - 8 * ptr);
+        return match r.defs[d.0 as usize].name {
+            "SIZE" => image(word(size)),
+            "ALIGN" | "ALIGNMENT" => image(word(align)),
+            "IS_ZST" => image(vec![u8::from(size == 0)]),
+            "MAX_SLICE_LEN" => image(word(isize_max.checked_div(size).unwrap_or(u64::MAX))),
+            "LAYOUT" => image([word(size), word(align)].concat()),
+            _ => None,
+        };
+    }
+    let ast = &crates[t.k as usize].files[t.f as usize].ast;
+    let size = lcx.layout_of(t.ty).ok()?.size as usize;
+    let literal = |n: NodeId, ty: Ty| {
+        if ast.kind(n) != Kind::Literal || !matches!(tcx.kind(ty), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Bool) {
+            return None;
+        }
+        let v = crate::consteval::literal(ast.token(n).0)?.int()?;
+        v.to_le_bytes().get(..size).map(<[u8]>::to_vec)
+    };
+    match ast.kind(t.init) {
+        Kind::Literal => image(literal(t.init, t.ty)?),
+        Kind::Call => {
+            let TyKind::Adt(d, _) = tcx.kind(t.ty) else { return None };
+            let adt = tcx.adts.get(&d)?;
+            let ([variant], crate::ty::AdtKind::Struct) = (&adt.variants[..], adt.kind) else { return None };
+            let [field] = &variant.fields[..] else { return None };
+            let [callee, args] = ast.children(t.init)[..] else { return None };
+            let [arg] = ast.children(args)[..] else { return None };
+            // The call is of this struct's own constructor (the path is a
+            // node within the callee).
+            let mut path = callee;
+            while r.res_of(t.k as usize, t.f as usize, path).is_none() {
+                path = *ast.children(path).first()?;
+            }
+            if !matches!(r.res_of(t.k as usize, t.f as usize, path), Some(&crate::resolve::Res::Def(c)) if c == d) || lcx.layout_of(field.ty).ok()?.size as usize != size {
+                return None;
+            }
+            image(literal(arg, field.ty)?)
+        }
+        _ => None,
+    }
+}
+
 /// Lowers target `e` (the `i`th) and runs it.
 pub(super) fn run(cx: &Cx, m: &mut Module, i: usize, e: &Target, pending: &FastSet<GlobalId>, statics: &FastSet<GlobalId>) -> Result<image::Image, image::Stop> {
     let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -282,9 +338,17 @@ impl Session {
             self.typeck_owners(crates, r, tcx, index, &items.iter().map(|c| c.1).collect::<Vec<_>>(), res);
             // Not those with something wrong in them.
             items.retain(|(_, d, t)| !spoilt(crates, res, t.k, t.f, r.defs[d.0 as usize].node));
+            // Those plain enough to read off need no lowering.
+            items.retain(|(item, _, t)| {
+                let Some(img) = direct(r, tcx, crates, &lcx, t) else { return true };
+                if let Item::Const(d, l) = *item {
+                    tcx.const_images.lock().unwrap().insert((d, l), std::sync::Arc::new(img));
+                }
+                false
+            });
             let roots = items.iter().map(|c| c.0).collect();
             let targets: Vec<Target> = items.iter().map(|c| c.2).collect();
-            let outcomes = self.evaluate(crates, r, tcx, index, res, target, roots, &targets);
+            let outcomes = if targets.is_empty() { Vec::new() } else { self.evaluate(crates, r, tcx, index, res, target, roots, &targets) };
             for ((item, d, t), o) in items.into_iter().zip(outcomes) {
                 match o {
                     Ok(img) => {
@@ -401,7 +465,7 @@ impl Session {
         targets: &[Target],
     ) -> Vec<Result<image::Image, image::Stop>> {
         roots.extend(crate::mono::check_roots(r, tcx));
-        let mono = self.collect_mono_items_lazily(crates, r, tcx, index, res, roots);
+        let mono = self.collect_const_items(crates, r, tcx, index, res, roots);
         self.lower_with(crates, r, tcx, index, res, &mono, target, targets).1
     }
 

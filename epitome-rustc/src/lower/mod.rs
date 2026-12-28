@@ -1353,6 +1353,10 @@ impl Session {
             }
             let Item::Fn(d, l) = *it else { continue };
             let Some(decl) = cx.fns.get(it).cloned() else { continue };
+            // Only declared, if the evaluator never runs it.
+            if cx.const_eval && crate::mono::not_run_when_evaluating(r, tcx, d) {
+                continue;
+            }
             functions += 1;
             titles.insert(decl.g, item_title(&cx, d, l));
             lower_item(&cx, &mut m, *it, &decl, name, false, &mut notes, &mut partial, &mut failures);

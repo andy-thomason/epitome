@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Writes the tests of the C calling convention: `abi.c` and `abi.rs`, every scalar
-type, structs and unions of them, and 16-byte vectors; and `abi_vec64.*`,
-8-byte vectors.
+type, structs and unions of them, and 16-byte vectors; and `abi_vec.*`,
+vectors of 4, 8 and 32 bytes.
 
 For each type `T`, Rust calls the C function `c_T` with ten values of `T`
 (more than there are registers) between an `int` and a `double`, and C
@@ -10,9 +10,11 @@ buffer and returns one of them, and Rust prints the bytes that are part of
 the type (not its padding). `c_vs_rustc.rs` compares what is printed with
 rustc's.
 
-8-byte vectors are compared with `abi_vec64.out` (what a callee that got
-every value prints) instead: rustc 1.99.1 does not pass them as C does once
-the registers run out.
+The vectors of other sizes are compared with `abi_vec.out` (what a callee
+that got every value prints) instead: rustc 1.99.1 does not pass 8-byte
+ones as C does once the registers run out, and does not compile a C call
+with 32-byte ones without AVX. (32-byte ones go in memory here, as C
+without AVX has them.)
 
 Run it again after changing it: `python3 gen_abi.py`. Names given as
 arguments limit it to those types, to find which one fails.
@@ -253,7 +255,8 @@ def expected(chosen):
 HERE = pathlib.Path(__file__).parent
 only = set(sys.argv[1:])
 chosen = [t for t in types() if not only or t.name in only]
-generate("abi", [t for t in chosen if t.size != 8 or not t.name.startswith("V")])
-vec64 = [t for t in chosen if t.size == 8 and t.name.startswith("V")]
-generate("abi_vec64", vec64, variadic=False)
-(HERE / "abi_vec64.out").write_text(expected(vec64))
+generate("abi", [t for t in chosen if t.size == 16 or not t.name.startswith("V")])
+others = [vector(t, b) for b in [4, 8, 32] for t in ["i8", "i16", "i32", "i64", "f16", "f32", "f64"] if b // SCALARS[t][1] >= 2]
+others = [t for t in others if not only or t.name in only]
+generate("abi_vec", others, variadic=False)
+(HERE / "abi_vec.out").write_text(expected(others))

@@ -32,6 +32,7 @@ impl PpToken {
     }
 
     pub fn from_sym(kind: Kind, sym: Sym, loc: Loc) -> PpToken {
+        debug_assert!(loc.file <= u16::MAX as FileId, "file number does not fit in a token");
         PpToken { sym, line: loc.line, file: loc.file as u16, kind, flags: 0 }
     }
 
@@ -104,7 +105,7 @@ impl PpToken {
 }
 
 /// Lex a file into preprocessing tokens. Every line ends in a `Newline`.
-/// A file number past 65535 is an error the caller checks for (`FileId`).
+/// The file number must fit in 16 bits; `Preprocessor::new_file` sees to that.
 pub fn lex(src: &str, file: FileId, dialect: Dialect) -> Vec<PpToken> {
     let text = SourceText::new(src, dialect);
     let toks = lex_tokens(&text, dialect);

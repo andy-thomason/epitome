@@ -453,7 +453,7 @@ impl Preprocessor {
                     return;
                 }
             };
-            let id = self.files.add(shown);
+            let Some(id) = self.new_file(shown, loc) else { return };
             let toks = Rc::new(lex(&String::from_utf8_lossy(&bytes), id, self.opts.std.dialect()));
             self.guards.insert(canon.clone(), detect_guard(&toks));
             self.cache.insert(canon.clone(), (id, toks.clone()));

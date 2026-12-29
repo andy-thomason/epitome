@@ -190,6 +190,7 @@ pub struct Preprocessor {
     buf_pool: Vec<Vec<PpToken>>,
     args_pool: Vec<expand::Args>,
     sym_pragma: Sym,
+    cmd_file: Option<FileId>,
     frames: Vec<Frame>,
     /// Tokens waiting to be read; the next one is the last.
     pending: Vec<PpToken>,
@@ -227,6 +228,7 @@ impl Preprocessor {
             buf_pool: Vec::new(),
             args_pool: Vec::new(),
             sym_pragma: Sym::new("_Pragma"),
+            cmd_file: None,
             frames: Vec::new(),
             pending: Vec::new(),
             conds: Vec::new(),
@@ -302,8 +304,25 @@ impl Preprocessor {
         self.remove_macro(Sym::new(name));
     }
 
+    /// A file to lex, or an error if there are too many for a token to name.
+    pub(crate) fn new_file(&mut self, name: &str, at: Loc) -> Option<FileId> {
+        if !self.files.has_room() {
+            self.error(at, format!("{}: too many source files (at most {} in one run)", name, crate::source::MAX_FILES));
+            return None;
+        }
+        Some(self.files.add(name))
+    }
+
     fn define_text(&mut self, text: &str) {
-        let id = self.files.add("<command line>");
+        // One name for all of the command line, not one per macro.
+        let id = match self.cmd_file {
+            Some(id) => id,
+            None => {
+                let id = self.files.add("<command line>");
+                self.cmd_file = Some(id);
+                id
+            }
+        };
         let toks = lex_line(text, id, self.opts.std.dialect());
         self.define_macro(&toks, Loc { file: id, line: 1 });
     }
@@ -361,7 +380,7 @@ impl Preprocessor {
     }
 
     fn run(&mut self, name: &str, text: &str, canon: Option<PathBuf>) -> Vec<PpToken> {
-        let id = self.files.add(name);
+        let Some(id) = self.new_file(name, Loc::default()) else { return Vec::new() };
         let toks = Rc::new(lex(text, id, self.opts.std.dialect()));
         self.frames.push(Frame { toks, pos: 0, name: name.into(), canon, dir_idx: None, line_delta: 0, last_nl: 0 });
         let forced = self.opts.forced.clone();

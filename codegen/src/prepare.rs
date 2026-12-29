@@ -3058,7 +3058,7 @@ pub const HALF: &str = "epitome.half";
 /// `fneg` an `xor` of the sign bit, and arithmetic, comparisons,
 /// conversions and intrinsics in `float` (`half_arith`); parameters,
 /// results and calls' arguments marked `HALF`. (There is no `half`
-/// register class; vectors of `half` as parameters are an error.)
+/// register class.)
 fn half_as_int(cx: &mut Ctx, f: &mut Function) -> Result<(), String> {
     let half = cx.m.types.intern(Type::Half);
     let i16t = cx.m.types.int(16);
@@ -3113,9 +3113,9 @@ fn half_as_int(cx: &mut Ctx, f: &mut Function) -> Result<(), String> {
         let t = f.locals[f.params[k].local.index()].ty;
         if scalar_half(cx, t) {
             f.params[k].attrs.push(Attr::Word(HALF.into()));
-        } else if has_half(cx, t) {
-            return Err("parameters of vectors of half are not supported yet".into());
         }
+        // (A vector of halves is passed as the `i16`s of their bits are, in
+        // the same vector register.)
     }
     if let Type::Function { ret, params, varargs } = cx.m.types.get(f.ty).clone() {
         if scalar_half(cx, ret) {
@@ -3154,14 +3154,6 @@ fn half_as_int(cx: &mut Ctx, f: &mut Function) -> Result<(), String> {
         let call = match op {
             Op::Call(c) | Op::Invoke { call: c, .. } => {
                 !callee_name(cx.m, c).is_some_and(|n| n.starts_with("llvm."))
-                    && c.args.iter().all(|a| {
-                        let t = cx.value_ty(f, a.value);
-                        !has_half(cx, t) || scalar_half(cx, t)
-                    })
-                    && f.insts[i.index()].result.is_none_or(|r| {
-                        let t = f.locals[r.index()].ty;
-                        !has_half(cx, t) || scalar_half(cx, t)
-                    })
             }
             _ => false,
         };
@@ -6048,7 +6040,8 @@ fn expand_intrinsics(cx: &mut Ctx, f: &mut Function) {
             // instruction: lane by lane, by its scalar form
             // (`llvm.exp.v2f64` by `.f64`). (Integer ones are expanded
             // later, as vectors: compare and select for `umin`.)
-            if !name.starts_with("llvm.vector.")
+            if name.starts_with("llvm.")
+                && !name.starts_with("llvm.vector.")
                 && !name.starts_with("llvm.experimental.")
                 && !name.starts_with("llvm.masked.")
                 && !name.starts_with("llvm.aarch64.")

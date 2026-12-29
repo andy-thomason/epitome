@@ -2526,7 +2526,12 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
                 (n * len, a)
             }
             Type::Int(b) => ((b as u64 / 8).max(1), (b as u64 / 8).max(1)),
+            Type::Half => (2, 2),
             Type::Float => (4, 4),
+            Type::Vector { len, elem, .. } => {
+                let n = self.piece_size(elem).0 * len as u64;
+                (n, n.next_power_of_two())
+            }
             _ => (8, 8),
         }
     }

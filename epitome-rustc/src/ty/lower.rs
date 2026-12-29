@@ -1021,7 +1021,11 @@ fn pattern_range(t: TyKind, pat: &str) -> Option<(u128, u128)> {
         return Some((1, mask));
     }
     let (min, max): (i128, i128) = if signed {
-        (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+        if bits >= 128 {
+            (i128::MIN, i128::MAX)
+        } else {
+            (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+        }
     } else {
         (0, if bits >= 128 { -1 } else { (1i128 << bits) - 1 })
     };

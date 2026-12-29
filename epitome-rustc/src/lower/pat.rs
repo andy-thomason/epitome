@@ -168,7 +168,7 @@ impl Fx<'_, '_, '_, '_> {
                     // for the untagged variant itself, which none does).
                     let span = self.int_const(it, (last - first) as u128);
                     let outside = self.b.icmp(ICmpPred::Ugt, rel, span);
-                    let own = self.int_const(it, (untagged - first) as u128);
+                    let own = self.int_const(it, (untagged as u128).wrapping_sub(first as u128));
                     let is_own = self.b.icmp(ICmpPred::Eq, rel, own);
                     self.b.or(outside, is_own)
                 } else {

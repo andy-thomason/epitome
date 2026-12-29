@@ -102,6 +102,53 @@ impl FnCtxt<'_, '_> {
         }
     }
 
+    /// Before numbers fall back: a bound only one impl fits says what
+    /// they are, through that impl's `where` clauses too (`&[{integer};
+    /// 2]: PartialEq<&[u8; 2]>` makes it `u8`).
+    pub(super) fn settle_by_only_impl(&mut self) {
+        let tcx = self.tcx;
+        let mut work: Vec<(Ty, DefId, Vec<Ty>)> = self.needed.iter().map(|r| (r.ty, r.tr, r.args.clone())).collect();
+        work.extend(self.pending_traits.iter().map(|&(t, tr, l)| (t, tr, tcx.tys(l).to_vec())));
+        work.extend(self.compared.iter().map(|&(_, a, tr, b)| (a, tr, vec![b])));
+        for (_, d, args) in self.wanted.iter().chain(&self.methods) {
+            if tcx.all_params(*d).len() == args.len() {
+                work.extend(bounds_at(tcx, *d, &tcx.all_params(*d), args));
+            }
+        }
+        // (An impl may ask for another without end.)
+        let mut steps = 0;
+        let mut progressed = true;
+        while progressed && steps < 64 {
+            progressed = false;
+            let mut i = 0;
+            while i < work.len() && steps < 64 {
+                let (t, tr, args) = work[i].clone();
+                let t = self.norm(t);
+                let t = self.infer.resolve(t);
+                let args: Vec<Ty> = args.iter().map(|&a| self.norm(a)).collect();
+                let args: Vec<Ty> = args.iter().map(|&a| self.infer.resolve(a)).collect();
+                let all = std::iter::once(t).chain(args.iter().copied());
+                if !all.clone().any(|x| tcx.has_infer(x)) {
+                    work.swap_remove(i);
+                    continue;
+                }
+                // (Only numbers open: anything else is not this's to guess.)
+                if !all.clone().all(|x| self.only_numeric_infer(x)) {
+                    i += 1;
+                    continue;
+                }
+                let Some(more) = self.only_impl(t, tr, &args) else {
+                    i += 1;
+                    continue;
+                };
+                work.swap_remove(i);
+                work.extend(more);
+                steps += 1;
+                progressed = true;
+            }
+        }
+    }
+
     /// Reports the queued bounds that do not hold, as rustc does: each
     /// once however often it was queued at a place, and not one that
     /// another failing there implies (`trait Foo: Baz`: of `T: Foo` and

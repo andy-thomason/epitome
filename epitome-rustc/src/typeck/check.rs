@@ -445,6 +445,9 @@ pub(super) struct FnCtxt<'a, 's> {
     /// Pointees of a pointer cast, the source's not yet known: the same if
     /// nothing else says what it is.
     pointer_casts: Vec<(Ty, Ty)>,
+    /// Casts whose arrays' elements are to be matched once the target is
+    /// known (`&[] as _`).
+    array_casts: Vec<(Ty, Ty)>,
     pub(super) ret: Ty,
     /// In a coroutine: its resume and yield types, for `yield`.
     coroutine: Option<(Ty, Ty)>,
@@ -482,7 +485,7 @@ pub(super) struct FnCtxt<'a, 's> {
     pub(super) obligations: Vec<Pred>,
     /// Generic functions used, each where, with its arguments: their
     /// bounds must hold once the body's types are known.
-    wanted: Vec<(NodeId, DefId, Vec<Ty>)>,
+    pub(super) wanted: Vec<(NodeId, DefId, Vec<Ty>)>,
     /// Method calls whose inherent impl's bounds were not yet of known
     /// types when the method was found.
     late_bounds: FastSet<NodeId>,
@@ -492,7 +495,7 @@ pub(super) struct FnCtxt<'a, 's> {
     written: Vec<(NodeId, Ty)>,
     /// Comparisons an impl was chosen for, whose own bounds are still to
     /// be judged: the left side, the operator's trait, the right side.
-    compared: Vec<(NodeId, Ty, DefId, Ty)>,
+    pub(super) compared: Vec<(NodeId, Ty, DefId, Ty)>,
     /// Numbers negated, which must not turn out unsigned.
     negated: Vec<(NodeId, Ty, bool)>,
     /// Projections waiting for their types to be known: `<args>::assoc`
@@ -556,6 +559,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             fn_ptr_closures: Vec::new(),
             cast_closures: Vec::new(),
             pointer_casts: Vec::new(),
+            array_casts: Vec::new(),
             where_depth: 2,
             revealed: None,
             select_nesting: 0,
@@ -1086,6 +1090,23 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
     }
 
+    /// A cast of an array, or a reference or pointer to one, keeps its
+    /// elements' type.
+    fn match_elements(&mut self, from: Ty, to: Ty) {
+        let tcx = self.tcx;
+        let behind = |this: &Self, t: Ty| match tcx.kind(this.infer.shallow(t)) {
+            TyKind::Ref(_, x) | TyKind::Ptr(_, x) => this.infer.shallow(x),
+            _ => this.infer.shallow(t),
+        };
+        let (x, y) = (behind(self, from), behind(self, to));
+        if let (TyKind::Array(e, _), TyKind::Array(f, _) | TyKind::Slice(f)) = (tcx.kind(x), tcx.kind(y)) {
+            let p = self.probe();
+            if !self.infer.unify(e, f) {
+                self.rollback(p);
+            }
+        }
+    }
+
     fn finish(mut self) -> BodyResult {
         self.process_pending();
         // An opaque type this body could define but did not settle: a use
@@ -1138,7 +1159,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
             }
         }
+        for (s, target) in std::mem::take(&mut self.array_casts) {
+            self.match_elements(s, target);
+        }
         self.settle_numbers();
+        self.settle_by_only_impl();
         self.infer.fallback();
         self.process_pending();
         // With another error in the body, what the fallback leaves unmet
@@ -3316,6 +3341,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     }) {
                         self.err(n, ErrorKind::TraitNotImplemented);
                     }
+                }
+                // `[] as [String; 0]`: the elements are the same.
+                self.match_elements(s, target);
+                if tcx.has_infer(self.infer.resolve(src)) {
+                    self.array_casts.push((s, target));
                 }
                 // A cast to a struct or enum is a coercion: `Err(()) as
                 // Result<(), _>` settles both sides.

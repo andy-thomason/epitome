@@ -747,7 +747,7 @@ fn transcribe<'a>(
     cx: &mut Transcribe<'_, 'a>,
     out: &mut Vec<Token<'a>>,
 ) -> Result<(), ErrorKind> {
-    for x in t {
+    for (at, x) in t.iter().enumerate() {
         match x {
             T::Tok(tok) => out.push(*tok),
             T::Var(name, dollar) => match lookup(b, name, idx) {
@@ -762,6 +762,11 @@ fn transcribe<'a>(
                     // `S { .. }.clone()`) before a `{` of the transcriber's
                     // (`match $e {`) stays one expression only in parentheses.
                     let wrap = wrap || kind.is_some() && is_expr_frag(*frag) && has_open_brace(&input[*s..*e]) && in_block_head(out);
+                    // (`1 as $t << n`: the type, not `$t<..`.)
+                    let wrap = wrap
+                        || *frag == Frag::Parsed(FragKind::Ty)
+                            && out.last().is_some_and(|t| t.0 == "as")
+                            && matches!(t.get(at + 1), Some(T::Tok(n)) if n.0 == "<" || n.0 == "<<");
                     if wrap {
                         out.push(cx.parens.0);
                     }

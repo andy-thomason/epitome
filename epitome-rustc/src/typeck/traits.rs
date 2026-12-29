@@ -1926,8 +1926,40 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
     }
 
+    /// Where exactly one impl fits `t: tr<args>`, takes it: what its
+    /// `where` clauses then ask.
+    pub(super) fn only_impl(&mut self, t: Ty, tr: DefId, args: &[Ty]) -> Option<Vec<(Ty, DefId, Vec<Ty>)>> {
+        let tcx = self.tcx;
+        let cands = self.index.trait_impls.get(&tr)?.all.clone();
+        let mut only = None;
+        for i in cands {
+            let s = self.probe();
+            let fits = self.impl_matches(i, t, args, 1).is_some();
+            self.rollback(s);
+            if fits && only.replace(i).is_some() {
+                return None;
+            }
+        }
+        let i = only?;
+        let iargs = self.impl_matches(i, t, args, 1)?;
+        let def = tcx.impls[i].def;
+        let params = tcx.all_params(def);
+        let mut more = Vec::new();
+        for p in &tcx.predicates[def.0 as usize] {
+            let Pred::Trait(pt, ptr) = p else { continue };
+            if Some(&ptr.def) == tcx.lang.get("sized") {
+                continue;
+            }
+            let pt = subst(tcx, *pt, &params, &iargs);
+            let pa: Vec<Ty> = tcx.tys(ptr.args).into_iter().map(|x| subst(tcx, x, &params, &iargs)).collect();
+            let pa = self.full_trait_args(ptr.def, pt, pa);
+            more.push((pt, ptr.def, pa));
+        }
+        Some(more)
+    }
+
     /// Whether the only unknowns in `t` are integer or float variables.
-    fn only_numeric_infer(&self, t: Ty) -> bool {
+    pub(super) fn only_numeric_infer(&self, t: Ty) -> bool {
         let tcx = self.tcx;
         let t = self.infer.shallow(t);
         match tcx.kind(t) {
@@ -2033,8 +2065,17 @@ impl<'a, 's> FnCtxt<'a, 's> {
             self.obligations = others;
             let got = self.project(a, &args, 1);
             self.obligations = saved;
-            match got {
+            // (Of an unknown type, an answer that only repeats the question
+                // is another copy of this obligation: nothing is settled.)
+            let echo = self.infer.var_kind(self.infer.shallow(args[0])) == Some(VarKind::General)
+                && got.is_some_and(|t| self.infer.resolve(t) == self.infer.resolve(v))
+                && self.tcx.has_infer(self.infer.resolve(v));
+            match got.filter(|_| !echo) {
                 Some(t) => {
+                    // (What it must be may have projections of its own:
+                    // `Output = Result<R, I::Item>`.)
+                    let v = self.infer.resolve(v);
+                    let v = if has_projection(self.tcx, v) { self.normalize(v, 1) } else { v };
                     self.infer.unify(t, v);
                     self.pending.swap_remove(i);
                 }

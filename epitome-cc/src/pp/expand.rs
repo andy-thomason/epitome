@@ -499,8 +499,8 @@ impl Preprocessor {
     pub(crate) fn do_has(&mut self, at: &Token) -> Option<Token> {
         let kind = match &*at.text {
             "__has_include" | "__has_include_next" => "include",
-            "__has_attribute" => "attribute",
-            "__has_c_attribute" | "__has_cpp_attribute" => "c_attribute",
+            "__has_attribute" | "__has_cpp_attribute" => "attribute",
+            "__has_c_attribute" => "c_attribute",
             "__has_builtin" => "builtin",
             _ => return None,
         };
@@ -518,12 +518,34 @@ impl Preprocessor {
             }
         } else {
             let name: String = group.iter().map(|t| &*t.text).collect::<String>();
-            let bare = name.strip_prefix("__").and_then(|s| s.strip_suffix("__")).unwrap_or(&name).to_string();
-            let key = |k: &str, n: &str| self.has.get(&(k.to_string(), n.to_string())).cloned();
-            let k = if kind == "c_attribute" { "attribute" } else { kind };
-            key(k, &name).or_else(|| key(k, &bare)).or_else(|| key(k, &format!("__{}__", bare))).unwrap_or_else(|| "0".into())
+            self.has_value(kind, &name)
         };
         Some(Token::new(Kind::Number, &value, at.loc))
+    }
+
+    /// What `__has_attribute`, `__has_c_attribute` or `__has_builtin` says of `name`,
+    /// from the table of GCC 13's answers.
+    fn has_value(&self, kind: &str, name: &str) -> String {
+        let get = |k: &str, n: &str| self.has.get(&(k.to_string(), n.to_string())).cloned();
+        // `__noreturn__` is `noreturn`.
+        let plain = |n: &str| -> String { n.strip_prefix("__").and_then(|x| x.strip_suffix("__")).filter(|x| !x.is_empty()).unwrap_or(n).to_string() };
+        if kind == "builtin" {
+            return get("builtin", name).unwrap_or_else(|| "0".into());
+        }
+        let (scope, attr) = match name.split_once("::") {
+            Some((s, a)) => (Some(plain(s)), plain(a)),
+            None => (None, plain(name)),
+        };
+        match (kind, scope.as_deref()) {
+            // Without a scope, `__has_attribute` knows GNU attributes and the standard ones.
+            ("attribute", None) => get("attribute", &attr),
+            // `__has_c_attribute` knows only the standard ones without a scope.
+            (_, None) => get("c_attribute", &attr),
+            // `gnu::name` is 1 if GCC has a GNU attribute of that name.
+            (_, Some("gnu")) if self.opts.std.scoped_attributes() => get("attribute", &attr).map(|_| "1".to_string()),
+            _ => None,
+        }
+        .unwrap_or_else(|| "0".into())
     }
 
     /// The `_Pragma("...")` operator: a pragma line in the output.
@@ -563,7 +585,7 @@ impl Preprocessor {
                 text.push(c);
             }
         }
-        let toks = lex_line(&text, at.loc.file, self.opts.std.c23());
+        let toks = lex_line(&text, at.loc.file, self.opts.std.dialect());
         let mut p = self.pragma_token(&toks, at.loc);
         p.bol = true;
         Some(p)

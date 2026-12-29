@@ -63,7 +63,8 @@ impl Preprocessor {
                 };
                 self.begin_group(v, loc);
             }
-            "elif" | "elifdef" | "elifndef" | "else" | "endif" => self.active_branch(&name, loc),
+            "elif" | "else" | "endif" => self.active_branch(&name, loc),
+            "elifdef" | "elifndef" if self.opts.std.elifdef() => self.active_branch(&name, loc),
             "line" => self.do_line(rest, loc),
             "error" => {
                 let msg = join(rest);
@@ -225,6 +226,7 @@ impl Preprocessor {
     /// skipped whole.
     fn skip_group(&mut self, branches: bool) -> Option<(Arc<str>, Vec<Token>)> {
         let mut depth = 0;
+        let elifdef = self.opts.std.elifdef();
         loop {
             let fr = self.frames.last_mut()?;
             if fr.pos >= fr.toks.len() {
@@ -246,7 +248,8 @@ impl Preprocessor {
                     }
                     depth -= 1;
                 }
-                "else" | "elif" | "elifdef" | "elifndef" if depth == 0 && branches => return Some((name, line)),
+                "else" | "elif" if depth == 0 && branches => return Some((name, line)),
+                "elifdef" | "elifndef" if depth == 0 && branches && elifdef => return Some((name, line)),
                 _ => {}
             }
         }
@@ -448,7 +451,7 @@ impl Preprocessor {
                 }
             };
             let id = self.files.add(shown);
-            let toks = Arc::new(lex(&String::from_utf8_lossy(&bytes), id, self.opts.std.c23()));
+            let toks = Arc::new(lex(&String::from_utf8_lossy(&bytes), id, self.opts.std.dialect()));
             self.guards.insert(canon.clone(), detect_guard(&toks));
             self.cache.insert(canon.clone(), (id, toks.clone()));
             (id, toks)

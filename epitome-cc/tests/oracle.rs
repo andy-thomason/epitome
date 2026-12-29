@@ -2,7 +2,7 @@
 //! and the system headers assume). The comparison is of token streams, not
 //! text: spacing and blank lines are not compared. Skipped if `gcc` is missing.
 
-use epitome_cc::lexer::{Kind, lex};
+use epitome_cc::lexer::{Dialect, Kind, lex};
 use epitome_cc::pp::{Options, Preprocessor, Std, render};
 use std::path::PathBuf;
 use std::process::Command;
@@ -12,7 +12,7 @@ fn gcc_ok() -> bool {
 }
 
 fn tokens(text: &str) -> Vec<String> {
-    lex(text, 0, false).into_iter().filter(|t| t.kind != Kind::Newline).map(|t| t.text.to_string()).collect()
+    lex(text, 0, Dialect::default()).into_iter().filter(|t| t.kind != Kind::Newline).map(|t| t.text.to_string()).collect()
 }
 
 fn scratch(name: &str) -> PathBuf {
@@ -21,45 +21,100 @@ fn scratch(name: &str) -> PathBuf {
     d.join(name)
 }
 
-/// Preprocess `src` with both and compare. `args` go to gcc; `opts` adjusts ours.
-fn check_with(name: &str, src: &str, gcc_args: &[&str], tweak: impl Fn(&mut Options)) {
-    if !gcc_ok() {
-        eprintln!("gcc not found: skipped {}", name);
-        return;
-    }
-    let path = scratch(&format!("{}.c", name));
-    std::fs::write(&path, src).unwrap();
-    let out = Command::new("gcc").args(["-E", "-P", "-std=gnu17"]).args(gcc_args).arg(&path).output().unwrap();
-    assert!(out.status.success(), "{}: gcc failed: {}", name, String::from_utf8_lossy(&out.stderr));
-    let want = tokens(&String::from_utf8_lossy(&out.stdout));
+/// A language mode, and the gcc 13 flags that mean the same. GCC 13 knows C23
+/// only as `-std=c2x` (`__STDC_VERSION__` 202000L); for `c23` we ask it for
+/// that and set the published value, so the C23 behaviour of glibc's headers
+/// is compared too.
+struct Mode {
+    name: &'static str,
+    std: Std,
+    gcc: &'static [&'static str],
+}
 
-    let mut opts = Options { std: Std::Gnu17, ..Options::default() };
-    tweak(&mut opts);
-    for a in gcc_args {
+const MODES: [Mode; 8] = [
+    Mode { name: "c11", std: Std::C11, gcc: &["-std=c11"] },
+    Mode { name: "gnu11", std: Std::Gnu11, gcc: &["-std=gnu11"] },
+    Mode { name: "c17", std: Std::C17, gcc: &["-std=c17"] },
+    Mode { name: "gnu17", std: Std::Gnu17, gcc: &["-std=gnu17"] },
+    Mode { name: "c2x", std: Std::C2x, gcc: &["-std=c2x"] },
+    Mode { name: "gnu2x", std: Std::Gnu2x, gcc: &["-std=gnu2x"] },
+    Mode { name: "c23", std: Std::C23, gcc: &["-std=c2x", "-U__STDC_VERSION__", "-D__STDC_VERSION__=202311L"] },
+    Mode { name: "gnu23", std: Std::Gnu23, gcc: &["-std=gnu2x", "-U__STDC_VERSION__", "-D__STDC_VERSION__=202311L"] },
+];
+
+fn mode(name: &str) -> &'static Mode {
+    MODES.iter().find(|m| m.name == name).unwrap()
+}
+
+/// Our preprocessor set up as gcc is by `m` and `args` (`-D`, `-U`, `-I`).
+fn ours(m: &Mode, args: &[&str]) -> Preprocessor {
+    let mut opts = Options { std: m.std, ..Options::default() };
+    for a in args {
         if let Some(d) = a.strip_prefix("-I") {
             opts.include.push(PathBuf::from(d));
         }
     }
     let mut pp = Preprocessor::new(opts);
-    for a in gcc_args {
+    for a in m.gcc.iter().chain(args.iter()) {
         if let Some(d) = a.strip_prefix("-D") {
             pp.define(d);
+        } else if let Some(u) = a.strip_prefix("-U") {
+            pp.undef(u);
         }
     }
+    pp
+}
+
+/// Preprocess `src` in mode `m` with both and compare, returning a description
+/// of the first difference.
+fn compare(m: &Mode, name: &str, src: &str, args: &[&str]) -> Result<(), String> {
+    let path = scratch(&format!("{}_{}.c", name, m.name));
+    std::fs::write(&path, src).unwrap();
+    let out = Command::new("gcc").args(["-E", "-P"]).args(m.gcc).args(args).arg(&path).output().unwrap();
+    if !out.status.success() {
+        return Err(format!("gcc failed: {}", String::from_utf8_lossy(&out.stderr)));
+    }
+    let want = tokens(&String::from_utf8_lossy(&out.stdout));
+    let mut pp = ours(m, args);
     let toks = pp.preprocess_file(&path);
     let errs: Vec<String> = pp.diags.iter().filter(|d| d.sev == epitome_cc::source::Severity::Error).map(|d| pp.files.render(d)).collect();
-    assert!(errs.is_empty(), "{}: errors: {:?}", name, errs);
-    let got = tokens(&render(&toks, false));
+    if !errs.is_empty() {
+        return Err(format!("errors: {:?}", errs));
+    }
+    let got = tokens(&render(&toks, m.std.c23()));
     if got != want {
         let k = got.iter().zip(&want).position(|(a, b)| a != b).unwrap_or(got.len().min(want.len()));
         let ctx = |v: &Vec<String>| v[k.saturating_sub(8)..(k + 8).min(v.len())].join(" ");
-        panic!("{}: token streams differ at {} (ours {} tokens, gcc {}):\n  ours: {}\n  gcc:  {}", name, k, got.len(), want.len(), ctx(&got), ctx(&want));
+        return Err(format!("token streams differ at {} (ours {} tokens, gcc {}):\n  ours: {}\n  gcc:  {}", k, got.len(), want.len(), ctx(&got), ctx(&want)));
     }
+    Ok(())
+}
+
+/// Compare in every mode; the failure names the modes that differ.
+fn check_with(name: &str, src: &str, args: &[&str], _unused: impl Fn(&mut Options)) {
+    if !gcc_ok() {
+        eprintln!("gcc not found: skipped {}", name);
+        return;
+    }
+    let fails: Vec<String> = MODES.iter().filter_map(|m| compare(m, name, src, args).err().map(|e| format!("[{}] {}", m.name, e))).collect();
+    assert!(fails.is_empty(), "{}:\n{}", name, fails.join("\n"));
 }
 
 fn check(name: &str, src: &str) {
     check_with(name, src, &[], |_| {});
 }
+
+/// Compare in the named modes only (for input that gcc rejects in the others).
+fn check_in(modes: &[&str], name: &str, src: &str) {
+    if !gcc_ok() {
+        return;
+    }
+    let fails: Vec<String> = modes.iter().map(|n| mode(n)).filter_map(|m| compare(m, name, src, &[]).err().map(|e| format!("[{}] {}", m.name, e))).collect();
+    assert!(fails.is_empty(), "{}:\n{}", name, fails.join("\n"));
+}
+
+const C23_MODES: [&str; 4] = ["c2x", "gnu2x", "c23", "gnu23"];
+const ELIFDEF_MODES: [&str; 6] = ["gnu11", "gnu17", "c2x", "gnu2x", "c23", "gnu23"];
 
 #[test]
 fn object_and_function_macros() {
@@ -214,7 +269,7 @@ bad4
 #else
 ok4
 #endif
-#elifdef Z
+#elif defined(Z)
 bad5
 #endif
 #if (2 || 1/0) && !(0 && 1/0) && (1 ? 2 : 1/0) == 2
@@ -360,9 +415,6 @@ fn macro_tables_match() {
     if !gcc_ok() {
         return;
     }
-    let path = scratch("tables.c");
-    std::fs::write(&path, "#include <stdio.h>\n#include <stdlib.h>\n#include <pthread.h>\n#include <signal.h>\n#include <immintrin.h>\n#include <math.h>\n").unwrap();
-    let out = Command::new("gcc").args(["-dM", "-E", "-std=gnu17"]).arg(&path).output().unwrap();
     let norm = |text: &str| -> std::collections::BTreeMap<String, String> {
         text.lines()
             .filter_map(|l| l.strip_prefix("#define "))
@@ -373,15 +425,63 @@ fn macro_tables_match() {
             })
             .collect()
     };
-    let want = norm(&String::from_utf8_lossy(&out.stdout));
-    let mut pp = Preprocessor::new(Options::default());
-    pp.preprocess_file(&path);
-    let got = norm(&pp.macro_defs().join("\n"));
-    let only_ours: Vec<_> = got.keys().filter(|k| !want.contains_key(*k)).collect();
-    let only_gcc: Vec<_> = want.keys().filter(|k| !got.contains_key(*k)).collect();
-    let differ: Vec<_> = got.iter().filter(|(k, v)| want.get(*k).map_or(false, |w| w != *v)).map(|(k, _)| k).collect();
-    assert!(only_ours.is_empty() && only_gcc.is_empty() && differ.is_empty(), "only ours {:?}, only gcc {:?}, differ {:?}", only_ours, only_gcc, differ);
-    assert!(got.len() > 2000);
+    for m in &MODES {
+        let path = scratch(&format!("tables_{}.c", m.name));
+        std::fs::write(&path, "#include <stdio.h>\n#include <stdlib.h>\n#include <pthread.h>\n#include <signal.h>\n#include <immintrin.h>\n#include <math.h>\n").unwrap();
+        let out = Command::new("gcc").args(["-dM", "-E"]).args(m.gcc).arg(&path).output().unwrap();
+        let want = norm(&String::from_utf8_lossy(&out.stdout));
+        let mut pp = ours(m, &[]);
+        pp.preprocess_file(&path);
+        let got = norm(&pp.macro_defs().join("\n"));
+        let only_ours: Vec<_> = got.keys().filter(|k| !want.contains_key(*k)).collect();
+        let only_gcc: Vec<_> = want.keys().filter(|k| !got.contains_key(*k)).collect();
+        let differ: Vec<_> = got.iter().filter(|(k, v)| want.get(*k).map_or(false, |w| w != *v)).map(|(k, _)| k).collect();
+        assert!(only_ours.is_empty() && only_gcc.is_empty() && differ.is_empty(), "[{}] only ours {:?}, only gcc {:?}, differ {:?}", m.name, only_ours, only_gcc, differ);
+        assert!(got.len() > 2000);
+    }
+}
+
+#[test]
+fn trigraphs_only_in_iso_c11_and_c17() {
+    check("trigraphs", "??=define T 1\nT ??( ??) ??< ??> ??! ??' ??- ??/\nx ??/\ny \"??=\"\n");
+}
+
+#[test]
+fn c23_only_features() {
+    // `true` is a keyword (so 1 in #if), digit separators are tokens.
+    check_in(&C23_MODES, "c23_only", "#if true && !false\nyes\n#else\nno\n#endif\n#define S(x) #x\nS(1'000) S(0b1'1) S(0x1'f)\n#if 1'000 == 1000 && 0b1'1 == 3\nsep\n#endif\n");
+}
+
+#[test]
+fn elifdef_in_every_mode() {
+    check_in(&ELIFDEF_MODES, "elifdef", "#ifdef NOPE\n#elifdef __STDC__\nelifdef taken\n#endif\n#ifdef NOPE\n#elifndef NOPE2\nelifndef taken\n#endif\n#if 1\n#elifdef NOPE\nbad\n#endif\n");
+    // In strict C11 and C17 it is no directive, and in a skipped group it is ignored.
+    check_in(&["c11", "c17"], "elifdef_ignored", "#ifdef NOPE\n#elifdef __STDC__\nnot taken\n#else\ntaken\n#endif\n");
+}
+
+#[test]
+fn has_attribute_values() {
+    check(
+        "has_values",
+        "#define V(x) x\n\
+         #if __has_attribute(noreturn) == 202202 && __has_attribute(deprecated) == 201904 && __has_attribute(fallthrough) == 201910 && __has_attribute(aligned) == 1 && __has_attribute(__aligned__) == 1 && __has_attribute(gnu::aligned) == 1 && !__has_attribute(nonesuch)\nattr\n#endif\n\
+         #if __has_c_attribute(noreturn) == 202202 && __has_c_attribute(__deprecated__) == 201904 && __has_c_attribute(maybe_unused) == 202106 && __has_c_attribute(nodiscard) == 202003 && __has_c_attribute(fallthrough) == 201910 && __has_c_attribute(gnu::aligned) == 1 && __has_c_attribute(aligned) == 0 && __has_c_attribute(__gnu__::__packed__) == 1\nc_attr\n#endif\n\
+         #if __has_builtin(__builtin_expect) && __has_builtin(__builtin_memcpy) && __has_builtin(memcpy) && __has_builtin(__builtin_ia32_pause) && !__has_builtin(nonesuch) && __has_builtin(__builtin_add_overflow)\nbuiltin\n#endif\n\
+         #if defined(__has_feature) || defined(__has_extension) || defined(__has_embed)\nbad\n#endif\n",
+    );
+}
+
+#[test]
+fn stdc_version_in_each_mode() {
+    let want = [("c11", "201112L"), ("gnu11", "201112L"), ("c17", "201710L"), ("gnu17", "201710L"), ("c2x", "202000L"), ("gnu2x", "202000L"), ("c23", "202311L"), ("gnu23", "202311L")];
+    for (n, v) in want {
+        let m = mode(n);
+        let mut pp = ours(m, &[]);
+        let t = pp.preprocess_str("v.c", "__STDC_VERSION__ __STRICT_ANSI__ linux\n");
+        let got = render(&t, false);
+        let strict = if n.starts_with("gnu") { "__STRICT_ANSI__ 1" } else { "1 linux" };
+        assert_eq!(got.trim(), format!("{} {}", v, strict).replace("__STRICT_ANSI__ 1", "__STRICT_ANSI__ 1"), "{}", n);
+    }
 }
 
 /// Every header under /usr/include, one at a time. Slow (a gcc run each), so
@@ -404,6 +504,8 @@ fn sweep_usr_include() {
             }
         }
     }
+    let m = mode(&std::env::var("EPITOME_CC_STD").unwrap_or_else(|_| "gnu17".into()));
+    eprintln!("sweeping in mode {}", m.name);
     let root = std::path::Path::new("/usr/include");
     let mut hs = Vec::new();
     walk(root, &mut hs);
@@ -414,15 +516,15 @@ fn sweep_usr_include() {
         let src = format!("#include <{}>\n", rel);
         let path = scratch("sweep.c");
         std::fs::write(&path, &src).unwrap();
-        let out = Command::new("gcc").args(["-E", "-P", "-std=gnu17"]).arg(&path).output().unwrap();
+        let out = Command::new("gcc").args(["-E", "-P"]).args(m.gcc).arg(&path).output().unwrap();
         if !out.status.success() {
             skipped += 1;
             continue;
         }
         let want = tokens(&String::from_utf8_lossy(&out.stdout));
-        let mut pp = Preprocessor::new(Options::default());
+        let mut pp = ours(m, &[]);
         let toks = pp.preprocess_file(&path);
-        let got = tokens(&render(&toks, false));
+        let got = tokens(&render(&toks, m.std.c23()));
         if got == want && !pp.has_errors() {
             ok += 1;
         } else {

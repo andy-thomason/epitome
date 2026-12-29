@@ -156,9 +156,55 @@ fn scan_quoted(b: &[u8], q: usize, start: usize) -> (Kind, usize) {
     if start < q { (Kind::Ident, q) } else { (Kind::Other, q + 1) }
 }
 
+/// The parts of the language that change how text is split into tokens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Dialect {
+    /// C23: digit separators (`1'000`) and `::` as a token.
+    pub c23: bool,
+    /// ISO C before C23 (`-std=c11`): `??=` and the other trigraphs are replaced.
+    pub trigraphs: bool,
+}
+
+/// Translation phase 1: `??=` is `#`, and so on.
+fn replace_trigraphs(b: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'?' && i + 2 < b.len() && b[i + 1] == b'?' {
+            let r = match b[i + 2] {
+                b'=' => Some(b'#'),
+                b'(' => Some(b'['),
+                b'/' => Some(b'\\'),
+                b')' => Some(b']'),
+                b'\'' => Some(b'^'),
+                b'<' => Some(b'{'),
+                b'!' => Some(b'|'),
+                b'>' => Some(b'}'),
+                b'-' => Some(b'~'),
+                _ => None,
+            };
+            if let Some(c) = r {
+                out.push(c);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    out
+}
+
 /// Lex a whole file. Every line, including the last, ends in a `Newline`.
-pub fn lex(src: &str, file: FileId, c23: bool) -> Vec<Token> {
-    let raw = src.as_bytes();
+pub fn lex(src: &str, file: FileId, dialect: Dialect) -> Vec<Token> {
+    let c23 = dialect.c23;
+    let tri;
+    let raw: &[u8] = if dialect.trigraphs {
+        tri = replace_trigraphs(src.as_bytes());
+        &tri
+    } else {
+        src.as_bytes()
+    };
     // Phase 2: splice lines.
     let mut b: Vec<u8> = Vec::with_capacity(raw.len() + 1);
     let mut splices: Vec<usize> = Vec::new();
@@ -260,8 +306,8 @@ pub fn lex(src: &str, file: FileId, c23: bool) -> Vec<Token> {
 
 /// Lex a short piece of text (a `-D` value, a pasted token, a `_Pragma`
 /// string) as a single line, without the final `Newline`.
-pub fn lex_line(src: &str, file: FileId, c23: bool) -> Vec<Token> {
-    let mut v = lex(src, file, c23);
+pub fn lex_line(src: &str, file: FileId, dialect: Dialect) -> Vec<Token> {
+    let mut v = lex(src, file, dialect);
     while v.last().map(|t| t.kind == Kind::Newline).unwrap_or(false) {
         v.pop();
     }

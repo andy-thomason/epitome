@@ -8,6 +8,13 @@
 //!
 //! `-dM` prints the macro definitions after preprocessing instead of the text.
 //! Without `-E`, nothing else can be done yet.
+//!
+//! `-std=` takes `c11`, `gnu11`, `c17`, `gnu17` (the default, as GCC 13's),
+//! `c2x`, `gnu2x` (C23 as GCC 13 reports it, `__STDC_VERSION__` 202000L) and
+//! `c23`, `gnu23` (C23 as published, 202311L). The `gnu` modes are GNU C, the
+//! reference: `linux` and `unix` are defined, `#elifdef` and `[[gnu::...]]`
+//! attributes are known. The `c` modes are ISO C: `__STRICT_ANSI__`, and
+//! trigraphs in C11 and C17.
 
 use epitome_cc::pp::{Options, Preprocessor, Std, render};
 use std::io::Write;

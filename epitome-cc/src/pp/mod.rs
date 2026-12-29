@@ -13,7 +13,7 @@ mod render;
 
 pub use render::render;
 
-use crate::lexer::{Kind, Token, lex, lex_line};
+use crate::lexer::{Dialect, Kind, Token, lex, lex_line};
 use crate::source::{Diag, FileId, Files, Loc, Severity};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -25,9 +25,13 @@ use std::sync::Arc;
 pub enum Std {
     C11,
     C17,
+    /// GCC 13's `-std=c2x`: C23 as drafted, `__STDC_VERSION__` 202000L.
+    C2x,
+    /// C23 as published, `__STDC_VERSION__` 202311L.
     C23,
     Gnu11,
     Gnu17,
+    Gnu2x,
     Gnu23,
 }
 
@@ -36,26 +40,45 @@ impl Std {
         Some(match s {
             "c11" | "c1x" | "iso9899:2011" => Std::C11,
             "c17" | "c18" | "iso9899:2017" | "iso9899:2018" => Std::C17,
-            "c23" | "c2x" => Std::C23,
+            "c2x" => Std::C2x,
+            "c23" | "iso9899:2024" => Std::C23,
             "gnu11" | "gnu1x" => Std::Gnu11,
             "gnu17" | "gnu18" => Std::Gnu17,
-            "gnu23" | "gnu2x" => Std::Gnu23,
+            "gnu2x" => Std::Gnu2x,
+            "gnu23" => Std::Gnu23,
             _ => return None,
         })
     }
 
     pub fn gnu(self) -> bool {
-        matches!(self, Std::Gnu11 | Std::Gnu17 | Std::Gnu23)
+        matches!(self, Std::Gnu11 | Std::Gnu17 | Std::Gnu2x | Std::Gnu23)
     }
 
+    /// C23, in either of its spellings.
     pub fn c23(self) -> bool {
-        matches!(self, Std::C23 | Std::Gnu23)
+        matches!(self, Std::C2x | Std::C23 | Std::Gnu2x | Std::Gnu23)
+    }
+
+    /// What the lexer does differently: trigraphs in ISO C11 and C17, and C23's tokens.
+    pub fn dialect(self) -> Dialect {
+        Dialect { c23: self.c23(), trigraphs: matches!(self, Std::C11 | Std::C17) }
+    }
+
+    /// `#elifdef` and `#elifndef` are C23's, and GCC takes them in the GNU modes too.
+    pub fn elifdef(self) -> bool {
+        self.gnu() || self.c23()
+    }
+
+    /// `[[gnu::name]]` is known to `__has_attribute` in the GNU modes and in C23.
+    pub fn scoped_attributes(self) -> bool {
+        self.gnu() || self.c23()
     }
 
     fn version(self) -> &'static str {
         match self {
             Std::C11 | Std::Gnu11 => "201112L",
             Std::C17 | Std::Gnu17 => "201710L",
+            Std::C2x | Std::Gnu2x => "202000L",
             Std::C23 | Std::Gnu23 => "202311L",
         }
     }
@@ -233,6 +256,10 @@ impl Preprocessor {
             let std = pp.opts.std;
             pp.undef("__STDC_VERSION__");
             pp.define_text(&format!("__STDC_VERSION__ {}", std.version()));
+            if std.c23() {
+                pp.define_text("__CHAR8_TYPE__ unsigned char");
+                pp.define_text("__GCC_ATOMIC_CHAR8_T_LOCK_FREE 2");
+            }
             if !std.gnu() {
                 pp.define_text("__STRICT_ANSI__ 1");
                 pp.undef("linux");
@@ -260,7 +287,7 @@ impl Preprocessor {
 
     fn define_text(&mut self, text: &str) {
         let id = self.files.add("<command line>");
-        let toks = lex_line(text, id, self.opts.std.c23());
+        let toks = lex_line(text, id, self.opts.std.dialect());
         self.define_macro(&toks, Loc { file: id, line: 1 });
     }
 
@@ -303,7 +330,7 @@ impl Preprocessor {
 
     fn run(&mut self, name: &str, text: &str, canon: Option<PathBuf>) -> Vec<Token> {
         let id = self.files.add(name);
-        let toks = Arc::new(lex(text, id, self.opts.std.c23()));
+        let toks = Arc::new(lex(text, id, self.opts.std.dialect()));
         self.frames.push(Frame { toks, pos: 0, name: name.into(), canon, dir_idx: None, line_delta: 0, last_nl: 0 });
         let forced = self.opts.forced.clone();
         for f in forced.iter().rev() {

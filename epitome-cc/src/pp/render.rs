@@ -1,17 +1,18 @@
 //! Printing a token stream as text, as `-E` does.
 
-use crate::lexer::{Kind, Token, scan_token};
+use super::token::PpToken;
+use crate::lexer::{Kind, scan_token};
 
 /// Would `a` followed by `b` with no space between them lex differently?
-fn needs_space(a: &Token, b: &Token, c23: bool) -> bool {
+fn needs_space(a: &PpToken, b: &PpToken, c23: bool) -> bool {
     let s = format!("{}{}", a.text, b.text);
     let (_, len) = scan_token(s.as_bytes(), 0, false, c23);
     len != a.text.len()
 }
 
-pub fn render(toks: &[Token], c23: bool) -> String {
+pub fn render(toks: &[PpToken], c23: bool) -> String {
     let mut s = String::new();
-    let mut prev: Option<&Token> = None;
+    let mut prev: Option<&PpToken> = None;
     for t in toks {
         if t.kind == Kind::Placemarker {
             continue;

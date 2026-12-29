@@ -10,10 +10,12 @@ mod directive;
 mod eval;
 mod expand;
 mod render;
+mod token;
 
 pub use render::render;
+pub use token::{HideSet, PpToken, lex, lex_line};
 
-use crate::lexer::{Dialect, Kind, Token, lex, lex_line};
+use crate::lexer::{Dialect, Kind};
 use crate::source::{Diag, FileId, Files, Loc, Severity};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -131,13 +133,13 @@ pub(crate) struct Macro {
     pub variadic: bool,
     /// `__VA_ARGS__`, or the name given to `args...`.
     pub va_name: Arc<str>,
-    pub body: Vec<Token>,
+    pub body: Vec<PpToken>,
     pub builtin: Option<Builtin>,
 }
 
 impl Macro {
     /// Which parameter `t` names: the variadic one is `params.len()`.
-    pub fn param_index(&self, t: &Token) -> Option<usize> {
+    pub fn param_index(&self, t: &PpToken) -> Option<usize> {
         if !self.func || t.kind != Kind::Ident {
             return None;
         }
@@ -152,7 +154,7 @@ impl Macro {
 }
 
 struct Frame {
-    toks: Arc<Vec<Token>>,
+    toks: Arc<Vec<PpToken>>,
     pos: usize,
     /// The file as it was found, which is what `__FILE__` says.
     name: Arc<str>,
@@ -179,12 +181,12 @@ pub struct Preprocessor {
     macros: HashMap<Arc<str>, Arc<Macro>>,
     frames: Vec<Frame>,
     /// Tokens waiting to be read; the next one is the last.
-    pending: Vec<Token>,
+    pending: Vec<PpToken>,
     conds: Vec<Cond>,
     pub diags: Vec<Diag>,
     once: HashSet<PathBuf>,
     guards: HashMap<PathBuf, Option<Arc<str>>>,
-    cache: HashMap<PathBuf, (FileId, Arc<Vec<Token>>)>,
+    cache: HashMap<PathBuf, (FileId, Arc<Vec<PpToken>>)>,
     pushed: HashMap<Arc<str>, Vec<Option<Arc<Macro>>>>,
     counter: u32,
     /// False while expanding a macro argument on its own: no reading from files.
@@ -195,7 +197,7 @@ pub struct Preprocessor {
     /// `-I` then system directories, canonicalized, to tell which one a directory is.
     canon_dirs: Vec<PathBuf>,
     has: HashMap<(String, String), String>,
-    out: Vec<Token>,
+    out: Vec<PpToken>,
     /// An expansion to nothing passes its leading space (and line start) to the next token.
     carry_space: bool,
     carry_bol: bool,
@@ -308,7 +310,7 @@ impl Preprocessor {
     }
 
     /// Preprocess a file on disk; the result is the output token stream.
-    pub fn preprocess_file(&mut self, path: &Path) -> Vec<Token> {
+    pub fn preprocess_file(&mut self, path: &Path) -> Vec<PpToken> {
         match std::fs::read(path) {
             Ok(bytes) => {
                 self.base_file = path.to_string_lossy().as_ref().into();
@@ -323,12 +325,12 @@ impl Preprocessor {
         }
     }
 
-    pub fn preprocess_str(&mut self, name: &str, text: &str) -> Vec<Token> {
+    pub fn preprocess_str(&mut self, name: &str, text: &str) -> Vec<PpToken> {
         self.base_file = name.into();
         self.run(name, text, None)
     }
 
-    fn run(&mut self, name: &str, text: &str, canon: Option<PathBuf>) -> Vec<Token> {
+    fn run(&mut self, name: &str, text: &str, canon: Option<PathBuf>) -> Vec<PpToken> {
         let id = self.files.add(name);
         let toks = Arc::new(lex(text, id, self.opts.std.dialect()));
         self.frames.push(Frame { toks, pos: 0, name: name.into(), canon, dir_idx: None, line_delta: 0, last_nl: 0 });
@@ -378,7 +380,7 @@ impl Preprocessor {
     /// The next token of the file (or of what is pending), with directives
     /// carried out. `raw` is for macro arguments: no directives, and the end
     /// of the file ends the arguments.
-    pub(crate) fn read_file(&mut self, raw: bool) -> Option<Token> {
+    pub(crate) fn read_file(&mut self, raw: bool) -> Option<PpToken> {
         loop {
             let Some(fr) = self.frames.last_mut() else { return None };
             if fr.pos >= fr.toks.len() {

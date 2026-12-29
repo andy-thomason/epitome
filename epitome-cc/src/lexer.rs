@@ -1,18 +1,22 @@
-//! The C lexer: source text to preprocessing tokens.
+//! The C lexer: source text to simple tokens.
 //!
-//! Line splices (backslash-newline) are removed first, then the text is
-//! split into tokens. Comments are whitespace. A `Newline` token ends each
-//! logical line, which is how the preprocessor finds the end of a
-//! directive. A token knows whether whitespace came before it (`space`) and
-//! whether it is the first on its line (`bol`).
+//! A token is a slice of the source, as in `epitome-rustc` and Epitome's other
+//! lexers: `Token<'a>(&'a str)` is `Copy`, its kind is worked out from its
+//! characters when asked, and its position from where the slice sits in the
+//! source text (`SourceText::line`). Whether it touches the previous token is
+//! known from the two slices' addresses (`touches`).
+//!
+//! C differs from Rust in two ways. Punctuators are the longest match (`>>=`,
+//! `->`, `##`), since the preprocessor needs them whole. And line ends are
+//! tokens (`Newline`), because a directive ends at the end of its line.
+//! Comments are skipped. Line splices (backslash-newline) and, in ISO C
+//! before C23, trigraphs are removed first, so `SourceText` holds the text
+//! after those phases and tokens are slices of it.
+//!
+//! The preprocessor builds its own richer token (`pp::PpToken`) from these.
 
-use crate::source::{FileId, Loc};
-use std::collections::BTreeSet;
-use std::sync::Arc;
-
-/// The macros a token must not expand again (Prosser's hide set).
-pub type HideSet = Option<Arc<BTreeSet<Arc<str>>>>;
-
+/// What a token is, found from its characters. `Placemarker` and `Pragma` are
+/// made by the preprocessor, never by the lexer.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Ident,
@@ -30,42 +34,155 @@ pub enum Kind {
     Newline,
     /// What an empty macro argument becomes around `##`.
     Placemarker,
-    /// A whole `#pragma` line, from the lexer's point of view one token.
+    /// A whole `#pragma` line.
     Pragma,
 }
 
-#[derive(Clone, Debug)]
-pub struct Token {
-    pub kind: Kind,
-    pub text: Arc<str>,
-    pub space: bool,
-    pub bol: bool,
-    pub hide: HideSet,
-    pub loc: Loc,
+/// A token: a slice of the source text.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Token<'a>(pub &'a str);
+
+impl<'a> Token<'a> {
+    pub fn text(self) -> &'a str {
+        self.0
+    }
+
+    /// The kind, found by scanning the slice.
+    pub fn kind(self) -> Kind {
+        classify(self.0)
+    }
+
+    pub fn is_ident(self) -> bool {
+        self.kind() == Kind::Ident
+    }
+
+    pub fn is_number(self) -> bool {
+        self.kind() == Kind::Number
+    }
+
+    pub fn is_string(self) -> bool {
+        self.kind() == Kind::Str
+    }
+
+    pub fn is_char(self) -> bool {
+        self.kind() == Kind::Char
+    }
+
+    pub fn is_punct(self) -> bool {
+        self.kind() == Kind::Punct
+    }
+
+    pub fn is_newline(self) -> bool {
+        self.0 == "\n"
+    }
+
+    /// Is this the punctuator `p`?
+    pub fn is(self, p: &str) -> bool {
+        self.0 == p && self.is_punct()
+    }
+
+    /// Does `next` start exactly where this token ends (no space or comment between)?
+    pub fn touches(self, next: Token) -> bool {
+        self.0.as_ptr() as usize + self.0.len() == next.0.as_ptr() as usize
+    }
 }
 
-impl Token {
-    pub fn new(kind: Kind, text: &str, loc: Loc) -> Token {
-        Token { kind, text: text.into(), space: false, bol: false, hide: None, loc }
+/// The kind of a token's text.
+pub fn classify(s: &str) -> Kind {
+    if s.is_empty() {
+        return Kind::Placemarker;
+    }
+    if s == "\n" {
+        return Kind::Newline;
+    }
+    let (k, len) = scan_token(s.as_bytes(), 0, true, true);
+    if len == s.len() {
+        k
+    } else if s.starts_with("#pragma") || s.starts_with("#ident") {
+        Kind::Pragma
+    } else {
+        Kind::Other
+    }
+}
+
+/// The text of a file after translation phases 1 and 2 (trigraphs, line
+/// splices), with line numbers recoverable for slices of it.
+pub struct SourceText {
+    text: String,
+    newlines: Vec<u32>,
+    splices: Vec<u32>,
+}
+
+impl SourceText {
+    pub fn new(src: &str, dialect: Dialect) -> SourceText {
+        let tri;
+        let raw: &[u8] = if dialect.trigraphs {
+            tri = replace_trigraphs(src.as_bytes());
+            &tri
+        } else {
+            src.as_bytes()
+        };
+        let mut b: Vec<u8> = Vec::with_capacity(raw.len() + 1);
+        let mut splices: Vec<u32> = Vec::new();
+        let mut i = 0;
+        while i < raw.len() {
+            let c = raw[i];
+            if c == b'\\' {
+                let mut j = i + 1;
+                while j < raw.len() && (raw[j] == b' ' || raw[j] == b'\t') {
+                    j += 1;
+                }
+                if j + 1 < raw.len() && raw[j] == b'\r' && raw[j + 1] == b'\n' {
+                    j += 1;
+                }
+                if j < raw.len() && raw[j] == b'\n' {
+                    splices.push(b.len() as u32);
+                    i = j + 1;
+                    continue;
+                }
+            }
+            if c == b'\r' && i + 1 < raw.len() && raw[i + 1] == b'\n' {
+                i += 1;
+                continue;
+            }
+            b.push(c);
+            i += 1;
+        }
+        if b.last() != Some(&b'\n') {
+            b.push(b'\n');
+        }
+        let newlines = b.iter().enumerate().filter(|(_, c)| **c == b'\n').map(|(k, _)| k as u32).collect();
+        // Non-UTF-8 bytes become U+FFFD; the text is then valid for slicing.
+        let text = match String::from_utf8(b) {
+            Ok(s) => s,
+            Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+        };
+        SourceText { text, newlines, splices }
     }
 
-    pub fn is(&self, p: &str) -> bool {
-        self.kind == Kind::Punct && &*self.text == p
+    pub fn text(&self) -> &str {
+        &self.text
     }
 
-    /// `#`, or its digraph `%:`.
-    pub fn is_hash(&self) -> bool {
-        self.kind == Kind::Punct && (&*self.text == "#" || &*self.text == "%:")
+    /// Where `t` starts in the text.
+    pub fn offset(&self, t: Token) -> usize {
+        t.0.as_ptr() as usize - self.text.as_ptr() as usize
     }
 
-    /// `##`, or its digraph `%:%:`.
-    pub fn is_hashhash(&self) -> bool {
-        self.kind == Kind::Punct && (&*self.text == "##" || &*self.text == "%:%:")
+    /// The 1-based physical line `t` starts on (counting spliced lines).
+    pub fn line(&self, t: Token) -> u32 {
+        let off = self.offset(t) as u32;
+        (1 + self.newlines.partition_point(|n| *n < off) + self.splices.partition_point(|s| *s <= off)) as u32
     }
+}
 
-    pub fn is_ident(&self, s: &str) -> bool {
-        self.kind == Kind::Ident && &*self.text == s
-    }
+/// The parts of the language that change how text is split into tokens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Dialect {
+    /// C23: digit separators (`1'000`) and `::` as a token.
+    pub c23: bool,
+    /// ISO C before C23 (`-std=c11`): `??=` and the other trigraphs are replaced.
+    pub trigraphs: bool,
 }
 
 const PUNCTS: &[&str] = &[
@@ -156,15 +273,6 @@ fn scan_quoted(b: &[u8], q: usize, start: usize) -> (Kind, usize) {
     if start < q { (Kind::Ident, q) } else { (Kind::Other, q + 1) }
 }
 
-/// The parts of the language that change how text is split into tokens.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Dialect {
-    /// C23: digit separators (`1'000`) and `::` as a token.
-    pub c23: bool,
-    /// ISO C before C23 (`-std=c11`): `??=` and the other trigraphs are replaced.
-    pub trigraphs: bool,
-}
-
 /// Translation phase 1: `??=` is `#`, and so on.
 fn replace_trigraphs(b: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(b.len());
@@ -195,83 +303,24 @@ fn replace_trigraphs(b: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Lex a whole file. Every line, including the last, ends in a `Newline`.
-pub fn lex(src: &str, file: FileId, dialect: Dialect) -> Vec<Token> {
-    let c23 = dialect.c23;
-    let tri;
-    let raw: &[u8] = if dialect.trigraphs {
-        tri = replace_trigraphs(src.as_bytes());
-        &tri
-    } else {
-        src.as_bytes()
-    };
-    // Phase 2: splice lines.
-    let mut b: Vec<u8> = Vec::with_capacity(raw.len() + 1);
-    let mut splices: Vec<usize> = Vec::new();
-    let mut i = 0;
-    while i < raw.len() {
-        let c = raw[i];
-        if c == b'\\' {
-            let mut j = i + 1;
-            while j < raw.len() && (raw[j] == b' ' || raw[j] == b'\t') {
-                j += 1;
-            }
-            if j + 1 < raw.len() && raw[j] == b'\r' && raw[j + 1] == b'\n' {
-                j += 1;
-            }
-            if j < raw.len() && raw[j] == b'\n' {
-                splices.push(b.len());
-                i = j + 1;
-                continue;
-            }
-        }
-        if c == b'\r' && i + 1 < raw.len() && raw[i + 1] == b'\n' {
-            i += 1;
-            continue;
-        }
-        b.push(c);
-        i += 1;
-    }
-    if b.last() != Some(&b'\n') {
-        b.push(b'\n');
-    }
-    let newlines: Vec<usize> = b.iter().enumerate().filter(|(_, c)| **c == b'\n').map(|(k, _)| k).collect();
-    let (mut ni, mut si) = (0usize, 0usize);
-    let mut line_at = |off: usize| -> u32 {
-        while ni < newlines.len() && newlines[ni] < off {
-            ni += 1;
-        }
-        while si < splices.len() && splices[si] <= off {
-            si += 1;
-        }
-        (1 + ni + si) as u32
-    };
-
+/// Lex the text: every line, including the last, ends in a `Newline` token.
+pub fn lex_tokens(src: &SourceText, dialect: Dialect) -> Vec<Token<'_>> {
+    let b = src.text.as_bytes();
     let n = b.len();
     let mut out: Vec<Token> = Vec::new();
-    let mut space = false;
-    let mut bol = true;
     let mut i = 0;
     while i < n {
         let c = b[i];
         match c {
             b'\n' => {
-                let mut t = Token::new(Kind::Newline, "\n", Loc { file, line: line_at(i) });
-                t.bol = bol;
-                out.push(t);
-                bol = true;
-                space = false;
+                out.push(Token(&src.text[i..i + 1]));
                 i += 1;
             }
-            b' ' | b'\t' | 0x0b | 0x0c | b'\r' => {
-                space = true;
-                i += 1;
-            }
+            b' ' | b'\t' | 0x0b | 0x0c | b'\r' => i += 1,
             b'/' if i + 1 < n && b[i + 1] == b'/' => {
                 while i < n && b[i] != b'\n' {
                     i += 1;
                 }
-                space = true;
             }
             b'/' if i + 1 < n && b[i + 1] == b'*' => {
                 i += 2;
@@ -279,24 +328,15 @@ pub fn lex(src: &str, file: FileId, dialect: Dialect) -> Vec<Token> {
                     i += 1;
                 }
                 i = (i + 2).min(n);
-                space = true;
             }
             _ => {
                 let k = out.len();
+                let at_bol_hash = |t: Token| t.is_hash() && (k < 3 || out[k - 3].is_newline());
                 let header_ok = k >= 2
-                    && ((out[k - 1].kind == Kind::Ident
-                        && matches!(&*out[k - 1].text, "include" | "include_next" | "import" | "embed")
-                        && out[k - 2].is_hash()
-                        && out[k - 2].bol)
-                        || (out[k - 1].is("(") && matches!(&*out[k - 2].text, "__has_include" | "__has_include_next" | "__has_embed") && out[k - 2].kind == Kind::Ident));
-                let (kind, end) = scan_token(&b, i, header_ok, c23);
-                let text = String::from_utf8_lossy(&b[i..end]);
-                let mut t = Token::new(kind, &text, Loc { file, line: line_at(i) });
-                t.space = space;
-                t.bol = bol;
-                out.push(t);
-                bol = false;
-                space = false;
+                    && ((matches!(out[k - 1].0, "include" | "include_next" | "import" | "embed") && at_bol_hash(out[k - 2]))
+                        || (out[k - 1].is("(") && matches!(out[k - 2].0, "__has_include" | "__has_include_next" | "__has_embed")));
+                let (_, end) = scan_token(b, i, header_ok, dialect.c23);
+                out.push(Token(&src.text[i..end]));
                 i = end;
             }
         }
@@ -304,13 +344,9 @@ pub fn lex(src: &str, file: FileId, dialect: Dialect) -> Vec<Token> {
     out
 }
 
-/// Lex a short piece of text (a `-D` value, a pasted token, a `_Pragma`
-/// string) as a single line, without the final `Newline`.
-pub fn lex_line(src: &str, file: FileId, dialect: Dialect) -> Vec<Token> {
-    let mut v = lex(src, file, dialect);
-    while v.last().map(|t| t.kind == Kind::Newline).unwrap_or(false) {
-        v.pop();
+impl Token<'_> {
+    /// `#`, or its digraph `%:`.
+    pub fn is_hash(self) -> bool {
+        matches!(self.0, "#" | "%:")
     }
-    v.retain(|t| t.kind != Kind::Newline);
-    v
 }

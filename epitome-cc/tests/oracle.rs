@@ -2,7 +2,7 @@
 //! and the system headers assume). The comparison is of token streams, not
 //! text: spacing and blank lines are not compared. Skipped if `gcc` is missing.
 
-use epitome_cc::lexer::{Dialect, Kind, lex};
+use epitome_cc::lexer::{Dialect, Kind, SourceText, lex_tokens};
 use epitome_cc::pp::{Options, Preprocessor, Std, render};
 use std::path::PathBuf;
 use std::process::Command;
@@ -12,7 +12,8 @@ fn gcc_ok() -> bool {
 }
 
 fn tokens(text: &str) -> Vec<String> {
-    lex(text, 0, Dialect::default()).into_iter().filter(|t| t.kind != Kind::Newline).map(|t| t.text.to_string()).collect()
+    let src = SourceText::new(text, Dialect::default());
+    lex_tokens(&src, Dialect::default()).into_iter().filter(|t| t.kind() != Kind::Newline).map(|t| t.text().to_string()).collect()
 }
 
 fn scratch(name: &str) -> PathBuf {

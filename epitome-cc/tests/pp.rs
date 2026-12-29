@@ -179,3 +179,68 @@ fn has_attribute_and_builtin() {
     let (out, _) = run("#if __has_attribute(noreturn) && __has_attribute(__noreturn__) && !__has_attribute(nonesuch)\nattr\n#endif\n#if __has_builtin(__builtin_expect)\nbuiltin\n#endif\n#ifdef __has_include\nhas_include\n#endif\n");
     assert_eq!(out, "attr\nbuiltin\nhas_include\n");
 }
+
+mod lexer {
+    use epitome_cc::lexer::{Dialect, Kind, SourceText, Token, lex_tokens};
+
+    fn lex<'a>(src: &'a SourceText, d: Dialect) -> Vec<Token<'a>> {
+        lex_tokens(src, d).into_iter().filter(|t| !t.is_newline()).collect()
+    }
+
+    #[test]
+    fn tokens_are_slices_of_the_source() {
+        let st = SourceText::new("int x = 0x1p-3 + L\"s\"; // c\n", Dialect::default());
+        let toks = lex(&st, Dialect::default());
+        let spelled: Vec<&str> = toks.iter().map(|t| t.text()).collect();
+        assert_eq!(spelled, ["int", "x", "=", "0x1p-3", "+", "L\"s\"", ";"]);
+        let kinds: Vec<Kind> = toks.iter().map(|t| t.kind()).collect();
+        assert_eq!(kinds, [Kind::Ident, Kind::Ident, Kind::Punct, Kind::Number, Kind::Punct, Kind::Str, Kind::Punct]);
+        // A slice of the text itself, not a copy.
+        let base = st.text().as_ptr() as usize;
+        assert!(toks.iter().all(|t| (t.0.as_ptr() as usize) >= base && (t.0.as_ptr() as usize) < base + st.text().len()));
+    }
+
+    #[test]
+    fn touching_comes_from_addresses() {
+        let st = SourceText::new("a+b + c/**/d x->y\n", Dialect::default());
+        let t = lex(&st, Dialect::default());
+        assert!(t[0].touches(t[1]) && t[1].touches(t[2])); // a+b
+        assert!(!t[2].touches(t[3])); // b +
+        assert!(!t[4].touches(t[5])); // c /**/ d: a comment between is not touching
+        assert!(t[6].touches(t[7]) && t[7].touches(t[8])); // x->y: `->` is one token
+        assert_eq!(t[7].text(), "->");
+    }
+
+    #[test]
+    fn line_numbers_count_splices() {
+        let st = SourceText::new("a\nb \\\nc d\ne\n", Dialect::default());
+        let t = lex(&st, Dialect::default());
+        let lines: Vec<u32> = t.iter().map(|t| st.line(*t)).collect();
+        assert_eq!(lines, [1, 2, 3, 3, 4]);
+    }
+
+    #[test]
+    fn dialect_changes_tokens() {
+        let c17 = Dialect::default();
+        let c23 = Dialect { c23: true, trigraphs: false };
+        let s = SourceText::new("1'000 a::b\n", c23);
+        let t: Vec<&str> = lex(&s, c23).iter().map(|t| t.text()).collect();
+        assert_eq!(t, ["1'000", "a", "::", "b"]);
+        let s = SourceText::new("a::b\n", c17);
+        let t: Vec<&str> = lex(&s, c17).iter().map(|t| t.text()).collect();
+        assert_eq!(t, ["a", ":", ":", "b"]);
+        let tri = Dialect { c23: false, trigraphs: true };
+        let s = SourceText::new("??=define X ??( ??)\n", tri);
+        assert_eq!(s.text(), "#define X [ ]\n");
+    }
+
+    #[test]
+    fn header_names_only_where_they_can_be() {
+        let d = Dialect::default();
+        let s = SourceText::new("#include <a/b.h>\nx < y > z\n#if __has_include(<q.h>)\n#endif\n", d);
+        let t: Vec<(String, Kind)> = lex(&s, d).iter().map(|t| (t.text().to_string(), t.kind())).collect();
+        assert!(t.contains(&("<a/b.h>".to_string(), Kind::HeaderName)));
+        assert!(t.contains(&("<q.h>".to_string(), Kind::HeaderName)));
+        assert!(t.contains(&("<".to_string(), Kind::Punct)));
+    }
+}

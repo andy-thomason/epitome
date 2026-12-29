@@ -1,7 +1,8 @@
 //! The expression of `#if`: integer arithmetic in `intmax_t` and
 //! `uintmax_t` (64 bits).
 
-use crate::lexer::{Kind, Token};
+use super::token::PpToken;
+use crate::lexer::Kind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Val {
@@ -19,7 +20,7 @@ impl Val {
     }
 }
 
-pub fn evaluate(toks: &[Token], c23: bool) -> Result<Val, String> {
+pub fn evaluate(toks: &[PpToken], c23: bool) -> Result<Val, String> {
     if toks.is_empty() {
         return Err("#if with no expression".into());
     }
@@ -32,7 +33,7 @@ pub fn evaluate(toks: &[Token], c23: bool) -> Result<Val, String> {
 }
 
 struct Parser<'a> {
-    t: &'a [Token],
+    t: &'a [PpToken],
     pos: usize,
     c23: bool,
 }
@@ -54,7 +55,7 @@ fn prec(op: &str) -> Option<u8> {
 }
 
 impl<'a> Parser<'a> {
-    fn peek(&self) -> Option<&'a Token> {
+    fn peek(&self) -> Option<&'a PpToken> {
         self.t.get(self.pos)
     }
 

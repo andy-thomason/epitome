@@ -1,7 +1,8 @@
 //! Macro expansion: Prosser's algorithm with hide sets.
 
 use super::{Builtin, Macro, Preprocessor};
-use crate::lexer::{HideSet, Kind, Token, lex_line, scan_token};
+use super::token::{HideSet, PpToken, lex_line};
+use crate::lexer::{Kind, scan_token};
 use crate::source::Loc;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -35,14 +36,14 @@ fn hs_intersect(a: &HideSet, b: &HideSet) -> HideSet {
     }
 }
 
-fn placemarker(like: &Token) -> Token {
-    let mut t = Token::new(Kind::Placemarker, "", like.loc);
+fn placemarker(like: &PpToken) -> PpToken {
+    let mut t = PpToken::new(Kind::Placemarker, "", like.loc);
     t.space = like.space;
     t
 }
 
 /// `#x`: the argument's spelling as a string literal.
-fn stringize(toks: &[Token], hash: &Token) -> Token {
+fn stringize(toks: &[PpToken], hash: &PpToken) -> PpToken {
     let mut s = String::from("\"");
     let mut first = true;
     for t in toks.iter().filter(|t| t.kind != Kind::Placemarker) {
@@ -62,14 +63,14 @@ fn stringize(toks: &[Token], hash: &Token) -> Token {
         }
     }
     s.push('"');
-    let mut t = Token::new(Kind::Str, &s, hash.loc);
+    let mut t = PpToken::new(Kind::Str, &s, hash.loc);
     t.space = hash.space;
     t
 }
 
 /// Replace `__VA_OPT__ ( ... )` by its contents if there are variable
 /// arguments, and by a placemarker if not.
-fn apply_va_opt(body: &[Token], present: bool) -> Vec<Token> {
+fn apply_va_opt(body: &[PpToken], present: bool) -> Vec<PpToken> {
     let mut out = Vec::with_capacity(body.len());
     let mut i = 0;
     while i < body.len() {
@@ -89,7 +90,7 @@ fn apply_va_opt(body: &[Token], present: bool) -> Vec<Token> {
                 j += 1;
             }
             if present && j > i + 2 {
-                let mut inner: Vec<Token> = body[i + 2..j.min(body.len())].to_vec();
+                let mut inner: Vec<PpToken> = body[i + 2..j.min(body.len())].to_vec();
                 inner[0].space = t.space;
                 out.extend(inner);
             } else {
@@ -106,7 +107,7 @@ fn apply_va_opt(body: &[Token], present: bool) -> Vec<Token> {
 
 impl Preprocessor {
     /// The next token of the output, with macros expanded.
-    pub(crate) fn next_output(&mut self) -> Option<Token> {
+    pub(crate) fn next_output(&mut self) -> Option<PpToken> {
         let mut t = self.next_expanded()?;
         if std::mem::take(&mut self.carry_space) {
             t.space = true;
@@ -117,7 +118,7 @@ impl Preprocessor {
         Some(t)
     }
 
-    fn next_expanded(&mut self) -> Option<Token> {
+    fn next_expanded(&mut self) -> Option<PpToken> {
         loop {
             let t = match self.pending.pop() {
                 Some(t) => t,
@@ -176,7 +177,7 @@ impl Preprocessor {
         }
     }
 
-    fn push_expansion(&mut self, mut body: Vec<Token>, name: &Token) {
+    fn push_expansion(&mut self, mut body: Vec<PpToken>, name: &PpToken) {
         if body.is_empty() {
             self.carry_space |= name.space;
             self.carry_bol |= name.bol;
@@ -189,7 +190,7 @@ impl Preprocessor {
     }
 
     /// Expand a list of tokens on their own, as for a macro argument.
-    pub(crate) fn expand_list(&mut self, toks: Vec<Token>) -> Vec<Token> {
+    pub(crate) fn expand_list(&mut self, toks: Vec<PpToken>) -> Vec<PpToken> {
         let saved = std::mem::take(&mut self.pending);
         let fe = std::mem::replace(&mut self.file_enabled, false);
         self.pending = toks.into_iter().rev().collect();
@@ -203,7 +204,7 @@ impl Preprocessor {
     }
 
     /// A token from what is pending or the file, with no directives.
-    pub(crate) fn read_raw(&mut self) -> Option<Token> {
+    pub(crate) fn read_raw(&mut self) -> Option<PpToken> {
         if let Some(t) = self.pending.pop() {
             return Some(t);
         }
@@ -230,7 +231,7 @@ impl Preprocessor {
 
     /// If the function-like macro `name` is followed by `(`, read the
     /// arguments, as raw token lists, and the closing parenthesis.
-    fn invocation(&mut self, name: &Token, m: &Macro) -> Option<(Vec<Vec<Token>>, Token)> {
+    fn invocation(&mut self, name: &PpToken, m: &Macro) -> Option<(Vec<Vec<PpToken>>, PpToken)> {
         if !self.peek_lparen() {
             return None;
         }
@@ -240,7 +241,7 @@ impl Preprocessor {
             }
         }
         let np = m.params.len();
-        let mut args: Vec<Vec<Token>> = vec![Vec::new()];
+        let mut args: Vec<Vec<PpToken>> = vec![Vec::new()];
         let mut depth = 1;
         let mut newline = false;
         let rp;
@@ -300,17 +301,17 @@ impl Preprocessor {
     /// One operand of the body at `i`: a stringized or substituted
     /// parameter, or the token itself. `raw` leaves the argument unexpanded
     /// (next to `##`). Returns the tokens and the index after the operand.
-    fn item(&mut self, m: &Macro, body: &[Token], i: usize, args: &[Vec<Token>], cache: &mut Vec<Option<Vec<Token>>>, raw: bool) -> (Vec<Token>, usize) {
+    fn item(&mut self, m: &Macro, body: &[PpToken], i: usize, args: &[Vec<PpToken>], cache: &mut Vec<Option<Vec<PpToken>>>, raw: bool) -> (Vec<PpToken>, usize) {
         let t = &body[i];
         if m.func {
             if t.is_hash() && i + 1 < body.len() {
                 if let Some(p) = m.param_index(&body[i + 1]) {
-                    let a: &[Token] = args.get(p).map(|v| v.as_slice()).unwrap_or(&[]);
+                    let a: &[PpToken] = args.get(p).map(|v| v.as_slice()).unwrap_or(&[]);
                     return (vec![stringize(a, t)], i + 2);
                 }
             }
             if let Some(p) = m.param_index(t) {
-                let a: &[Token] = args.get(p).map(|v| v.as_slice()).unwrap_or(&[]);
+                let a: &[PpToken] = args.get(p).map(|v| v.as_slice()).unwrap_or(&[]);
                 let mut v = if raw {
                     if a.is_empty() { vec![placemarker(t)] } else { a.to_vec() }
                 } else {
@@ -332,7 +333,7 @@ impl Preprocessor {
         (vec![t.clone()], i + 1)
     }
 
-    fn paste(&mut self, mut lhs: Vec<Token>, rhs: Vec<Token>, at: &Token) -> Vec<Token> {
+    fn paste(&mut self, mut lhs: Vec<PpToken>, rhs: Vec<PpToken>, at: &PpToken) -> Vec<PpToken> {
         if lhs.is_empty() {
             return rhs;
         }
@@ -350,7 +351,7 @@ impl Preprocessor {
             let text = format!("{}{}", l.text, r0.text);
             let (kind, len) = scan_token(text.as_bytes(), 0, false, self.opts.std.c23());
             if len == text.len() {
-                let mut t = Token::new(kind, &text, l.loc);
+                let mut t = PpToken::new(kind, &text, l.loc);
                 t.space = l.space;
                 t.hide = hs_intersect(&l.hide, &r0.hide);
                 lhs.push(t);
@@ -368,17 +369,17 @@ impl Preprocessor {
 
     /// The replacement of macro `m`: parameters replaced, `#` and `##` done.
     /// The result is not yet rescanned.
-    fn substitute(&mut self, m: &Arc<Macro>, name: &Token, args: Vec<Vec<Token>>, hs: &HideSet) -> Vec<Token> {
+    fn substitute(&mut self, m: &Arc<Macro>, name: &PpToken, args: Vec<Vec<PpToken>>, hs: &HideSet) -> Vec<PpToken> {
         let np = m.params.len();
         let va_present = m.variadic && args.get(np).map_or(false, |a| !a.is_empty());
-        let mut body: Vec<Token> = if m.variadic { apply_va_opt(&m.body, va_present) } else { m.body.clone() };
+        let mut body: Vec<PpToken> = if m.variadic { apply_va_opt(&m.body, va_present) } else { m.body.clone() };
         // Tokens of the body are, for `__LINE__`, at the place the macro was used.
         for t in body.iter_mut() {
             t.loc = name.loc;
         }
         let n = body.len();
-        let mut cache: Vec<Option<Vec<Token>>> = Vec::new();
-        let mut out: Vec<Token> = Vec::with_capacity(n);
+        let mut cache: Vec<Option<Vec<PpToken>>> = Vec::new();
+        let mut out: Vec<PpToken> = Vec::with_capacity(n);
         let mut i = 0;
         while i < n {
             let extent = if m.func && body[i].is_hash() && i + 1 < n && m.param_index(&body[i + 1]).is_some() { i + 2 } else { i + 1 };
@@ -417,16 +418,16 @@ impl Preprocessor {
         out
     }
 
-    fn builtin(&mut self, b: Builtin, t: &Token) -> Token {
+    fn builtin(&mut self, b: Builtin, t: &PpToken) -> PpToken {
         let loc = t.loc;
         match b {
-            Builtin::Line => Token::new(Kind::Number, &t.loc.line.to_string(), loc),
+            Builtin::Line => PpToken::new(Kind::Number, &t.loc.line.to_string(), loc),
             Builtin::Counter => {
                 let v = self.counter;
                 self.counter += 1;
-                Token::new(Kind::Number, &v.to_string(), loc)
+                PpToken::new(Kind::Number, &v.to_string(), loc)
             }
-            Builtin::IncludeLevel => Token::new(Kind::Number, &(self.frames.len().saturating_sub(1)).to_string(), loc),
+            Builtin::IncludeLevel => PpToken::new(Kind::Number, &(self.frames.len().saturating_sub(1)).to_string(), loc),
             Builtin::File | Builtin::BaseFile => {
                 let name: String = if b == Builtin::File { self.frames.last().map(|f| f.name.to_string()).unwrap_or_default() } else { self.base_file.to_string() };
                 let mut s = String::from("\"");
@@ -437,20 +438,20 @@ impl Preprocessor {
                     s.push(ch);
                 }
                 s.push('"');
-                Token::new(Kind::Str, &s, loc)
+                PpToken::new(Kind::Str, &s, loc)
             }
             Builtin::Date | Builtin::Time => {
                 let secs = std::env::var("SOURCE_DATE_EPOCH").ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0));
                 let (y, mo, d, h, mi, s) = civil(secs);
                 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
                 let text = if b == Builtin::Date { format!("\"{} {:2} {}\"", MONTHS[(mo - 1) as usize], d, y) } else { format!("\"{:02}:{:02}:{:02}\"", h, mi, s) };
-                Token::new(Kind::Str, &text, loc)
+                PpToken::new(Kind::Str, &text, loc)
             }
         }
     }
 
     /// `defined X` or `defined(X)`, in an `#if`.
-    pub(crate) fn do_defined(&mut self, at: &Token) -> Token {
+    pub(crate) fn do_defined(&mut self, at: &PpToken) -> PpToken {
         let mut t = self.pending.pop();
         let paren = t.as_ref().map_or(false, |x| x.is("("));
         if paren {
@@ -466,11 +467,11 @@ impl Preprocessor {
         if paren && !self.pending.pop().map_or(false, |x| x.is(")")) {
             self.error(at.loc, "missing ')' after \"defined\"");
         }
-        Token::new(Kind::Number, if v { "1" } else { "0" }, at.loc)
+        PpToken::new(Kind::Number, if v { "1" } else { "0" }, at.loc)
     }
 
     /// The tokens inside a parenthesis group that starts the pending tokens.
-    fn paren_group(&mut self, at: &Token) -> Option<Vec<Token>> {
+    fn paren_group(&mut self, at: &PpToken) -> Option<Vec<PpToken>> {
         let first = self.pending.pop();
         if !first.as_ref().map_or(false, |t| t.is("(")) {
             self.error(at.loc, format!("missing '(' after \"{}\"", at.text));
@@ -496,7 +497,7 @@ impl Preprocessor {
     }
 
     /// `__has_include(...)`, `__has_attribute(...)` and friends, in an `#if`.
-    pub(crate) fn do_has(&mut self, at: &Token) -> Option<Token> {
+    pub(crate) fn do_has(&mut self, at: &PpToken) -> Option<PpToken> {
         let kind = match &*at.text {
             "__has_include" | "__has_include_next" => "include",
             "__has_attribute" | "__has_cpp_attribute" => "attribute",
@@ -520,7 +521,7 @@ impl Preprocessor {
             let name: String = group.iter().map(|t| &*t.text).collect::<String>();
             self.has_value(kind, &name)
         };
-        Some(Token::new(Kind::Number, &value, at.loc))
+        Some(PpToken::new(Kind::Number, &value, at.loc))
     }
 
     /// What `__has_attribute`, `__has_c_attribute` or `__has_builtin` says of `name`,
@@ -549,7 +550,7 @@ impl Preprocessor {
     }
 
     /// The `_Pragma("...")` operator: a pragma line in the output.
-    fn do_pragma_op(&mut self, at: &Token) -> Option<Token> {
+    fn do_pragma_op(&mut self, at: &PpToken) -> Option<PpToken> {
         // `_Pragma` must be followed by `( string )`; otherwise it is an identifier.
         let mut got = Vec::new();
         let mut ok = false;

@@ -2,14 +2,15 @@
 
 use super::eval;
 use super::{Cond, Frame, Macro, Preprocessor};
-use crate::lexer::{Kind, Token, lex};
+use super::token::{PpToken, lex};
+use crate::lexer::Kind;
 use crate::source::Loc;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 impl Preprocessor {
     /// The rest of the line after the directive's `#`, with its `Newline` consumed.
-    fn read_line(&mut self) -> Vec<Token> {
+    fn read_line(&mut self) -> Vec<PpToken> {
         let fr = self.frames.last_mut().unwrap();
         let mut v = Vec::new();
         while fr.pos < fr.toks.len() {
@@ -26,7 +27,7 @@ impl Preprocessor {
 
     /// Carry out the directive whose `#` is `hash`. A `#pragma` that is
     /// passed on comes back as a token.
-    pub(crate) fn directive(&mut self, hash: Token) -> Option<Token> {
+    pub(crate) fn directive(&mut self, hash: PpToken) -> Option<PpToken> {
         let line = self.read_line();
         let loc = hash.loc;
         let first = line.first()?;
@@ -76,7 +77,7 @@ impl Preprocessor {
             }
             "pragma" => return self.do_pragma(rest, loc),
             "ident" | "sccs" => {
-                let mut t = Token::new(Kind::Pragma, &format!("#ident {}", join(rest)), loc);
+                let mut t = PpToken::new(Kind::Pragma, &format!("#ident {}", join(rest)), loc);
                 t.bol = true;
                 return Some(t);
             }
@@ -89,7 +90,7 @@ impl Preprocessor {
 
     // ---- #define ----
 
-    pub(crate) fn define_macro(&mut self, line: &[Token], loc: Loc) {
+    pub(crate) fn define_macro(&mut self, line: &[PpToken], loc: Loc) {
         let Some(nt) = line.first() else {
             self.error(loc, "no macro name given in #define directive");
             return;
@@ -165,7 +166,7 @@ impl Preprocessor {
                 }
             }
         }
-        let mut body: Vec<Token> = line[i..].to_vec();
+        let mut body: Vec<PpToken> = line[i..].to_vec();
         for t in body.iter_mut() {
             t.bol = false;
         }
@@ -201,7 +202,7 @@ impl Preprocessor {
 
     // ---- conditionals ----
 
-    fn eval_if(&mut self, line: &[Token], loc: Loc) -> bool {
+    fn eval_if(&mut self, line: &[PpToken], loc: Loc) -> bool {
         self.in_if = true;
         let toks = self.expand_list(line.to_vec());
         self.in_if = false;
@@ -224,7 +225,7 @@ impl Preprocessor {
     /// Skip lines until the directive that ends the group: an `#elif` or
     /// `#else` if `branches`, or the `#endif`. Nested conditionals are
     /// skipped whole.
-    fn skip_group(&mut self, branches: bool) -> Option<(Arc<str>, Vec<Token>)> {
+    fn skip_group(&mut self, branches: bool) -> Option<(Arc<str>, Vec<PpToken>)> {
         let mut depth = 0;
         let elifdef = self.opts.std.elifdef();
         loop {
@@ -339,9 +340,9 @@ impl Preprocessor {
 
     /// The file named by the operands of `#include`: its name and whether
     /// it was written `<...>`.
-    pub(crate) fn include_target(&mut self, toks: &[Token]) -> Option<(String, bool)> {
+    pub(crate) fn include_target(&mut self, toks: &[PpToken]) -> Option<(String, bool)> {
         let first = toks.first()?;
-        let direct = |t: &Token| -> Option<(String, bool)> {
+        let direct = |t: &PpToken| -> Option<(String, bool)> {
             match t.kind {
                 Kind::HeaderName => Some((t.text[1..t.text.len() - 1].to_string(), true)),
                 Kind::Str if t.text.starts_with('"') => Some((t.text[1..t.text.len() - 1].to_string(), false)),
@@ -412,7 +413,7 @@ impl Preprocessor {
         None
     }
 
-    fn do_include(&mut self, rest: &[Token], next: bool, loc: Loc) {
+    fn do_include(&mut self, rest: &[PpToken], next: bool, loc: Loc) {
         let Some((name, angled)) = self.include_target(rest) else {
             self.error(loc, "#include expects \"FILENAME\" or <FILENAME>");
             return;
@@ -461,7 +462,7 @@ impl Preprocessor {
 
     // ---- #line ----
 
-    fn do_line(&mut self, rest: &[Token], loc: Loc) {
+    fn do_line(&mut self, rest: &[PpToken], loc: Loc) {
         self.in_if = false;
         let toks = self.expand_list(rest.to_vec());
         let Some(n) = toks.first().filter(|t| t.kind == Kind::Number).and_then(|t| t.text.parse::<i64>().ok()) else {
@@ -473,7 +474,7 @@ impl Preprocessor {
     }
 
     /// `# 33 "file" flags`, as in preprocessed output.
-    fn linemarker(&mut self, line: &[Token], loc: Loc) {
+    fn linemarker(&mut self, line: &[PpToken], loc: Loc) {
         let Some(n) = line[0].text.parse::<i64>().ok() else {
             self.error(loc, format!("\"{}\" after # is not a positive integer", line[0].text));
             return;
@@ -492,7 +493,7 @@ impl Preprocessor {
 
     // ---- #pragma ----
 
-    pub(crate) fn pragma_token(&mut self, toks: &[Token], loc: Loc) -> Token {
+    pub(crate) fn pragma_token(&mut self, toks: &[PpToken], loc: Loc) -> PpToken {
         let mut s = String::from("#pragma");
         for (i, t) in toks.iter().enumerate() {
             if i == 0 || t.space {
@@ -500,12 +501,12 @@ impl Preprocessor {
             }
             s.push_str(&t.text);
         }
-        let mut p = Token::new(Kind::Pragma, &s, loc);
+        let mut p = PpToken::new(Kind::Pragma, &s, loc);
         p.bol = true;
         p
     }
 
-    fn do_pragma(&mut self, rest: &[Token], loc: Loc) -> Option<Token> {
+    fn do_pragma(&mut self, rest: &[PpToken], loc: Loc) -> Option<PpToken> {
         let first = rest.first();
         match first.map(|t| &*t.text) {
             Some("once") => {
@@ -543,7 +544,7 @@ impl Preprocessor {
     }
 }
 
-fn join(toks: &[Token]) -> String {
+fn join(toks: &[PpToken]) -> String {
     let mut s = String::new();
     for (i, t) in toks.iter().enumerate() {
         if i > 0 && t.space {
@@ -572,7 +573,7 @@ fn unquote(s: &str) -> String {
 
 /// If the whole file is `#ifndef X ... #endif` with nothing outside, return
 /// `X`: including the file again is a no-op while `X` is defined.
-fn detect_guard(toks: &[Token]) -> Option<Arc<str>> {
+fn detect_guard(toks: &[PpToken]) -> Option<Arc<str>> {
     let mut i = 0;
     let mut state = 0; // 0: before #ifndef, 1: inside, 2: after the matching #endif
     let mut depth = 0;

@@ -403,6 +403,11 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                         return t;
                     }
                 }
+                // (The impl's own has its arguments already: `T::R<'a>`
+                // as `Self::F` is not `R` written without `'a`.)
+                if let Some(t) = self.own_impl_assoc(base, name, last) {
+                    return t;
+                }
                 let t = self.assoc_of(base, name, last);
                 self.gat_args(t, last)
             }
@@ -470,6 +475,30 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
         self.tcx.mk(TyKind::Projection(assoc, l))
     }
 
+    /// `Self::name` in an impl that defines it: that definition.
+    fn own_impl_assoc(&mut self, base: &Res, name: &str, seg: Option<NodeId>) -> Option<Ty> {
+        let Res::SelfTy(f, n) = base else { return None };
+        let at = (self.k, *f, *n);
+        self.self_ty_at(&at)?;
+        let d = *self.tcx.def_at.get(&at)?;
+        if self.env.r.defs[d.0 as usize].kind != DefKind::Impl {
+            return None;
+        }
+        let m = self.env.r.defs[d.0 as usize].module.or_else(|| self.impl_module(d))?;
+        let Some(Res::Def(a)) = self.env.r.lookup(m, name, Ns::Type, m) else { return None };
+        if self.env.r.defs[a.0 as usize].parent != Some(m) {
+            return None;
+        }
+        let t = super::collect::alias_ty(self.tcx, self.env, &mut self.expanding, a);
+        // `Self::Assoc<u8>`: its own parameters too.
+        let own = self.tcx.generics[a.0 as usize].own.clone();
+        if own.is_empty() || seg.and_then(|s| self.ast().child(s, Kind::GenericArgs)).is_none() {
+            return Some(t);
+        }
+        let args = self.tcx.tys(self.args(a, seg));
+        Some(super::collect::subst(self.tcx, t, &own, &args))
+    }
+
     /// `base::name` for an associated type (`seg` its segment).
     fn assoc_of(&mut self, base: &Res, name: &str, seg: Option<NodeId>) -> Ty {
         match base {
@@ -498,20 +527,6 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                         self.projection(self_ty, &t, name)
                     }
                     DefKind::Impl => {
-                        // The impl's own definition, if it has one.
-                        if let Some(m) = self.env.r.defs[d.0 as usize].module.or_else(|| self.impl_module(d))
-                            && let Some(Res::Def(a)) = self.env.r.lookup(m, name, Ns::Type, m)
-                            && self.env.r.defs[a.0 as usize].parent == Some(m)
-                        {
-                            let t = super::collect::alias_ty(self.tcx, self.env, &mut self.expanding, a);
-                            // `Self::Assoc<u8>`: its own parameters too.
-                            let own = self.tcx.generics[a.0 as usize].own.clone();
-                            if own.is_empty() || seg.and_then(|s| self.ast().child(s, Kind::GenericArgs)).is_none() {
-                                return t;
-                            }
-                            let args = self.tcx.tys(self.args(a, seg));
-                            return super::collect::subst(self.tcx, t, &own, &args);
-                        }
                         // A supertrait's, from the impl of that trait for
                         // the same type (`Self::Target` in `DerefMut`).
                         if let Some(t) = self.super_impl_assoc(d, self_ty, name) {

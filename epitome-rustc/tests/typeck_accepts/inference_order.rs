@@ -1,6 +1,8 @@
 //! Unknowns that something later, or something waiting, settles: what a
 //! pointer cast points to, what a `for` over a `zip` yields, what a bounded
-//! argument is, and what the arms of an `if` or `match` unsize to.
+//! argument is, what the arms of an `if` or `match` unsize to, and what a
+//! method's expected result makes a closure's argument. And `Self::Name`
+//! for an impl's generic associated type.
 
 use std::collections::BTreeSet;
 use std::fmt::Debug;
@@ -51,7 +53,41 @@ fn arms(a: u8, s: &u8, v: &Vec<u8>) -> String {
     format!("{d:?} {e:?} {b:?}")
 }
 
+// The `0` of `extra` says nothing: the result makes `acc` a `usize`.
+fn counted(v: &[u8]) -> usize {
+    let extra = if v.is_empty() { 0 } else { 1 };
+    v.iter().fold(extra, |acc, &b| acc.wrapping_add(b as usize))
+}
+
+trait Lend {
+    type Out<'a>
+    where
+        Self: 'a;
+    fn lend(&mut self) -> Self::Out<'_>;
+}
+
+impl Lend for S {
+    type Out<'a> = &'a u32;
+    fn lend(&mut self) -> &u32 {
+        &self.0
+    }
+}
+
+trait Once {
+    type Value;
+    fn once(self) -> Self::Value;
+}
+
+impl<'a, T: Lend> Once for &'a mut T {
+    type Value = T::Out<'a>;
+    fn once(self) -> Self::Value {
+        T::lend(self)
+    }
+}
+
 fn main() {
+    assert_eq!(counted(&[1, 2]), 4);
+    assert_eq!(*S(6).once(), 6);
     casts();
     assert_eq!(zipped(&[1, 2], [3, 4].into_iter()), 10);
     assert_eq!(contains(&[1, 2], &BTreeSet::from([1])), Some(&2));

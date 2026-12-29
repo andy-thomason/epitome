@@ -19,7 +19,7 @@ pub(super) enum Context {
 }
 
 fn has_keyword(ast: &Ast, n: NodeId, words: &[&str]) -> bool {
-    ast.children(n).iter().any(|&c| ast.kind(c) == Kind::Keyword && words.contains(&ast.token(c).0))
+    ast.children(n).iter().any(|&c| ast.kind(c) == Kind::Keyword && words.iter().any(|w| ast.text_is(c, w)))
 }
 
 impl FnCtxt<'_, '_> {

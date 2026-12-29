@@ -771,6 +771,15 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
             return if ambiguous { Select::Ambiguous } else { Select::Yes(Source::Builtin(None)) };
         }
+        // A pattern type is `Clone` and `Copy` when its base type is.
+        if let TyKind::Pat(base, ..) = tcx.kind(t)
+            && ["clone", "copy"].iter().any(|n| tcx.lang.get(n) == Some(&tr))
+        {
+            return match self.select(base, tr, &[], depth + 1) {
+                Select::Yes(_) => Select::Yes(Source::Builtin(None)),
+                other => other,
+            };
+        }
         // Closures, function items and pointers implement the `Fn` traits.
         if ["fn", "fn_mut", "fn_once"].iter().any(|l| tcx.lang.get(l) == Some(&tr)) {
             // (Not those that are not safe Rust functions to call.)
@@ -1279,7 +1288,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
 
     /// Whether impl `i` makes `t: tr<targs>`: its arguments if so. Binds
     /// variables; the caller probes.
-    fn impl_matches(&mut self, i: usize, t: Ty, targs: &[Ty], depth: u32) -> Option<Vec<Ty>> {
+    pub(super) fn impl_matches(&mut self, i: usize, t: Ty, targs: &[Ty], depth: u32) -> Option<Vec<Ty>> {
         let tcx = self.tcx;
         let imp = &tcx.impls[i];
         let params = tcx.all_params(imp.def);

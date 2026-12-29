@@ -1229,7 +1229,6 @@ type-inference/or_else-multiple-type-params.rs: wrong diagnostics (missing E0282
 type-inference/regression-issue-81317.rs: wrong diagnostics (missing E0282@44; extra E0369@44)
 type-inference/send-with-unspecified-type.rs: wrong diagnostics (missing E0282@13; extra E0282@11)
 type/closure-with-wrong-borrows.rs: no diagnostics (missing E0308@9)
-type/pattern_types/derives.rs: wrong diagnostics (missing ; extra E0204@11)
 type/pattern_types/derives_fail.rs: wrong diagnostics (missing E0277@11 E0277@11 E0277@11 E0277@11 E0277@11; extra E0204@11)
 type/pattern_types/nested.rs: wrong diagnostics (missing E0277@10 E0277@15 E0277@19 E0277@19 E0277@24 E0277@24 E0277@29 E0308@10 E0308@19 E0308@24 E0600@15; extra E0080@10 E0080@15 E0080@19 E0080@24 E0080@29)
 type/pattern_types/pattern_type_mismatch.rs: wrong diagnostics (missing E0308@8 E0308@8 E0308@12 E0308@12; extra E0080@8 E0080@12)

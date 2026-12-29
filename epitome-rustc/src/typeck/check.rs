@@ -2446,9 +2446,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         return self.err(n, ErrorKind::AssocTypeNotFound);
                     };
                     let mut args = vec![self_ty];
-                    for t in tcx.tys(trait_ref.args) {
-                        args.push(self.fill_holes(t));
-                    }
+                    args.extend(self.qualified_args(self_ty, &trait_ref));
                     self.project_or_var(a, &args)
                 } else if let Some((item, mut args)) = self.inherent_item(bt, mid, Ns::Type)
                     && let Some(ty) = tcx.type_of(item)
@@ -2559,10 +2557,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         };
         let params = tcx.all_params(item);
         let mut args = vec![self_ty];
-        for t in tcx.tys(trait_ref.args) {
-            let t = self.fill_holes(t);
-            args.push(t);
-        }
+        args.extend(self.qualified_args(self_ty, &trait_ref));
         while args.len() < params.len() {
             args.push(self.infer.fresh());
         }
@@ -2600,6 +2595,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
             failed: false,
         };
         Some((self_ty, l.trait_ref(tp)?))
+    }
+
+    /// The arguments of the trait in `<T as Trait>`, after `Self`: those
+    /// written, then defaults (`<T as PartialEq>` is `PartialEq<T>`).
+    fn qualified_args(&mut self, self_ty: Ty, trait_ref: &crate::ty::TraitRef) -> Vec<Ty> {
+        let written = self.tcx.tys(trait_ref.args).to_vec();
+        let written = written.into_iter().map(|t| self.fill_holes(t)).collect();
+        self.full_trait_args(trait_ref.def, self_ty, written)
     }
 
     /// `<T as Trait>::x` with no such trait. A path that does not resolve

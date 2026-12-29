@@ -95,7 +95,7 @@ pub fn test_crates(library: &Path) -> Result<Vec<CrateRoot>, String> {
 /// (without `std`'s `backtrace` feature, its copy of `backtrace` then
 /// symbolizes nothing, rather than through crates it does not have).
 pub fn std_cfg() -> Vec<(&'static str, Option<&'static str>)> {
-    vec![("feature", Some("rustc-dep-of-std")), ("feature", Some("nightly")), ("feature", Some("rustc-internal-api")), ("feature", Some("backtrace")), ("feature", Some("backtrace-trace-only")), ("feature", Some("core")), ("feature", Some("alloc")), ("feature", Some("read")), ("feature", Some("read-core")), ("feature", Some("read_core")), ("feature", Some("elf")), ("feature", Some("macho")), ("feature", Some("pe")), ("feature", Some("coff")), ("feature", Some("xcoff")), ("feature", Some("unaligned")), ("feature", Some("archive")), ("feature", Some("with-alloc")), ("backtrace_in_libstd", None)]
+    vec![("feature", Some("rustc-dep-of-std")), ("feature", Some("nightly")), ("feature", Some("rustc-internal-api")), ("feature", Some("backtrace")), ("feature", Some("backtrace-trace-only")), ("feature", Some("core")), ("feature", Some("alloc")), ("feature", Some("read")), ("feature", Some("read-core")), ("feature", Some("read_core")), ("feature", Some("elf")), ("feature", Some("macho")), ("feature", Some("pe")), ("feature", Some("coff")), ("feature", Some("xcoff")), ("feature", Some("unaligned")), ("feature", Some("archive")), ("backtrace_in_libstd", None)]
 }
 
 /// The environment `std`'s sources read with `env!`, for a target whose

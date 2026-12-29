@@ -136,6 +136,14 @@ pub(super) fn check_body<'s>(
             let inputs = tcx.tys(sig.inputs);
             let inputs: Vec<Ty> = inputs.into_iter().map(|t| cx.fill_holes(t)).collect();
             let inputs: Vec<Ty> = inputs.into_iter().map(|t| cx.reveal_defined(t)).collect();
+            // (`o: R::Offset` where `R: Reader<Offset = T>` is a `T`.)
+            let inputs: Vec<Ty> = inputs
+                .into_iter()
+                .map(|t| {
+                    let n = cx.normalize(t, 0);
+                    if has_opaque(cx.tcx, n) && !has_opaque(cx.tcx, t) { t } else { n }
+                })
+                .collect();
             // An `async fn`'s body is checked against the declared return
             // type, the output of the future a call gives.
             let out = match tcx.kind(sig.output) {
@@ -1359,7 +1367,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
         if revealed != t && matches!(self.tcx.kind(t), TyKind::Opaque(..)) {
             self.opaque_written.push((n, t));
         }
-        revealed
+        // (`let x: R::Offset` where `R: Reader<Offset = T>` is a `T`; one
+        // with unknowns is left to be worked out later.)
+        if self.tcx.has_infer(revealed) || has_opaque(self.tcx, revealed) {
+            return revealed;
+        }
+        let normalized = self.normalize(revealed, 1);
+        if has_opaque(self.tcx, normalized) { revealed } else { normalized }
     }
 
     /// For each projection in a written type with unknowns in it (`<_ as
@@ -5846,7 +5860,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             {
                 self.infer.unify(pt, t);
                 let (params, args) = (tcx.all_params(d), tcx.tys(l));
-                let fields = v.fields.iter().map(|f| (f.name, subst(tcx, f.ty, &params, &args))).collect();
+                let fields = v.fields.iter().map(|f| (f.name, self.field_ty(subst(tcx, f.ty, &params, &args)))).collect();
                 return (pt, fields);
             }
         }
@@ -5878,8 +5892,19 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let args = self.infer.instantiate(&params);
         let at = self.mk(TyKind::Adt(owner, tcx.list(args.clone())));
         self.infer.unify(at, t);
-        let fields = variant.map(|v| v.fields.iter().map(|f| (f.name, subst(tcx, f.ty, &params, &args))).collect()).unwrap_or_default();
+        let fields = variant.map(|v| v.fields.iter().map(|f| (f.name, self.field_ty(subst(tcx, f.ty, &params, &args)))).collect()).unwrap_or_default();
         (at, fields)
+    }
+
+    /// A field's type in this body: `Str<R, R::Offset>` is `Str<R, O>` where
+    /// `R: Reader<Offset = O>`. One with unknowns is left for later.
+    fn field_ty(&mut self, t: Ty) -> Ty {
+        let t = self.infer.resolve(t);
+        if !has_projection_ty(self.tcx, t) || self.tcx.has_infer(t) || has_opaque(self.tcx, t) {
+            return t;
+        }
+        let normalized = self.normalize(t, 1);
+        if has_opaque(self.tcx, normalized) { t } else { normalized }
     }
 }
 

@@ -1456,6 +1456,23 @@ impl<'a, 's> FnCtxt<'a, 's> {
     }
 
     /// `<args[0] as Trait<args[1..]>>::assoc` if it can be worked out now.
+    /// Whether the body assumes `X: tr` for an `X` that is written with a
+    /// projection and works out to `t`.
+    fn bound_names_projected(&mut self, t: Ty, tr: DefId, depth: u32) -> bool {
+        let tcx = self.tcx;
+        if tcx.has_infer(t) {
+            return false;
+        }
+        for i in 0..self.env_preds.len() {
+            let Pred::Trait(pt, r) = &self.env_preds[i] else { continue };
+            let (pt, def) = (*pt, r.def);
+            if def == tr && pt != t && has_projection(tcx, pt) && self.normalize(pt, depth + 1) == t {
+                return true;
+            }
+        }
+        false
+    }
+
     pub(super) fn project(&mut self, assoc: DefId, args: &[Ty], depth: u32) -> Option<Ty> {
         let tcx = self.tcx;
         if depth > MAX_DEPTH || args.is_empty() {
@@ -1532,6 +1549,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
             return self.discriminant_type(t);
         }
         let tr = self.trait_of(assoc)?;
+        // A `where` clause naming this type by a projection of its own
+        // (`(<() as Id>::This,): Id`) goes before an impl, as any does.
+        if depth < MAX_DEPTH && self.bound_names_projected(t, tr, depth) {
+            return None;
+        }
         // A generic associated type's own arguments follow the trait's.
         let ntr = tcx.all_params(tr).len().min(args.len());
         let (args, own_args) = args.split_at(ntr);

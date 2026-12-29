@@ -1149,7 +1149,12 @@ impl<'s> Walk<'_, 's> {
                     };
                     let Some(default) = default else { continue };
                     let later: Vec<&str> = kids[i..].iter().filter_map(|&q| name(q)).collect();
-                    if ast.tokens_of(default).iter().any(|t| later.contains(&t.0)) {
+                    // (Not an associated item's name: `R::X`, `Tr<X = u8>`.)
+                    let tokens: Vec<&str> = ast.tokens_of(default).iter().map(|t| t.0).collect();
+                    let names_later = tokens.iter().enumerate().any(|(j, t)| {
+                        later.contains(t) && (j == 0 || !matches!(tokens[j - 1], "::" | ":")) && tokens.get(j + 1) != Some(&"=")
+                    });
+                    if names_later {
                         self.report(default, ErrorKind::DefaultNamesLater);
                     }
                 }

@@ -1318,6 +1318,18 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // clauses give (`impl<T, U> Copy for G<T, U::B> where T: A<B = U>`)
         // is found by them first.
         if has_projection(tcx, st) && depth < MAX_DEPTH {
+            // (What the trait's arguments say first: `impl<I: IntoIterator>
+            // Ex<I> for List<I::Item>` knows `I` from them.)
+            if parts.is_some()
+                && let Some(tr) = imp.trait_ref.as_ref()
+            {
+                for (x, &want) in tcx.tys(tr.args).into_iter().zip(targs) {
+                    let x = subst(tcx, x, &params, &args);
+                    if !has_projection(tcx, x) && !self.infer.unify(x, want) {
+                        return None;
+                    }
+                }
+            }
             for p in &preds {
                 if let Pred::Projection(_, a, l, ty) = p {
                     let pl: Vec<Ty> = tcx.tys(*l).into_iter().map(|x| subst(tcx, x, &params, &args)).collect();

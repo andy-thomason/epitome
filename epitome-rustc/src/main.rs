@@ -129,6 +129,8 @@ fn main() -> ExitCode {
     let (mut dump_sigs, mut types_stats) = (false, false);
     let (mut dump_types, mut typeck_stats) = (false, false);
     let mut typeck = false;
+    // Type errors in every crate, the libraries' too.
+    let mut typeck_all = false;
     let (mut borrowck, mut borrowck_all) = (false, false);
     let mut dump_variances = false;
     let (mut dump_cfg, mut cfg_stats, mut cfg_compilable, mut dump_cfg_rust) = (false, false, false, false);
@@ -178,6 +180,7 @@ fn main() -> ExitCode {
             "--dump-types" => dump_types = true,
             "--typeck-stats" => typeck_stats = true,
             "--typeck" => typeck = true,
+            "--typeck-all" => (typeck, typeck_all) = (true, true),
             "--dump-variances" => dump_variances = true,
             "--borrowck" => borrowck = true,
             "--borrowck-all" => {
@@ -818,6 +821,13 @@ fn main() -> ExitCode {
         if typeck {
             // The last crate given is the program.
             let mut res = session.typeck(&crates, &r, &tcx);
+            if typeck_all {
+                for (k, f, n, why) in &res.errors {
+                    let file = &crates[*k as usize].files[*f as usize];
+                    println!("{}: {}", crates[*k as usize].name, session.diagnostic_at(&file.ast, *n, *k, why.clone()));
+                }
+                return if res.errors.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+            }
             let only = [crates.len() as u32 - 1];
             let mut diags = session.with_name_diagnostics(session.typeck_diagnostics(&crates, &res, &only), &crates, &r, &only);
             diags.extend(session.pattern_diagnostics(&crates, &r, &tcx, &res, &only));

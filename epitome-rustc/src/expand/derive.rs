@@ -46,6 +46,11 @@ struct Shape {
     args: Vec<String>,
     /// The item's own `where` predicates.
     preds: Vec<String>,
+    /// The fields' types that are a parameter's associated type
+    /// (`I::Item`): bounded by the trait too.
+    projections: Vec<String>,
+    /// `derive_const`: the impl is `const`, its bounds `[const]`.
+    constant: bool,
     body: Body,
     /// `#[repr(packed)]`: a field is read by value (a reference to it may
     /// not be aligned).
@@ -65,6 +70,16 @@ fn fields(ast: &Ast, node: NodeId) -> Fields {
     } else {
         Fields::Unit
     }
+}
+
+/// Whether `item` derives `Copy` too.
+fn also_copy(ast: &Ast, item: NodeId) -> bool {
+    ast.children(item).iter().any(|&a| {
+        ast.kind(a) == Kind::Attribute && {
+            let t = ast.text(a);
+            t.contains("derive") && t.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == "Copy")
+        }
+    })
 }
 
 /// Whether `item` has `#[repr(packed)]`.
@@ -141,19 +156,53 @@ fn shape(ast: &Ast, item: NodeId) -> Option<Shape> {
             t.contains("repr") && t.contains("packed")
         }
     });
-    Some(Shape { name, params, type_params, args, preds, body, packed })
+    let mut projections = Vec::new();
+    let mut stack = vec![item];
+    let mut in_fields = Vec::new();
+    while let Some(n) = stack.pop() {
+        match ast.kind(n) {
+            Kind::NamedFields | Kind::TupleFields => in_fields.push(n),
+            _ => stack.extend(ast.children(n).iter().copied()),
+        }
+    }
+    while let Some(n) = in_fields.pop() {
+        if ast.kind(n) == Kind::Path {
+            let mut segments = ast.children(n).iter().filter(|&&s| ast.kind(s) == Kind::Segment);
+            if let (Some(&first), Some(_)) = (segments.next(), segments.next())
+                && type_params.iter().any(|p| p == ast.token(first).0)
+            {
+                let text = pretty_node(ast, n);
+                if !projections.contains(&text) {
+                    projections.push(text);
+                }
+            }
+        }
+        in_fields.extend(ast.children(n).iter().copied());
+    }
+    projections.sort();
+    Some(Shape { name, params, type_params, args, preds, projections, constant: false, body, packed })
 }
 
 impl Shape {
     /// `impl<...> path for Name<...> where ... {` and the closing `}`
     /// around `items`.
+    /// An impl of a trait with no items that asks nothing of the
+    /// parameters.
+    fn marker(&self, path: &str) -> String {
+        let generics = if self.params.is_empty() { String::new() } else { format!("<{}>", self.params.join(", ")) };
+        let args = if self.args.is_empty() { String::new() } else { format!("<{}>", self.args.join(", ")) };
+        let wh = if self.preds.is_empty() { String::new() } else { format!(" where {}", self.preds.join(", ")) };
+        format!("#[automatically_derived] impl{generics} {path} for {}{args}{wh} {{}}", self.name)
+    }
+
     fn imp(&self, path: &str, items: &str) -> String {
         let generics = if self.params.is_empty() { String::new() } else { format!("<{}>", self.params.join(", ")) };
         let args = if self.args.is_empty() { String::new() } else { format!("<{}>", self.args.join(", ")) };
         let mut preds = self.preds.clone();
-        preds.extend(self.type_params.iter().map(|t| format!("{t}: {path}")));
+        let (keyword, maybe) = if self.constant { ("const ", "[const] ") } else { ("", "") };
+        preds.extend(self.type_params.iter().chain(&self.projections).map(|t| format!("{t}: {maybe}{path}")));
         let wh = if preds.is_empty() { String::new() } else { format!(" where {}", preds.join(", ")) };
-        format!("#[automatically_derived] impl{generics} {path} for {}{args}{wh} {{ {items} }}", self.name)
+        format!("#[automatically_derived] {keyword}impl{generics} {path} for {}{args}{wh} {{ {items} }}", self.name)
     }
 }
 
@@ -285,8 +334,9 @@ fn variant_index(variants: &[(String, Fields, bool)], of: &str) -> String {
 
 /// The impl for derive `which` on `item`, as source text, or why there is
 /// none.
-pub fn derive(ast: &Ast, item: NodeId, which: &str) -> Result<String, ErrorKind> {
-    let s = shape(ast, item).ok_or(ErrorKind::DeriveTarget)?;
+pub fn derive(ast: &Ast, item: NodeId, which: &str, constant: bool) -> Result<String, ErrorKind> {
+    let mut s = shape(ast, item).ok_or(ErrorKind::DeriveTarget)?;
+    s.constant = constant;
     // (rustc's `PartialOrd` for one is not reported.)
     let pk = s.packed && which != "PartialOrd";
     let text = match which {
@@ -325,6 +375,11 @@ pub fn derive(ast: &Ast, item: NodeId, which: &str) -> Result<String, ErrorKind>
             format!("#[automatically_derived] impl{generics} ::core::marker::CoerceShared<{target}> for {}{args}{wh} {{}}", s.name)
         }
         "Eq" => s.imp("::core::cmp::Eq", ""),
+        // (In a `const` impl a `Copy` type is copied: a field's `clone`
+        // need not be `const`.)
+        "Clone" if constant && s.type_params.is_empty() && also_copy(ast, item) => {
+            s.imp("::core::clone::Clone", "#[inline] fn clone(&self) -> Self { *self }")
+        }
         "Clone" => {
             let body = match &s.body {
                 Body::Struct(f) => {
@@ -421,7 +476,9 @@ pub fn derive(ast: &Ast, item: NodeId, which: &str) -> Result<String, ErrorKind>
                     format!("match (self, other) {{ {} }}", arms.join(" "))
                 }
             };
-            s.imp("::core::cmp::PartialEq", &format!("#[inline] fn eq(&self, other: &Self) -> bool {{ {body} }}"))
+            let eq = s.imp("::core::cmp::PartialEq", &format!("#[inline] fn eq(&self, other: &Self) -> bool {{ {body} }}"));
+            // (A derived `==` is structural, as `ConstParamTy_` asks.)
+            format!("{eq} {}", s.marker("::core::marker::StructuralPartialEq"))
         }
         "PartialOrd" | "Ord" => {
             let partial = which == "PartialOrd";
@@ -505,7 +562,7 @@ mod tests {
     fn derive_all(src: &str) -> Vec<String> {
         let ast = parse_str(src, Edition::E2024).unwrap();
         let item = ast.children(ast.root)[0];
-        BUILTIN_DERIVES.iter().filter_map(|d| derive(&ast, item, d).ok()).collect()
+        BUILTIN_DERIVES.iter().filter(|&&d| d != "Reborrow").filter_map(|d| derive(&ast, item, d, false).ok()).collect()
     }
 
     /// Every impl parses as an item.

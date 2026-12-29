@@ -13,6 +13,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "epitome-cc"
+version = "0.1.0"
+
+[[package]]
 name = "epitome-codegen"
 version = "0.1.0"
 dependencies = [

@@ -4586,7 +4586,20 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // `<Foo as A>::Assoc { br: 2 }`: the struct the type is (failing
         // that, as below: `<T as Tr>::Variant { .. }`).
         // (`Self::Output { }` is one too: the associated type of `Self`.)
-        let qualified = if matches!(self.res(path), Some(Res::Partial(base, _)) if matches!(**base, Res::SelfTy(..)) || self.ast.child(path, Kind::QSelf).is_some()) {
+        // A variant of the enum `Self` is comes first: trying the path as a
+        // type would report it as an associated type not found.
+        let own_variant = match self.res(path) {
+            Some(Res::Partial(base, 1)) if matches!(**base, Res::SelfTy(..)) && self.ast.child(path, Kind::QSelf).is_none() => {
+                let name = self.last_segment_name(path);
+                let base = (**base).clone();
+                self.base_ty(path, &base).map(|t| self.infer.shallow(t)).is_some_and(|t| {
+                    let TyKind::Adt(e, _) = tcx.kind(t) else { return false };
+                    tcx.adts.get(&e).is_some_and(|a| a.kind == crate::ty::AdtKind::Enum && a.variants.iter().any(|v| v.name == name))
+                })
+            }
+            _ => false,
+        };
+        let qualified = if !own_variant && matches!(self.res(path), Some(Res::Partial(base, _)) if matches!(**base, Res::SelfTy(..)) || self.ast.child(path, Kind::QSelf).is_some()) {
             let mut l = Lower {
                 tcx,
                 env: &self.env,

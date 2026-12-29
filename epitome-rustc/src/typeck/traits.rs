@@ -86,7 +86,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let params = tcx.all_params(d);
                 if let Some((&s, rest)) = params.split_first() {
                     let self_ty = self.mk(TyKind::Param(s));
-                    let args: Vec<Ty> = rest.iter().map(|&p| self.mk(TyKind::Param(p))).collect();
+                    let args: Vec<Ty> = rest.iter().map(|&p| tcx.param_arg(p)).collect();
                     preds.push(Pred::Trait(self_ty, TraitRef { def: d, args: tcx.list(args), bindings: Vec::new(), assoc_bounds: Vec::new() }));
                 }
             }

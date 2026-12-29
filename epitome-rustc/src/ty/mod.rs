@@ -561,8 +561,18 @@ impl<'s> TyCtxt<'s> {
 
     /// The arguments that name an item's own parameters: `T, U, N`.
     pub fn identity_args(&self, def: DefId) -> List {
-        let tys = self.all_params(def).into_iter().map(|p| self.mk(TyKind::Param(p))).collect();
+        let tys = self.all_params(def).into_iter().map(|p| self.param_arg(p)).collect();
         self.list(tys)
+    }
+
+    /// The argument that names parameter `p` itself: a type, or for a
+    /// const parameter the constant, as it is written in `Simd<N>`.
+    pub fn param_arg(&self, p: ParamId) -> Ty {
+        if self.params[p.0 as usize].is_const {
+            self.mk(TyKind::ConstArg(self.konst(Const::Param(p))))
+        } else {
+            self.mk(TyKind::Param(p))
+        }
     }
 }
 

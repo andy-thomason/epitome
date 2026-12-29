@@ -3385,7 +3385,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 match self.method_call(n, kids[0], recv, name) {
                     Some((item, inputs, output)) => {
                         self.method_turbofish(n, item, kids[1]);
-                        self.check_args(n, &args, &inputs);
+                        let hints = self.argument_hints(&inputs, output, expect);
+                        self.check_args_hinted(n, &args, &inputs, hints.as_deref());
                         output
                     }
                     None => {
@@ -4222,6 +4223,28 @@ impl<'a, 's> FnCtxt<'a, 's> {
         self.lang_adt(name, args).unwrap_or_else(|| self.err(n, ErrorKind::RangeTypeNotFound))
     }
 
+    /// What the expected result of a call says its arguments are
+    /// (`Vec<Box<dyn Shape>>` from `vec![...]` makes its array's elements
+    /// `Box<dyn Shape>`, a `usize` from `fold(0, ..)` its accumulator a
+    /// `usize`): hints only.
+    fn argument_hints(&mut self, inputs: &[Ty], output: Ty, expect: Option<Ty>) -> Option<Vec<Ty>> {
+        let e = expect?;
+        let tcx = self.tcx;
+        let p = self.probe();
+        let hints = self.infer.unify(output, e).then(|| {
+            // (An unsized one is no hint: a parameter is `Sized`, `Box::new(x)` as a `Box<[T]>` makes `x` an array.)
+            inputs
+                .iter()
+                .map(|&t| {
+                    let r = self.infer.resolve(t);
+                    if super::wf::is_unsized(tcx, &self.env, self.owner, r, 0) { t } else { r }
+                })
+                .collect::<Vec<Ty>>()
+        });
+        self.rollback(p);
+        hints
+    }
+
     fn check_args(&mut self, n: NodeId, args: &[NodeId], inputs: &[Ty]) {
         self.check_args_hinted(n, args, inputs, None);
     }
@@ -4435,24 +4458,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         }
                     }
                 } else {
-                    // What the expected result says the arguments are
-                    // (`Vec<Box<dyn Shape>>` from `vec![...]` makes its
-                    // array's elements `Box<dyn Shape>`): hints only.
-                    let hints = expect.and_then(|e| {
-                        let p = self.probe();
-                        let h = self.infer.unify(output, e).then(|| {
-                            // (An unsized one is no hint: a parameter is `Sized`, `Box::new(x)` as a `Box<[T]>` makes `x` an array.)
-                            inputs
-                                .iter()
-                                .map(|&t| {
-                                    let r = self.infer.resolve(t);
-                                    if super::wf::is_unsized(tcx, &self.env, self.owner, r, 0) { t } else { r }
-                                })
-                                .collect::<Vec<Ty>>()
-                        });
-                        self.rollback(p);
-                        h
-                    });
+                    let hints = self.argument_hints(&inputs, output, expect);
                     self.check_args_hinted(n, &args, &inputs, hints.as_deref());
                 }
                 output

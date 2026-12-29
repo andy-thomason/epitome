@@ -66,8 +66,6 @@ associated-types/issue-38821.rs: no diagnostics (missing E0277@23 E0277@23 E0277
 associated-types/issue-54108.rs#current: wrong diagnostics (missing ; extra E0308@27)
 associated-types/issue-54108.rs#next: wrong diagnostics (missing ; extra E0308@27)
 associated-types/issue-59324.rs: no diagnostics (missing E0277@11 E0277@15 E0277@15 E0277@22 E0277@22)
-associated-types/issue-65774-1.rs: wrong diagnostics (missing E0277@44; extra E0308@44)
-associated-types/issue-65774-2.rs: wrong diagnostics (missing E0277@39; extra E0308@39)
 associated-types/issue-85103-layout-debug.rs: no diagnostics (missing E0277@6)
 associated-types/mismatched-types-in-trait-impl-65230.rs: no diagnostics (missing E0308@9)
 associated-types/nested-assoc-type-projection-ice-109864.rs: no diagnostics (missing E0277@29 E0277@29 E0277@29 E0277@34)

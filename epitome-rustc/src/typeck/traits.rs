@@ -2728,7 +2728,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
             (TyKind::Ref(m, a), TyKind::Ref(n, b)) | (TyKind::Ptr(m, a), TyKind::Ptr(n, b)) if m == n || m == crate::ty::Mutbl::Mut => self.unsizes_to(a, b),
             (TyKind::Adt(d, l), TyKind::Adt(e, k)) if d == e && (Some(d) == self.lang("owned_box") || self.coerce_unsized_adt(d)) => {
                 let (xs, ys) = (tcx.tys(l), tcx.tys(k));
-                xs[1..].iter().zip(&ys[1..]).all(|(&a, &b)| self.infer.unify(a, b)) && self.unsizes_to(xs[0], ys[0])
+                xs[1..].iter().zip(&ys[1..]).all(|(&a, &b)| self.infer.unify(a, b))
+                    && if self.wraps_pointer(d) { self.pointer_unsizes(xs[0], ys[0]) } else { self.unsizes_to(xs[0], ys[0]) }
             }
             _ => false,
         }

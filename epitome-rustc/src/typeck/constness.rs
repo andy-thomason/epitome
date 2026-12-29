@@ -33,6 +33,12 @@ impl FnCtxt<'_, '_> {
         match self.r.defs[d.0 as usize].kind {
             DefKind::Const | DefKind::Static | DefKind::AssocConst => Some(Context::Always),
             DefKind::Fn | DefKind::AssocFn => {
+                // (A `const` trait's methods are not all `const`.)
+                let (k, f, node) = self.env.at_of(d);
+                let ast = self.env.ast(k, f);
+                if ast.children(node).iter().any(|&c| ast.kind(c) == Kind::Attribute && ast.text(c).contains("rustc_non_const_trait_method")) {
+                    return None;
+                }
                 let within = self.tcx.generics[d.0 as usize].parent;
                 (self.keyword_of(d, &["const"]) || within.is_some_and(|p| self.keyword_of(p, &["const"]))).then_some(Context::Maybe)
             }
@@ -53,21 +59,35 @@ impl FnCtxt<'_, '_> {
             }
             for &p in ast.children(g) {
                 let Some(&first) = ast.children(p).first() else { continue };
-                let Some(bounds) = ast.child(p, Kind::Bounds) else { continue };
                 let name = ast.text(first).trim().to_string();
-                for &b in ast.children(bounds) {
-                    let always = has_keyword(ast, b, &["const"]);
-                    if !always && !has_keyword(ast, b, &["[const]", "~const"]) {
-                        continue;
-                    }
-                    let Some(path) = ast.child(b, Kind::Path) else { continue };
-                    if let Some(Res::Def(tr)) = self.r.res_of(k as usize, f as usize, path) {
-                        out.push((name.clone(), tr.clone(), always));
-                    }
-                }
+                self.const_bounds_of(k, f, p, &name, &mut out);
+            }
+        }
+        // `x: impl [const] Tr`: a parameter of its own.
+        for &p in &self.tcx.generics[d.0 as usize].own {
+            let info = &self.tcx.params[p.0 as usize];
+            let (k, f, n) = info.at;
+            if self.env.ast(k, f).kind(n) == Kind::ImplTraitType {
+                self.const_bounds_of(k, f, n, &info.name, &mut out);
             }
         }
         out
+    }
+
+    /// Adds to `out` the `const` bounds written under `p`, on parameter `name`.
+    fn const_bounds_of(&self, k: u32, f: u32, p: NodeId, name: &str, out: &mut Vec<(String, DefId, bool)>) {
+        let ast = self.env.ast(k, f);
+        let Some(bounds) = ast.child(p, Kind::Bounds) else { return };
+        for &b in ast.children(bounds) {
+            let always = has_keyword(ast, b, &["const"]);
+            if !always && !has_keyword(ast, b, &["[const]", "~const"]) {
+                continue;
+            }
+            let Some(path) = ast.child(b, Kind::Path) else { continue };
+            if let Some(Res::Def(tr)) = self.r.res_of(k as usize, f as usize, path) {
+                out.push((name.to_string(), tr.clone(), always));
+            }
+        }
     }
 
     /// Whether trait `tr` is `want` or has it as a supertrait.
@@ -75,9 +95,9 @@ impl FnCtxt<'_, '_> {
         tr == want || depth < 8 && self.tcx.traits.get(&tr).is_some_and(|t| t.supertraits.iter().any(|s| self.includes(s.def, want, depth + 1)))
     }
 
-    /// Whether `t: tr` holds at compile time, as `context` asks. What
-    /// cannot be told is taken to.
-    fn const_holds(&mut self, t: Ty, tr: DefId, context: Option<Context>) -> bool {
+    /// Whether `t: tr<targs>` holds at compile time, as `context` asks.
+    /// What cannot be told is taken to.
+    fn const_holds(&mut self, t: Ty, tr: DefId, targs: &[Ty], context: Option<Context>, depth: u32) -> bool {
         let tcx = self.tcx;
         if let TyKind::Param(p) = tcx.kind(t) {
             let name = tcx.params[p.0 as usize].name.to_string();
@@ -94,7 +114,8 @@ impl FnCtxt<'_, '_> {
                 }
                 o = tcx.generics[x.0 as usize].parent;
             }
-            return false;
+            // No bound names it: a blanket `const impl` may give it.
+            return depth < 4 && self.blanket_const_impl(t, tr, targs, context, depth);
         }
         let s = self.probe();
         let found = self.select(t, tr, &[], 0);
@@ -103,6 +124,32 @@ impl FnCtxt<'_, '_> {
             Select::Yes(Source::Impl(i, _)) => self.keyword_of(tcx.impls[i].def, &["const"]),
             _ => true,
         }
+    }
+
+    /// Whether an `impl<A> tr for A` is `const`, matches `t`, and has its
+    /// `[const]` bounds hold.
+    fn blanket_const_impl(&mut self, t: Ty, tr: DefId, targs: &[Ty], context: Option<Context>, depth: u32) -> bool {
+        let tcx = self.tcx;
+        let blanket = self.index.trait_impls.get(&tr).map(|x| x.blanket.clone()).unwrap_or_default();
+        blanket.into_iter().any(|i| {
+            let def = tcx.impls[i].def;
+            if !self.keyword_of(def, &["const"]) {
+                return false;
+            }
+            let s = self.probe();
+            let params = tcx.all_params(def);
+            let holds = self.impl_matches(i, t, targs, 1).is_some_and(|args| {
+                self.const_bounds(def).into_iter().all(|(name, bound, always)| {
+                    let j = params.iter().position(|p| tcx.params[p.0 as usize].name == name);
+                    let Some(&a) = j.and_then(|j| args.get(j)) else { return true };
+                    let a = self.infer.resolve(a);
+                    let context = if always { Some(Context::Always) } else { context };
+                    tcx.has_infer(a) || self.const_holds(a, bound, &[], context, depth + 1)
+                })
+            });
+            self.rollback(s);
+            holds
+        })
     }
 
     /// The use at `n` of `d` with `args`.
@@ -134,7 +181,12 @@ impl FnCtxt<'_, '_> {
             let t = self.infer.resolve(t);
             let t = self.normalize(t, 1);
             let t = self.infer.resolve(t);
-            if !tcx.has_infer(t) && !tcx.has_error(t) && !self.const_holds(t, tr, context) {
+            // (The arguments of the trait itself, for a method of it.)
+            let targs = match tcx.traits.get(&tr) {
+                Some(_) if self.trait_of(d) == Some(tr) => args.get(1..tcx.all_params(tr).len()).unwrap_or_default(),
+                _ => &[],
+            };
+            if !tcx.has_infer(t) && !tcx.has_error(t) && !self.const_holds(t, tr, targs, context, 0) {
                 self.err(n, ErrorKind::TraitNotImplemented);
             }
         }

@@ -711,6 +711,11 @@ impl<'a, 's> LayoutCx<'a, 's> {
         repr
     }
 
+    /// Whether struct `d` is a vector (`repr(simd)`).
+    pub fn is_simd(&self, d: DefId) -> bool {
+        self.repr(d).simd
+    }
+
     fn adt(&self, d: DefId, args: &[Ty]) -> Result<Layout, LayoutError> {
         let tcx = self.tcx;
         let adt = tcx.adts.get(&d).ok_or(LayoutError::Unsupported("not an ADT"))?;

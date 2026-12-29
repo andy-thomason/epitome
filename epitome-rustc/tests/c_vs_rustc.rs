@@ -3,8 +3,10 @@
 //! are given with `-L`): it is compiled by `epitome-rustc` (with `std`
 //! from rust-src, optimised and not) and by rustc, and run, and the
 //! outputs must be the same. A line `//@ link: ARGS` gives both compilers
-//! more arguments (`$DIR` is that directory). On x86-64 Linux and AArch64
-//! macOS, with rust-src and `cc`.
+//! more arguments (`$DIR` is that directory); a line `//@ x86-64 only`
+//! skips it elsewhere. Where there is a `NAME.out`, the output must be that,
+//! and rustc is not run. On x86-64 Linux and AArch64 macOS, with rust-src
+//! and `cc`. (`gen_abi.py` writes the `abi` programs.)
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -43,14 +45,23 @@ fn c_programs_match_rustc() {
     for p in &programs {
         let name = p.file_stem().unwrap().to_string_lossy().into_owned();
         let text = std::fs::read_to_string(p).unwrap();
+        if !cfg!(target_arch = "x86_64") && text.lines().any(|l| l == "//@ x86-64 only") {
+            continue;
+        }
         let mut args = vec!["-L".to_string(), dir.display().to_string()];
         for l in text.lines().filter_map(|l| l.strip_prefix("//@ link:")) {
             args.extend(l.split_whitespace().map(|a| a.replace("$DIR", &dir.display().to_string())));
         }
-        let rc = dir.join(format!("{name}.rustc"));
-        let built = Command::new("rustc").args(["--edition", "2024", "-C", "panic=abort"]).args(&args).arg(p).arg("-o").arg(&rc).output().unwrap();
-        assert!(built.status.success(), "rustc failed on {name}:\n{}", String::from_utf8_lossy(&built.stderr));
-        let want = run(&rc);
+        let want = match std::fs::read_to_string(p.with_extension("out")) {
+            Ok(out) => (out, Some(0)),
+            Err(_) => {
+                let rc = dir.join(format!("{name}.rustc"));
+                // (`RUSTC_BOOTSTRAP` for the features `abi.rs` names.)
+                let built = Command::new("rustc").env("RUSTC_BOOTSTRAP", "1").args(["--edition", "2024", "-C", "panic=abort"]).args(&args).arg(p).arg("-o").arg(&rc).output().unwrap();
+                assert!(built.status.success(), "rustc failed on {name}:\n{}", String::from_utf8_lossy(&built.stderr));
+                run(&rc)
+            }
+        };
         for opt in [true, false] {
             let ep = dir.join(format!("{name}.{}", if opt { "ep" } else { "ep0" }));
             let mut cmd = Command::new(env!("CARGO_BIN_EXE_epitome-rustc"));
@@ -64,7 +75,7 @@ fn c_programs_match_rustc() {
             }
             let got = run(&ep);
             if got != want {
-                failed.push(format!("{name} (optimised: {opt}): got {got:?}\nrustc's gives {want:?}"));
+                failed.push(format!("{name} (optimised: {opt}): got {got:?}\nexpected {want:?}"));
             }
         }
     }

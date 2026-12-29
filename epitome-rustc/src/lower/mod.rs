@@ -466,12 +466,22 @@ impl<'a, 's> Cx<'a, 's> {
     /// our own passes in memory.
     fn c_pass(&self, solver: &mut Solver, m: &mut Module, t: Ty) -> Result<Pass, String> {
         let l = self.layout(t)?;
+        // A vector goes in a vector register, whole. (System V's of 8 bytes
+        // is as a `double`; one over 16 is in memory, as without AVX.)
+        if let Some(v) = self.c_vector(solver, m, t)?
+            && (l.size == 16 || l.size == 8)
+        {
+            let ty = if self.sysv() && l.size == 8 { m.types.double() } else { v };
+            return Ok(Pass::Direct(vec![(0, ty)]));
+        }
         let mut leaves = Vec::new();
         self.scalar_leaves(solver, t, 0, &mut leaves)?;
         leaves.sort_by_key(|&(o, p)| (o, self.prim_size(p)));
         leaves.dedup();
         let indirect = |m: &mut Module| Pass::Indirect { ty: bytes_type(m, l.size), byval: false };
-        if leaves.iter().any(|&(_, p)| matches!(p, Prim::Float { size: 2 | 16 })) {
+        // (System V's eightbytes take `f16`s; AAPCS64's aggregates of them
+        // are not done.)
+        if leaves.iter().any(|&(_, p)| matches!(p, Prim::Float { size: 16 }) || (!self.sysv() && matches!(p, Prim::Float { size: 2 }))) {
             return Err(format!("{} crosses a C call, with `f16` or `f128` in it (not supported yet)", self.tcx.display(self.r, t)));
         }
         if self.sysv() {
@@ -495,7 +505,12 @@ impl<'a, 's> Cx<'a, 's> {
             for (k, (&any, &int)) in any.iter().zip(&int).enumerate() {
                 let bytes = (l.size - 8 * k as u64).min(8);
                 let ty = if any && !int {
-                    if bytes <= 4 { m.types.float() } else { m.types.double() }
+                    // (`half`s among them are in the same bits of the register.)
+                    if bytes <= 4 {
+                        m.types.float()
+                    } else {
+                        m.types.double()
+                    }
                 } else {
                     m.types.int(bytes.next_power_of_two() as u32 * 8)
                 };
@@ -524,6 +539,38 @@ impl<'a, 's> Cx<'a, 's> {
             9..=16 if l.align == 16 => Pass::Direct(vec![(0, m.types.int(128))]),
             9..=16 => Pass::Direct(vec![(0, m.types.array(2, i64t))]),
             _ => indirect(m),
+        })
+    }
+
+    /// The IR vector type of `t`, if it is a vector (`repr(simd)`), or a
+    /// struct of one and nothing else.
+    fn c_vector(&self, solver: &mut Solver, m: &mut Module, t: Ty) -> Result<Option<epitome_ir::types::TypeId>, String> {
+        use crate::layout::Fields;
+        let TyKind::Adt(d, _) = self.tcx.kind(t) else { return Ok(None) };
+        let Some(adt) = self.tcx.adts.get(&d).filter(|a| a.kind == crate::ty::AdtKind::Struct) else { return Ok(None) };
+        let n = adt.variants[0].fields.len();
+        if !self.lcx.is_simd(d) {
+            let size = self.layout(t)?.size;
+            for i in 0..n {
+                let ft = self.field_ty(solver, t, 0, i)?;
+                if self.layout(ft)?.size == size {
+                    return self.c_vector(solver, m, ft);
+                }
+            }
+            return Ok(None);
+        }
+        // Its lanes: its fields, or the elements of its one array field.
+        let first = self.field_ty(solver, t, 0, 0)?;
+        let (lanes, elem) = match self.tcx.kind(first) {
+            TyKind::Array(e, _) if n == 1 => match self.layout(first)?.fields {
+                Fields::Array { count, .. } => (count, e),
+                _ => return Ok(None),
+            },
+            _ => (n as u64, first),
+        };
+        Ok(match self.repr(m, elem)? {
+            Repr::Imm(e) => Some(m.types.vector(lanes as u32, e)),
+            _ => None,
         })
     }
 

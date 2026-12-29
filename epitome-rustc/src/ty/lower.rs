@@ -683,7 +683,7 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
 
     /// A trait's own parameters as arguments (without `Self`).
     fn trait_identity(&self, t: DefId) -> super::List {
-        let tys: Vec<Ty> = self.tcx.all_params(t).into_iter().skip(1).map(|p| self.tcx.mk(TyKind::Param(p))).collect();
+        let tys: Vec<Ty> = self.tcx.all_params(t).into_iter().skip(1).map(|p| self.tcx.param_arg(p)).collect();
         self.tcx.list(tys)
     }
 
@@ -693,6 +693,14 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
             Some((assoc, _)) => {
                 let mut args = vec![self_ty];
                 args.extend(self.tcx.tys(t.args));
+                // (`G: Tr` of a `Tr<R = ()>` is `Tr<()>`.)
+                let params = self.tcx.all_params(t.def);
+                let defaults = &self.tcx.generics[t.def.0 as usize].defaults;
+                while args.len() < params.len() {
+                    let Some(d) = defaults.get(args.len()).copied().flatten() else { break };
+                    let d = super::collect::subst(self.tcx, d, &params[..args.len()], &args);
+                    args.push(d);
+                }
                 let l = self.tcx.list(args);
                 self.tcx.mk(TyKind::Projection(assoc, l))
             }

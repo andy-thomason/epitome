@@ -2357,7 +2357,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
             args[0] = t;
             let own = tcx.generics[item.0 as usize].own.len();
             let targs = args[1..params.len() - own].to_vec();
-            if !self.select(t, tr, &targs, 0).holds() {
+            // (Of two bounds that fit, `From<u8> + From<A>`, neither yet: the
+            // argument says which.)
+            if !self.select_projecting(t, tr, &targs, 0).holds() {
                 self.rollback(s);
                 continue;
             }

@@ -3191,7 +3191,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 if tcx.has_infer(self.infer.resolve(target)) {
                     let p = self.probe();
                     let by_context = match expect.map(|e| self.infer.shallow(e)) {
-                        Some(e) if self.infer.var_kind(e).is_none() => self.infer.unify(target, e),
+                        // (`p as *mut _` where `*const c_void` is wanted:
+                        // the pointer then coerces.)
+                        Some(e) if self.infer.var_kind(e).is_none() => match (tcx.kind(self.infer.shallow(target)), tcx.kind(e)) {
+                            (TyKind::Ptr(Mutbl::Mut, x), TyKind::Ptr(Mutbl::Not, y)) => self.infer.unify(x, y),
+                            _ => self.infer.unify(target, e),
+                        },
                         _ => false,
                     };
                     if !by_context {

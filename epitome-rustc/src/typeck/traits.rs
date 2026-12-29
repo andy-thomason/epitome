@@ -1456,6 +1456,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
     }
 
     /// `<args[0] as Trait<args[1..]>>::assoc` if it can be worked out now.
+    /// Whether the body is an item of an impl of `tr` for `t`.
+    fn in_impl_of(&self, t: Ty, tr: DefId) -> bool {
+        let tcx = self.tcx;
+        let Some(p) = tcx.generics[self.owner.0 as usize].parent else { return false };
+        self.r.defs[p.0 as usize].kind == DefKind::Impl
+            && tcx.impls.iter().any(|i| i.def == p && i.self_ty == t && i.trait_ref.as_ref().is_some_and(|x| x.def == tr))
+    }
+
     /// Whether the body assumes `X: tr` for an `X` that is written with a
     /// projection and works out to `t`.
     fn bound_names_projected(&mut self, t: Ty, tr: DefId, depth: u32) -> bool {
@@ -1566,6 +1574,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
             let saved = std::mem::take(&mut self.obligations);
             sel = self.select_projecting(t, tr, &args[1..], depth);
             self.obligations = saved;
+        }
+        // Within `impl Tr for S`, its associated types are what it says,
+        // whatever `where` clause also gives `S: Tr` (`Self: Back`).
+        if matches!(sel, Select::Yes(Source::Bound)) && self.in_impl_of(t, tr) {
+            self.skip_assumed = true;
+            sel = self.select_projecting(t, tr, &args[1..], depth);
         }
         // Two impls that both seem to apply, with every type known: their
         // `where` clauses checked deeper may rule one out (`u8:

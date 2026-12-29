@@ -330,3 +330,41 @@ impl<T: 'static> Clone for Cyc<T> {
         *self //~ E0507
     }
 }
+
+// ---- a `&mut` local passed on in a loop ----
+
+#[derive(Default)]
+struct Tok(u32);
+struct Chan;
+impl Chan {
+    fn start(&self, _t: &mut Tok) -> bool { true }
+    fn read(&self, _t: &mut Tok) -> Result<u32, ()> { Ok(0) }
+}
+
+fn mut_local_in_loop(c: &Chan, d: Option<u32>) -> Result<u32, ()> {
+    let token = &mut Tok::default();
+    loop {
+        if c.start(token) {
+            let res = unsafe { c.read(token) };
+            return res.map_err(|_| ());
+        }
+        if d.is_some() {
+            return Err(());
+        }
+    }
+}
+
+fn hook<T>(_r: &mut T) -> usize { 0 }
+fn with<R>(f: impl FnOnce(u32) -> R) -> R { f(0) }
+
+fn mut_local_passed_on_in_closure(c: &Chan, d: Option<u32>) -> Result<u32, ()> {
+    let token = &mut Tok::default();
+    loop {
+        if c.start(token) {
+            return Ok(0);
+        }
+        with(|cx| {
+            let oper = hook(token);
+        });
+    }
+}

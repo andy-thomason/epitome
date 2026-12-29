@@ -113,7 +113,19 @@ pub(super) fn bad_argument(tcx: &TyCtxt, env: &Env, context: DefId, p: ParamId, 
 fn takes_unsized(tcx: &TyCtxt, env: &Env, p: ParamId) -> bool {
     let (k, f, node) = tcx.params[p.0 as usize].at;
     let ast = env.ast(k, f);
-    relaxed(tcx, env, p) || ast.kind(node) == Kind::TypeParam && ["PointeeSized", "MetaSized"].iter().any(|b| ast.text(node).contains(b))
+    let weaker = |text: String| ["PointeeSized", "MetaSized"].iter().any(|b| text.contains(b));
+    if relaxed(tcx, env, p) || ast.kind(node) == Kind::TypeParam && weaker(ast.text(node)) {
+        return true;
+    }
+    // (Or in the `where` clause: `where U: PointeeSized`.)
+    let def = &tcx.params[p.0 as usize];
+    let (k, f, owner) = env.at_of(def.owner);
+    let ast = env.ast(k, f);
+    ast.children(owner).iter().filter(|&&c| ast.kind(c) == Kind::WhereClause).any(|&w| {
+        ast.children(w)
+            .iter()
+            .any(|&pred| ast.children(pred).first().is_some_and(|&t| ast.text(t).trim() == def.name) && weaker(ast.text(pred)))
+    })
 }
 
 /// Whether `t` is a trait's `Self`, with nothing in item `context` saying

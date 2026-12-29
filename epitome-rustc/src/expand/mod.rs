@@ -1054,8 +1054,9 @@ impl<'x, 's> Expander<'x, 's> {
                 derives.push((None, "global_allocator", a));
                 continue;
             }
-            // `derive_const` derives `const` impls: the same, to us.
-            if !(segments(&file.ast, a).eq(["derive"]) || segments(&file.ast, a).eq(["derive_const"])) {
+            // (Also by path, as `libc` writes it: `::core::prelude::v1::derive`.)
+            let path: Vec<&str> = segments(&file.ast, a).collect();
+            if !matches!(path[..], ["derive" | "derive_const"] | ["core" | "std", "prelude", _, "derive" | "derive_const"]) {
                 continue;
             }
             let Some(tt) = file.ast.child(a, Kind::TokenTree) else { continue };
@@ -1087,7 +1088,7 @@ impl<'x, 's> Expander<'x, 's> {
         for (lib, name, a) in derives {
             let tokens = match lib {
                 Some(lib) => self.run_proc_macro(file, a, &lib, name, &body, None),
-                None => match if name == "global_allocator" { allocator::shim(&file.ast, item) } else { derive::derive(&file.ast, item, name) } {
+                None => match if name == "global_allocator" { allocator::shim(&file.ast, item) } else { derive::derive(&file.ast, item, name, segments(&file.ast, a).last() == Some("derive_const")) } {
                     Ok(mut text) => {
                         // In 2015 `dyn ::core` is a path starting at `dyn`:
                         // a bare trait object says the same.

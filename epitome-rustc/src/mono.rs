@@ -694,6 +694,21 @@ impl<'a, 's> Walk<'a, 's> {
                     }
                     return;
                 }
+                // A closure's: each value it holds.
+                TyKind::Closure(c, _, l) => {
+                    if let (Some(caps), Some(&owner)) = (self.typeck.captures.get(&c), self.typeck.closure_owners.get(&c)) {
+                        let (k, f, _) = tcx.closure_at(c);
+                        let params = tcx.all_params(owner);
+                        for cap in caps.iter().filter(|cap| cap.by_value) {
+                            let held = self.typeck.types.get(k as usize).and_then(|x| x.get(f as usize)?.get(cap.local.0 as usize).copied().flatten());
+                            if let Some(t) = held {
+                                let t = self.sub_list(tcx.list(vec![t]), &params, &tcx.tys(l));
+                                self.call(d, t);
+                            }
+                        }
+                    }
+                    return;
+                }
                 TyKind::Pat(..)
                 | TyKind::Bool
                 | TyKind::Char
@@ -704,8 +719,7 @@ impl<'a, 's> Walk<'a, 's> {
                 | TyKind::Ref(Mutbl::Not, _)
                 | TyKind::Ptr(..)
                 | TyKind::FnDef(..)
-                | TyKind::FnPtr(_)
-                | TyKind::Closure(..) => return,
+                | TyKind::FnPtr(_) => return,
                 _ => {}
             }
         }

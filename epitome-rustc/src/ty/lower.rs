@@ -705,7 +705,7 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
     /// `<self_ty as t>::name`.
     fn projection(&mut self, self_ty: Ty, t: &TraitRef, name: &str) -> Ty {
         match super::collect::find_assoc(self.env, t.def, name) {
-            Some((assoc, _)) => {
+            Some((assoc, owner)) => {
                 let mut args = vec![self_ty];
                 args.extend(self.tcx.tys(t.args));
                 // (`G: Tr` of a `Tr<R = ()>` is `Tr<()>`.)
@@ -716,11 +716,39 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                     let d = super::collect::subst(self.tcx, d, &params[..args.len()], &args);
                     args.push(d);
                 }
+                // A supertrait's type is a projection on that supertrait,
+                // at its arguments (`Self::Output` of `Tr: Index<usize>`).
+                if owner != t.def
+                    && let Some(up) = self.supertrait_args(t.def, &args, owner, 0)
+                {
+                    args = up;
+                }
                 let l = self.tcx.list(args);
                 self.tcx.mk(TyKind::Projection(assoc, l))
             }
             None => self.err(ErrorKind::AssocTypeNotInTrait),
         }
+    }
+
+    /// The arguments (`Self` first) of supertrait `of` of trait `tr` at
+    /// `args`.
+    fn supertrait_args(&mut self, tr: DefId, args: &[Ty], of: DefId, depth: u32) -> Option<Vec<Ty>> {
+        let params = self.tcx.all_params(tr);
+        if depth > 8 || params.len() != args.len() {
+            return None;
+        }
+        let supers = self.tcx.traits.get(&tr)?.supertraits.clone();
+        for s in supers {
+            let mut up = vec![args[0]];
+            up.extend(self.tcx.tys(s.args).into_iter().map(|a| super::collect::subst(self.tcx, a, &params, args)));
+            if s.def == of {
+                return Some(up);
+            }
+            if let Some(found) = self.supertrait_args(s.def, &up, of, depth + 1) {
+                return Some(found);
+            }
+        }
+        None
     }
 
     /// The generic arguments a path segment gives item `d`: written ones,

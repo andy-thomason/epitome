@@ -13,13 +13,17 @@ fn programs_are_taken() {
     let mut programs: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).collect();
     programs.sort();
     assert!(!programs.is_empty());
-    let mut failed = String::new();
-    for p in programs {
-        let out = Command::new(env!("CARGO_BIN_EXE_epitome-rustc")).args(["--std", "--typeck"]).arg(&p).output().unwrap();
-        if !out.status.success() {
-            failed += &String::from_utf8_lossy(&out.stdout);
-            failed += &String::from_utf8_lossy(&out.stderr);
-        }
-    }
+    // (At once: each compiles std, and there are many.)
+    let failed: String = std::thread::scope(|scope| {
+        let runs: Vec<_> = programs
+            .iter()
+            .map(|p| scope.spawn(move || Command::new(env!("CARGO_BIN_EXE_epitome-rustc")).args(["--std", "--typeck"]).arg(p).output().unwrap()))
+            .collect();
+        runs.into_iter()
+            .map(|r| r.join().unwrap())
+            .filter(|out| !out.status.success())
+            .map(|out| format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+            .collect()
+    });
     assert!(failed.is_empty(), "{failed}");
 }

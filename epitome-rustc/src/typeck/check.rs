@@ -442,6 +442,9 @@ pub(super) struct FnCtxt<'a, 's> {
     /// Closures coerced to function pointers, with where.
     pub(super) fn_ptr_closures: Vec<(NodeId, crate::ty::ClosureId)>,
     cast_closures: Vec<(NodeId, crate::ty::ClosureId)>,
+    /// Pointees of a pointer cast, the source's not yet known: the same if
+    /// nothing else says what it is.
+    pointer_casts: Vec<(Ty, Ty)>,
     pub(super) ret: Ty,
     /// In a coroutine: its resume and yield types, for `yield`.
     coroutine: Option<(Ty, Ty)>,
@@ -552,6 +555,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             held_upvars: None,
             fn_ptr_closures: Vec::new(),
             cast_closures: Vec::new(),
+            pointer_casts: Vec::new(),
             where_depth: 2,
             revealed: None,
             select_nesting: 0,
@@ -1125,6 +1129,15 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 self.infer.unify(v, t);
             }
         }
+        self.process_pending();
+        for (x, y) in std::mem::take(&mut self.pointer_casts) {
+            if self.infer.var_kind(self.infer.shallow(x)) == Some(VarKind::General) {
+                let p = self.probe();
+                if !self.infer.unify(x, y) {
+                    self.rollback(p);
+                }
+            }
+        }
         self.settle_numbers();
         self.infer.fallback();
         self.process_pending();
@@ -1634,6 +1647,16 @@ impl<'a, 's> FnCtxt<'a, 's> {
         {
             self.process_pending();
         }
+        // A `&&T` for a `&?Q` with a bound waiting on `Q`: the one impl of
+        // it may say `Q` is `T` (`set.contains(&x)` where `x: &T`), and the
+        // argument then derefs to it.
+        if !self.pending_traits.is_empty()
+            && let (TyKind::Ref(_, x), TyKind::Ref(_, y)) = (self.tcx.kind(self.infer.shallow(got)), self.tcx.kind(self.infer.shallow(want)))
+            && (matches!(self.tcx.kind(self.infer.shallow(x)), TyKind::Ref(..)) || self.infer.var_kind(self.infer.shallow(x)) == Some(VarKind::General))
+            && self.infer.var_kind(self.infer.shallow(y)) == Some(VarKind::General)
+        {
+            self.process_pending();
+        }
         // So may a box's (`Box::new(v.into_iter())` as a `Box<dyn Iterator>`).
         if !self.pending.is_empty()
             && let (TyKind::Adt(a, x), TyKind::Adt(b, y)) =
@@ -1955,8 +1978,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
         if let (TyKind::Adt(a, x), TyKind::Adt(b, y)) = (tcx.kind(self.infer.shallow(t)), tcx.kind(e))
             && a == b
             && Some(a) == self.lang("owned_box")
-            && matches!(tcx.kind(self.infer.shallow(tcx.tys(y)[0])), TyKind::Dyn(_))
-            && !matches!(tcx.kind(self.infer.shallow(tcx.tys(x)[0])), TyKind::Dyn(_) | TyKind::Infer(_))
+            && matches!(tcx.kind(self.infer.shallow(tcx.tys(y)[0])), TyKind::Dyn(_) | TyKind::Slice(_))
+            && !matches!(tcx.kind(self.infer.shallow(tcx.tys(x)[0])), TyKind::Dyn(_) | TyKind::Slice(_) | TyKind::Infer(_))
         {
             let p = self.probe();
             if self.coerce(n, t, e) {
@@ -1965,7 +1988,23 @@ impl<'a, 's> FnCtxt<'a, 's> {
             self.rollback(p);
             return t;
         }
-        let (TyKind::Ref(..), TyKind::Ref(_, x)) = (tcx.kind(self.infer.shallow(t)), tcx.kind(e)) else { return t };
+        let (TyKind::Ref(_, y), TyKind::Ref(_, x)) = (tcx.kind(self.infer.shallow(t)), tcx.kind(e)) else { return t };
+        // `&u8` and `&Vec<u8>` where `&dyn Debug` is wanted, or two lengths
+        // of array where a slice is: each arm is unsized to it.
+        let (have, want) = (self.infer.shallow(y), self.infer.shallow(x));
+        let unsizes = match tcx.kind(want) {
+            TyKind::Dyn(_) => !matches!(tcx.kind(have), TyKind::Dyn(_) | TyKind::Infer(_)),
+            TyKind::Slice(_) => matches!(tcx.kind(have), TyKind::Array(..)),
+            _ => false,
+        };
+        if unsizes {
+            let p = self.probe();
+            if self.coerce(n, t, e) {
+                return e;
+            }
+            self.rollback(p);
+            return t;
+        }
         if tcx.has_infer(self.infer.resolve(x)) {
             return t;
         }
@@ -3227,16 +3266,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         self.rollback(p);
                     }
                 }
-                // A pointer to an unknown cast to a pointer is tried as a
-                // coercion first: `p.cast() as *const T` makes it `T`.
+                // A pointer to an unknown cast to a pointer points to the
+                // same, unless something else says: `p.cast() as *const T`
+                // makes it `T`, but `v.as_ptr() as *const i8` waits for `v`.
                 if let (TyKind::Ptr(_, x), TyKind::Ptr(_, y)) =
                     (tcx.kind(self.norm(src)), tcx.kind(self.infer.shallow(target)))
                     && self.infer.var_kind(self.infer.shallow(x)) == Some(VarKind::General)
                 {
-                    let p = self.probe();
-                    if !self.infer.unify(x, y) {
-                        self.rollback(p);
-                    }
+                    self.pointer_casts.push((x, y));
                 }
                 // A function item cast to a `fn` pointer: the pointer it makes is the target
                 // (`A as fn(str) -> A<str>` settles `A`'s parameter).
@@ -4815,6 +4852,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
 
     fn iter_item(&mut self, n: NodeId, t: Ty) -> Ty {
         let tcx = self.tcx;
+        // (What is iterated may wait on a projection: `a.zip(b)` of a
+        // generic `b` is `Zip<A, B::IntoIter>`.)
+        if !self.pending.is_empty() && tcx.has_infer(self.infer.resolve(t)) {
+            self.process_pending();
+        }
         let s = self.norm(t);
         // What is already wrong is iterated to no known item.
         if tcx.kind(s) == TyKind::Error {

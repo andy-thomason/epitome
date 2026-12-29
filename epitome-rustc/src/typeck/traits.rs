@@ -2080,7 +2080,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
     pub(super) fn autoderef(&mut self, t: Ty) -> Vec<(Ty, Option<Adjust>)> {
         let tcx = self.tcx;
         let mut steps = vec![(self.norm(t), None)];
-        while steps.len() < 8 {
+        // (std calls `&str` methods through twelve references.)
+        while steps.len() < 128 {
             let last = steps.last().unwrap().0;
             match self.deref_once(last) {
                 Some((n, how)) => {

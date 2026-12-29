@@ -36,6 +36,9 @@ pub enum Kind {
     Placemarker,
     /// A whole `#pragma` line.
     Pragma,
+    /// On the preprocessor's stack, after the tokens of a macro's expansion: the
+    /// macro (the spelling) may be expanded again. Never in the output.
+    EndMacro,
 }
 
 /// A token: a slice of the source text.

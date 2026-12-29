@@ -2,71 +2,122 @@
 //!
 //! The lexer's `Token` is a slice of the source. Macro expansion makes text
 //! that is in no source (a pasted `a##b`, a stringized argument, a `__LINE__`),
-//! and needs a hide set, whether a space came before, and the line `__LINE__`
-//! should say. So the preprocessor works on `PpToken`, which owns its text.
+//! and needs to know whether it was painted (see `noexpand`), whether a space came before, and the line `__LINE__`
+//! should say. So the preprocessor works on `PpToken`: 12 bytes, `Copy`, made
+//! of integers (an interned spelling, a place) and three flags, with no allocation
+//! when it is copied, put through a macro or compared.
 
-use crate::lexer::{Dialect, Kind, SourceText, Token, classify, lex_tokens};
+use super::sym::Sym;
+use crate::lexer::{Dialect, Kind, SourceText, classify, lex_tokens};
 use crate::source::{FileId, Loc};
-use std::collections::BTreeSet;
-use std::sync::Arc;
 
-/// The macros a token must not expand again (Prosser's hide set).
-pub type HideSet = Option<Arc<BTreeSet<Arc<str>>>>;
+const SPACE: u8 = 1;
+const BOL: u8 = 2;
+const NOEXPAND: u8 = 4;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct PpToken {
-    pub kind: Kind,
-    pub text: Arc<str>,
-    /// Space or a comment came before it.
-    pub space: bool,
-    /// It is the first token on its line.
-    pub bol: bool,
-    pub hide: HideSet,
-    pub loc: Loc,
+    sym: Sym,
+    line: u32,
+    file: u16,
+    kind: Kind,
+    flags: u8,
 }
+
+const _: () = assert!(std::mem::size_of::<PpToken>() == 12);
 
 impl PpToken {
     pub fn new(kind: Kind, text: &str, loc: Loc) -> PpToken {
-        PpToken { kind, text: text.into(), space: false, bol: false, hide: None, loc }
+        PpToken::from_sym(kind, Sym::new(text), loc)
+    }
+
+    pub fn from_sym(kind: Kind, sym: Sym, loc: Loc) -> PpToken {
+        PpToken { sym, line: loc.line, file: loc.file as u16, kind, flags: 0 }
+    }
+
+    pub fn text(&self) -> &'static str {
+        self.sym.as_str()
+    }
+
+    pub fn sym(&self) -> Sym {
+        self.sym
+    }
+
+    pub fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    /// Painted: this identifier was met while its macro was being expanded, so
+    /// it is never expanded, wherever it ends up.
+    pub fn noexpand(&self) -> bool {
+        self.flags & NOEXPAND != 0
+    }
+
+    pub fn set_noexpand(&mut self) {
+        self.flags |= NOEXPAND;
+    }
+
+    /// Space or a comment came before it.
+    pub fn space(&self) -> bool {
+        self.flags & SPACE != 0
+    }
+
+    pub fn set_space(&mut self, b: bool) {
+        self.flags = (self.flags & !SPACE) | if b { SPACE } else { 0 };
+    }
+
+    /// It is the first token on its line.
+    pub fn bol(&self) -> bool {
+        self.flags & BOL != 0
+    }
+
+    pub fn set_bol(&mut self, b: bool) {
+        self.flags = (self.flags & !BOL) | if b { BOL } else { 0 };
+    }
+
+    pub fn loc(&self) -> Loc {
+        Loc { file: self.file as FileId, line: self.line }
+    }
+
+    pub fn set_loc(&mut self, l: Loc) {
+        self.line = l.line;
+        self.file = l.file as u16;
     }
 
     pub fn is(&self, p: &str) -> bool {
-        self.kind == Kind::Punct && &*self.text == p
+        self.kind == Kind::Punct && self.text() == p
     }
 
     /// `#`, or its digraph `%:`.
     pub fn is_hash(&self) -> bool {
-        self.kind == Kind::Punct && (&*self.text == "#" || &*self.text == "%:")
+        self.kind == Kind::Punct && matches!(self.text(), "#" | "%:")
     }
 
     /// `##`, or its digraph `%:%:`.
     pub fn is_hashhash(&self) -> bool {
-        self.kind == Kind::Punct && (&*self.text == "##" || &*self.text == "%:%:")
+        self.kind == Kind::Punct && matches!(self.text(), "##" | "%:%:")
     }
 
     pub fn is_ident(&self, s: &str) -> bool {
-        self.kind == Kind::Ident && &*self.text == s
+        self.kind == Kind::Ident && self.text() == s
     }
 }
 
 /// Lex a file into preprocessing tokens. Every line ends in a `Newline`.
+/// A file number past 65535 is an error the caller checks for (`FileId`).
 pub fn lex(src: &str, file: FileId, dialect: Dialect) -> Vec<PpToken> {
     let text = SourceText::new(src, dialect);
-    let toks: Vec<Token> = lex_tokens(&text, dialect);
+    let toks = lex_tokens(&text, dialect);
     let mut out = Vec::with_capacity(toks.len());
     let mut prev_end: Option<usize> = None;
     let mut bol = true;
     for t in toks {
         let off = text.offset(t);
         let kind = classify(t.0);
-        out.push(PpToken {
-            kind,
-            text: t.0.into(),
-            space: prev_end.map_or(false, |e| e != off),
-            bol,
-            hide: None,
-            loc: Loc { file, line: text.line(t) },
-        });
+        let mut p = PpToken::new(kind, t.0, Loc { file, line: text.line(t) });
+        p.set_space(prev_end.map_or(false, |e| e != off));
+        p.set_bol(bol);
+        out.push(p);
         bol = kind == Kind::Newline;
         prev_end = Some(off + t.0.len());
     }

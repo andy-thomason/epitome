@@ -1,24 +1,27 @@
 //! The C preprocessor.
 //!
 //! Files are lexed whole into token vectors; the preprocessor walks them,
-//! runs directives where a line starts with `#`, and expands macros with
-//! hide sets (a token knows which macros it came out of, so it is never
-//! expanded by them again). Tokens read ahead of the file, such as a
-//! macro's expansion, wait on the `pending` stack.
+//! runs directives where a line starts with `#`, and expands macros, a
+//! macro being disabled while its own expansion is read (see `expand`).
+//! Tokens read ahead of the file, such as a macro's expansion, wait on the
+//! `pending` stack.
 
 mod directive;
 mod eval;
 mod expand;
 mod render;
+mod sym;
 mod token;
 
 pub use render::render;
-pub use token::{HideSet, PpToken, lex, lex_line};
+pub use sym::Sym;
+pub use token::{PpToken, lex, lex_line};
 
 use crate::lexer::{Dialect, Kind};
 use crate::source::{Diag, FileId, Files, Loc, Severity};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// The language standard, which sets `__STDC_VERSION__` and whether GNU
@@ -126,13 +129,15 @@ pub(crate) enum Builtin {
 
 #[derive(Debug)]
 pub(crate) struct Macro {
-    pub name: Arc<str>,
+    pub name: Sym,
     pub func: bool,
     /// The named parameters, not counting the variadic one.
-    pub params: Vec<Arc<str>>,
+    pub params: Vec<Sym>,
     pub variadic: bool,
     /// `__VA_ARGS__`, or the name given to `args...`.
-    pub va_name: Arc<str>,
+    pub va_name: Sym,
+    /// The body has a `__VA_OPT__`.
+    pub has_va_opt: bool,
     pub body: Vec<PpToken>,
     pub builtin: Option<Builtin>,
 }
@@ -140,13 +145,13 @@ pub(crate) struct Macro {
 impl Macro {
     /// Which parameter `t` names: the variadic one is `params.len()`.
     pub fn param_index(&self, t: &PpToken) -> Option<usize> {
-        if !self.func || t.kind != Kind::Ident {
+        if !self.func || t.kind() != Kind::Ident {
             return None;
         }
-        if let Some(p) = self.params.iter().position(|p| **p == *t.text) {
+        if let Some(p) = self.params.iter().position(|p| *p == t.sym()) {
             return Some(p);
         }
-        if self.variadic && *t.text == *self.va_name {
+        if self.variadic && t.sym() == self.va_name {
             return Some(self.params.len());
         }
         None
@@ -154,7 +159,7 @@ impl Macro {
 }
 
 struct Frame {
-    toks: Arc<Vec<PpToken>>,
+    toks: Rc<Vec<PpToken>>,
     pos: usize,
     /// The file as it was found, which is what `__FILE__` says.
     name: Arc<str>,
@@ -178,16 +183,22 @@ struct Cond {
 pub struct Preprocessor {
     opts: Options,
     pub files: Files,
-    macros: HashMap<Arc<str>, Arc<Macro>>,
+    /// By spelling (`Sym::index`).
+    macros: Vec<Option<Rc<Macro>>>,
+    /// How many expansions of each macro are being read (`Sym::index`).
+    disabled: Vec<u16>,
+    buf_pool: Vec<Vec<PpToken>>,
+    args_pool: Vec<expand::Args>,
+    sym_pragma: Sym,
     frames: Vec<Frame>,
     /// Tokens waiting to be read; the next one is the last.
     pending: Vec<PpToken>,
     conds: Vec<Cond>,
     pub diags: Vec<Diag>,
     once: HashSet<PathBuf>,
-    guards: HashMap<PathBuf, Option<Arc<str>>>,
-    cache: HashMap<PathBuf, (FileId, Arc<Vec<PpToken>>)>,
-    pushed: HashMap<Arc<str>, Vec<Option<Arc<Macro>>>>,
+    guards: HashMap<PathBuf, Option<Sym>>,
+    cache: HashMap<PathBuf, (FileId, Rc<Vec<PpToken>>)>,
+    pushed: HashMap<Sym, Vec<Option<Rc<Macro>>>>,
     counter: u32,
     /// False while expanding a macro argument on its own: no reading from files.
     file_enabled: bool,
@@ -211,7 +222,11 @@ impl Preprocessor {
         let mut pp = Preprocessor {
             opts,
             files: Files::default(),
-            macros: HashMap::new(),
+            macros: Vec::new(),
+            disabled: Vec::new(),
+            buf_pool: Vec::new(),
+            args_pool: Vec::new(),
+            sym_pragma: Sym::new("_Pragma"),
             frames: Vec::new(),
             pending: Vec::new(),
             conds: Vec::new(),
@@ -246,8 +261,8 @@ impl Preprocessor {
             ("__INCLUDE_LEVEL__", Builtin::IncludeLevel),
             ("__BASE_FILE__", Builtin::BaseFile),
         ] {
-            let name: Arc<str> = n.into();
-            pp.macros.insert(name.clone(), Arc::new(Macro { name, func: false, params: vec![], variadic: false, va_name: "__VA_ARGS__".into(), body: vec![], builtin: Some(b) }));
+            let name = Sym::new(n);
+            pp.set_macro(name, Rc::new(Macro { name, func: false, params: vec![], variadic: false, va_name: Sym::new("__VA_ARGS__"), has_va_opt: false, body: vec![], builtin: Some(b) }));
         }
         if pp.opts.predefined {
             for l in PREDEFINED.lines() {
@@ -284,7 +299,7 @@ impl Preprocessor {
     }
 
     pub fn undef(&mut self, name: &str) {
-        self.macros.remove(name);
+        self.remove_macro(Sym::new(name));
     }
 
     fn define_text(&mut self, text: &str) {
@@ -293,8 +308,23 @@ impl Preprocessor {
         self.define_macro(&toks, Loc { file: id, line: 1 });
     }
 
+    pub(crate) fn macro_of(&self, s: Sym) -> Option<Rc<Macro>> {
+        self.macros.get(s.index()).and_then(|m| m.clone())
+    }
+
+    pub(crate) fn set_macro(&mut self, s: Sym, m: Rc<Macro>) {
+        if self.macros.len() <= s.index() {
+            self.macros.resize(s.index() + 1, None);
+        }
+        self.macros[s.index()] = Some(m);
+    }
+
+    pub(crate) fn remove_macro(&mut self, s: Sym) -> Option<Rc<Macro>> {
+        self.macros.get_mut(s.index()).and_then(|m| m.take())
+    }
+
     pub fn is_defined(&self, name: &str) -> bool {
-        self.macros.contains_key(name) || matches!(name, "__has_include" | "__has_include_next" | "__has_attribute" | "__has_c_attribute" | "__has_cpp_attribute" | "__has_builtin")
+        self.macro_of(Sym::new(name)).is_some() || matches!(name, "__has_include" | "__has_include_next" | "__has_attribute" | "__has_c_attribute" | "__has_cpp_attribute" | "__has_builtin")
     }
 
     pub(crate) fn error(&mut self, loc: Loc, msg: impl Into<String>) {
@@ -332,7 +362,7 @@ impl Preprocessor {
 
     fn run(&mut self, name: &str, text: &str, canon: Option<PathBuf>) -> Vec<PpToken> {
         let id = self.files.add(name);
-        let toks = Arc::new(lex(text, id, self.opts.std.dialect()));
+        let toks = Rc::new(lex(text, id, self.opts.std.dialect()));
         self.frames.push(Frame { toks, pos: 0, name: name.into(), canon, dir_idx: None, line_delta: 0, last_nl: 0 });
         let forced = self.opts.forced.clone();
         for f in forced.iter().rev() {
@@ -350,24 +380,25 @@ impl Preprocessor {
     pub fn macro_defs(&self) -> Vec<String> {
         let mut v: Vec<String> = self
             .macros
-            .values()
+            .iter()
+            .flatten()
             .filter(|m| m.builtin.is_none())
             .map(|m| {
-                let mut s = format!("#define {}", m.name);
+                let mut s = format!("#define {}", m.name.as_str());
                 if m.func {
-                    let mut ps: Vec<String> = m.params.iter().map(|p| p.to_string()).collect();
+                    let mut ps: Vec<String> = m.params.iter().map(|p| p.as_str().to_string()).collect();
                     if m.variadic {
-                        ps.push(if &*m.va_name == "__VA_ARGS__" { "...".into() } else { format!("{}...", m.va_name) });
+                        ps.push(if m.va_name.as_str() == "__VA_ARGS__" { "...".into() } else { format!("{}...", m.va_name.as_str()) });
                     }
                     s.push_str(&format!("({})", ps.join(", ")));
                 }
                 if !m.body.is_empty() {
                     s.push(' ');
                     for (i, t) in m.body.iter().enumerate() {
-                        if i > 0 && t.space {
+                        if i > 0 && t.space() {
                             s.push(' ');
                         }
-                        s.push_str(&t.text);
+                        s.push_str(t.text());
                     }
                 }
                 s
@@ -390,10 +421,14 @@ impl Preprocessor {
                 self.pop_frame();
                 continue;
             }
-            let mut t = fr.toks[fr.pos].clone();
+            let mut t = fr.toks[fr.pos];
             fr.pos += 1;
-            t.loc.line = (t.loc.line as i64 + fr.line_delta).max(0) as u32;
-            if !raw && t.bol && t.is_hash() {
+            if fr.line_delta != 0 {
+                let mut l = t.loc();
+                l.line = (l.line as i64 + fr.line_delta).max(0) as u32;
+                t.set_loc(l);
+            }
+            if !raw && t.bol() && t.is_hash() {
                 if let Some(p) = self.directive(t) {
                     return Some(p);
                 }

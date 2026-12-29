@@ -27,7 +27,7 @@ pub fn evaluate(toks: &[PpToken], c23: bool) -> Result<Val, String> {
     let mut p = Parser { t: toks, pos: 0, c23 };
     let v = p.comma(false)?;
     if p.pos != toks.len() {
-        return Err(format!("missing binary operator before token \"{}\"", toks[p.pos].text));
+        return Err(format!("missing binary operator before token \"{}\"", toks[p.pos].text()));
     }
     Ok(v)
 }
@@ -96,14 +96,14 @@ impl<'a> Parser<'a> {
         let mut lhs = self.unary(skip)?;
         loop {
             let Some(t) = self.peek() else { break };
-            if t.kind != Kind::Punct {
+            if t.kind() != Kind::Punct {
                 break;
             }
-            let Some(p) = prec(&t.text) else { break };
+            let Some(p) = prec(&t.text()) else { break };
             if p < min {
                 break;
             }
-            let op = t.text.clone();
+            let op = t.text();
             self.pos += 1;
             lhs = match &*op {
                 "||" => {
@@ -125,8 +125,8 @@ impl<'a> Parser<'a> {
 
     fn unary(&mut self, skip: bool) -> Result<Val, String> {
         let Some(t) = self.peek() else { return Err("#if expression ends unexpectedly".into()) };
-        if t.kind == Kind::Punct {
-            match &*t.text {
+        if t.kind() == Kind::Punct {
+            match &*t.text() {
                 "+" => {
                     self.pos += 1;
                     return self.unary(skip);
@@ -158,17 +158,17 @@ impl<'a> Parser<'a> {
             }
         }
         self.pos += 1;
-        match t.kind {
-            Kind::Number => parse_int(&t.text),
-            Kind::Char => char_value(&t.text),
+        match t.kind() {
+            Kind::Number => parse_int(&t.text()),
+            Kind::Char => char_value(&t.text()),
             Kind::Ident => {
-                if self.c23 && &*t.text == "true" {
+                if self.c23 && t.text() == "true" {
                     Ok(Val::int(1))
                 } else {
                     Ok(Val::int(0))
                 }
             }
-            _ => Err(format!("token \"{}\" is not valid in preprocessor expressions", t.text)),
+            _ => Err(format!("token \"{}\" is not valid in preprocessor expressions", t.text())),
         }
     }
 }

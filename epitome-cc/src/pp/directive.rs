@@ -1,12 +1,13 @@
 //! Directives: `#define`, conditionals, `#include`, `#line`, `#pragma`.
 
 use super::eval;
+use super::sym::Sym;
 use super::{Cond, Frame, Macro, Preprocessor};
 use super::token::{PpToken, lex};
 use crate::lexer::Kind;
 use crate::source::Loc;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::rc::Rc;
 
 impl Preprocessor {
     /// The rest of the line after the directive's `#`, with its `Newline` consumed.
@@ -14,10 +15,10 @@ impl Preprocessor {
         let fr = self.frames.last_mut().unwrap();
         let mut v = Vec::new();
         while fr.pos < fr.toks.len() {
-            let t = fr.toks[fr.pos].clone();
+            let t = fr.toks[fr.pos];
             fr.pos += 1;
-            if t.kind == Kind::Newline {
-                fr.last_nl = t.loc.line;
+            if t.kind() == Kind::Newline {
+                fr.last_nl = t.loc().line;
                 break;
             }
             v.push(t);
@@ -29,34 +30,34 @@ impl Preprocessor {
     /// passed on comes back as a token.
     pub(crate) fn directive(&mut self, hash: PpToken) -> Option<PpToken> {
         let line = self.read_line();
-        let loc = hash.loc;
+        let loc = hash.loc();
         let first = line.first()?;
-        if first.kind == Kind::Number {
+        if first.kind() == Kind::Number {
             self.linemarker(&line, loc);
             return None;
         }
-        if first.kind != Kind::Ident {
-            self.error(loc, format!("invalid preprocessing directive #{}", first.text));
+        if first.kind() != Kind::Ident {
+            self.error(loc, format!("invalid preprocessing directive #{}", first.text()));
             return None;
         }
-        let name = first.text.clone();
+        let name = first.text();
         let rest = &line[1..];
-        match &*name {
+        match name {
             "define" => self.define_macro(rest, loc),
             "undef" => match rest.first() {
-                Some(t) if t.kind == Kind::Ident => {
-                    self.macros.remove(&t.text);
+                Some(t) if t.kind() == Kind::Ident => {
+                    self.remove_macro(t.sym());
                 }
                 _ => self.error(loc, "macro names must be identifiers"),
             },
-            "include" | "include_next" | "import" => self.do_include(rest, &*name == "include_next", loc),
+            "include" | "include_next" | "import" => self.do_include(rest, name == "include_next", loc),
             "if" => {
                 let v = self.eval_if(rest, loc);
                 self.begin_group(v, loc);
             }
             "ifdef" | "ifndef" => {
                 let v = match rest.first() {
-                    Some(t) if t.kind == Kind::Ident => self.is_defined(&t.text) == (&*name == "ifdef"),
+                    Some(t) if t.kind() == Kind::Ident => self.is_defined(t.text()) == (name == "ifdef"),
                     _ => {
                         self.error(loc, format!("no macro name given in #{} directive", name));
                         false
@@ -64,8 +65,8 @@ impl Preprocessor {
                 };
                 self.begin_group(v, loc);
             }
-            "elif" | "else" | "endif" => self.active_branch(&name, loc),
-            "elifdef" | "elifndef" if self.opts.std.elifdef() => self.active_branch(&name, loc),
+            "elif" | "else" | "endif" => self.active_branch(name, loc),
+            "elifdef" | "elifndef" if self.opts.std.elifdef() => self.active_branch(name, loc),
             "line" => self.do_line(rest, loc),
             "error" => {
                 let msg = join(rest);
@@ -78,7 +79,7 @@ impl Preprocessor {
             "pragma" => return self.do_pragma(rest, loc),
             "ident" | "sccs" => {
                 let mut t = PpToken::new(Kind::Pragma, &format!("#ident {}", join(rest)), loc);
-                t.bol = true;
+                t.set_bol(true);
                 return Some(t);
             }
             "assert" | "unassert" => self.warn(loc, format!("#{} is not supported", name)),
@@ -95,21 +96,21 @@ impl Preprocessor {
             self.error(loc, "no macro name given in #define directive");
             return;
         };
-        if nt.kind != Kind::Ident {
+        if nt.kind() != Kind::Ident {
             self.error(loc, "macro names must be identifiers");
             return;
         }
-        if &*nt.text == "defined" || nt.text.starts_with("__has_") && self.is_defined(&nt.text) {
-            self.error(loc, format!("\"{}\" cannot be used as a macro name", nt.text));
+        if nt.text() == "defined" || nt.text().starts_with("__has_") && self.is_defined(nt.text()) {
+            self.error(loc, format!("\"{}\" cannot be used as a macro name", nt.text()));
             return;
         }
-        let name = nt.text.clone();
+        let name = nt.sym();
         let mut i = 1;
         let mut func = false;
-        let mut params: Vec<Arc<str>> = Vec::new();
+        let mut params: Vec<Sym> = Vec::new();
         let mut variadic = false;
-        let mut va_name: Arc<str> = "__VA_ARGS__".into();
-        if line.get(1).map_or(false, |t| t.is("(") && !t.space) {
+        let mut va_name: Sym = Sym::new("__VA_ARGS__");
+        if line.get(1).map_or(false, |t| t.is("(") && !t.space()) {
             func = true;
             i = 2;
             if line.get(i).map_or(false, |t| t.is(")")) {
@@ -130,11 +131,11 @@ impl Preprocessor {
                         i += 1;
                         break;
                     }
-                    if t.kind != Kind::Ident {
-                        self.error(loc, format!("\"{}\" may not appear in macro parameter list", t.text));
+                    if t.kind() != Kind::Ident {
+                        self.error(loc, format!("\"{}\" may not appear in macro parameter list", t.text()));
                         return;
                     }
-                    let pname = t.text.clone();
+                    let pname = t.sym();
                     i += 1;
                     if line.get(i).map_or(false, |x| x.is("...")) {
                         variadic = true;
@@ -148,7 +149,7 @@ impl Preprocessor {
                         break;
                     }
                     if params.contains(&pname) {
-                        self.error(loc, format!("duplicate macro parameter \"{}\"", pname));
+                        self.error(loc, format!("duplicate macro parameter \"{}\"", pname.as_str()));
                         return;
                     }
                     params.push(pname);
@@ -168,12 +169,13 @@ impl Preprocessor {
         }
         let mut body: Vec<PpToken> = line[i..].to_vec();
         for t in body.iter_mut() {
-            t.bol = false;
+            t.set_bol(false);
         }
         if let Some(f) = body.first_mut() {
-            f.space = false;
+            f.set_space(false);
         }
-        let m = Macro { name: name.clone(), func, params, variadic, va_name, body, builtin: None };
+        let has_va_opt = variadic && body.iter().any(|t| t.is_ident("__VA_OPT__"));
+        let m = Macro { name, func, params, variadic, va_name, has_va_opt, body, builtin: None };
         if func {
             for k in 0..m.body.len() {
                 if m.body[k].is_hash() && !m.body.get(k + 1).map_or(false, |t| m.param_index(t).is_some()) {
@@ -186,18 +188,18 @@ impl Preprocessor {
             self.error(loc, "'##' cannot appear at either end of a macro expansion");
             return;
         }
-        if let Some(old) = self.macros.get(&name) {
+        if let Some(old) = self.macro_of(name) {
             let same = old.builtin.is_none()
                 && old.func == m.func
                 && old.params == m.params
                 && old.variadic == m.variadic
                 && old.body.len() == m.body.len()
-                && old.body.iter().zip(&m.body).all(|(a, b)| a.text == b.text && a.space == b.space);
+                && old.body.iter().zip(&m.body).all(|(a, b)| a.sym() == b.sym() && a.space() == b.space());
             if !same {
-                self.warn(loc, format!("\"{}\" redefined", name));
+                self.warn(loc, format!("\"{}\" redefined", name.as_str()));
             }
         }
-        self.macros.insert(name, Arc::new(m));
+        self.set_macro(name, Rc::new(m));
     }
 
     // ---- conditionals ----
@@ -225,7 +227,7 @@ impl Preprocessor {
     /// Skip lines until the directive that ends the group: an `#elif` or
     /// `#else` if `branches`, or the `#endif`. Nested conditionals are
     /// skipped whole.
-    fn skip_group(&mut self, branches: bool) -> Option<(Arc<str>, Vec<PpToken>)> {
+    fn skip_group(&mut self, branches: bool) -> Option<(&'static str, Vec<PpToken>)> {
         let mut depth = 0;
         let elifdef = self.opts.std.elifdef();
         loop {
@@ -234,14 +236,14 @@ impl Preprocessor {
                 return None;
             }
             let t = &fr.toks[fr.pos];
-            let is_dir = t.bol && t.is_hash();
+            let is_dir = t.bol() && t.is_hash();
             fr.pos += 1;
             if !is_dir {
                 continue;
             }
             let line = self.read_line();
-            let Some(name) = line.first().filter(|x| x.kind == Kind::Ident).map(|x| x.text.clone()) else { continue };
-            match &*name {
+            let Some(name) = line.first().filter(|x| x.kind() == Kind::Ident).map(|x| x.text()) else { continue };
+            match name {
                 "if" | "ifdef" | "ifndef" => depth += 1,
                 "endif" => {
                     if depth == 0 {
@@ -260,7 +262,7 @@ impl Preprocessor {
     fn skip_to_branch(&mut self) {
         loop {
             let Some((name, line)) = self.skip_group(true) else { return };
-            let loc = line.first().map(|t| t.loc).unwrap_or_default();
+            let loc = line.first().map(|t| t.loc()).unwrap_or_default();
             match &*name {
                 "endif" => {
                     self.conds.pop();
@@ -282,10 +284,10 @@ impl Preprocessor {
                         continue;
                     }
                     let rest = &line[1..];
-                    let v = match &*name {
+                    let v = match name {
                         "elif" => self.eval_if(rest, loc),
                         _ => match rest.first() {
-                            Some(t) if t.kind == Kind::Ident => self.is_defined(&t.text) == (&*name == "elifdef"),
+                            Some(t) if t.kind() == Kind::Ident => self.is_defined(t.text()) == (name == "elifdef"),
                             _ => false,
                         },
                     };
@@ -322,15 +324,15 @@ impl Preprocessor {
         // no `#elif` or second `#else` follows the `#else`.
         loop {
             let Some((n, line)) = self.skip_group(true) else { return };
-            let l = line.first().map(|t| t.loc).unwrap_or(loc);
-            if &*n == "endif" {
+            let l = line.first().map(|t| t.loc()).unwrap_or(loc);
+            if n == "endif" {
                 self.conds.pop();
                 return;
             }
             if self.conds.last().map_or(false, |c| c.seen_else) {
                 self.error(l, format!("#{} after #else", n));
             }
-            if &*n == "else" {
+            if n == "else" {
                 self.conds.last_mut().unwrap().seen_else = true;
             }
         }
@@ -343,9 +345,9 @@ impl Preprocessor {
     pub(crate) fn include_target(&mut self, toks: &[PpToken]) -> Option<(String, bool)> {
         let first = toks.first()?;
         let direct = |t: &PpToken| -> Option<(String, bool)> {
-            match t.kind {
-                Kind::HeaderName => Some((t.text[1..t.text.len() - 1].to_string(), true)),
-                Kind::Str if t.text.starts_with('"') => Some((t.text[1..t.text.len() - 1].to_string(), false)),
+            match t.kind() {
+                Kind::HeaderName => Some((t.text()[1..t.text().len() - 1].to_string(), true)),
+                Kind::Str if t.text().starts_with('"') => Some((t.text()[1..t.text().len() - 1].to_string(), false)),
                 _ => None,
             }
         };
@@ -363,10 +365,10 @@ impl Preprocessor {
                 if t.is(">") {
                     return Some((s, true));
                 }
-                if t.space && !s.is_empty() {
+                if t.space() && !s.is_empty() {
                     s.push(' ');
                 }
-                s.push_str(&t.text);
+                s.push_str(&t.text());
             }
         }
         None
@@ -437,7 +439,7 @@ impl Preprocessor {
             return;
         }
         if let Some(Some(g)) = self.guards.get(&canon) {
-            if self.macros.contains_key(g) {
+            if self.macro_of(*g).is_some() {
                 return;
             }
         }
@@ -452,7 +454,7 @@ impl Preprocessor {
                 }
             };
             let id = self.files.add(shown);
-            let toks = Arc::new(lex(&String::from_utf8_lossy(&bytes), id, self.opts.std.dialect()));
+            let toks = Rc::new(lex(&String::from_utf8_lossy(&bytes), id, self.opts.std.dialect()));
             self.guards.insert(canon.clone(), detect_guard(&toks));
             self.cache.insert(canon.clone(), (id, toks.clone()));
             (id, toks)
@@ -465,21 +467,21 @@ impl Preprocessor {
     fn do_line(&mut self, rest: &[PpToken], loc: Loc) {
         self.in_if = false;
         let toks = self.expand_list(rest.to_vec());
-        let Some(n) = toks.first().filter(|t| t.kind == Kind::Number).and_then(|t| t.text.parse::<i64>().ok()) else {
+        let Some(n) = toks.first().filter(|t| t.kind() == Kind::Number).and_then(|t| t.text().parse::<i64>().ok()) else {
             self.error(loc, "#line directive requires a simple digit sequence");
             return;
         };
-        let name = toks.get(1).filter(|t| t.kind == Kind::Str).map(|t| unquote(&t.text));
+        let name = toks.get(1).filter(|t| t.kind() == Kind::Str).map(|t| unquote(&t.text()));
         self.set_line(n, name);
     }
 
     /// `# 33 "file" flags`, as in preprocessed output.
     fn linemarker(&mut self, line: &[PpToken], loc: Loc) {
-        let Some(n) = line[0].text.parse::<i64>().ok() else {
-            self.error(loc, format!("\"{}\" after # is not a positive integer", line[0].text));
+        let Some(n) = line[0].text().parse::<i64>().ok() else {
+            self.error(loc, format!("\"{}\" after # is not a positive integer", line[0].text()));
             return;
         };
-        let name = line.get(1).filter(|t| t.kind == Kind::Str).map(|t| unquote(&t.text));
+        let name = line.get(1).filter(|t| t.kind() == Kind::Str).map(|t| unquote(&t.text()));
         self.set_line(n, name);
     }
 
@@ -496,19 +498,19 @@ impl Preprocessor {
     pub(crate) fn pragma_token(&mut self, toks: &[PpToken], loc: Loc) -> PpToken {
         let mut s = String::from("#pragma");
         for (i, t) in toks.iter().enumerate() {
-            if i == 0 || t.space {
+            if i == 0 || t.space() {
                 s.push(' ');
             }
-            s.push_str(&t.text);
+            s.push_str(&t.text());
         }
         let mut p = PpToken::new(Kind::Pragma, &s, loc);
-        p.bol = true;
+        p.set_bol(true);
         p
     }
 
     fn do_pragma(&mut self, rest: &[PpToken], loc: Loc) -> Option<PpToken> {
         let first = rest.first();
-        match first.map(|t| &*t.text) {
+        match first.map(|t| t.text()) {
             Some("once") => {
                 if let Some(c) = self.frames.last().and_then(|f| f.canon.clone()) {
                     self.once.insert(c);
@@ -516,22 +518,20 @@ impl Preprocessor {
                 return None;
             }
             // Accepted and not passed on, as `gcc -E` does.
-            Some("GCC") if matches!(rest.get(1).map(|t| &*t.text), Some("system_header") | Some("poison") | Some("dependency")) => return None,
+            Some("GCC") if matches!(rest.get(1).map(|t| t.text()), Some("system_header") | Some("poison") | Some("dependency")) => return None,
             Some("push_macro") | Some("pop_macro") => {
-                let push = &*first.unwrap().text == "push_macro";
-                let arg = rest.get(2).filter(|t| t.kind == Kind::Str).map(|t| unquote(&t.text));
+                let push = first.unwrap().text() == "push_macro";
+                let arg = rest.get(2).filter(|t| t.kind() == Kind::Str).map(|t| unquote(&t.text()));
                 if let Some(n) = arg {
-                    let key: Arc<str> = n.as_str().into();
+                    let key = Sym::new(&n);
                     if push {
-                        let cur = self.macros.get(&key).cloned();
+                        let cur = self.macro_of(key);
                         self.pushed.entry(key).or_default().push(cur);
                     } else if let Some(old) = self.pushed.get_mut(&key).and_then(|v| v.pop()) {
                         match old {
-                            Some(m) => {
-                                self.macros.insert(key, m);
-                            }
+                            Some(m) => self.set_macro(key, m),
                             None => {
-                                self.macros.remove(&key);
+                                self.remove_macro(key);
                             }
                         }
                     }
@@ -547,10 +547,10 @@ impl Preprocessor {
 fn join(toks: &[PpToken]) -> String {
     let mut s = String::new();
     for (i, t) in toks.iter().enumerate() {
-        if i > 0 && t.space {
+        if i > 0 && t.space() {
             s.push(' ');
         }
-        s.push_str(&t.text);
+        s.push_str(&t.text());
     }
     s
 }
@@ -573,29 +573,29 @@ fn unquote(s: &str) -> String {
 
 /// If the whole file is `#ifndef X ... #endif` with nothing outside, return
 /// `X`: including the file again is a no-op while `X` is defined.
-fn detect_guard(toks: &[PpToken]) -> Option<Arc<str>> {
+fn detect_guard(toks: &[PpToken]) -> Option<Sym> {
     let mut i = 0;
     let mut state = 0; // 0: before #ifndef, 1: inside, 2: after the matching #endif
     let mut depth = 0;
-    let mut guard: Option<Arc<str>> = None;
+    let mut guard: Option<Sym> = None;
     while i < toks.len() {
         let t = &toks[i];
-        if t.kind == Kind::Newline {
+        if t.kind() == Kind::Newline {
             i += 1;
             continue;
         }
-        if t.bol && t.is_hash() {
+        if t.bol() && t.is_hash() {
             let mut j = i + 1;
             let mut line = Vec::new();
-            while j < toks.len() && toks[j].kind != Kind::Newline {
+            while j < toks.len() && toks[j].kind() != Kind::Newline {
                 line.push(&toks[j]);
                 j += 1;
             }
             i = j;
-            let name = line.first().filter(|x| x.kind == Kind::Ident).map(|x| &*x.text);
+            let name = line.first().filter(|x| x.kind() == Kind::Ident).map(|x| x.text());
             match (state, name) {
-                (0, Some("ifndef")) if line.len() == 2 && line[1].kind == Kind::Ident => {
-                    guard = Some(line[1].text.clone());
+                (0, Some("ifndef")) if line.len() == 2 && line[1].kind() == Kind::Ident => {
+                    guard = Some(line[1].sym());
                     state = 1;
                     depth = 1;
                 }

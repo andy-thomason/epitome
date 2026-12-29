@@ -669,6 +669,42 @@ pub(crate) fn is_operand(k: Kind) -> bool {
     )
 }
 
+fn is_expr_frag(f: Frag) -> bool {
+    matches!(f, Frag::Parsed(FragKind::Expr) | Frag::Parsed(FragKind::Expr2021))
+}
+
+/// Whether there is a `{` in `tokens` outside any parentheses or brackets.
+fn has_open_brace(tokens: &[Token<'_>]) -> bool {
+    let mut depth = 0usize;
+    tokens.iter().any(|t| {
+        match t.0 {
+            "(" | "[" => depth += 1,
+            ")" | "]" => depth = depth.saturating_sub(1),
+            "{" => return depth == 0,
+            _ => {}
+        }
+        false
+    })
+}
+
+/// Whether the tokens so far end in the head of a `match`, `if`, `while` or
+/// `for`, where a `{` starts its block: `match &`, `if a == `.
+fn in_block_head(out: &[Token<'_>]) -> bool {
+    let mut depth = 0usize;
+    for t in out.iter().rev().take(600) {
+        match t.0 {
+            // (A `}` is stepped over too: a pattern's, in `if let S { .. } =`.)
+            ")" | "]" | "}" => depth += 1,
+            "(" | "[" | "{" if depth > 0 => depth -= 1,
+            "match" | "if" | "while" | "in" if depth == 0 => return true,
+            "(" | "[" | "{" => return false,
+            ";" | "," | "=>" if depth == 0 => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Whether the tokens so far end inside the arguments of a macro call
 /// (`name!(` … or `name![`, `name!{`, not yet closed).
 fn in_macro_args(out: &[Token<'_>]) -> bool {
@@ -722,9 +758,10 @@ fn transcribe<'a>(
                     // passed to takes whole: grouped, where it is an argument of
                     // a macro call (`inner!($e rest)`).
                     let wrap = wrap && (kind.is_some_and(|k| !is_operand(k)) || (*e - *s > 1 && in_macro_args(out)));
-                    // A struct literal before a `{` of the transcriber's
+                    // An expression with braces of its own (a struct literal,
+                    // `S { .. }.clone()`) before a `{` of the transcriber's
                     // (`match $e {`) stays one expression only in parentheses.
-                    let wrap = wrap || *kind == Some(Kind::StructExpr) && out.last().is_some_and(|t| matches!(t.0, "match" | "if" | "while" | "in"));
+                    let wrap = wrap || kind.is_some() && is_expr_frag(*frag) && has_open_brace(&input[*s..*e]) && in_block_head(out);
                     if wrap {
                         out.push(cx.parens.0);
                     }

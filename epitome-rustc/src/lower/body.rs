@@ -4583,8 +4583,34 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             return Ok(Pv::Val(Operand { ty: tcx.mk(TyKind::Never), v: Val::Zst }));
         }
         if tr.is_some() && tr == tcx.lang.get("clone").copied() && name == "clone" {
-            // `*self`, copied.
             let p = self.deref(args[0])?;
+            // A tuple's or closure's: each value's own `clone`
+            // (`(Box<u8>, u8)`).
+            let parts: Vec<Ty> = match tcx.kind(p.ty) {
+                TyKind::Tuple(l) => tcx.tys(l).to_vec(),
+                TyKind::Closure(c, _, l) => self.cx.lcx.upvar_tys(c, l).ok_or("closure captures not known")?,
+                _ => Vec::new(),
+            };
+            if !parts.is_empty() {
+                let tmp = self.temp(p.ty)?;
+                for (i, t) in parts.into_iter().enumerate() {
+                    let from = self.field(p, 0, i)?;
+                    let into = self.field(tmp, 0, i)?;
+                    // (What is borrowed is copied.)
+                    let value = if matches!(tcx.kind(t), TyKind::Ref(..) | TyKind::Ptr(..)) {
+                        self.load(from)?
+                    } else {
+                        let shared = tcx.mk(TyKind::Ref(Mutbl::Not, t));
+                        let from = self.addr_of(from, shared)?;
+                        let cloned = self.call_def(d, vec![t], vec![from], None)?;
+                        let cloned = self.place_of(cloned)?;
+                        self.load(cloned)?
+                    };
+                    self.store(value, into)?;
+                }
+                return Ok(Pv::Val(self.load(tmp)?));
+            }
+            // `*self`, copied.
             let o = self.load(p)?;
             let tmp = self.temp(o.ty)?;
             self.store(o, tmp)?;

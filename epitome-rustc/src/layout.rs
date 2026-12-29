@@ -264,6 +264,16 @@ fn round_up(x: u64, a: u64) -> u64 {
 }
 
 impl<'a, 's> LayoutCx<'a, 's> {
+    /// A solver that sees through `impl Trait`, as lowering's does
+    /// (`F: FnMut(T) -> U` of a function that returns one).
+    fn solver(&self) -> Solver<'a, 's> {
+        let mut s = Solver::new(self.tcx, self.r, self.crates, self.index);
+        if let Some(typeck) = self.typeck {
+            s.set_hidden(&typeck.hidden);
+        }
+        s
+    }
+
     pub fn new(tcx: &'a TyCtxt<'s>, r: &'a Resolver<'s>, crates: &'a [ParsedCrate<'s>], index: &'a Index<'s>, target: TargetData) -> Self {
         LayoutCx {
             tcx,
@@ -290,7 +300,7 @@ impl<'a, 's> LayoutCx<'a, 's> {
         let (k, f, _) = tcx.closure_at(c);
         let params = tcx.all_params(owner);
         let args = tcx.tys(l);
-        let mut s = Solver::new(tcx, self.r, self.crates, self.index);
+        let mut s = self.solver();
         caps.iter()
             .map(|cap| {
                 let t = (*typeck.types.get(k as usize)?.get(f as usize)?.get(cap.local.0 as usize)?)?;
@@ -310,7 +320,7 @@ impl<'a, 's> LayoutCx<'a, 's> {
         let (k, f, node) = tcx.closure_at(c);
         let ast = &self.crates.get(k as usize)?.files.get(f as usize)?.ast;
         let args = tcx.tys(l);
-        let mut s = Solver::new(tcx, self.r, self.crates, self.index);
+        let mut s = self.solver();
         let (upvars, owner, body) = match typeck.captures.get(&c) {
             // A block: what it captures.
             Some(_) => {
@@ -490,7 +500,7 @@ impl<'a, 's> LayoutCx<'a, 's> {
                 l
             }
             TyKind::Projection(..) => {
-                let mut s = Solver::new(tcx, self.r, self.crates, self.index);
+                let mut s = self.solver();
                 let n = s.normalize(t);
                 if n == t {
                     return Err(self.not_concrete(t));
@@ -560,7 +570,7 @@ impl<'a, 's> LayoutCx<'a, 's> {
                 None => None,
             },
             TyKind::Projection(..) => {
-                let mut s = Solver::new(tcx, self.r, self.crates, self.index);
+                let mut s = self.solver();
                 let n = s.normalize(t);
                 if n == t {
                     return Err(self.not_concrete(t));

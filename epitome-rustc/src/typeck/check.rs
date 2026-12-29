@@ -4262,12 +4262,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let tcx = self.tcx;
         let p = self.probe();
         let hints = self.infer.unify(output, e).then(|| {
-            // (An unsized one is no hint: a parameter is `Sized`, `Box::new(x)` as a `Box<[T]>` makes `x` an array.)
+            // (An unsized one is no hint: a parameter is `Sized`, `Box::new(x)` as a `Box<[T]>` makes `x` an array.
+            // But a `dyn Fn` still says what a closure there takes.)
             inputs
                 .iter()
                 .map(|&t| {
                     let r = self.infer.resolve(t);
-                    if super::wf::is_unsized(tcx, &self.env, self.owner, r, 0) { t } else { r }
+                    if !matches!(tcx.kind(r), TyKind::Dyn(_)) && super::wf::is_unsized(tcx, &self.env, self.owner, r, 0) { t } else { r }
                 })
                 .collect::<Vec<Ty>>()
         });
@@ -4356,6 +4357,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         .and_then(|h| h.get(i))
                         .copied()
                         .filter(|&h| self.infer.var_kind(self.infer.shallow(h)) != Some(VarKind::General))
+                        // (A `dyn` is for a closure's signature only.)
+                        .filter(|&h| self.ast.kind(a) == Kind::Closure || !matches!(self.tcx.kind(self.infer.shallow(h)), TyKind::Dyn(_)))
                         .unwrap_or(want);
                     // (A projection is worked out first: `[T; ?N]` of the
                     // argument then meets the array it is.)

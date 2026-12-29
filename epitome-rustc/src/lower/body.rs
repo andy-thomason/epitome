@@ -1545,6 +1545,19 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
         ti.all.iter().any(|&i| matches!(tcx.kind(tcx.impls[i].self_ty), TyKind::Adt(e, _) if e == d)).then(|| tcx.tys(l).first().copied()).flatten()
     }
 
+    /// Whether `d` unsizes the pointer it holds: an impl of it asks its
+    /// argument to be `CoerceUnsized` (`Cell<T>`).
+    fn wraps_pointer(&self, d: DefId) -> bool {
+        let tcx = self.cx.tcx;
+        let Some(&tr) = tcx.lang.get("coerce_unsized") else { return false };
+        let Some(ti) = self.cx.lcx.index.trait_impls.get(&tr) else { return false };
+        ti.all.iter().any(|&i| {
+            let imp = &tcx.impls[i];
+            matches!(tcx.kind(imp.self_ty), TyKind::Adt(e, _) if e == d)
+                && tcx.predicates[imp.def.0 as usize].iter().any(|p| matches!(p, crate::ty::Pred::Trait(_, b) if b.def == tr))
+        })
+    }
+
     /// Whether a pointer to `t` carries metadata (a length or vtable).
     pub fn is_unsized(&self, t: Ty) -> R<bool> {
         let tcx = self.cx.tcx;
@@ -1830,10 +1843,12 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
     /// `o` (a pointer to a sized type) made a pointer to the unsized `to`.
     fn unsize(&mut self, o: Operand, to: Ty) -> R<Operand> {
         let tcx = self.cx.tcx;
-        // `Pin<P>` to `Pin<Q>`: its pointer unsized.
+        // `Pin<P>` to `Pin<Q>`, `Cell<&T>` to `Cell<&dyn Tr>`: the pointer
+        // it holds unsized. (A wrapper of more than that, `RefCell`, is
+        // done field by field below.)
         if let (TyKind::Adt(a, la), TyKind::Adt(b, lb)) = (tcx.kind(o.ty), tcx.kind(to))
             && a == b
-            && tcx.lang.get("pin") == Some(&a)
+            && (tcx.lang.get("pin") == Some(&a) || self.wraps_pointer(a) && matches!(self.repr(o.ty)?, Repr::Imm(_)))
         {
             let inner = Operand { ty: tcx.tys(la)[0], v: o.v };
             let r = self.unsize(inner, tcx.tys(lb)[0])?;

@@ -1330,6 +1330,22 @@ impl<'a, 's> FnCtxt<'a, 's> {
         ti.all.iter().any(|&i| matches!(tcx.kind(tcx.impls[i].self_ty), TyKind::Adt(d, _) if d == a))
     }
 
+    /// Whether `a` unsizes the pointer it wraps (`Cell<T>` where `T:
+    /// CoerceUnsized<U>`, and `Pin`), rather than what that points to.
+    pub(super) fn wraps_pointer(&self, a: DefId) -> bool {
+        let tcx = self.tcx;
+        if Some(a) == self.lang("pin") {
+            return true;
+        }
+        let Some(&tr) = tcx.lang.get("coerce_unsized") else { return false };
+        let Some(ti) = self.index.trait_impls.get(&tr) else { return false };
+        ti.all.iter().any(|&i| {
+            let imp = &tcx.impls[i];
+            matches!(tcx.kind(imp.self_ty), TyKind::Adt(d, _) if d == a)
+                && tcx.predicates[imp.def.0 as usize].iter().any(|p| matches!(p, crate::ty::Pred::Trait(_, b) if b.def == tr))
+        })
+    }
+
     pub(super) fn mk(&self, k: TyKind) -> Ty {
         self.tcx.mk(k)
     }
@@ -1758,7 +1774,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     }
                     self.rollback(q);
                     // `Pin<Box<T>>` as `Pin<Box<dyn Tr>>`: the pointer it wraps unsizes.
-                    let ok = if Some(a) == self.lang("pin") { self.pointer_unsizes(x, y) } else { self.unsizes_to(x, y) };
+                    let ok = if self.wraps_pointer(a) { self.pointer_unsizes(x, y) } else { self.unsizes_to(x, y) };
                     if ok {
                         self.adjust(n, vec![Adjust::Unsize], w);
                         return true;

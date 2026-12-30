@@ -7,7 +7,7 @@
 #include <uchar.h>
 int main(void) {
   if (u8'a' != 97 || u'a' != 97 || U'a' != 97 || L'a' != 97) return __LINE__;
-  if (u'€' != 0x20AC || U'\U0001F600' != 0x1F600 || L'€' != 0x20AC) return __LINE__;
+  if (u'\u20ac' != 0x20AC || U'\U0001F600' != 0x1F600 || L'\u20ac' != 0x20AC) return __LINE__;
   if (sizeof(u'a') != 2 || sizeof(U'a') != 4 || sizeof(L'a') != sizeof(wchar_t)) return __LINE__;
   if (u8'a' - 1 != 96) return __LINE__;
   return 0;

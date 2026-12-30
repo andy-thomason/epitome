@@ -1,6 +1,6 @@
 // clause: 6.4.4.1
 // expect: run
-// gcc: no: gcc 13 does not take binary constants or digit separators in C23 mode without a warning
+// gcc: yes
 // 6.4.4.1: decimal, octal, hexadecimal and (C23) binary constants, and
 // (C23) digit separators.
 int main(void) {

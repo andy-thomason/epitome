@@ -1,7 +1,12 @@
 //! C types and their layout (x86-64 System V: LP64).
 //!
 //! Types are interned: `CTy` is an index, and equal types are the same
-//! index. Qualifiers are not kept, since they change no code generated.
+//! index. A qualified type (`const int`) is a different index from `int`
+//! but has the same `kind`, so code that looks at what a type is does not
+//! see the qualifiers; `unqual` and `quals` do. They change no code
+//! generated, but decide what is a constraint violation (assignment to a
+//! `const`, a pointer that drops a qualifier) and which `_Generic`
+//! association matches.
 //! `char` is `Int { 8, signed }`, as on x86, and `long long` is `long`.
 
 use crate::pp::{FxMap, Sym};
@@ -55,15 +60,34 @@ pub struct Record {
     pub align: u64,
 }
 
+/// Qualifier bits of a type.
+pub const CONST: u8 = 1;
+pub const VOLATILE: u8 = 2;
+pub const RESTRICT: u8 = 4;
+/// Not a qualifier: what makes `long long` a different type from `long`, and plain `char` from
+/// `signed char`, which they are the size and signedness of. It stays when the qualifiers are taken
+/// off (`unqual`).
+pub const DISTINCT: u8 = 8;
+
+/// An array whose length is this or more is a variable length array: the length minus this is an
+/// identifier, and the length itself is known in the function that declared it, at run time.
+pub const VLA_BASE: u64 = 1 << 40;
+
 pub struct CTypes {
     kinds: Vec<TyKind>,
+    /// Each type's qualifier bits, the type of its kind with none, and the type with the qualifiers
+    /// off (but the `DISTINCT` bit kept).
+    quals: Vec<u8>,
+    kbase: Vec<CTy>,
+    unq: Vec<CTy>,
     map: FxMap<TyKind, CTy>,
+    qmap: FxMap<(CTy, u8), CTy>,
     pub records: Vec<Record>,
 }
 
 impl CTypes {
     pub fn new() -> CTypes {
-        CTypes { kinds: Vec::new(), map: FxMap::default(), records: Vec::new() }
+        CTypes { kinds: Vec::new(), quals: Vec::new(), kbase: Vec::new(), unq: Vec::new(), map: FxMap::default(), qmap: FxMap::default(), records: Vec::new() }
     }
 
     pub fn intern(&mut self, k: TyKind) -> CTy {
@@ -72,8 +96,100 @@ impl CTypes {
         }
         let t = CTy(self.kinds.len() as u32);
         self.kinds.push(k.clone());
+        self.quals.push(0);
+        self.kbase.push(t);
+        self.unq.push(t);
         self.map.insert(k, t);
         t
+    }
+
+    /// `t` without qualifiers.
+    pub fn unqual(&self, t: CTy) -> CTy {
+        self.unq[t.0 as usize]
+    }
+
+    /// Whether two types are the same, or are structures or unions of one tag with the same members
+    /// (C23 makes those compatible, however they were declared).
+    pub fn same_or_equivalent_record(&self, a: CTy, b: CTy) -> bool {
+        let (a, b) = (self.unqual(a), self.unqual(b));
+        if a == b {
+            return true;
+        }
+        let (TyKind::Record(i), TyKind::Record(j)) = (self.kind(a), self.kind(b)) else { return false };
+        let (ra, rb) = (&self.records[*i as usize], &self.records[*j as usize]);
+        if ra.name.is_none() || ra.name != rb.name || ra.union != rb.union {
+            return false;
+        }
+        match (&ra.members, &rb.members) {
+            (Some(x), Some(y)) => {
+                x.len() == y.len()
+                    && x.iter().zip(y).all(|(p, q)| p.name == q.name && p.bits.map(|t| t.1) == q.bits.map(|t| t.1) && (p.ty == q.ty || (p.ty != a && self.same_or_equivalent_record(p.ty, q.ty))))
+            }
+            _ => false,
+        }
+    }
+
+    /// The identifier of a variable length array type (see `VLA_BASE`), if `t` is one.
+    pub fn vla_id(&self, t: CTy) -> Option<u32> {
+        match self.kind(t) {
+            TyKind::Array(_, Some(n)) if *n >= VLA_BASE => Some((*n - VLA_BASE) as u32),
+            _ => None,
+        }
+    }
+
+    /// Whether `t` is, or is an array of, a variable length array.
+    pub fn has_vla(&self, t: CTy) -> bool {
+        match self.kind(t) {
+            TyKind::Array(e, n) => n.map_or(false, |n| n >= VLA_BASE) || self.has_vla(*e),
+            _ => false,
+        }
+    }
+
+    /// `long long`, a type of its own: 64 bits, as `long`.
+    pub fn long_long(&mut self, signed: bool) -> CTy {
+        let l = self.int(64, signed);
+        self.qualified(l, DISTINCT)
+    }
+
+    /// The qualifiers of `t` (`CONST`, `VOLATILE`, `RESTRICT`).
+    pub fn quals(&self, t: CTy) -> u8 {
+        self.quals[t.0 as usize] & (CONST | VOLATILE | RESTRICT)
+    }
+
+    /// `t` with the qualifiers `q` added to its own.
+    pub fn qualified(&mut self, t: CTy, q: u8) -> CTy {
+        // The qualifiers of an array type are those of its elements.
+        if let TyKind::Array(e, n) = self.kind(t).clone() {
+            if q == 0 {
+                return t;
+            }
+            let e = self.qualified(e, q);
+            return self.array(e, n);
+        }
+        let q = q | self.quals[t.0 as usize];
+        let b = self.kbase[t.0 as usize];
+        if q == 0 {
+            return b;
+        }
+        if let Some(&x) = self.qmap.get(&(b, q)) {
+            return x;
+        }
+        // The type with the qualifiers off: itself if it has none but the identity bit.
+        let ident = if q & DISTINCT == 0 {
+            b
+        } else if q == DISTINCT {
+            CTy(self.kinds.len() as u32)
+        } else {
+            self.qualified(b, DISTINCT)
+        };
+        let x = CTy(self.kinds.len() as u32);
+        let k = self.kinds[b.0 as usize].clone();
+        self.kinds.push(k);
+        self.quals.push(q);
+        self.kbase.push(b);
+        self.unq.push(if ident == x || q == DISTINCT { x } else { ident });
+        self.qmap.insert((b, q), x);
+        x
     }
 
     pub fn kind(&self, t: CTy) -> &TyKind {
@@ -110,7 +226,8 @@ impl CTypes {
 
     /// `int`, `unsigned`, `long` and so on.
     pub fn char(&mut self) -> CTy {
-        self.int(8, true)
+        let c = self.int(8, true);
+        self.qualified(c, DISTINCT)
     }
 
     pub fn int32(&mut self) -> CTy {
@@ -222,7 +339,11 @@ impl CTypes {
             TyKind::Ptr(_) => (8, 8),
             TyKind::Array(e, n) => {
                 let (s, a) = self.size_align(*e)?;
-                (s * (*n)?, a)
+                let n = (*n)?;
+                if n >= VLA_BASE {
+                    return None;
+                }
+                (s * n, a)
             }
             TyKind::Record(id) => {
                 let r = &self.records[*id as usize];

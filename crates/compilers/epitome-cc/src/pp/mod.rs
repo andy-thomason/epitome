@@ -59,6 +59,11 @@ impl Std {
         matches!(self, Std::Gnu11 | Std::Gnu17 | Std::Gnu2x | Std::Gnu23)
     }
 
+    /// C23 as published (`-std=c23`), which has `#embed`; GCC 13's `-std=c2x` does not.
+    pub fn embed(self) -> bool {
+        matches!(self, Std::C23 | Std::Gnu23)
+    }
+
     /// C23, in either of its spellings.
     pub fn c23(self) -> bool {
         matches!(self, Std::C2x | Std::C23 | Std::Gnu2x | Std::Gnu23)
@@ -275,6 +280,18 @@ impl Preprocessor {
             let std = pp.opts.std;
             pp.undef("__STDC_VERSION__");
             pp.define_text(&format!("__STDC_VERSION__ {}", std.version()));
+            // Complex types are not supported (yet): the feature macro says so.
+            pp.define_text("__STDC_NO_COMPLEX__ 1");
+            // C23 as published says 202311L for these; GCC 13, which has C23 only as a draft, 201404L.
+            if matches!(std, Std::C23 | Std::Gnu23) {
+                pp.define_text("__STDC_EMBED_NOT_FOUND__ 0");
+                pp.define_text("__STDC_EMBED_FOUND__ 1");
+                pp.define_text("__STDC_EMBED_EMPTY__ 2");
+                for m in ["__STDC_IEC_60559_BFP__", "__STDC_IEC_60559_COMPLEX__"] {
+                    pp.undef(m);
+                    pp.define_text(&format!("{} 202311L", m));
+                }
+            }
             if std.c23() {
                 pp.define_text("__CHAR8_TYPE__ unsigned char");
                 pp.define_text("__GCC_ATOMIC_CHAR8_T_LOCK_FREE 2");
@@ -343,7 +360,7 @@ impl Preprocessor {
     }
 
     pub fn is_defined(&self, name: &str) -> bool {
-        self.macro_of(Sym::new(name)).is_some() || matches!(name, "__has_include" | "__has_include_next" | "__has_attribute" | "__has_c_attribute" | "__has_cpp_attribute" | "__has_builtin")
+        self.macro_of(Sym::new(name)).is_some() || matches!(name, "__has_include" | "__has_include_next" | "__has_attribute" | "__has_c_attribute" | "__has_cpp_attribute" | "__has_builtin") || (name == "__has_embed" && self.opts.std.embed())
     }
 
     pub(crate) fn error(&mut self, loc: Loc, msg: impl Into<String>) {
@@ -450,6 +467,10 @@ impl Preprocessor {
             if !raw && t.bol() && t.is_hash() {
                 if let Some(p) = self.directive(t) {
                     return Some(p);
+                }
+                // (A directive that pushed tokens, an `#embed`: they come before the rest of the file.)
+                if !self.pending.is_empty() {
+                    return self.pop_pending();
                 }
                 continue;
             }

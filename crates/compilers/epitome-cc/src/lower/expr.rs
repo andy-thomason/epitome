@@ -95,6 +95,10 @@ pub(crate) fn decode(body: &str, wide: bool) -> Result<Vec<u32>, String> {
                 for _ in 0..n {
                     v = v * 16 + it.next().and_then(|c| c.to_digit(16)).ok_or("bad universal character name")?;
                 }
+                // 6.4.3: not a control or basic character (but $, @ and `), nor a surrogate, nor past U+10FFFF.
+                if (v < 0xA0 && !matches!(v, 0x24 | 0x40 | 0x60)) || (0xD800..=0xDFFF).contains(&v) || v > 0x10FFFF {
+                    return Err(format!("universal character name {:#x} is not valid", v));
+                }
                 if !wide {
                     let mut buf = [0u8; 4];
                     if let Some(ch) = char::from_u32(v) {
@@ -276,7 +280,111 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
 
     // ---- memory ----
 
+    /// An implicit conversion (assignment, initialisation, an argument, a return value): `convert`, after
+    /// the constraints of 6.5.16.1 where the language is strict ISO C (GNU C only warns).
+    pub(crate) fn implicit(&mut self, v: Val, to: CTy) -> Res<Val> {
+        if !self.l.std.gnu() {
+            self.check_implicit(v, to)?;
+        }
+        self.convert(v, to)
+    }
+
+    fn check_implicit(&mut self, v: Val, to: CTy) -> Res<()> {
+        let t = &self.l.types;
+        let (from, to) = (v.ty, t.strip_atomic(to));
+        match (t.is_ptr(from), t.is_ptr(to)) {
+            (true, true) => {
+                let (fp, tp) = (t.pointee(from).unwrap(), t.pointee(to).unwrap());
+                if t.quals(fp) & !t.quals(tp) != 0 {
+                    return self.fail("the pointer target loses a qualifier");
+                }
+                let (fu, tu) = (t.unqual(fp), t.unqual(tp));
+                if fu != tu && !t.is_void(fu) && !t.is_void(tu) {
+                    return self.fail("incompatible pointer types");
+                }
+            }
+            (true, false) if t.is_integer(to) && !matches!(t.kind(to), TyKind::Bool) => {
+                return self.fail("a pointer converted to an integer without a cast");
+            }
+            (false, true) if t.is_integer(from) => {
+                // Only the null pointer constant 0 converts to a pointer.
+                let zero = self.is_zero_const(v.v);
+                if !zero {
+                    return self.fail("an integer converted to a pointer without a cast");
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// `_Generic(controlling, type: expr, ..., default: expr)`: the association whose type is the
+    /// controlling expression's type (after lvalue conversion); only that expression is evaluated.
+    fn generic(&mut self, e: NodeId) -> Res<Val> {
+        let ast = self.l.ast;
+        let kids = ast.children(e);
+        let t = self.type_of_expr(kids[0])?;
+        let t = self.l.types.unqual(t);
+        let t = match self.kind(t) {
+            TyKind::Array(el, _) => self.l.types.ptr(el),
+            TyKind::Func(_) => self.l.types.ptr(t),
+            _ => self.l.types.strip_atomic(t),
+        };
+        let (mut chosen, mut default) = (None, None);
+        let mut seen: Vec<CTy> = Vec::new();
+        for &a in &kids[1..] {
+            let ak = ast.children(a);
+            self.here = ast.loc(a);
+            if ak.len() == 1 {
+                if default.is_some() {
+                    return self.fail("two default associations in a generic selection");
+                }
+                default = Some(ak[0]);
+            } else {
+                let ty = self.type_name(ak[0])?;
+                if seen.contains(&ty) {
+                    return self.fail("two associations of a generic selection have the same type");
+                }
+                seen.push(ty);
+                if ty == t && chosen.is_none() {
+                    chosen = Some(ak[1]);
+                }
+            }
+        }
+        match chosen.or(default) {
+            Some(x) => self.rvalue(x),
+            None => {
+                self.here = ast.loc(e);
+                self.fail("no association of the generic selection matches")
+            }
+        }
+    }
+
+    fn is_zero_const(&mut self, v: Value) -> bool {
+        use epitome_ir::module::ConstKind;
+        let Value::Const(c) = v else { return false };
+        match &self.b.module().constant(c).kind {
+            ConstKind::Int(a) => a.is_zero(),
+            ConstKind::Zero | ConstKind::Null => true,
+            _ => false,
+        }
+    }
+
+    /// An object assigned to, or incremented, is not `const`.
+    fn check_modifiable(&mut self, ty: CTy) -> Res<()> {
+        if self.l.types.quals(ty) & super::ctype::CONST != 0 {
+            return self.fail("assignment of a read-only object");
+        }
+        Ok(())
+    }
+
+    /// The value an lvalue holds: of its type without qualifiers (lvalue conversion).
     pub(crate) fn load(&mut self, lv: Lv) -> Res<Val> {
+        let v = self.load_raw(lv)?;
+        Ok(Val { v: v.v, ty: self.l.types.unqual(v.ty) })
+    }
+
+    fn load_raw(&mut self, lv: Lv) -> Res<Val> {
         if let TyKind::Atomic(inner) = self.kind(lv.ty) {
             if !self.l.types.is_scalar(inner) {
                 return self.fail("an atomic aggregate is not supported yet");
@@ -414,6 +522,7 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
                 self.load(lv)
             }
             Kind::Paren => self.rvalue(kids[0]),
+            Kind::Generic => self.generic(e),
             Kind::Name => self.name_rvalue(e),
             Kind::Unary => self.unary(e),
             Kind::Postfix => self.incdec(kids[0], ast.tokens_of(kids[1])[0].text() == "++", true),
@@ -539,13 +648,10 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
     fn number(&mut self, e: NodeId) -> Res<Val> {
         let t = self.l.ast.tokens_of(e)[0].text();
         match t {
-            "true" => {
-                let i = self.int_ty();
-                return Ok(self.iconst(i, 1));
-            }
-            "false" => {
-                let i = self.int_ty();
-                return Ok(self.iconst(i, 0));
+            // (In C23 `true` and `false` have type bool.)
+            "true" | "false" => {
+                let b = self.l.types.boolean();
+                return Ok(self.iconst(b, (t == "true") as i64));
             }
             "nullptr" => {
                 let v = self.l.types.void();
@@ -584,7 +690,10 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
             (true, true, _) => &[(64, false)],
         };
         let (bits, signed) = cands.iter().copied().find(|(b, s)| fits(*b, *s)).unwrap_or((64, false));
-        let ty = self.l.types.int(bits as u8, signed);
+        let mut ty = self.l.types.int(bits as u8, signed);
+        if longs > 1 && bits == 64 {
+            ty = self.l.types.long_long(signed);
+        }
         Ok(self.iconst(ty, v as i64))
     }
 
@@ -626,8 +735,18 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
         let kids = ast.children(e);
         let ty = if ast.kind(e) == Kind::SizeofExpr { self.type_of_expr(kids[0])? } else { self.type_name(kids[0])? };
         self.here = ast.loc(e);
+        // A variable length array: the size is known at run time.
+        if ast.kind(e) != Kind::AlignofType && self.l.types.has_vla(ty) {
+            let v = self.rt_size(ty)?;
+            let u = self.l.types.ulong();
+            return Ok(Val { v, ty: u });
+        }
         let Some((s, a)) = self.l.types.size_align(ty) else {
             if self.l.types.is_void(ty) || self.l.types.is_func(ty) {
+                // (GNU C gives `sizeof(void)` and `sizeof` a function the value 1.)
+                if !self.l.std.gnu() {
+                    return self.fail("sizeof of void or of a function");
+                }
                 let u = self.l.types.ulong();
                 return Ok(self.iconst(u, 1));
             }
@@ -652,7 +771,7 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
                     let s = self.l.ast.tokens_of(e)[0].sym();
                     // (`__func__` is an array of char, not a pointer to it.)
                     let func_name = self.l.lookup(s).is_none() && matches!(s.as_str(), "__func__" | "__FUNCTION__" | "__PRETTY_FUNCTION__");
-                    if !func_name && !matches!(self.l.lookup(s), Some(Ent::Var { .. } | Ent::ExternVar { .. })) {
+                    if !func_name && !matches!(self.l.lookup(s), Some(Ent::Var { .. } | Ent::ExternVar { .. } | Ent::Func { .. })) {
                         return Ok(self.rvalue(e)?.ty);
                     }
                 }
@@ -748,6 +867,13 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
     pub(crate) fn ptr_add(&mut self, p: Val, i: Val, elem: CTy) -> Res<Value> {
         let i64t = self.l.types.long();
         let idx = self.convert(i, i64t)?;
+        // The elements are rows of a variable length array: the step is a run-time size.
+        if self.l.types.has_vla(elem) {
+            let stride = self.rt_size(elem)?;
+            let off = self.b.mul(idx.v, stride);
+            let i8t = self.b.module().types.int(8);
+            return Ok(self.b.gep(i8t, p.v, &[off]));
+        }
         let et = if self.l.types.is_void(elem) || self.l.types.is_func(elem) { self.b.module().types.int(8) } else { self.irt(elem) };
         Ok(self.b.gep(et, p.v, &[idx.v]))
     }
@@ -763,6 +889,9 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
                 let lv = self.lvalue(kids[1])?;
                 if lv.bits.is_some() {
                     return self.fail("address of a bit-field");
+                }
+                if self.registers.contains(&lv.addr) {
+                    return self.fail("address of a register object");
                 }
                 let p = self.l.types.ptr(lv.ty);
                 Ok(Val { v: lv.addr, ty: p })
@@ -814,8 +943,14 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
     /// `++x`, `x++`, `--x`, `x--`.
     fn incdec(&mut self, target: NodeId, inc: bool, post: bool) -> Res<Val> {
         let lv = self.lvalue(target)?;
-        if matches!(self.kind(lv.ty), TyKind::Atomic(_)) {
-            return self.fail("++ and -- on an _Atomic object are not supported yet");
+        self.check_modifiable(lv.ty)?;
+        if let TyKind::Atomic(inner) = self.kind(lv.ty) {
+            let (old, new) = self.atomic_update(lv, inner, |this, old| {
+                let one = this.iconst_like(inner, 1);
+                let res = this.arith(if inc { "+" } else { "-" }, old, one)?;
+                this.convert(res, inner)
+            })?;
+            return Ok(if post { old } else { new });
         }
         let old = self.load(lv)?;
         let one = self.iconst_like(lv.ty, 1);
@@ -831,6 +966,36 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
         let stored = self.convert(new, lv.ty)?;
         self.store(lv, stored)?;
         Ok(if post { old } else { stored })
+    }
+
+    /// An atomic read-modify-write of the object at `lv` (of atomic type, whose value type is `inner`):
+    /// `f` makes the new value from the old; it is stored if nothing changed the object since the old
+    /// one was read, else tried again. Returns the old and the new value.
+    fn atomic_update(&mut self, lv: Lv, inner: CTy, mut f: impl FnMut(&mut Self, Val) -> Res<Val>) -> Res<(Val, Val)> {
+        use epitome_ir::module::Ordering;
+        let size = self.l.types.size_of(inner).unwrap_or(0);
+        if !(self.l.types.is_integer(inner) || self.l.types.is_ptr(inner)) || !matches!(size, 1 | 2 | 4 | 8) {
+            return self.fail("an atomic update of this type is not supported yet");
+        }
+        let it = self.irt(inner);
+        let align = epitome_ir::module::Align::new(size);
+        let slot = self.alloca(inner);
+        let first = self.load(lv)?;
+        self.b.store(first.v, slot);
+        let (body, end) = (self.b.new_block("atomic.loop"), self.b.new_block("atomic.end"));
+        self.b.br(body);
+        self.b.at(body);
+        let old = Val { v: self.b.load(it, slot), ty: inner };
+        let new = f(self, old)?;
+        let i1 = self.b.module().types.int(1);
+        let st = self.b.module().types.struct_of(&[it, i1]);
+        let r = self.b.push(epitome_ir::module::Op::CmpXchg { weak: false, volatile: false, ptr: lv.addr, cmp: old.v, new: new.v, scope: None, success: Ordering::SeqCst, failure: Ordering::SeqCst, align }, Some(st)).unwrap();
+        let seen = self.b.extract_value(r, &[0]);
+        let ok = self.b.extract_value(r, &[1]);
+        self.b.store(seen, slot);
+        self.b.cond_br(ok, end, body);
+        self.b.at(end);
+        Ok((old, new))
     }
 
     fn iconst_like(&mut self, ty: CTy, v: i64) -> Val {
@@ -863,6 +1028,12 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
     pub(crate) fn arith(&mut self, op: &str, a: Val, b: Val) -> Res<Val> {
         let (ta, tb) = (a.ty, b.ty);
         let (pa, pb) = (self.l.types.is_ptr(ta), self.l.types.is_ptr(tb));
+        // These have integer operands.
+        if matches!(op, "<<" | ">>" | "&" | "|" | "^" | "%") && !(pa || pb) && !self.l.types.is_vector(ta) && !self.l.types.is_vector(tb) {
+            if !self.l.types.is_integer(ta) || !self.l.types.is_integer(tb) {
+                return self.fail(format!("the operands of `{}` have integer type", op));
+            }
+        }
         // Pointers.
         if pa || pb {
             match op {
@@ -889,6 +1060,14 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
                     return Ok(Val { v: q, ty: lt });
                 }
                 "==" | "!=" | "<" | ">" | "<=" | ">=" => {
+                    // A pointer and an integer: only ==, != and the null pointer constant (strict ISO C).
+                    if !self.l.std.gnu() && pa != pb {
+                        let int = if pa { b } else { a };
+                        let null = self.is_zero_const(int.v);
+                        if !(matches!(op, "==" | "!=") && null) {
+                            return self.fail("comparison between a pointer and an integer");
+                        }
+                    }
                     let i64t = self.b.module().types.int(64);
                     let lt = self.l.types.long();
                     let ia = if pa { self.b.cast(CastOp::PtrToInt, a.v, i64t) } else { self.convert(a, lt)?.v };
@@ -1080,15 +1259,24 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
         let op = ast.tokens_of(kids[1])[0].text();
         // Evaluate the right side first for `=`, as the order is unspecified and this avoids a reload.
         let lv = self.lvalue(kids[0])?;
+        self.check_modifiable(lv.ty)?;
         if op == "=" {
             let r = self.rvalue(kids[2])?;
             self.here = ast.loc(e);
-            let c = self.convert(r, self.l.types.strip_atomic(lv.ty))?;
+            let c = self.implicit(r, self.l.types.strip_atomic(lv.ty))?;
             self.store(lv, c)?;
             return Ok(c);
         }
-        if matches!(self.kind(lv.ty), TyKind::Atomic(_)) {
-            return self.fail("a compound assignment on an _Atomic object is not supported yet");
+        if let TyKind::Atomic(inner) = self.kind(lv.ty) {
+            // `a op= b` on an atomic object: read, compute and swap in until nothing came between.
+            let r = self.rvalue(kids[2])?;
+            self.here = ast.loc(e);
+            let bin = op[..op.len() - 1].to_string();
+            let (_, new) = self.atomic_update(lv, inner, |this, old| {
+                let res = this.arith(&bin, old, r)?;
+                this.convert(res, inner)
+            })?;
+            return Ok(new);
         }
         let r = self.rvalue(kids[2])?;
         self.here = ast.loc(e);
@@ -1167,7 +1355,7 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
             let v = self.rvalue(a)?;
             match abi.params.get(i) {
                 Some(Pass::Own) => {
-                    let c = self.convert(v, ft.params[i])?;
+                    let c = self.implicit(v, ft.params[i])?;
                     ir_args.push(c.v);
                 }
                 Some(Pass::Direct(pieces)) => {
@@ -1287,19 +1475,23 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
 
     pub(crate) fn string_lv(&mut self, e: NodeId) -> Res<Lv> {
         let ast = self.l.ast;
-        let mut bytes: Vec<u8> = Vec::new();
-        let mut wide = false;
-        for t in ast.tokens_of(e) {
-            let text = t.text();
-            let q = text.find('"').unwrap();
-            wide |= matches!(&text[..q], "L" | "u" | "U");
-            let units = decode(&text[q + 1..text.len() - 1], wide).map_err(|m| super::LowerError { loc: ast.loc(e), msg: m })?;
-            if wide {
-                return self.fail("wide string literals are not supported yet");
-            }
-            bytes.extend(units.iter().map(|u| *u as u8));
+        let (kind, units) = super::init::string_literal(ast, e).map_err(|m| super::LowerError { loc: ast.loc(e), msg: m })?;
+        if kind == super::init::StrKind::Narrow {
+            let bytes: Vec<u8> = units.iter().map(|u| *u as u8).collect();
+            return self.string_global(&bytes);
         }
-        self.string_global(&bytes)
+        // A wide string: an array of its character type, in read-only data.
+        let data = super::init::string_data(kind, &units);
+        self.l.nstr += 1;
+        let name = format!(".str.{}", self.l.nstr);
+        let i8t = self.b.module().types.int(8);
+        let at = self.b.module().types.array(data.len() as u64, i8t);
+        let init = self.b.module().const_bytes(&data);
+        let g = epitome_ir::module::Global::builder(&name).ty(at).init(init).constant().linkage(epitome_ir::module::Linkage::Private).align(kind.width()).build(self.b.module());
+        let ptr = self.b.module().global_value(g);
+        let c = self.l.string_elem(kind);
+        let ty = self.l.types.array(c, Some(units.len() as u64 + 1));
+        Ok(Lv { addr: ptr, ty, bits: None })
     }
 
     /// A NUL-terminated string in read-only data.

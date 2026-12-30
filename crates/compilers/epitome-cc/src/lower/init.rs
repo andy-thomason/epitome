@@ -62,16 +62,21 @@ impl<'s, S: Sink> Walker<'s, S> {
         match k {
             TyKind::Array(e, n) => {
                 // A char array from a string literal.
-                if ast.kind(init) == Kind::StringLit && self.s.types().size_of(e) == Some(1) {
-                    let bytes = string_bytes(ast, init).map_err(|m| self.s.fail::<()>(init, &m).unwrap_err())?;
-                    let size = n.unwrap_or(bytes.len() as u64 + 1);
-                    return self.s.string(off, size, &bytes);
+                if ast.kind(init) == Kind::StringLit && self.s.types().is_integer(e) {
+                    let (kind, units) = string_literal(ast, init).map_err(|m| self.s.fail::<()>(init, &m).unwrap_err())?;
+                    let w = kind.width();
+                    if self.s.types().size_of(e) == Some(w) {
+                        let mut bytes = string_data(kind, &units);
+                        bytes.truncate(bytes.len() - w as usize);
+                        let size = n.map_or(bytes.len() as u64 + w, |n| n * w);
+                        return self.s.string(off, size, &bytes);
+                    }
                 }
                 self.s.fail(init, "an array needs a braced initializer")
             }
             TyKind::Record(_) => {
                 let t = self.s.type_of(init)?;
-                if t == ty {
+                if self.s.types().same_or_equivalent_record(t, ty) {
                     return self.s.copy(off, ty, init);
                 }
                 self.s.fail(init, "a struct needs a braced initializer or a value of its own type")
@@ -164,7 +169,14 @@ impl<'s, S: Sink> Walker<'s, S> {
                     return self.fill(off, ty, &mut sub, true);
                 }
                 cur.pos += 1;
-                self.s.scalar(off, ty, None, self.value_of(item))
+                self.s.scalar(off, ty, None, self.value_of(item))?;
+                // `int x = { 1, 2 }`: a scalar's braces hold one initializer.
+                if braced {
+                    if let Some(extra) = cur.peek() {
+                        return self.s.fail(extra, "excess elements in a scalar initializer");
+                    }
+                }
+                Ok(())
             }
         }
     }
@@ -214,12 +226,12 @@ impl<'s, S: Sink> Walker<'s, S> {
         // An aggregate from an expression: a string for a char array, a value of the same
         // struct type, or else braces were left out and the items fill it.
         if let TyKind::Array(el, _) = self.s.types().kind(ty).clone() {
-            if self.ast.kind(e) == Kind::StringLit && self.s.types().size_of(el) == Some(1) {
+            if self.ast.kind(e) == Kind::StringLit && self.s.types().is_integer(el) && string_literal(self.ast, e).map_or(false, |(k, _)| self.s.types().size_of(el) == Some(k.width())) {
                 cur.pos += 1;
                 return self.init(off, ty, e);
             }
         }
-        if self.s.types().is_record(ty) && self.s.type_of(e)? == ty {
+        if self.s.types().is_record(ty) && { let t = self.s.type_of(e)?; self.s.types().same_or_equivalent_record(t, ty) } {
             cur.pos += 1;
             return self.s.copy(off, ty, e);
         }
@@ -296,6 +308,79 @@ impl<'s, S: Sink> Walker<'s, S> {
     }
 }
 
+/// What a string literal is made of: its prefix says the width of a character.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum StrKind {
+    /// No prefix: bytes (UTF-8 in the source).
+    Narrow,
+    /// `u8`.
+    Utf8,
+    /// `u`: char16_t.
+    Utf16,
+    /// `U`: char32_t.
+    Utf32,
+    /// `L`: wchar_t.
+    Wide,
+}
+
+impl StrKind {
+    /// The bytes of one character.
+    pub(crate) fn width(self) -> u64 {
+        match self {
+            StrKind::Narrow | StrKind::Utf8 => 1,
+            StrKind::Utf16 => 2,
+            StrKind::Utf32 | StrKind::Wide => 4,
+        }
+    }
+}
+
+/// The characters of a string literal (the adjacent strings of `e` as one), as the code units of its
+/// type: bytes, or UTF-16 units, or code points; without the terminating null.
+pub(crate) fn string_literal(ast: &crate::ast::Ast, e: NodeId) -> Result<(StrKind, Vec<u32>), String> {
+    let mut kind = StrKind::Narrow;
+    for t in ast.tokens_of(e) {
+        let text = t.text();
+        let q = text.find('"').unwrap();
+        let k = match &text[..q] {
+            "u8" => StrKind::Utf8,
+            "u" => StrKind::Utf16,
+            "U" => StrKind::Utf32,
+            "L" => StrKind::Wide,
+            _ => continue,
+        };
+        if kind != StrKind::Narrow && kind != k {
+            return Err("string literals with different prefixes are concatenated".into());
+        }
+        kind = k;
+    }
+    let wide = matches!(kind, StrKind::Utf16 | StrKind::Utf32 | StrKind::Wide);
+    let mut units = Vec::new();
+    for t in ast.tokens_of(e) {
+        let text = t.text();
+        let q = text.find('"').unwrap();
+        for c in decode(&text[q + 1..text.len() - 1], wide)? {
+            if kind == StrKind::Utf16 && c > 0xFFFF {
+                let v = c - 0x10000;
+                units.push(0xD800 + (v >> 10));
+                units.push(0xDC00 + (v & 0x3FF));
+            } else {
+                units.push(c);
+            }
+        }
+    }
+    Ok((kind, units))
+}
+
+/// The little-endian bytes of the code units, then a null of the same width.
+pub(crate) fn string_data(kind: StrKind, units: &[u32]) -> Vec<u8> {
+    let w = kind.width() as usize;
+    let mut data = Vec::with_capacity((units.len() + 1) * w);
+    for u in units.iter().chain(std::iter::once(&0)) {
+        data.extend_from_slice(&u.to_le_bytes()[..w]);
+    }
+    data
+}
+
 fn string_bytes(ast: &crate::ast::Ast, e: NodeId) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     for t in ast.tokens_of(e) {
@@ -328,14 +413,17 @@ impl<'f, 'l, 'a, 'm> Sink for LocalSink<'f, 'l, 'a, 'm> {
 
     fn scalar(&mut self, off: u64, ty: CTy, bits: Option<(u32, u32)>, e: NodeId) -> Res {
         let v = self.fx.rvalue(e)?;
-        let c = self.fx.convert(v, ty)?;
+        let c = self.fx.implicit(v, self.fx.l.types.strip_atomic(ty))?;
         let addr = self.fx.offset(self.base, off);
         self.fx.store(Lv { addr, ty, bits }, c)
     }
 
     fn string(&mut self, off: u64, size: u64, bytes: &[u8]) -> Res {
-        let n = (bytes.len() as u64 + 1).min(size);
-        let lv = self.fx.string_global(bytes)?;
+        // The bytes, then zeros to the end of the array (a wide null is several bytes).
+        let mut padded = bytes[..bytes.len().min(size as usize)].to_vec();
+        padded.resize(size as usize, 0);
+        let n = size;
+        let lv = self.fx.string_global(&padded)?;
         let dst = self.fx.offset(self.base, off);
         let (ptr, i64t, i1, void) = {
             let t = &mut self.fx.b.module().types;
@@ -391,9 +479,19 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
     pub(crate) fn compound_literal(&mut self, e: NodeId) -> Res<Lv> {
         let ast = self.l.ast;
         let kids = ast.children(e);
-        let mut ty = self.type_name(kids[0])?;
+        let tk = ast.children(kids[0]);
+        let (base, st) = self.specs(tk[0])?;
+        let mut ty = self.l.derive(base, tk.get(1).copied())?.0;
         ty = self.complete_array(ty, kids[1])?;
-        let slot = self.alloca(ty);
+        // `(static T){...}` (C23): an object of static storage, made once.
+        if st.static_ {
+            self.l.nstatic += 1;
+            let gname = format!("{}.compound.{}", self.fname, self.l.nstatic);
+            let g = self.l.emit_global(self.b.module(), &gname, ty, Some(kids[1]), Linkage::Internal, st)?;
+            let addr = self.b.module().global_value(g);
+            return Ok(Lv { addr, ty, bits: None });
+        }
+        let slot = self.alloca_aligned(ty, st.align);
         self.init_local(slot, ty, kids[1])?;
         Ok(Lv { addr: slot, ty, bits: None })
     }
@@ -921,11 +1019,11 @@ fn complete_array_type(l: &mut Lowerer<'_>, ty: CTy, init: NodeId) -> Res<CTy> {
     let TyKind::Array(e, None) = l.types.kind(ty).clone() else { return Ok(ty) };
     let ast = l.ast;
     let n = match ast.kind(init) {
-        Kind::StringLit => string_bytes(ast, init).map(|b| b.len() as u64 + 1).map_err(|m| super::LowerError { loc: ast.loc(init), msg: m })?,
+        Kind::StringLit => string_literal(ast, init).map(|(_, u)| u.len() as u64 + 1).map_err(|m| super::LowerError { loc: ast.loc(init), msg: m })?,
         // `char s[] = { "abc" }` is the string.
-        Kind::InitList if lone_string(ast, init).is_some() && l.types.size_of(e) == Some(1) => {
+        Kind::InitList if lone_string(ast, init).is_some() && l.types.is_integer(e) => {
             let s = lone_string(ast, init).unwrap();
-            string_bytes(ast, s).map(|b| b.len() as u64 + 1).map_err(|m| super::LowerError { loc: ast.loc(s), msg: m })?
+            string_literal(ast, s).map(|(_, u)| u.len() as u64 + 1).map_err(|m| super::LowerError { loc: ast.loc(s), msg: m })?
         }
         Kind::InitList => {
             let mut max = 0u64;
@@ -974,8 +1072,8 @@ impl<'x, 'a> GlobalSink<'x, 'a> {
             Kind::Paren => self.address(kids[0]),
             Kind::Cast => self.address(kids[1]),
             Kind::StringLit => {
-                let bytes = string_bytes(ast, e).map_err(|m| super::LowerError { loc: ast.loc(e), msg: m })?;
-                let g = self.string_global(&bytes);
+                let (kind, units) = string_literal(ast, e).map_err(|m| super::LowerError { loc: ast.loc(e), msg: m })?;
+                let g = self.string_global_data(string_data(kind, &units), kind.width());
                 Ok(Some((Target::Global(g), 0)))
             }
             Kind::Name => {
@@ -987,6 +1085,7 @@ impl<'x, 'a> GlobalSink<'x, 'a> {
                 }
             }
             Kind::Unary if ast.tokens_of(kids[0])[0].text() == "&" => self.lvalue_address(kids[1]),
+            Kind::CompoundLit => self.lvalue_address(e),
             Kind::Binary => {
                 let op = ast.tokens_of(kids[1])[0].text();
                 if op != "+" && op != "-" {
@@ -1054,6 +1153,16 @@ impl<'x, 'a> GlobalSink<'x, 'a> {
                 Ok(Some((t, a + i * self.l.types.size_of(el).unwrap_or(1) as i64)))
             }
             Kind::StringLit => self.address(e),
+            // A compound literal at file scope has static storage: a global of its own.
+            Kind::CompoundLit => {
+                let tk = ast.children(kids[0]);
+                let (base, _) = self.l.specs(tk[0])?;
+                let ty = self.l.derive(base, tk.get(1).copied())?.0;
+                self.l.nstatic += 1;
+                let name = format!(".compound.{}", self.l.nstatic);
+                let g = self.l.emit_global(self.m, &name, ty, Some(kids[1]), Linkage::Internal, Storage::default())?;
+                Ok(Some((Target::Global(g), 0)))
+            }
             _ => Ok(None),
         }
     }
@@ -1070,12 +1179,17 @@ impl<'x, 'a> GlobalSink<'x, 'a> {
     fn string_global(&mut self, bytes: &[u8]) -> GlobalId {
         let mut data = bytes.to_vec();
         data.push(0);
+        self.string_global_data(data, 1)
+    }
+
+    /// A read-only global of these bytes (the null already in them), aligned to `align`.
+    fn string_global_data(&mut self, data: Vec<u8>, align: u64) -> GlobalId {
         self.l.nstr += 1;
         let name = format!(".str.{}", self.l.nstr);
         let i8t = self.m.types.int(8);
         let at = self.m.types.array(data.len() as u64, i8t);
         let init = self.m.const_bytes(&data);
-        Global::builder(&name).ty(at).init(init).constant().linkage(Linkage::Private).align(1).build(self.m)
+        Global::builder(&name).ty(at).init(init).constant().linkage(Linkage::Private).align(align).build(self.m)
     }
 
     fn float_value(&mut self, e: NodeId) -> Res<f64> {
@@ -1124,6 +1238,7 @@ impl<'x, 'a> Sink for GlobalSink<'x, 'a> {
     }
 
     fn scalar(&mut self, off: u64, ty: CTy, bits: Option<(u32, u32)>, e: NodeId) -> Res {
+        let ty = self.l.types.strip_atomic(ty);
         let size = self.l.types.size_of(ty).unwrap_or(0);
         match self.l.types.kind(ty).clone() {
             TyKind::Float { bits: fb } => {
@@ -1225,13 +1340,20 @@ impl<'a> Lowerer<'a> {
             }
             Kind::Cast => self.type_name(kids[0]).ok(),
             Kind::StringLit => {
-                let n = string_bytes(ast, e).ok()?.len() as u64 + 1;
-                let c = self.types.char();
-                Some(self.types.array(c, Some(n)))
+                let (kind, units) = string_literal(ast, e).ok()?;
+                let c = self.string_elem(kind);
+                Some(self.types.array(c, Some(units.len() as u64 + 1)))
             }
             Kind::CharLit => Some(self.types.int(32, true)),
             Kind::Number => {
                 let t = ast.tokens_of(e)[0].text();
+                if t == "nullptr" {
+                    let v = self.types.void();
+                    return Some(self.types.ptr(v));
+                }
+                if t == "true" || t == "false" {
+                    return Some(self.types.boolean());
+                }
                 if t.contains('.') {
                     Some(self.types.float(64))
                 } else {
@@ -1239,6 +1361,19 @@ impl<'a> Lowerer<'a> {
                 }
             }
             _ => None,
+        }
+    }
+
+    /// The type of a character of a string with this prefix: char (char8_t, unsigned char, in C23 for
+    /// `u8`), char16_t, char32_t, wchar_t.
+    pub(crate) fn string_elem(&mut self, kind: StrKind) -> CTy {
+        match kind {
+            StrKind::Narrow => self.types.char(),
+            StrKind::Utf8 if self.std.c23() => self.types.int(8, false),
+            StrKind::Utf8 => self.types.char(),
+            StrKind::Utf16 => self.types.int(16, false),
+            StrKind::Utf32 => self.types.int(32, false),
+            StrKind::Wide => self.types.int(32, true),
         }
     }
 
@@ -1265,6 +1400,12 @@ impl<'a> Lowerer<'a> {
 
     /// Define the global `name` of type `ty` with initializer `init` (or zero).
     pub(crate) fn emit_global(&mut self, m: &mut Module, name: &str, ty: CTy, init: Option<NodeId>, linkage: Linkage, st: Storage) -> Res<GlobalId> {
+        self.emit_global_in(m, name, ty, init, linkage, st, None)
+    }
+
+    /// `emit_global`, or with `reuse` the global an earlier declaration made, given its type and
+    /// initializer now (`int a[]; int a[3] = {1, 2, 3};`).
+    pub(crate) fn emit_global_in(&mut self, m: &mut Module, name: &str, ty: CTy, init: Option<NodeId>, linkage: Linkage, st: Storage, reuse: Option<GlobalId>) -> Res<GlobalId> {
         let ty = match init {
             Some(i) => complete_array_type(self, ty, i)?,
             None => ty,
@@ -1322,7 +1463,18 @@ impl<'a> Lowerer<'a> {
             let st = m.types.struct_of(&fields);
             (st, Value::Const(m.consts.intern(Constant { ty: st, kind: ConstKind::Struct(parts) })))
         };
-        let g = Global::builder(name).ty(gty).init(init_v).linkage(linkage).align(align).build(m);
+        let g = match reuse {
+            Some(g) => {
+                let Value::Const(c) = init_v else { unreachable!() };
+                if let epitome_ir::module::GlobalKind::Variable(var) = &mut m.globals[g.index()].kind {
+                    var.ty = gty;
+                    var.init = Some(c);
+                    var.align = Some(align);
+                }
+                g
+            }
+            None => Global::builder(name).ty(gty).init(init_v).linkage(linkage).align(align).build(m),
+        };
         if st.thread {
             m.globals[g.index()].props.thread_local = Some(epitome_ir::module::ThreadLocal::GeneralDynamic);
         }
@@ -1331,23 +1483,71 @@ impl<'a> Lowerer<'a> {
 
     /// A global variable at file scope: define it, or note it if `extern`.
     pub(crate) fn global_variable(&mut self, m: &mut Module, name: Sym, ty: CTy, init: Option<NodeId>, st: Storage) -> Res {
+        let here = |msg: String| Err(super::LowerError { loc: Default::default(), msg });
+        if st.register {
+            return here(format!("`{}`: an object at file scope is not register", name.as_str()));
+        }
+        if st.inline {
+            return here(format!("`{}`: inline applies to functions only", name.as_str()));
+        }
+        if let Some(Ent::Var { ty: old, .. } | Ent::ExternVar { ty: old, .. }) = self.declared_here(name) {
+            if !self.compatible(*old, ty) {
+                return here(format!("conflicting types for `{}`", name.as_str()));
+            }
+        }
         if st.extern_ && init.is_none() {
             self.declare_global_name(name, Ent::ExternVar { ty, thread: st.thread });
             return Ok(());
+        }
+        // `constexpr int N = 4;` is a constant, usable in constant expressions.
+        if let (true, Some(i)) = (st.constexpr_, init) {
+            let u = self.types.unqual(ty);
+            if self.types.is_integer(u) && self.ast.kind(i) != Kind::InitList {
+                let v = self.const_eval(i)?;
+                self.declare_global_name(name, Ent::Const(v, u));
+                return Ok(());
+            }
         }
         let ty = match init {
             Some(i) => complete_array_type(self, ty, i)?,
             None => ty,
         };
-        // A tentative definition of an incomplete array is an array of one.
+        // A tentative definition of an incomplete array is an array of one (if nothing completes it);
+        // the name keeps the incomplete type until then.
+        let declared = ty;
         let ty = match self.types.kind(ty).clone() {
             TyKind::Array(e, None) => self.types.array(e, Some(1)),
             _ => ty,
         };
         let linkage = if st.static_ { Linkage::Internal } else { Linkage::External };
-        let g = self.emit_global(m, name.as_str(), ty, init, linkage, st)?;
+        // An earlier declaration made the global: a later one with an initializer or that completes an
+        // array type gives it its final type and value; one that adds nothing leaves it.
+        let mut reuse = None;
+        if init.is_some() && !self.initialized.contains_key(&name) {
+            self.initialized.insert(name, ());
+        } else if init.is_some() {
+            return here(format!("redefinition of `{}`", name.as_str()));
+        }
+        if let Some(Ent::Var { ptr, ty: old }) = self.declared_here(name).cloned() {
+            let completes = matches!((self.types.kind(old), self.types.kind(ty)), (TyKind::Array(_, a), TyKind::Array(_, b)) if a != b);
+            if init.is_none() && !completes {
+                return Ok(());
+            }
+            if let Value::Const(c) = ptr {
+                if let ConstKind::Global(g) = m.constant(c).kind {
+                    reuse = Some(g);
+                }
+            }
+        }
+        let g = self.emit_global_in(m, name.as_str(), ty, init, linkage, st, reuse)?;
         let ptr = m.global_value(g);
-        self.declare_global_name(name, Ent::Var { ptr, ty });
+        self.declare_global_name(name, Ent::Var { ptr, ty: declared_or(self, declared, ty, init) });
         Ok(())
     }
+}
+
+/// The type a name keeps for a global: the incomplete array type as declared, if nothing completed it
+/// (no initializer), else the type emitted.
+fn declared_or(l: &Lowerer<'_>, declared: CTy, emitted: CTy, init: Option<NodeId>) -> CTy {
+    if init.is_none() && matches!(l.types.kind(declared), TyKind::Array(_, None)) { declared } else { emitted }
 }

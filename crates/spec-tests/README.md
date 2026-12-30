@@ -59,40 +59,30 @@ The tests:
 ## Where C23 stands
 
 362 programs for 182 clauses (227 that run, 135 that must be rejected);
-336 of them are checked with gcc, 26 follow the text alone.
+345 of them are checked with gcc, 17 follow the text alone.
 
 | Clauses | Cases | Pass | Not yet |
 |---|---|---|---|
-| 5 Environment | 35 | 31 | 4 |
-| 6.2 Concepts | 28 | 18 | 10 |
-| 6.3 Conversions | 20 | 14 | 6 |
-| 6.4 Lexical elements | 37 | 24 | 13 |
-| 6.5 Expressions | 71 | 57 | 14 |
-| 6.6 Constant expressions | 5 | 2 | 3 |
-| 6.7 Declarations | 83 | 38 | 45 |
-| 6.8 Statements | 31 | 24 | 7 |
+| 5 Environment | 35 | 33 | 2 |
+| 6.2 Concepts | 28 | 26 | 2 |
+| 6.3 Conversions | 20 | 18 | 2 |
+| 6.4 Lexical elements | 37 | 35 | 2 |
+| 6.5 Expressions | 71 | 71 | 0 |
+| 6.6 Constant expressions | 5 | 5 | 0 |
+| 6.7 Declarations | 83 | 83 | 0 |
+| 6.8 Statements | 31 | 31 | 0 |
 | 6.9 External definitions | 6 | 6 | 0 |
-| 6.10 Preprocessing directives | 46 | 36 | 10 |
-| **Total** | **362** | **250** | **112** |
+| 6.10 Preprocessing directives | 46 | 46 | 0 |
+| **Total** | **362** | **354** | **8** |
 
-The 112 are, by what is wrong:
+The 8 left (in `known-failures.txt`) are three features not done:
 
-- **51 not diagnosed**: a program the standard says is an error is
-  accepted (`epitome-cc` has no type checker; most constraints are
-  unchecked).
-- **45 do not compile**: a feature not done: `_Generic`, complex numbers,
-  `constexpr`, `#embed`, wide and `u`/`U` strings, variable length arrays,
-  statement attributes (`[[fallthrough]];`), decimal floating types,
-  `_BitInt`, `nullptr_t`, fixed underlying enumeration types.
-- **13 wrong result**: the program compiles and a check fails: `_Thread_local`
-  is not per thread, `alignas` on an object is ignored, `long double` is not
-  16 bytes, `sizeof(__func__)`, `sizeof` of a compound literal array,
-  designators in an array of unknown size, address constants in some static
-  initialisers, `u'x'` and `L'x'` sizes. See `known-failures.txt` for the
-  line of each.
-- **3 crash** (a panic on invalid input, which should be a diagnostic):
-  a shift of a floating operand, an array of negative size, a duplicate label.
+- **`_BitInt`** (3 cases): an error today, `_BitInt(N)` types and `5wb` constants and the
+  `BITINT_MAXWIDTH` macro.
+- **Decimal floating types** (2): `_Decimal32/64/128`, `1.5df` constants.
+- **Complex numbers** (3): `_Complex`, `<complex.h>`; the compiler says so with
+  `__STDC_NO_COMPLEX__`.
 
 Clause 7 (the library) and the annexes are not covered; the tests that use
-library functions (`printf`-free: `mblen`, `signal`, `atexit`, `<stdatomic.h>`,
-`<threads.h>`) are for what a language clause needs.
+library functions (`mblen`, `signal`, `atexit`, `<stdatomic.h>`, `<threads.h>`) are for what a
+language clause needs.

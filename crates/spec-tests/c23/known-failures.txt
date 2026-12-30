@@ -1,98 +1,10 @@
 # What epitome-cc does not do yet, one case per line: case<TAB>why.
 # A case that fails and is not here fails the test; so does one here that passes.
-5.1.2.1/03-c23-headers.c	does not compile: stdckdint.h: No such file or directory
-5.1.2.4/01-atomic-operations.c	does not compile: cannot convert between these types
 5.2.4.2.1/02-width-macros.c	does not compile: `BITINT_MAXWIDTH` is not declared
 5.2.4.2.3/02-decimal-arithmetic.c	does not compile: type specifier `_Decimal64` is not supported yet
-6.2.1/03-redeclaration-in-one-scope-is-an-error.c	no diagnostic: the constraint is not checked
-6.2.4/03-compound-literal-lifetime.c	does not compile: CompoundLit is not a constant expression
-6.2.5/04-types-are-distinct.c	does not compile: Generic is not supported yet
 6.2.5/06-complex-types.c	does not compile: complex types are not supported yet
 6.2.5/07-bit-precise-integer.c	does not compile: `_BitInt` is not supported yet
-6.2.7/02-incompatible-declarations.c	no diagnostic: the constraint is not checked
-6.2.7/03-tags-in-different-scopes.c	does not compile: a struct needs a braced initializer or a value of its own type
-6.2.9/01-utf8-and-char-types.c	does not compile: wide string literals are not supported yet
 6.3.1.6/01-complex-to-real-and-complex.c	does not compile: complex types are not supported yet
 6.3.1.7/01-real-to-complex.c	does not compile: complex types are not supported yet
-6.3.2.1/03-assign-to-const-is-an-error.c	no diagnostic: the constraint is not checked
-6.3.2.4/01-nullptr.c	does not compile: Generic is not supported yet
-6.3.2.4/02-nullptr-is-not-an-integer.c	no diagnostic: the constraint is not checked
-6.4.1/01-keywords.c	does not compile: type specifier `constexpr` is not supported yet
-6.4.3/01-ucn-in-strings.c	does not compile: wide string literals are not supported yet
-6.4.3/02-ucn-of-a-basic-character-is-an-error.c	no diagnostic: the constraint is not checked
-6.4.3/03-ucn-surrogate-is-an-error.c	no diagnostic: the constraint is not checked
 6.4.4.1/03-bit-precise-constants.c	does not compile: bad number `5wb`
 6.4.4.2/02-decimal-floating-constants.c	does not compile: bad number `1.0df`
-6.4.4.5/01-predefined-constants.c	does not compile: Generic is not supported yet
-6.4.5/02-prefixed-strings.c	does not compile: wide string literals are not supported yet
-6.4.6/02-punctuators.c	does not compile: statement Attribute is not supported yet
-6.5.1.1/01-generic-selection.c	does not compile: Generic is not supported yet
-6.5.2.2/05-empty-parameter-list-is-void.c	no diagnostic: the constraint is not checked
-6.5.2.5/02-compound-literal-storage-class.c	does not compile: expected an expression before 'static'
-6.5.3.1/02-prefix-on-const-is-an-error.c	no diagnostic: the constraint is not checked
-6.5.3.2/02-address-of-register-is-an-error.c	no diagnostic: the constraint is not checked
-6.5.3.4/01-sizeof-and-alignof.c	does not compile: Generic is not supported yet
-6.5.3.4/02-sizeof-variable-length-array.c	does not compile: `n` is not a constant
-6.5.3.4/04-sizeof-void-is-an-error.c	no diagnostic: the constraint is not checked
-6.5.6/01-additive.c	does not compile: Generic is not supported yet
-6.5.7/02-shift-of-float-is-an-error.c	panics: the IR builder asserts on a shift of a floating operand (no operand type check)
-6.5.8/02-compare-pointer-and-integer-is-an-error.c	no diagnostic: the constraint is not checked
-6.5.16.1/02-discarding-a-qualifier-is-an-error.c	no diagnostic: the constraint is not checked
-6.5.16.1/03-incompatible-pointers-is-an-error.c	no diagnostic: the constraint is not checked
-6.6/01-integer-constant-expressions.c	does not compile: `3.9` is not an integer constant
-6.6/03-constexpr-objects.c	does not compile: type specifier `constexpr` is not supported yet
-6.7/01-tentative-definitions.c	does not compile: did not compile: /usr/bin/ld: /tmp/01-tentative-definitions.1732073.o: in function `$d':
-6.7/02-empty-declaration-is-an-error.c	no diagnostic: the constraint is not checked
-6.7/03-different-types-in-redeclaration-is-an-error.c	no diagnostic: the constraint is not checked
-6.7.1/03-register-at-file-scope-is-an-error.c	no diagnostic: the constraint is not checked
-6.7.1/04-constexpr-object.c	does not compile: type specifier `constexpr` is not supported yet
-6.7.2/02-bad-combination-is-an-error.c	no diagnostic: the constraint is not checked
-6.7.2/03-unsigned-double-is-an-error.c	no diagnostic: the constraint is not checked
-6.7.2.1/05-incomplete-member-is-an-error.c	no diagnostic: the constraint is not checked
-6.7.2.1/06-duplicate-member-is-an-error.c	no diagnostic: the constraint is not checked
-6.7.2.1/07-bit-field-too-wide-is-an-error.c	no diagnostic: the constraint is not checked
-6.7.2.1/08-flexible-array-not-last-is-an-error.c	no diagnostic: the constraint is not checked
-6.7.2.2/03-duplicate-enumerator-is-an-error.c	no diagnostic: the constraint is not checked
-6.7.2.3/02-wrong-kind-of-tag-is-an-error.c	no diagnostic: the constraint is not checked
-6.7.2.3/03-tag-redefinition-is-an-error.c	no diagnostic: the constraint is not checked
-6.7.2.4/01-atomic-type-specifier.c	does not compile: cannot convert between these types
-6.7.2.4/02-atomic-array-is-an-error.c	no diagnostic: the constraint is not checked
-6.7.2.5/01-typeof.c	does not compile: Generic is not supported yet
-6.7.2.5/02-typeof-of-const-is-const-is-an-error.c	no diagnostic: the constraint is not checked
-6.7.3/02-assignment-to-const-is-an-error.c	no diagnostic: the constraint is not checked
-6.7.3/03-increment-of-const-through-pointer-is-an-error.c	no diagnostic: the constraint is not checked
-6.7.3/04-restrict-on-non-pointer-is-an-error.c	no diagnostic: the constraint is not checked
-6.7.4/03-inline-object-is-an-error.c	no diagnostic: the constraint is not checked
-6.7.4/04-inline-with-static-object-is-an-error.c	no diagnostic: the constraint is not checked
-6.7.6.2/01-array-declarators.c	does not compile: `n` is not a constant
-6.7.6.2/02-negative-size-is-an-error.c	panics: arithmetic overflow computing the size of an array of negative length
-6.7.6.3/02-old-style-definition-is-an-error.c	no diagnostic: the constraint is not checked
-6.7.6.3/03-function-returning-array-is-an-error.c	no diagnostic: the constraint is not checked
-6.7.6.3/04-function-returning-function-is-an-error.c	no diagnostic: the constraint is not checked
-6.7.8/02-typedef-redefined-is-an-error.c	no diagnostic: the constraint is not checked
-6.7.8/03-typedef-with-initializer-is-an-error.c	no diagnostic: the constraint is not checked
-6.7.9/01-auto-type-inference.c	does not compile: Generic is not supported yet
-6.7.10/05-scalar-with-two-initializers-is-an-error.c	no diagnostic: the constraint is not checked
-6.7.12/01-attribute-placement.c	does not compile: expected an expression before '['
-6.7.12/02-unknown-attributes-are-ignored.c	does not compile: statement Attribute is not supported yet
-6.7.12/03-bad-attribute-argument-is-an-error.c	no diagnostic: the constraint is not checked
-6.7.12.1/01-has-c-attribute.c	does not compile: #error fallthrough or maybe_unused
-6.7.12.3/01-maybe-unused.c	does not compile: statement Attribute is not supported yet
-6.7.12.5/01-fallthrough.c	does not compile: statement Attribute is not supported yet
-6.8.1/03-duplicate-label-is-an-error.c	panics: a second label of the same name leaves a block already terminated
-6.8.4.2/02-duplicate-case-is-an-error.c	no diagnostic: the constraint is not checked
-6.8.4.2/03-two-defaults-is-an-error.c	no diagnostic: the constraint is not checked
-6.8.4.2/04-switch-on-double-is-an-error.c	no diagnostic: the constraint is not checked
-6.8.5.3/02-static-in-for-declaration-is-an-error.c	no diagnostic: the constraint is not checked
-6.8.6.4/02-return-value-from-void-is-an-error.c	no diagnostic: the constraint is not checked
-6.8.6.4/03-return-without-value-is-an-error.c	no diagnostic: the constraint is not checked
-6.10.3/01-has-embed.c	does not compile: missing binary operator before token "("
-6.10.3.1/01-embed.c	does not compile: #embed is not supported yet
-6.10.3.2/01-embed-limit.c	does not compile: #embed is not supported yet
-6.10.3.3/01-embed-suffix.c	does not compile: #embed is not supported yet
-6.10.3.4/01-embed-prefix.c	does not compile: #embed is not supported yet
-6.10.3.5/01-embed-if-empty.c	does not compile: #embed is not supported yet
-6.10.4/02-incompatible-redefinition-is-an-error.c	no diagnostic: the constraint is not checked
-6.10.5/02-line-zero-is-an-error.c	no diagnostic: the constraint is not checked
-6.10.9.2/02-c23-iec-60559-macros.c	does not compile: #error bfp
-6.10.9.3/01-conditional-feature-macros.c	does not compile: `n` is not a constant

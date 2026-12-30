@@ -37,6 +37,17 @@ pub(crate) struct Fx<'l, 'a, 'm> {
     pub here: Loc,
     /// This function's `__func__`, made on first use: one array, whatever number of uses.
     pub(crate) func_name: Option<super::expr::Lv>,
+    defined_labels: Vec<Sym>,
+    /// The variable length arrays in scope here (by the order of declaration), at each label and goto: a
+    /// jump may leave the scope of one but not enter it.
+    active_vlas: Vec<u32>,
+    nvla_decls: u32,
+    label_vlas: FxMap<Sym, Vec<u32>>,
+    gotos: Vec<(Sym, Vec<u32>, Loc)>,
+    /// The element counts of the variable length arrays declared so far, by id (an i64 each).
+    pub(crate) vla_counts: FxMap<u32, Value>,
+    /// The slots of the objects declared `register`: their address is not taken.
+    pub(crate) registers: Vec<Value>,
     pub fname: String,
 }
 
@@ -67,7 +78,7 @@ impl<'a> Lowerer<'a> {
             spec = spec.varargs();
         }
         let b = spec.begin(m);
-        let mut fx = Fx { b, l: self, ret: ft.ret, abi, ret_ir, sret: None, entry: BlockId(0), terminated: false, labels: FxMap::default(), breaks: vec![], continues: vec![], switches: vec![], here: Loc::default(), func_name: None, fname: name.as_str().to_string() };
+        let mut fx = Fx { b, l: self, ret: ft.ret, abi, ret_ir, sret: None, entry: BlockId(0), terminated: false, labels: FxMap::default(), breaks: vec![], continues: vec![], switches: vec![], here: Loc::default(), func_name: None, defined_labels: Vec::new(), active_vlas: Vec::new(), nvla_decls: 0, label_vlas: FxMap::default(), gotos: Vec::new(), vla_counts: FxMap::default(), registers: Vec::new(), fname: name.as_str().to_string() };
         fx.run(params, body, name.as_str() == "main")?;
         let loc = fx.l.ast.loc(body);
         fx.b.finish().map_err(|msg| super::LowerError { loc, msg })?;
@@ -116,6 +127,14 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
             }
         }
         self.stmt(body)?;
+        // A goto does not enter the scope of a variable length array.
+        for (name, at_goto, loc) in std::mem::take(&mut self.gotos) {
+            if let Some(at_label) = self.label_vlas.get(&name) {
+                if at_label.iter().any(|v| !at_goto.contains(v)) {
+                    return Err(super::LowerError { loc, msg: format!("a jump to `{}` enters the scope of a variable length array", name.as_str()) });
+                }
+            }
+        }
         if !self.terminated {
             if self.l.types.is_void(self.ret) {
                 self.b.ret_void();
@@ -199,7 +218,49 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
     pub(crate) fn type_name(&mut self, n: NodeId) -> Res<CTy> {
         let kids = self.l.ast.children(n);
         let (base, _) = self.specs(kids[0])?;
-        Ok(self.l.derive(base, kids.get(1).copied())?.0)
+        let ty = self.derive_vla(base, kids.get(1).copied())?.0;
+        Ok(ty)
+    }
+
+    /// `derive`, where a size that is not constant makes a variable length array, whose sizes are
+    /// worked out here and now.
+    pub(crate) fn derive_vla(&mut self, base: CTy, decl: Option<NodeId>) -> Res<(CTy, Option<Sym>)> {
+        self.l.vla_ok = true;
+        let r = self.l.derive(base, decl);
+        self.l.vla_ok = false;
+        let r = r?;
+        for (id, e) in std::mem::take(&mut self.l.vla_pending) {
+            let v = self.rvalue(e)?;
+            let lt = self.l.types.long();
+            let c = self.convert(v, lt)?;
+            self.vla_counts.insert(id, c.v);
+        }
+        Ok(r)
+    }
+
+    /// The size in bytes of a type that may be a variable length array: a run-time value.
+    pub(crate) fn rt_size(&mut self, ty: CTy) -> Res<Value> {
+        if let TyKind::Array(e, Some(n)) = self.l.types.kind(ty).clone() {
+            if n >= super::ctype::VLA_BASE {
+                let Some(&count) = self.vla_counts.get(&((n - super::ctype::VLA_BASE) as u32)) else {
+                    return self.fail("a variable length array whose size is not known here");
+                };
+                let es = self.rt_size(e)?;
+                return Ok(self.b.mul(count, es));
+            }
+        }
+        let s = self.l.types.size_of(ty).unwrap_or(0);
+        let t = self.b.module().types.int(64);
+        Ok(self.b.const_int(t, s as i64))
+    }
+
+    /// Stack space for `count` bytes at run time, here (not in the entry block).
+    pub(crate) fn alloca_dynamic(&mut self, bytes: Value, align: u64) -> Value {
+        let (i8t, ptr) = {
+            let t = &mut self.b.module().types;
+            (t.int(8), t.ptr(0))
+        };
+        self.b.push(Op::Alloca { inalloca: false, ty: i8t, count: Some(bytes), align: epitome_ir::module::Align::new(align.max(16)), addrspace: None }, Some(ptr)).unwrap()
     }
 
     // ---- control flow helpers ----
@@ -258,9 +319,11 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
         match ast.kind(s) {
             Kind::Compound => {
                 self.l.push_scope();
+                let vlas = self.active_vlas.len();
                 for &k in kids {
                     self.stmt(k)?;
                 }
+                self.active_vlas.truncate(vlas);
                 self.l.pop_scope();
             }
             Kind::Declaration => {
@@ -277,6 +340,8 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
                 self.rvalue(kids[0])?;
             }
             Kind::Null => {}
+            // An attribute statement: it says nothing the code generator needs.
+            Kind::Attribute => self.l.check_attribute(s)?,
             Kind::If => {
                 self.live();
                 let c = self.cond(kids[0])?;
@@ -332,7 +397,14 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
             Kind::For => {
                 self.live();
                 self.l.push_scope();
-                // `for (init; cond; step) body`: the children are init, cond, step, body.
+                // `for (init; cond; step) body`: the children are init, cond, step, body. A
+                // declaration there declares auto and register objects only.
+                if ast.kind(kids[0]) == Kind::Declaration {
+                    let (_, st) = self.specs(ast.children(kids[0])[0])?;
+                    if st.static_ || st.extern_ || st.typedef || st.thread {
+                        return self.fail("the declaration in a for loop declares auto or register objects only");
+                    }
+                }
                 self.stmt(kids[0])?;
                 let (cond_bb, body_bb, step_bb, end) = (self.b.new_block("for.cond"), self.b.new_block("for.body"), self.b.new_block("for.step"), self.b.new_block("for.end"));
                 self.enter(cond_bb);
@@ -361,6 +433,9 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
             Kind::Switch => {
                 self.live();
                 let v = self.rvalue(kids[0])?;
+                if !self.l.types.is_integer(v.ty) {
+                    return self.fail("the controlling expression of a switch has integer type");
+                }
                 let t = self.promote(v.ty);
                 let v = self.convert(v, t)?;
                 let dispatch = self.b.current_block().unwrap();
@@ -386,6 +461,7 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
                 let blk = self.b.new_block("case");
                 if ast.kind(s) == Kind::Default {
                     match self.switches.last_mut() {
+                        Some(cx) if cx.default.is_some() => return self.fail("two default labels in a switch"),
                         Some(cx) => cx.default = Some(blk),
                         None => return self.fail("`default` outside a switch"),
                     }
@@ -398,6 +474,9 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
                     let Some(ty) = self.switches.last().map(|c| c.ty) else { return self.fail("`case` outside a switch") };
                     for v in lo..=hi {
                         let w = self.l.wrap_to(v, ty);
+                        if self.switches.last().unwrap().cases.iter().any(|c| c.0 == w) {
+                            return self.fail(format!("duplicate case value {}", v));
+                        }
                         self.switches.last_mut().unwrap().cases.push((w, blk));
                     }
                 }
@@ -419,12 +498,19 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
                 if let Some(&e) = kids.first() {
                     let v = self.rvalue(e)?;
                     if self.l.types.is_void(self.ret) {
+                        // (A void expression, `return f();`, is only valid in C++; GNU C allows it.)
+                        if !self.l.std.gnu() && !self.l.types.is_void(v.ty) {
+                            return self.fail("a return with a value in a function returning void");
+                        }
                         self.b.ret_void();
                     } else {
-                        let c = self.convert(v, self.ret)?;
+                        let c = self.implicit(v, self.ret)?;
                         self.ret_value(c)?;
                     }
                 } else {
+                    if !self.l.std.gnu() && !self.l.types.is_void(self.ret) {
+                        return self.fail("a return without a value in a function returning a value");
+                    }
                     self.b.ret_void();
                 }
                 self.terminated = true;
@@ -432,11 +518,17 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
             Kind::Goto => {
                 self.live();
                 let name = ast.tokens_of(kids[0])[0].sym();
+                self.gotos.push((name, self.active_vlas.clone(), ast.loc(s)));
                 let b = self.label_block(name);
                 self.br(b);
             }
             Kind::Labeled => {
                 let name = ast.tokens_of(kids[0])[0].sym();
+                if self.defined_labels.contains(&name) {
+                    return self.fail(format!("duplicate label `{}`", name.as_str()));
+                }
+                self.defined_labels.push(name);
+                self.label_vlas.insert(name, self.active_vlas.clone());
                 let b = self.label_block(name);
                 self.enter(b);
                 self.stmt(kids[1])?;
@@ -539,18 +631,38 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
             }
             self.here = ast.loc(id);
             let ik = ast.children(id);
-            let (mut ty, name) = self.l.derive(base, Some(ik[0]))?;
+            let (mut ty, name) = self.derive_vla(base, Some(ik[0]))?;
             let Some(name) = name else { continue };
             let init = ik.iter().skip(1).copied().find(|k| !matches!(ast.kind(*k), Kind::AsmLabel | Kind::Attribute));
+            // One declaration of a name in a block, but a typedef again as the same type, and any
+            // number of function and extern declarations.
+            if !st.extern_ && !self.l.types.is_func(ty) {
+                if let Some(prev) = self.l.declared_here(name) {
+                    let same_typedef = st.typedef && matches!(prev, Ent::Typedef(t) if *t == ty);
+                    if !same_typedef {
+                        return self.fail(format!("redeclaration of `{}`", name.as_str()));
+                    }
+                }
+            }
+            if st.typedef && init.is_some() {
+                return self.fail("a typedef has no initializer");
+            }
+            if st.inline && !self.l.types.is_func(ty) {
+                return self.fail("inline applies to functions only");
+            }
             if st.auto_type {
                 let Some(i) = init else { return self.fail("`__auto_type` needs an initializer") };
                 let t = self.type_of_expr(i)?;
-                // An array or function in an initializer decays.
+                // An array or function in an initializer decays, and the qualifiers of the initializer
+                // go (those written with `auto`, in `base`, stay).
+                let t = self.l.types.unqual(t);
                 ty = match self.kind(t) {
                     TyKind::Array(e, _) => self.l.types.ptr(e),
                     TyKind::Func(_) => self.l.types.ptr(t),
                     _ => t,
                 };
+                let q = self.l.types.quals(base) & 7;
+                ty = self.l.types.qualified(ty, q);
             }
             if st.typedef {
                 self.l.declare(name, Ent::Typedef(ty));
@@ -564,16 +676,47 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
                 self.l.declare(name, Ent::ExternVar { ty, thread: st.thread });
                 continue;
             }
+            if let (true, Some(i)) = (st.constexpr_, init) {
+                let u = self.l.types.unqual(ty);
+                if self.l.types.is_integer(u) && ast.kind(i) != Kind::InitList {
+                    let v = self.l.const_eval(i)?;
+                    self.l.declare(name, Ent::Const(v, u));
+                    continue;
+                }
+            }
             if let Some(i) = init {
                 ty = self.complete_array(ty, i)?;
             }
             if st.static_ {
+                if self.l.inline_external && self.l.types.quals(ty) & super::ctype::CONST == 0 {
+                    return self.fail("an inline function with external linkage defines a modifiable static object");
+                }
                 self.l.check_alignas(id, ty, st)?;
                 self.static_local(name, ty, init, st)?;
                 continue;
             }
             self.l.check_alignas(id, ty, st)?;
+            if self.l.types.has_vla(ty) {
+                // A variable length array: its bytes, from the stack, at this point.
+                if init.is_some() {
+                    return self.fail("a variable length array has no initializer");
+                }
+                let bytes = self.rt_size(ty)?;
+                let mut inner = ty;
+                while let TyKind::Array(e, _) = self.l.types.kind(inner).clone() {
+                    inner = e;
+                }
+                let align = self.l.types.size_align(inner).map_or(1, |x| x.1);
+                let slot = self.alloca_dynamic(bytes, align);
+                self.nvla_decls += 1;
+                self.active_vlas.push(self.nvla_decls);
+                self.l.declare(name, Ent::Var { ptr: slot, ty });
+                continue;
+            }
             let slot = self.alloca_aligned(ty, st.align);
+            if st.register {
+                self.registers.push(slot);
+            }
             self.l.declare(name, Ent::Var { ptr: slot, ty });
             if let Some(i) = init {
                 self.init_local(slot, ty, i)?;

@@ -1,6 +1,6 @@
 // clause: 6.3.2.4
 // expect: run
-// gcc: no: gcc 13 has no nullptr_t in <stddef.h>
+// gcc: yes
 // 6.3.2.4 (C23): nullptr has type nullptr_t; it converts to any pointer
 // type (as a null pointer), to bool as false, and compares equal to null.
 #include <stddef.h>

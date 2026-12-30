@@ -28,6 +28,10 @@ const _: () = assert!(std::mem::size_of::<PpToken>() == 12);
 
 impl PpToken {
     pub fn new(kind: Kind, text: &str, loc: Loc) -> PpToken {
+        // An identifier written with a universal character name is the same as one written with the character.
+        if kind == Kind::Ident && text.contains('\\') {
+            return PpToken::from_sym(kind, Sym::new(&crate::lexer::canonical_ident(text)), loc);
+        }
         PpToken::from_sym(kind, Sym::new(text), loc)
     }
 

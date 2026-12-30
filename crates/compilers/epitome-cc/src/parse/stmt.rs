@@ -270,7 +270,7 @@ impl Parser {
             let (m, start) = (self.mark(), self.pos);
             self.bump();
             self.finish(m, Kind::Null, start);
-        } else if self.starts_declaration() {
+        } else if self.starts_declaration() || (self.at(Tk::LBracket) && self.t_at(1) == Tk::LBracket) {
             self.declaration()?;
         } else {
             let (m, start) = (self.mark(), self.pos);

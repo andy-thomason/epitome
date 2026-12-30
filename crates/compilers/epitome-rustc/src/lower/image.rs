@@ -1053,6 +1053,21 @@ fn overflows(op: &str, bits: u32, a: u128, b: u128) -> Option<String> {
     if kind == "shift" {
         return (mask(b, bits) >= bits as u128).then(|| "attempt to shift with overflow".to_string());
     }
+    // `unchecked_div`, `unchecked_rem`: a zero divisor, or `MIN / -1`.
+    if kind == "div" || kind == "rem" {
+        if mask(b, bits) == 0 {
+            return Some(if kind == "div" { "dividing by zero" } else { "calculating the remainder with a divisor of zero" }.to_string());
+        }
+        let min = 1u128 << (bits - 1);
+        if signed && mask(a, bits) == min && mask(b, bits) == mask(u128::MAX, bits) {
+            return Some(format!("overflow in signed {}", if kind == "div" { "division" } else { "remainder" }));
+        }
+        return None;
+    }
+    // `ctlz_nonzero`, `cttz_nonzero` of 0.
+    if kind == "ctlz" || kind == "cttz" {
+        return (mask(a, bits) == 0).then(|| format!("`{kind}_nonzero` called on 0"));
+    }
     let over = if signed {
         let (a, b) = (sext(a, bits), sext(b, bits));
         let r = match kind {

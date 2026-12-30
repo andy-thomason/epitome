@@ -580,7 +580,7 @@ impl Session {
             }
             false
         };
-        let mut out: Vec<crate::borrowck::Diagnostic> = res
+        let mut found: Vec<(crate::borrowck::Diagnostic, (u32, u32, crate::ast::NodeId))> = res
             .errors
             .iter()
             .filter(|(k, _, _, why)| only.contains(k) && why.code().is_some())
@@ -599,11 +599,14 @@ impl Session {
                 {
                     why = ErrorKind::AssignOpNotImplemented;
                 }
-                self.diagnostic_at(ast, *n, *k, why)
+                (self.diagnostic_at(ast, *n, *k, why), (*k, *f as u32, if ast.is_original(*n) { crate::ast::NodeId(0) } else { *n }))
             })
             .collect();
-        out.sort_by(|a, b| (a.krate, &a.file, a.line, a.col, a.code).cmp(&(b.krate, &b.file, b.line, b.col, b.code)));
-        out.dedup();
+        // (The same fault at two nodes a macro made is two errors, as where
+        // it is called twice and both are shown at the call.)
+        found.sort_by(|(a, an), (b, bn)| (a.krate, &a.file, a.line, a.col, a.code, an).cmp(&(b.krate, &b.file, b.line, b.col, b.code, bn)));
+        found.dedup();
+        let mut out: Vec<crate::borrowck::Diagnostic> = found.into_iter().map(|x| x.0).collect();
         // A bound judged where a type is already wrong says nothing new.
         // (Where the bound is judged before it, as a binding's type is
         // before its value's, it is a fault of its own.)

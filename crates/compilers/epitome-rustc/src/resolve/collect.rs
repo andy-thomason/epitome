@@ -46,6 +46,7 @@ pub(super) fn collect<'s>(session: &Session, crates: &[ParsedCrate<'s>]) -> Reso
         res: Vec::new(),
         def_site: Vec::new(),
         macro_bodies: Vec::new(),
+        dup_names: Default::default(),
         opaque_bodies: Vec::new(),
         crate_namespaces: Vec::new(),
         builtin_texts,
@@ -198,6 +199,9 @@ impl<'s> Resolver<'s> {
                 }
             }
         } else {
+            if names.contains_key(&(name, ns)) {
+                self.dup_names.insert((m, name, ns));
+            }
             names.entry((name, ns)).or_insert(Binding { res, vis });
         }
     }
@@ -474,7 +478,7 @@ impl<'c, 'r, 's> Collector<'c, 'r, 's> {
                 // are the call site's.
                 let transparency = crate::session::attribute_value(self.ast, item, "rustc_macro_transparency");
                 let transparent = transparency.as_deref() == Some("transparent");
-                let opaque = kind == Kind::MacroDef && transparency.is_none();
+                let opaque = kind == Kind::MacroDef && matches!(transparency.as_deref(), None | Some("opaque"));
                 for &tt in self
                     .ast
                     .children(item)

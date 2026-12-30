@@ -349,13 +349,52 @@ impl Session {
             let roots = items.iter().map(|c| c.0).collect();
             let targets: Vec<Target> = items.iter().map(|c| c.2).collect();
             let outcomes = if targets.is_empty() { Vec::new() } else { self.evaluate(crates, r, tcx, index, res, target, roots, &targets) };
-            for ((item, d, t), o) in items.into_iter().zip(outcomes) {
+            // Where each constant that failed is written, to tell a constant
+            // that failed in its own text from one that read another that
+            // failed (the error is said once, at the first).
+            let spans: Vec<Option<(String, usize, usize)>> = items
+                .iter()
+                .zip(&outcomes)
+                .map(|((_, _, t), o)| match o {
+                    Err(image::Stop::Panic(..)) => Some(self.init_lines(crates, t)),
+                    _ => None,
+                })
+                .collect();
+            let mut failures: Vec<(usize, String, Option<(u64, u32, u32)>)> = Vec::new();
+            for (i, o) in outcomes.iter().enumerate() {
+                if let Err(image::Stop::Panic(why, at)) = o {
+                    failures.push((i, why.clone(), *at));
+                }
+            }
+            // The names a constant's initialiser mentions.
+            let mentions = |i: usize, name: &str| {
+                let t = &items[i].2;
+                crates[t.k as usize].files[t.f as usize].ast.tokens_of(t.init).iter().any(|x| x.0 == name)
+            };
+            let secondary = |i: usize| {
+                let Some((_, why, at)) = failures.iter().find(|f| f.0 == i) else { return false };
+                // Its panic is within another failed constant's text; or the
+                // same one, in a constant that names it.
+                let inside = at.is_some_and(|(file, line, _)| {
+                    spans.iter().enumerate().any(|(j, s)| {
+                        j != i
+                            && s.as_ref().is_some_and(|(name, a, b)| {
+                                (*a..=*b).contains(&(line as usize)) && file == crate::hash::fnv(crate::sysroot::remap(name).as_bytes())
+                            })
+                            && !spans[i].as_ref().is_some_and(|(_, a, b)| (*a..=*b).contains(&(line as usize)))
+                    })
+                });
+                inside || failures.iter().any(|f| f.0 != i && items[f.0].2.k == items[i].2.k && f.1 == *why && f.2.is_none() && at.is_none() && mentions(i, r.defs[items[f.0].1.0 as usize].name))
+            };
+            let secondaries: Vec<bool> = (0..items.len()).map(secondary).collect();
+            for (i, ((item, d, t), o)) in items.into_iter().zip(outcomes).enumerate() {
                 match o {
                     Ok(img) => {
                         if let Item::Const(d, l) = item {
                             tcx.const_images.lock().unwrap().insert((d, l), std::sync::Arc::new(img));
                         }
                     }
+                    Err(image::Stop::Panic(..)) if secondaries[i] => {}
                     Err(image::Stop::Panic(why, at)) if only.contains(&r.defs[d.0 as usize].krate) => diags.push(self.const_error(crates, &t, why, at)),
                     Err(_) => {}
                 }
@@ -467,6 +506,16 @@ impl Session {
         roots.extend(crate::mono::check_roots(r, tcx));
         let mono = self.collect_const_items(crates, r, tcx, index, res, roots);
         self.lower_with(crates, r, tcx, index, res, &mono, target, targets).1
+    }
+
+    /// The file name and first and last lines of the initialiser of `t`.
+    fn init_lines(&self, crates: &[ParsedCrate], t: &Target) -> (String, usize, usize) {
+        let ast = &crates[t.k as usize].files[t.f as usize].ast;
+        let d = self.diagnostic_at(ast, t.init, t.k, ErrorKind::ConstPanic(String::new()));
+        let last = ast.node(t.init).end.max(1) - 1;
+        let tok = ast.token_origin(last as usize).0;
+        let end = self.sources.find(tok).map_or(d.line, |s| s.locate(tok).line);
+        (d.file, d.line, end.max(d.line))
     }
 
     fn const_error(&self, crates: &[ParsedCrate], t: &Target, why: String, panicked: Option<(u64, u32, u32)>) -> Diagnostic {

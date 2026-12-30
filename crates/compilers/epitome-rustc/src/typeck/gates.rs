@@ -3,6 +3,8 @@
 
 use super::TypeckResults;
 use crate::ast::{Ast, Kind, NodeId};
+use crate::lexer::Token;
+use crate::parse::{Fragment, parse_fragment};
 use crate::borrowck::Diagnostic;
 use crate::error::ErrorKind;
 use crate::hash::{FastMap, FastSet};
@@ -258,7 +260,7 @@ fn syntax(ast: &Ast, n: NodeId, parent: Kind, constant: bool, need: &mut Vec<&'s
 }
 
 /// Reports what `syntax` finds under `n`.
-fn forms(session: &Session, ast: &Ast, k: u32, n: NodeId, parent: Kind, constant: bool, enabled: &FastSet<&str>, out: &mut Vec<Diagnostic>) {
+fn forms(session: &Session, ast: &Ast, k: u32, n: NodeId, parent: Kind, constant: bool, enabled: &FastSet<&str>, edition: crate::lexer::Edition, depth: u32, out: &mut Vec<Diagnostic>) {
     let kind = ast.kind(n);
     if matches!(kind, Kind::MacroRules | Kind::TokenTree) {
         return;
@@ -285,7 +287,26 @@ fn forms(session: &Session, ast: &Ast, k: u32, n: NodeId, parent: Kind, constant
     }
     let constant = matches!(kind, Kind::Const | Kind::Static) || constant && kind != Kind::Fn;
     for &c in ast.children(n) {
-        forms(session, ast, k, c, kind, constant, enabled, out);
+        forms(session, ast, k, c, kind, constant, enabled, edition, depth, out);
+    }
+    // The arguments of a macro are parsed (as items, a type or an expression)
+    // whatever the macro does with them, so what they use is gated too:
+    // `discard! { const C<T>: () = (); }`.
+    if matches!(kind, Kind::MacroCall) && depth < 4 && let Some(tt) = ast.child(n, Kind::TokenTree) {
+        let all = ast.tokens_of(tt);
+        // (Not text that is no syntax of Rust: `#(#items)*`, a repetition of
+        // a quoting macro.)
+        let quoting = all.windows(2).any(|w| w[0].0 == "#" && !matches!(w[1].0, "[" | "!"));
+        if all.len() > 2 && !quoting {
+            let toks = &all[1..all.len() - 1];
+            let eof = Token(&all[all.len() - 1].0[..0]);
+            for what in [Fragment::Items, Fragment::Type, Fragment::Expr] {
+                if let Ok(frag) = parse_fragment(toks.to_vec(), eof, edition, what) {
+                    forms(session, &frag, k, frag.root, Kind::Mod, false, enabled, edition, depth + 1, out);
+                    break;
+                }
+            }
+        }
     }
 }
 
@@ -656,7 +677,7 @@ impl Session {
             }
             for file in crates[k as usize].files.iter().filter(|_| !enabled.contains("staged_api")) {
                 if let Ok(written) = crate::parse::parse_str(&file.source.text, crates[k as usize].edition) {
-                    forms(self, &written, k, written.root, Kind::Mod, false, &enabled, &mut out);
+                    forms(self, &written, k, written.root, Kind::Mod, false, &enabled, crates[k as usize].edition, 0, &mut out);
                 }
             }
             // Conditions on names only a feature allows: `cfg!(x)`, `#[cfg(x)]`

@@ -1393,7 +1393,7 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
 
     /// While evaluating constants: has the evaluator (`image.rs`) check
     /// that the arithmetic about to be done does not overflow.
-    fn overflow_check(&mut self, kind: &str, signed: bool, x: Value, y: Value) {
+    pub(super) fn overflow_check(&mut self, kind: &str, signed: bool, x: Value, y: Value) {
         if !self.cx.const_eval || !self.cx.checked.contains(&self.body.k) {
             return;
         }
@@ -3292,7 +3292,10 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             ("-", _) => {
                 let t = self.b.type_of(v);
                 let z = self.b.const_int(t, 0);
-                self.overflow_check("sub", true, z, v);
+                // (`-128i8` is one literal.)
+                if ast.kind(kids[1]) != Kind::Literal {
+                    self.overflow_check("sub", true, z, v);
+                }
                 self.b.sub(z, v)
             }
             ("!", TyKind::Bool) => {
@@ -3471,7 +3474,7 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
 
     /// The overflow check of an operator written as such (not of a
     /// wrapping intrinsic), while evaluating constants.
-    fn check_arith(&mut self, op: &str, a: Operand, b: Operand) -> R<()> {
+    pub(super) fn check_arith(&mut self, op: &str, a: Operand, b: Operand) -> R<()> {
         let kind = match op {
             "+" => "add",
             "-" => "sub",

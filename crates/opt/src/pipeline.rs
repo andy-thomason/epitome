@@ -302,6 +302,7 @@ fn optimise(m: &mut Module, opts: &Options) -> Report {
         ..Default::default()
     };
     if opts.libfuncs {
+        crate::libfuncs::declare_calloc(m);
         report.libfuncs = crate::libfuncs::annotate(m);
         if opts.libcalls {
             report.libcalls = crate::libcalls::run(m);
@@ -310,6 +311,7 @@ fn optimise(m: &mut Module, opts: &Options) -> Report {
     let mut intrinsics = declare_intrinsics(m);
     if opts.libfuncs {
         intrinsics.libs = (0..m.globals.len()).map(|g| crate::libfuncs::identify(m, GlobalId(g as u32))).collect();
+        intrinsics.calloc = m.globals.iter().position(|g| g.name.as_deref() == Some("calloc")).map(|i| GlobalId(i as u32)).filter(|&g| intrinsics.libs[g.index()] == Some(crate::libfuncs::Lib::Calloc));
     }
     let deps = cg.scc_deps();
     let priority = cg.scc_priorities(&deps);
@@ -553,6 +555,13 @@ fn optimise(m: &mut Module, opts: &Options) -> Report {
                     let n = crate::constcall::run(sh, g, f);
                     if n > 0 {
                         sh.remark(g, format!("constcall: {n} calls worked out"));
+                        combine(g, f, None);
+                    }
+                    // Allocations nothing reads (`allocopt.rs`), and `malloc`
+                    // then `memset` to zero as `calloc`.
+                    let n = crate::allocopt::run(sh, f);
+                    if n > 0 {
+                        sh.remark(g, format!("allocopt: {n} allocation changes"));
                         combine(g, f, None);
                     }
                     // Library calls on constant strings.
@@ -1022,6 +1031,7 @@ fn declare_intrinsics(m: &mut Module) -> Intrinsics {
     };
     Intrinsics {
         libs: Default::default(),
+        calloc: None,
         stacksave: Some(declare("llvm.stacksave.p0", save_ty, &[])),
         stackrestore: Some(declare("llvm.stackrestore.p0", restore_ty, &[ptr])),
         memset: Some(declare("llvm.memset.p0.i64", memset_ty, &[ptr, i8t, i64t, i1t])),
@@ -1072,7 +1082,9 @@ fn delete_dead_functions(
         let blockaddress = cg.node(g).is_some_and(|i| cg.has_blockaddress[i]);
         match &global.kind {
             GlobalKind::Function(f) => {
-                let intrinsic = global.name.as_deref().is_some_and(|s| s.starts_with("llvm."));
+                // (And `calloc`, which `libfuncs::declare_calloc` adds where a
+                // module has `malloc`: an unused declaration of it goes.)
+                let intrinsic = global.name.as_deref().is_some_and(|s| s.starts_with("llvm.") || s == "calloc");
                 !blockaddress && (local || (intrinsic && !f.has_body))
             }
             GlobalKind::Variable(_) | GlobalKind::Alias { .. } => local,

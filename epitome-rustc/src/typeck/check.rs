@@ -213,6 +213,8 @@ pub(super) fn check_body<'s>(
             let value = ast.children(item).iter().rev().copied().find(|&c| is_expr(ast.kind(c)))?;
             let t = tcx.type_of(owner).unwrap_or_else(|| tcx.error());
             let t = cx.fill_holes(t);
+            // (`const C: <T as Tr>::Ty = ..`: the type it is, as a function's is.)
+            let t = if has_projection_ty(tcx, t) { cx.normalize(t, 0) } else { t };
             let got = cx.expr(value, Some(t));
             // (Of a type with no size, that it is not met by the value is not said: its size is.)
             let mut last = t;

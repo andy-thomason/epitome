@@ -827,7 +827,9 @@ pub(super) fn check_items<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index
                 if let Some(params) = ast.child(node, Kind::Params) {
                     let params = kids(ast, params, |k| matches!(k, Kind::Param | Kind::SelfParam));
                     for (&p, t) in params.iter().zip(tcx.tys(sig.inputs)) {
-                        if let Some(n) = kids(ast, p, is_type).pop() {
+                        // (A bare `self` of a type that is not a parameter, which a trait's own `Self` is.)
+                        let bare = (ast.kind(p) == Kind::SelfParam && !matches!(tcx.kind(t), TyKind::Param(_) | TyKind::Ref(..) | TyKind::Ptr(..))).then_some(p);
+                        if let Some(n) = kids(ast, p, is_type).pop().or(bare) {
                             judge(n, t, body);
                         }
                     }

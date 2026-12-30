@@ -2610,6 +2610,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
             // falls back to it says nothing.)
             if self.infer.var_kind(self.infer.shallow(ret)).is_none() {
                 self.require(n, ret, fr, vec![residual]);
+            } else if self.try_blocks.is_empty() && self.async_rets.iter().any(|&a| self.infer.shallow(a) == self.infer.shallow(ret)) {
+                self.late_try.push((n, ret, fr, residual));
             }
         }
     }

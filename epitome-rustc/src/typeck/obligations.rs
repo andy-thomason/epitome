@@ -155,12 +155,43 @@ impl FnCtxt<'_, '_> {
     /// `T: Baz`, only the first).
     pub(super) fn judge_required(&mut self) {
         let mut failed: Vec<(NodeId, Ty, DefId, Vec<Ty>, ErrorKind)> = Vec::new();
+        for (n, ret, fr, residual) in std::mem::take(&mut self.late_try) {
+            if self.infer.var_kind(self.infer.shallow(ret)).is_none() {
+                self.require(n, ret, fr, vec![residual]);
+            }
+        }
         for r in std::mem::take(&mut self.needed) {
             // (Compared as they simplify: `<T as X>::U: Clone` may be
             // `str: Clone`.)
             let Some((ty, args)) = self.unmet_bound(r.ty, r.tr, &r.args) else { continue };
             if !failed.iter().any(|f| (f.0, f.1, f.2, &f.3, &f.4) == (r.at, ty, r.tr, &args, &r.why)) {
                 failed.push((r.at, ty, r.tr, args, r.why));
+            }
+        }
+        // A type alias's `impl Trait` is met from the alias's own where clauses only.
+        for (at, v, tr, targs, alias, aargs) in std::mem::take(&mut self.alias_needed) {
+            let tcx = self.tcx;
+            let params = tcx.all_params(alias);
+            let mut env = Vec::new();
+            if params.len() == aargs.len() {
+                for p in tcx.predicates[alias.0 as usize].clone() {
+                    match p {
+                        crate::ty::Pred::Trait(t, r) => {
+                            let t = crate::ty::collect::subst(tcx, t, &params, &aargs);
+                            let r = super::traits::subst_trait_ref(tcx, &r, &params, &aargs);
+                            self.elaborate(t, &r, &mut env);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let saved = std::mem::replace(&mut self.env_preds, env);
+            let unmet = self.unmet_bound(v, tr, &targs);
+            self.env_preds = saved;
+            if let Some((ty, args)) = unmet
+                && !failed.iter().any(|f| (f.0, f.1, f.2, &f.3) == (at, ty, tr, &args))
+            {
+                failed.push((at, ty, tr, args, ErrorKind::TraitNotImplemented));
             }
         }
         let mut said: FastMap<NodeId, u32> = FastMap::default();

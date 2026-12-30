@@ -353,6 +353,10 @@ impl<'t, 's> Infer<'t, 's> {
         {
             return false;
         }
+        // A parameter of the body is no literal.
+        if matches!((self.tcx.const_of(c), self.tcx.const_of(d)), (Const::Param(_), Const::Value(_)) | (Const::Value(_), Const::Param(_))) {
+            return false;
+        }
         match (value(c), value(d)) {
             (Some(a), Some(b)) => a == b,
             // A const parameter's value is not inferred yet: two of them

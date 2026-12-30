@@ -1,5 +1,5 @@
 //! Bundles: instructions issued together, one to each unit, in a word
-//! with a header ([vliw.md](../../docs/design/vliw.md), section 1).
+//! with a header ([vliw.md](../../../../docs/design/vliw.md), section 1).
 //!
 //! `!target.bundles` lists the formats, each as property pairs:
 //!

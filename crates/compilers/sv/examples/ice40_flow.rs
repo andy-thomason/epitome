@@ -52,7 +52,7 @@ fn run() -> Result<(), String> {
     let top = arg("--top").unwrap_or_else(|| PathBuf::from(file).file_stem().unwrap().to_string_lossy().into_owned());
     let out = arg("--out")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target/ice40_flow"));
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../target/ice40_flow"));
     let mut src = Sources::default();
     src.file(file);
     for (i, a) in args.iter().enumerate() {

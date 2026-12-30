@@ -148,7 +148,7 @@ fn differences(ours: &Summary, theirs: &Summary) -> Vec<String> {
 
 #[test]
 fn the_translation_matches_the_tools() {
-    let examples = root().join("../docs/mlir/examples");
+    let examples = root().join("../../docs/mlir/examples");
     let pairs = [
         ("chisel__gcd__GCD.llvm.mlir", "chisel/gcd/GCD.ll"),
         ("chisel__counter__Counter.llvm.mlir", "chisel/counter/Counter.ll"),
@@ -310,7 +310,7 @@ fn gcd_runs() {
     let dir = tmp("gcd");
     let object = dir.join("GCD.o");
     std::fs::write(&object, compiled.object_file(&t).unwrap()).unwrap();
-    let driver = root().join("../docs/mlir/examples/chisel/gcd/gcd_driver.c");
+    let driver = root().join("../../docs/mlir/examples/chisel/gcd/gcd_driver.c");
     let out = link_and_run(&dir, &[&driver, &object], "gcd");
     assert!(out.contains("gcd(1071, 462) = 21 "), "{out}");
 }
@@ -327,7 +327,7 @@ fn matmul_bias_runs() {
     let dir = tmp("matmul_bias");
     let ours = dir.join("ours.ll");
     std::fs::write(&ours, m.to_string()).unwrap();
-    let examples = root().join("../docs/mlir/examples/pytorch");
+    let examples = root().join("../../docs/mlir/examples/pytorch");
     let harness = examples.join("harness_matmul_bias.c");
     let run = |ll: &Path, name: &str| {
         let object = dir.join(format!("{name}.o"));

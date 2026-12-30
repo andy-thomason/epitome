@@ -8,9 +8,9 @@ description = "A SystemVerilog (IEEE 1800-2023) compiler: lexer, preprocessor, p
 [dependencies]
 # The netlist is built as Epitome IR, which `model` optimises, compiles and
 # loads into the process.
-epitome-ir = { path = "../ir" }
-epitome-opt = { path = "../opt" }
-epitome-codegen = { path = "../codegen" }
+epitome-ir = { path = "../../ir" }
+epitome-opt = { path = "../../opt" }
+epitome-codegen = { path = "../../codegen" }
 
 [[bin]]
 name = "epitome-sv"

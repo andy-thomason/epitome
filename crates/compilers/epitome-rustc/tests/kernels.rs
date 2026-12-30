@@ -7,7 +7,7 @@
 //! compiled into it. What each prints must be what its `//! prints:` lines
 //! say (`{host_arch}` being the machine the test runs on).
 
-#[path = "../../codegen/tests/riscv/emu.rs"]
+#[path = "../../../codegen/tests/riscv/emu.rs"]
 #[allow(dead_code)]
 mod emu;
 

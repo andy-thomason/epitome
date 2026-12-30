@@ -8,6 +8,12 @@
 //! - `printf("%s\n", s)` becomes `puts(s)`;
 //! - `printf("%c", c)` with an `i32` argument becomes `putchar(c)`.
 //!
+//! `memcpy`, `memmove` and `memset` (a constant byte) are the `llvm.memcpy`,
+//! `llvm.memmove` and `llvm.memset` intrinsics, which the memory passes
+//! know and which the code generator makes loads and stores of when the
+//! length is small and constant; a use of the result (the destination) is
+//! the destination. (64-bit pointers only.)
+//!
 //! A format that ends in no newline would need `fwrite` on `stdout`; it is
 //! left as it is. The new string (the format without its newline) is a new
 //! private constant, so this runs once over the module, before the
@@ -35,6 +41,10 @@ enum Plan {
 /// Rewrites the `printf` calls that are `puts` or `putchar`; returns how
 /// many.
 pub fn run(m: &mut Module) -> usize {
+    printf_calls(m) + memory_calls(m)
+}
+
+fn printf_calls(m: &mut Module) -> usize {
     let Some(printf) = m.globals.iter().position(|g| g.name.as_deref() == Some("printf")) else { return 0 };
     let printf = GlobalId(printf as u32);
     if crate::libfuncs::identify(m, printf) != Some(crate::libfuncs::Lib::Printf) {
@@ -185,4 +195,99 @@ fn declare(m: &mut Module, name: &str, ty: epitome_ir::types::TypeId, params: &[
     });
     m.global_order.push(g);
     g
+}
+
+/// `memcpy`, `memmove` and `memset` calls as the intrinsics; returns how
+/// many.
+fn memory_calls(m: &mut Module) -> usize {
+    use crate::libfuncs::{Lib, identify};
+    if epitome_ir::layout::pointer_bits(m.data_layout.as_deref(), 0) != 64 {
+        return 0;
+    }
+    let libs: Vec<Option<Lib>> = (0..m.globals.len())
+        .map(|g| identify(m, GlobalId(g as u32)).filter(|l| matches!(l, Lib::Memcpy | Lib::Memmove | Lib::Memset)))
+        .collect();
+    if libs.iter().all(Option::is_none) {
+        return 0;
+    }
+    // (function, instruction, which); the arguments are read when the call is
+    // rewritten, since an earlier rewrite may have replaced one of them.
+    let mut plans: Vec<(usize, InstId, Lib)> = Vec::new();
+    for (gi, g) in m.globals.iter().enumerate() {
+        let GlobalKind::Function(f) = &g.kind else { continue };
+        if !f.has_body {
+            continue;
+        }
+        for i in f.insts_in_order() {
+            let Op::Call(call) = &f.insts[i.index()].op else { continue };
+            let Value::Const(c) = call.callee else { continue };
+            let ConstKind::Global(callee) = m.consts.get(c).kind else { continue };
+            let Some(lib) = libs.get(callee.index()).copied().flatten() else { continue };
+            let args: Vec<Value> = call.args.iter().map(|a| a.value).collect();
+            if args.len() != 3 || !call.bundles.is_empty() {
+                continue;
+            }
+            // memset's byte must be a constant, to be the intrinsic's i8.
+            if lib == Lib::Memset && !matches!(args[1], Value::Const(c) if matches!(m.consts.get(c).kind, ConstKind::Int(_) | ConstKind::Zero)) {
+                continue;
+            }
+            if epitome_ir::chop::allow(|| format!("libcalls: {:?} as an intrinsic in @{}", lib, g.name.as_deref().unwrap_or("?"))) {
+                plans.push((gi, i, lib));
+            }
+        }
+    }
+    if plans.is_empty() {
+        return 0;
+    }
+    let (void, ptr, i64t, i1t, i8t) = (m.types.void(), m.types.ptr(0), m.types.int(64), m.types.int(1), m.types.int(8));
+    let copy_ty = m.types.function(void, &[ptr, ptr, i64t, i1t], false);
+    let set_ty = m.types.function(void, &[ptr, i8t, i64t, i1t], false);
+    let memcpy = declare(m, "llvm.memcpy.p0.p0.i64", copy_ty, &[ptr, ptr, i64t, i1t]);
+    let memmove = declare(m, "llvm.memmove.p0.p0.i64", copy_ty, &[ptr, ptr, i64t, i1t]);
+    let memset = declare(m, "llvm.memset.p0.i64", set_ty, &[ptr, i8t, i64t, i1t]);
+    let no = m.consts.intern(Constant { ty: i1t, kind: ConstKind::Int(epitome_ir::apint::ApInt::from_i64(1, 0)) });
+    let done = plans.len();
+    for (gi, i, lib) in plans {
+        let (callee, ty) = match lib {
+            Lib::Memcpy => (memcpy, copy_ty),
+            Lib::Memmove => (memmove, copy_ty),
+            _ => (memset, set_ty),
+        };
+        let GlobalKind::Function(f) = &m.globals[gi].kind else { continue };
+        let Op::Call(old) = &f.insts[i.index()].op else { continue };
+        let rest: Vec<Value> = old.args.iter().map(|a| a.value).collect();
+        let dest = rest[0];
+        let rest = rest[1..].to_vec();
+        let second = if lib == Lib::Memset {
+            let Value::Const(c) = rest[0] else { continue };
+            let byte = match &m.consts.get(c).kind {
+                ConstKind::Int(a) => a.low_u64() & 0xff,
+                _ => 0,
+            };
+            Value::Const(m.consts.intern(Constant {
+                ty: i8t,
+                kind: ConstKind::Int(epitome_ir::apint::ApInt::from_u64(8, byte)),
+            }))
+        } else {
+            rest[0]
+        };
+        let target = m.consts.intern(Constant { ty: ptr, kind: ConstKind::Global(callee) });
+        let GlobalKind::Function(f) = &mut m.globals[gi].kind else { continue };
+        let result = f.insts[i.index()].result;
+        let Op::Call(call) = &mut f.insts[i.index()].op else { continue };
+        call.callee = Value::Const(target);
+        call.fn_ty = ty;
+        call.args = [dest, second, rest[1], Value::Const(no)]
+            .into_iter()
+            .map(|value| CallArg { value, attrs: vec![] })
+            .collect();
+        call.fn_attrs.clear();
+        call.ret_attrs.clear();
+        if let Some(r) = result {
+            // The library's result is the destination.
+            f.replace_uses(Value::Local(r), dest);
+            f.insts[i.index()].result = None;
+        }
+    }
+    done
 }

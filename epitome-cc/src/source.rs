@@ -30,7 +30,24 @@ pub struct Files {
     names: Vec<String>,
 }
 
+/// How many files can have tokens at once: a token holds its file in 16 bits.
+pub const MAX_FILES: usize = u16::MAX as usize + 1;
+
 impl Files {
+    /// The number of files named so far.
+    pub fn len(&self) -> usize {
+        self.names.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+
+    /// Can another file have tokens?
+    pub fn has_room(&self) -> bool {
+        self.names.len() < MAX_FILES
+    }
+
     pub fn add(&mut self, name: &str) -> FileId {
         self.names.push(name.to_string());
         (self.names.len() - 1) as FileId

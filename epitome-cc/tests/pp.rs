@@ -244,3 +244,41 @@ mod lexer {
         assert!(t.contains(&("<".to_string(), Kind::Punct)));
     }
 }
+
+#[test]
+fn too_many_files_is_an_error_not_wrong_lines() {
+    use epitome_cc::source::MAX_FILES;
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("pp_many");
+    std::fs::create_dir_all(&dir).unwrap();
+    for i in 0..4 {
+        std::fs::write(dir.join(format!("h{}.h", i)), format!("int h{};\n", i)).unwrap();
+    }
+    std::fs::write(dir.join("m.c"), "#include \"h0.h\"\n#include \"h1.h\"\n#include \"h2.h\"\n#include \"h3.h\"\nint end;\n").unwrap();
+    let mut pp = Preprocessor::new(Options::default());
+    // Use up all but two of the file numbers; the main file takes one of them.
+    while pp.files.len() < MAX_FILES - 2 {
+        pp.files.add("<filler>");
+    }
+    let toks = pp.preprocess_file(&dir.join("m.c"));
+    let errs: Vec<&String> = pp.diags.iter().filter(|d| d.sev == Severity::Error).map(|d| &d.msg).collect::<Vec<_>>().into_iter().collect();
+    assert!(errs.iter().any(|m| m.contains("too many source files")), "{:?}", errs);
+    // The files that fitted are in the output, with their own lines.
+    let out = render(&toks, false);
+    assert!(out.contains("int h0;"), "{}", out);
+    assert!(!out.contains("int h3;"), "{}", out);
+    assert!(out.contains("int end;"));
+    let end = toks.iter().find(|t| t.text() == "end").unwrap();
+    assert_eq!(end.loc().line, 5);
+    assert!((end.loc().file as usize) < MAX_FILES);
+}
+
+#[test]
+fn the_command_line_uses_one_file_number() {
+    let mut pp = Preprocessor::new(Options::default());
+    let before = pp.files.len();
+    pp.define("A=1");
+    pp.define("B=2");
+    pp.define("C");
+    assert_eq!(pp.files.len(), before);
+    assert!(before <= 2);
+}

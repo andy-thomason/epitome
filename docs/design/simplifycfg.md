@@ -2,7 +2,7 @@
 
 Control-flow simplification is split in two. Branches are instructions,
 so the [combiner](combine.md) simplifies them with rules like any other.
-What changes the shape of the graph is `opt/src/simplifycfg.rs`. For
+What changes the shape of the graph is `crates/opt/src/simplifycfg.rs`. For
 sources and status labels, see the [index](README.md).
 
 ## Branches, in the combiner
@@ -36,7 +36,7 @@ testing the expected value is in sight), as LLVM's `lower-expect` does:
 the side expected gets 2000 and the other 1 (or the given probability, for
 `llvm.expect.with.probability`), seen through casts, `icmp eq`/`ne` and
 `xor` with constants; then the call is replaced by its value
-(`opt/src/expect.rs`, `ir/src/prof.rs`). The code generator places
+(`crates/opt/src/expect.rs`, `crates/ir/src/prof.rs`). The code generator places
 blocks by them ([codegen](codegen.md)).
 
 When a comparison folds to a constant, the branch using it is one of its
@@ -87,10 +87,10 @@ In the pipeline, each function is combined, then simplified, then
 combined again from the selects and phis the simplification touched, for
 up to three rounds, before CSE.
 
-`opt/tests/examples/simplifycfg.ll` shows each case, and
+`crates/opt/tests/examples/simplifycfg.ll` shows each case, and
 `unreachable_edges.ll` the edges into `unreachable`.
 
-Before the call graph is built, `opt/src/prefold.rs` folds branches and
+Before the call graph is built, `crates/opt/src/prefold.rs` folds branches and
 switches on constants (and on comparisons of two constants) and deletes
 the blocks left unreachable, so that calls that can never run do not tie
 functions into call-graph cycles (see [parallel.md](parallel.md)).

@@ -3,7 +3,7 @@
 Autochop counts every elective change the compiler makes to the code, so
 that a miscompilation can be found by binary search to the one change that
 causes it. The idea, and the name, come from a compiler for the PS3. The
-counter is in `ir/src/chop.rs`; both `epitome-opt` and `epitome-llc`
+counter is in `crates/ir/src/chop.rs`; both `epitome-opt` and `epitome-llc`
 use it, and `epitome-chop` runs the search. For sources and status
 labels, see the [index](README.md).
 
@@ -116,17 +116,17 @@ with a multiply`, in 9 runs.
 
 ## 4. Checks
 
-- **`ir/src/chop.rs`'s own tests:**
+- **`crates/ir/src/chop.rs`'s own tests:**
   - limits and counting;
   - the search finding a step;
   - the search finding a step past a function's full count.
-- **`opt/tests/chop.rs`:**
+- **`crates/opt/tests/chop.rs`:**
   - counts and outputs are the same on 1 and 8 threads, at limits on
     every function boundary and half-way through each function;
   - `0:0` changes nothing;
   - a search, building and running the program with clang at each step,
     finds a planted wrong rule.
-- **`codegen/tests/chop.rs`:**
+- **`crates/codegen/tests/chop.rs`:**
   - every C test program at `-O0` and `-O2` still runs correctly with no
     elective choices at all, and with each function stopped half-way, so
     each elective choice has a correct fallback;
@@ -136,7 +136,7 @@ with a multiply`, in 9 runs.
 
 Counting every change meant reading every pass again, which turned up
 several things that took time growing with the square of a function's
-size. Each is now linear, and `opt/tests/scaling.rs` checks them (see
+size. Each is now linear, and `crates/opt/tests/scaling.rs` checks them (see
 [parallel](parallel.md)):
 
 - **Dominance** was asked by walking up the dominator tree, as deep as a

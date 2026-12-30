@@ -5,13 +5,21 @@ edition = "2024"
 repository = "https://github.com/andy-thomason/epitome"
 
 [dependencies]
-epitome-ir = { path = "ir" }
-epitome-opt = { path = "opt" }
-epitome-codegen = { path = "codegen" }
-epitome-mlir = { path = "mlir" }
+epitome-ir = { path = "crates/ir" }
+epitome-opt = { path = "crates/opt" }
+epitome-codegen = { path = "crates/codegen" }
+epitome-mlir = { path = "crates/mlir" }
 
 [workspace]
-members = ["ir", "opt", "codegen", "mlir", "sv", "epitome-rustc"]
+members = [
+    "crates/ir",
+    "crates/opt",
+    "crates/codegen",
+    "crates/mlir",
+    "crates/compilers/epitome-cc",
+    "crates/compilers/epitome-rustc",
+    "crates/compilers/sv",
+]
 
 # The SystemVerilog front end and interpreter are only useful optimised,
 # so even plain `cargo test` and `cargo run` builds of it are.

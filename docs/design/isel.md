@@ -9,7 +9,7 @@ description is read at start-up and kept as data; nothing is generated from
 it at build time.
 
 The code is in the `codegen` crate. The AArch64 description is in
-`codegen/targets/aarch64/`: one module in nine files, read in name order
+`crates/codegen/targets/aarch64/`: one module in nine files, read in name order
 (base and conditions, integer, memory, load and store pairs, bits,
 floating point, vectors, recipes, calling conventions; `00-base.ll` lists
 them). For sources and status labels, see the [index](README.md).
@@ -298,7 +298,7 @@ that the IR and the bodies meet in the same shape:
 - `switch` becomes a chain of comparisons.
 - Division and remainder by constants become multiplications by a magic
   number, keeping the high half, and shifts (Granlund and Montgomery,
-  1994, as in Warren's *Hacker's Delight*, chapter 10; `codegen/src/
+  1994, as in Warren's *Hacker's Delight*, chapter 10; `crates/codegen/src/
   divconst.rs`). Powers of two are shifts, corrected so that signed
   division rounds towards zero. The high half of a 32-bit product is
   `smull` or `umull` and a shift; for 64 bits it is written with `i128`
@@ -323,10 +323,10 @@ by their constant masks (`rev64` is `shufflevector` with `<1, 0, 3, 2>`)
 and the type of their result and operand (the same mask at another lane
 width is another shuffle), and reductions with no single instruction are recipes (`addv` then `umov`).
 The vector part of the description (`50-vectors.ll`, 482 instructions) is
-written by `codegen/targets/aarch64/gen_vectors.py`, one entry per
+written by `crates/codegen/targets/aarch64/gen_vectors.py`, one entry per
 arrangement; the output is checked in and is data like the rest.
 
-What the instructions cannot take directly, `codegen/src/legalize.rs`
+What the instructions cannot take directly, `crates/codegen/src/legalize.rs`
 reshapes first, as LLVM's type legalisation does:
 
 - Vectors wider than 128 bits are split into 128-bit parts, each
@@ -567,7 +567,7 @@ scratch register (`x16`, `x17`, `x15`) around each use.
 ### Calling conventions
 
 Conventions are data too: named metadata in the description, one block per
-convention and platform (`codegen/src/abi.rs` reads them).
+convention and platform (`crates/codegen/src/abi.rs` reads them).
 
 ```llvm
 !abi.aapcs64 = !{!200, !201, ...}
@@ -721,7 +721,7 @@ Loads and stores of odd whole-byte widths (`i48`, which Rust passes
 
 ## Checks
 
-- `codegen/tests/describe.rs`: both descriptions pass the checks of
+- `crates/codegen/tests/describe.rs`: both descriptions pass the checks of
   `epitome-llc --check-target` ([targets.md](targets.md)): every
   instruction encodes, decodes, disassembles and assembles back to itself;
   each recipe's instructions, by their bodies, compute what the IR they
@@ -732,7 +732,7 @@ Loads and stores of odd whole-byte widths (`i48`, which Rust passes
   the checks find each kind of mistake, and checks that the table has the
   combinations it should, and not those it must not (`tst` with a
   condition that reads the carry).
-- `codegen/tests/programs.rs`: C functions in `tests/programs/*.c`, built
+- `crates/codegen/tests/programs.rs`: C functions in `tests/programs/*.c`, built
   four ways (clang `-O0`, that through `epitome-opt`, clang `-O2` without
   vectorising, and clang `-O2` as it is, vectorised and unrolled) and
   compiled by us, are linked with a main built by clang and must print what
@@ -742,7 +742,7 @@ Loads and stores of odd whole-byte widths (`i48`, which Rust passes
   objdump's mnemonic or an alias of it. Each program is also built from
   clang's IR for Linux with the AAPCS64 convention, assembled by clang for
   Linux, and checked word by word.
-- `codegen/tests/abi.rs`: AAPCS64 code built by us and by clang (for Linux,
+- `crates/codegen/tests/abi.rs`: AAPCS64 code built by us and by clang (for Linux,
   its assembly rewritten for this machine's assembler) is linked in every
   pairing of caller and callee and run, so that any difference in how
   arguments are laid out on the stack shows. With the stack layout set
@@ -753,7 +753,7 @@ Loads and stores of odd whole-byte widths (`i48`, which Rust passes
   and narrowing, compares and selects, conversions, a de-interleave), run
   at lengths around the vector widths (0 to 1000) and checked by hashes of
   every output array.
-- `codegen/tests/sqlite.rs`: SQLite, as above (needs the amalgamation).
+- `crates/codegen/tests/sqlite.rs`: SQLite, as above (needs the amalgamation).
 
 ## Status
 
@@ -814,7 +814,7 @@ counters cannot be widened or reduced) and phi copies the allocator does
 not coalesce.
 
 After allocation and frames, blocks are placed so that most branches fall
-through (`codegen/src/layout.rs`): small return blocks are copied into the
+through (`crates/codegen/src/layout.rs`): small return blocks are copied into the
 blocks that jump to them, blocks are chained with each followed by a
 successor that stays in the function, hot blocks first and cold ones after
 them all (see [codegen](codegen.md), "Block placement"), and conditional

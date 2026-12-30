@@ -2,7 +2,7 @@
 
 Scalar replacement of aggregates splits an alloca into one alloca per
 independently used piece, so that [mem2reg](mem2reg.md) can promote the
-pieces. It is in `opt/src/sroa.rs` and runs just before mem2reg. For
+pieces. It is in `crates/opt/src/sroa.rs` and runs just before mem2reg. For
 sources and status labels, see the [index](README.md).
 
 ## Why
@@ -15,7 +15,7 @@ stores a returned `{ i32, i32 }` as one `i64` and reads its fields as
 `i32`s. SROA turns all of these into loads and stores of whole, separate
 allocas.
 
-`opt/tests/examples/sroa.ll` has one function for each case.
+`crates/opt/tests/examples/sroa.ll` has one function for each case.
 
 ## Steps
 
@@ -66,7 +66,7 @@ expression instead, so a debugger can still show the variable.
 
 ## Effect
 
-On `opt/tests/programs/aggregates.c`, built by clang without its own
+On `crates/opt/tests/programs/aggregates.c`, built by clang without its own
 passes:
 
 | | Instructions | Loads and stores | Allocas |

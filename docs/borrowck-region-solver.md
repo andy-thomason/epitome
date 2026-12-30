@@ -1,8 +1,8 @@
 # A region solver for the borrow checker (design)
 
-Status: design only, no behaviour change. Code today: `epitome-rustc/src/borrowck/`
+Status: design only, no behaviour change. Code today: `crates/compilers/epitome-rustc/src/borrowck/`
 (`loans.rs` 4100 lines, `build.rs`, `cfg.rs`, `mod.rs`) and
-`epitome-rustc/src/regions/sig.rs` (`Region`, `RTy`, `FnRegions`, `fn_regions`).
+`crates/compilers/epitome-rustc/src/regions/sig.rs` (`Region`, `RTy`, `FnRegions`, `fn_regions`).
 Related: `docs/borrowck-closure-requirements.md` (PR #438).
 
 ## 0. Why
@@ -185,7 +185,7 @@ rustc also gives (the `ui_check_pass` accept list protects the other
 direction).
 
 **Step 0: shadow mode (no behaviour change; 0 entries). DONE (this section records what was built and measured).**
-Code: `epitome-rustc/src/borrowck/solver/mod.rs` (`BitSet`, `Universals` free-region
+Code: `crates/compilers/epitome-rustc/src/borrowck/solver/mod.rs` (`BitSet`, `Universals` free-region
 matrix with closure, `Problem`, `solve`: CSR + iterative Tarjan SCC + one pass of
 bitset unions; unit tests) and `solver/shadow.rs` (builds a `Problem` per body from
 the `Cfg`: vids per `slots(ty)` position of each local, universal regions from
@@ -206,7 +206,7 @@ Comparison is by (code, file, line). Only region-ish codes are compared.
 Run it over the todo list (`tests/shadow_todo_table.py` has the commands):
 `EPITOME_REGION_SHADOW_LOG=f EPITOME_REGION_SHADOW=1 EPITOME_UI_FILTER=@files cargo test
 --release -p epitome-rustc --test ui_check_pass borrowck_expected_errors_are_found`,
-then `python3 epitome-rustc/tests/shadow_todo_table.py epitome-rustc/tests/ui_borrowck_todo.txt f`.
+then `python3 crates/compilers/epitome-rustc/tests/shadow_todo_table.py crates/compilers/epitome-rustc/tests/ui_borrowck_todo.txt f`.
 
 Measured (x86_64 Linux, `-j6`, release):
 - `borrowck_accepts_the_standard_library`: 4.3-5.0 s with shadow off, 4.5-6.1 s with it on

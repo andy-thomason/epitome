@@ -20,14 +20,14 @@
 //! runs it and prints how far its output is from JAX's.
 //!
 //! With `--sme`, matrix products go to the SME kernels of
-//! `mlir/targets/aarch64-sme.mlir` and the code generator targets
+//! `crates/mlir/targets/aarch64-sme.mlir` and the code generator targets
 //! `apple-m4`; `--weights=bf16` stores the constant weights in BF16 for the
 //! kernels that take them so. `--dump` writes each stage next to the block.
 //!
 //! On x86-64, as in `examples/llm.rs`, the code generator targets AVX2 and
 //! FMA, vectors of eight (`linalg-vectorize=8`), and `--avx512` is
 //! `--sme`'s counterpart: matrix products by the kernels of
-//! `mlir/targets/x86-avx512.mlir`, which need AVX-512 and AVX512-BF16 and
+//! `crates/mlir/targets/x86-avx512.mlir`, which need AVX-512 and AVX512-BF16 and
 //! so `--weights=bf16`.
 //!
 //! ```sh

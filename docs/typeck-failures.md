@@ -1,9 +1,9 @@
 # Why the typeck UI tests fail
 
-An analysis of `epitome-rustc/tests/ui_typeck_todo.txt` (1,415 entries,
+An analysis of `crates/compilers/epitome-rustc/tests/ui_typeck_todo.txt` (1,415 entries,
 1,328 distinct files, 238 of the entries are `#revision`s) at rust-lang/rust
 `a69a632`, in the style of the borrowck analysis. No source was changed.
-The table script is `epitome-rustc/tests/typeck_todo_table.py`
+The table script is `crates/compilers/epitome-rustc/tests/typeck_todo_table.py`
 (`python3 -I tests/typeck_todo_table.py tests/ui_typeck_todo.txt [--batches | --batch B7 | --list E0277]`).
 
 ## 1. How the suite measures

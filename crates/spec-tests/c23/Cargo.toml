@@ -1,0 +1,12 @@
+[package]
+name = "epitome-spec-c23"
+version = "0.1.0"
+edition = "2024"
+repository = "https://github.com/andy-thomason/epitome"
+description = "Tests for epitome-cc from the clauses of the C23 working draft (WG14 N3088, ISO/IEC 9899:2023)"
+publish = false
+
+# Only tests: `cargo test -p epitome-spec-c23`. They run the epitome-cc
+# binary on the programs under cases/.
+[lib]
+path = "src/lib.rs"

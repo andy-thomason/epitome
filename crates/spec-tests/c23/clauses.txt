@@ -1,0 +1,182 @@
+5.1	Conceptual models
+5.1.1	Translation environment
+5.1.1.1	Program structure
+5.1.1.2	Translation phases
+5.1.1.3	Diagnostics
+5.1.2	Execution environments
+5.1.2.1	Freestanding environment
+5.1.2.2	Hosted environment
+5.1.2.2.1	Program startup
+5.1.2.2.2	Program execution
+5.1.2.2.3	Program termination
+5.1.2.3	Program execution
+5.1.2.4	Multi-threaded executions and data races
+5.2	Environmental considerations
+5.2.1	Character sets
+5.2.1.1	Multibyte characters
+5.2.2	Character display semantics
+5.2.3	Signals and interrupts
+5.2.4	Environmental limits
+5.2.4.1	Translation limits
+5.2.4.2	Numerical limits
+5.2.4.2.1	Characteristics of integer types <limits.h>
+5.2.4.2.2	Characteristics of floating types <float.h>
+5.2.4.2.3	Characteristics of decimal floating types in <float.h>
+6.1	Notation
+6.2	Concepts
+6.2.1	Scopes of identifiers
+6.2.2	Linkages of identifiers
+6.2.3	Name spaces of identifiers
+6.2.4	Storage durations of objects
+6.2.5	Types
+6.2.6	Representations of types
+6.2.6.1	General
+6.2.6.2	Integer types
+6.2.7	Compatible type and composite type
+6.2.8	Alignment of objects
+6.2.9	Encodings
+6.3	Conversions
+6.3.1	Arithmetic operands
+6.3.1.1	Boolean, characters, and integers
+6.3.1.2	Boolean type
+6.3.1.3	Signed and unsigned integers
+6.3.1.4	Real floating and integer
+6.3.1.5	Real floating types
+6.3.1.6	Complex types
+6.3.1.7	Real and complex
+6.3.1.8	Usual arithmetic conversions
+6.3.2	Other operands
+6.3.2.1	Lvalues, arrays, and function designators
+6.3.2.2	void
+6.3.2.3	Pointers
+6.3.2.4	nullptr_t
+6.4	Lexical elements
+6.4.1	Keywords
+6.4.2	Identifiers
+6.4.2.1	General
+6.4.2.2	Predefined identifiers
+6.4.3	Universal character names
+6.4.4	Constants
+6.4.4.1	Integer constants
+6.4.4.2	Floating constants
+6.4.4.3	Enumeration constants
+6.4.4.4	Character constants
+6.4.4.5	Predefined constants
+6.4.5	String literals
+6.4.6	Punctuators
+6.4.7	Header names
+6.4.8	Preprocessing numbers
+6.4.9	Comments
+6.5	Expressions
+6.5.1	Primary expressions
+6.5.1.1	Generic selection
+6.5.2	Postfix operators
+6.5.2.1	Array subscripting
+6.5.2.2	Function calls
+6.5.2.3	Structure and union members
+6.5.2.4	Postfix increment and decrement operators
+6.5.2.5	Compound literals
+6.5.3	Unary operators
+6.5.3.1	Prefix increment and decrement operators
+6.5.3.2	Address and indirection operators
+6.5.3.3	Unary arithmetic operators
+6.5.3.4	The sizeof and alignof operators
+6.5.4	Cast operators
+6.5.5	Multiplicative operators
+6.5.6	Additive operators
+6.5.7	Bitwise shift operators
+6.5.8	Relational operators
+6.5.9	Equality operators
+6.5.10	Bitwise AND operator
+6.5.11	Bitwise exclusive OR operator
+6.5.12	Bitwise inclusive OR operator
+6.5.13	Logical AND operator
+6.5.14	Logical OR operator
+6.5.15	Conditional operator
+6.5.16	Assignment operators
+6.5.16.1	Simple assignment
+6.5.16.2	Compound assignment
+6.5.17	Comma operator
+6.6	Constant expressions
+6.7	Declarations
+6.7.1	Storage-class specifiers
+6.7.2	Type specifiers
+6.7.2.1	Structure and union specifiers
+6.7.2.2	Enumeration specifiers
+6.7.2.3	Tags
+6.7.2.4	Atomic type specifiers
+6.7.2.5	Typeof specifiers
+6.7.3	Type qualifiers
+6.7.3.1	Formal definition of restrict
+6.7.4	Function specifiers
+6.7.5	Alignment specifier
+6.7.6	Declarators
+6.7.6.1	Pointer declarators
+6.7.6.2	Array declarators
+6.7.6.3	Function declarators
+6.7.7	Type names
+6.7.8	Type definitions
+6.7.9	Type inference
+6.7.10	Initialization
+6.7.11	Static assertions
+6.7.12	Attributes
+6.7.12.1	General
+6.7.12.2	The nodiscard attribute
+6.7.12.3	The maybe_unused attribute
+6.7.12.4	The deprecated attribute
+6.7.12.5	The fallthrough attribute
+6.7.12.6	The noreturn and _Noreturn attributes
+6.7.12.7	Standard attributes for function types
+6.7.12.7.1	The reproducible type attribute
+6.7.12.7.2	The unsequenced type attribute
+6.8	Statements and blocks
+6.8.1	Labeled statements
+6.8.2	Compound statement
+6.8.3	Expression and null statements
+6.8.4	Selection statements
+6.8.4.1	The if statement
+6.8.4.2	The switch statement
+6.8.5	Iteration statements
+6.8.5.1	The while statement
+6.8.5.2	The do statement
+6.8.5.3	The for statement
+6.8.6	Jump statements
+6.8.6.1	The goto statement
+6.8.6.2	The continue statement
+6.8.6.3	The break statement
+6.8.6.4	The return statement
+6.9	External definitions
+6.9.1	Function definitions
+6.9.2	External object definitions
+6.10	Preprocessing directives
+6.10.1	Conditional inclusion
+6.10.2	Source file inclusion
+6.10.3	Binary resource inclusion
+6.10.3.1	#embed preprocessing directive
+6.10.3.2	limit parameter
+6.10.3.3	suffix parameter
+6.10.3.4	prefix parameter
+6.10.3.5	if_empty parameter
+6.10.4	Macro replacement
+6.10.4.1	Argument substitution
+6.10.4.2	The # operator
+6.10.4.3	The ## operator
+6.10.4.4	Rescanning and further replacement
+6.10.4.5	Scope of macro definitions
+6.10.5	Line control
+6.10.6	Diagnostic directives
+6.10.7	Pragma directive
+6.10.8	Null directive
+6.10.9	Predefined macro names
+6.10.9.1	Mandatory macros
+6.10.9.2	Environment macros
+6.10.9.3	Conditional feature macros
+6.10.10	Pragma operator
+6.11	Future language directions
+6.11.1	Floating types
+6.11.2	Linkages of identifiers
+6.11.3	External names
+6.11.4	Character escape sequences
+6.11.5	Storage-class specifiers
+6.11.6	Pragma directives
+6.11.7	Predefined macro names

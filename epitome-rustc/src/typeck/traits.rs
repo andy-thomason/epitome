@@ -131,6 +131,22 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
             }
             if !matches!(self.tcx.kind(t), TyKind::Projection(..)) {
+                // `[<M<R, <A as Alloc<R>>::Buffer> as S>::Cell]: V`: the
+                // projections inside the type are worked out, as a body's
+                // types are, so that the bound meets what the body has.
+                if has_projection(self.tcx, t) {
+                    let nt = self.normalize(t, 1);
+                    let nt = self.infer.resolve(nt);
+                    if nt != t && !self.tcx.has_infer(nt) {
+                        let mut more = Vec::new();
+                        self.elaborate(nt, &tr, &mut more);
+                        for p in more {
+                            if !self.env_preds.contains(&p) {
+                                self.env_preds.push(p);
+                            }
+                        }
+                    }
+                }
                 continue;
             }
             let nt = self.normalize(t, 1);

@@ -38,7 +38,7 @@ rest of `epitome-rustc` stays where it is.
 
 ```
 epitome-front/        shared: hash, intern, pool, source map, diagnostics, link driver
-epitome-cc/
+crates/epitome-cc/
   src/
     lexer.rs          C tokens, digraphs, pp-numbers, header names, encoding prefixes
     pp/               preprocessor: directives, macro expansion, #include,

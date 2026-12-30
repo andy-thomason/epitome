@@ -6,9 +6,9 @@ repository = "https://github.com/andy-thomason/epitome"
 description = "A C compiler front end: the preprocessor so far (lexer, macros, conditionals, includes)"
 
 [dependencies]
-epitome-ir = { path = "../ir" }
-epitome-opt = { path = "../opt" }
-epitome-codegen = { path = "../codegen" }
+epitome-ir = { path = "../../ir" }
+epitome-opt = { path = "../../opt" }
+epitome-codegen = { path = "../../codegen" }
 
 [[bin]]
 name = "epitome-cc"

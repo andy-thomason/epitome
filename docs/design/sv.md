@@ -117,7 +117,7 @@ Most tokens come straight from a file, so the common case costs nothing.
 
 ## 4. Preprocessing (clause 22)
 
-**Done**, in `sv/src/preprocess.rs`. `epitome-sv -E` prints its output.
+**Done**, in `crates/compilers/sv/src/preprocess.rs`. `epitome-sv -E` prints its output.
 
 ### 4.1 Frames and tokens
 
@@ -254,7 +254,7 @@ MLIR lexer does. The parts that need care:
 
 ## 6. Parsing (Annex A)
 
-**Done** for all of Annex A, in `sv/src/parse/` and `sv/src/ast.rs`.
+**Done** for all of Annex A, in `crates/compilers/sv/src/parse/` and `crates/compilers/sv/src/ast.rs`.
 `epitome-sv --ast` prints the tree.
 
 ### 6.1 The tree
@@ -576,12 +576,12 @@ module counter#1 #(W = 32'sd4) {  // 2 instances
 
 **Changed from the plan:** the text form is this readable one, not the
 generic MLIR form; an MLIR form can be added when the netlist lowering
-needs it. The measure is `elaborate_test1800` in `sv/tests/test1800.rs`:
+needs it. The measure is `elaborate_test1800` in `crates/compilers/sv/tests/test1800.rs`:
 legal tests elaborate, and should-fail elaboration tests fail.
 
 ### 7.10 What is built
 
-In `sv/src/design/` (`types.rs`, `value.rs`, `print.rs`, and `elab/`):
+In `crates/compilers/sv/src/design/` (`types.rs`, `value.rs`, `print.rs`, and `elab/`):
 
 - **Values**: four-state vectors of any width with clause 11's operators,
   used by constant evaluation and to be used by the reference simulator.
@@ -675,7 +675,7 @@ them, so more instances means more calls or more passes of the loop,
 never more code; a large design must not become millions of lines of
 generated code. Choosing lanes over bit planes for
 wide arithmetic (section 8.3) keeps the code small as well as fast. In
-the `pmp_entry` mock (`sv/examples/soa_pmp_entry.rs`), `eval` with its
+the `pmp_entry` mock (`crates/compilers/sv/examples/soa_pmp_entry.rs`), `eval` with its
 addresses in 32-bit lanes is 91 instructions with one loop; the same
 module in bit planes is 890.
 
@@ -1041,7 +1041,7 @@ which break combinational dependence.
 
 ### 8.6 Example: CVA6 through the library
 
-`sv/examples/cva6.rs` builds the CVA6 RISC-V core's units with
+`crates/compilers/sv/examples/cva6.rs` builds the CVA6 RISC-V core's units with
 epitome-sv called as a library (`epitome_sv::model`), and with
 Verilator beside it to compare:
 
@@ -1061,7 +1061,7 @@ cargo run --release -p epitome-sv --example cva6 -- --verilator --sims 512
   and `serdiv`. Each is preprocessed, parsed, elaborated, lowered with the
   IR builder, optimised, compiled and loaded into the process. Nothing is
   written as text and no file is made.
-  - The units, their wrappers and their stimulus are in `sv/tests/cva6/`,
+  - The units, their wrappers and their stimulus are in `crates/compilers/sv/tests/cva6/`,
     shared with the tests.
   - The example prints each step's time, the code and state sizes, and
     the lanes each function was given.
@@ -1137,14 +1137,14 @@ simulations:
 
 ### 8.7 To an FPGA
 
-The same elaborated design also goes to hardware. `sv/src/synth/` flattens
+The same elaborated design also goes to hardware. `crates/compilers/sv/src/synth/` flattens
 it and bit-blasts `assign`, `always_comb` and `always_ff` into
 a hashed graph of ANDs, XORs, majorities (adders' carries) and flip-flops
 with enables and asynchronous resets, on any number of clocks. Functions
 and tasks are run inline. Memories stay whole, with a write port (bit
 enables for byte writes) and synchronous read ports, and their initial
 contents. A memory block RAM cannot hold is built from flip-flops.
-`sv/src/arch/ice40/` then maps it onto iCE40 logic cells (carry chains,
+`crates/compilers/sv/src/arch/ice40/` then maps it onto iCE40 logic cells (carry chains,
 then 4-input cuts) and RAM4K blocks, places them
 (greedy, then annealing) and routes them by PathFinder over the chip
 database's switches. Epitome's own packer makes the bitstream, which runs
@@ -1152,7 +1152,7 @@ on the iCESugar-nano. A static timing analysis uses LUT, switch, carry
 and RAM delays measured on that board, from chains that just miss its
 12 MHz clock. Every stage is checked against the interpreter
 (7.7) on random stimulus, through a testbench made around the top module.
-`sv/arch/README.md` ("The flow") has the details and what the board
+`crates/compilers/sv/arch/README.md` ("The flow") has the details and what the board
 showed. As elsewhere, the flow is written without reading other tools'
 source: Yosys, ABC, nextpnr and IceStorm may be run as black boxes, never
 read. The cut mapping, annealing and PathFinder follow their published
@@ -1162,7 +1162,7 @@ papers.
 
 The interpreter serves the C interface of clauses 36–38 to applications
 loaded into a simulation, written from the standard and its `vpi_user.h`
-and `sv_vpi_user.h` listings (`sv/src/sim/vpi.rs`). The point is test
+and `sv_vpi_user.h` listings (`crates/compilers/sv/src/sim/vpi.rs`). The point is test
 benches that drive a design from outside it, cocotb's above all.
 
 **Loading.** `vpi::simulate` opens each library, runs the routines of its
@@ -1217,7 +1217,7 @@ call. `EPITOME_VPI_TRACE=1` logs every call.
 `-D`, `-I`, `-P top.name=value`, `-f` command files with `+incdir+`,
 `+define+` and `+timescale+`; others are ignored) and writes a small text
 design file of our own: the tops, parameters, defines, include
-directories, timescale and source files (`sv/src/launch.rs`).
+directories, timescale and source files (`crates/compilers/sv/src/launch.rs`).
 `epitome-vvp` takes `vvp`'s (`-M dir`, `-m module`, the design file, then
 plusargs and the rest for the design and the libraries), builds the
 design and simulates it with the libraries loaded. A directory with links
@@ -1225,16 +1225,16 @@ named `iverilog` and `vvp` to the two, first on the `PATH`, makes cocotb's
 Icarus runner use epitome-sv. `epitome-sv` itself takes `-G name=value`
 for top-level parameters, as `--top` chooses the tops.
 
-**Testing.** `sv/tests/vpi.rs` builds `sv/tests/vpi/app.rs`, a VPI
+**Testing.** `crates/compilers/sv/tests/vpi.rs` builds `crates/compilers/sv/tests/vpi/app.rs`, a VPI
 application in Rust, and runs it on a small design through the two
 binaries: it walks the hierarchy, reads values in each format, drives the
 clock from `cbAfterDelay`, writes with each delay mode, forces and
 releases, uses every callback reason and a registered task and function,
 and its output is compared with what it should print. Run on Icarus too,
 it prints the same timeline wherever Icarus serves the query.
-`sv/examples/cocotb/` is a FIFO and five cocotb tests (edges, timers,
+`crates/compilers/sv/examples/cocotb/` is a FIFO and five cocotb tests (edges, timers,
 `ReadWrite`, `ReadOnly`, `NextTimeStep`, value changes, arrays, generate
-blocks, parameters, force and release); `sv/tests/cocotb.rs` runs them
+blocks, parameters, force and release); `crates/compilers/sv/tests/cocotb.rs` runs them
 with cocotb 2 when `COCOTB_PYTHON` (or `python3`) can import it, and
 skips otherwise. They pass on Icarus as well.
 
@@ -1242,7 +1242,7 @@ skips otherwise. They pass on Icarus as well.
 
 Designs that import C functions run with them, and C code calls the
 functions and tasks the design exports (clause 35, Annex H;
-`sv/src/sim/dpi.rs`).
+`crates/compilers/sv/src/sim/dpi.rs`).
 
 **Libraries.** `epitome-sv`, `epitome-iverilog` and `epitome-vvp` take
 the options Annex J suggests: `-sv_lib name` (a path without the
@@ -1275,7 +1275,7 @@ packing of stack arguments on arm64) and calls the function from a few
 lines of assembly. `chandle` values are 64-bit vectors in the value store,
 and `null`.
 
-**svdpi.h.** `sv/include/svdpi.h` is our own header of Annex H's types
+**svdpi.h.** `crates/compilers/sv/include/svdpi.h` is our own header of Annex H's types
 and functions, for building DPI libraries. The functions themselves
 (scopes, user data, bit and part selects, open arrays, time, the disable
 state, `svDpiVersion`) are defined in the executables by `export_dpi!()`
@@ -1318,8 +1318,8 @@ interpreter does not do for SystemVerilog either; `svGetCallerInfo`,
 which reports no source position; the deprecated SV3.1a functions
 (H.14); `ref` arguments of exports, as anything but a copy.
 
-**Testing.** `sv/tests/dpi.rs` builds `sv/tests/dpi/lib.rs`, C functions
-in Rust, and runs `sv/tests/dpi/design.sv` with it through `epitome-sv`
+**Testing.** `crates/compilers/sv/tests/dpi.rs` builds `crates/compilers/sv/tests/dpi/lib.rs`, C functions
+in Rust, and runs `crates/compilers/sv/tests/dpi/design.sv` with it through `epitome-sv`
 and through the launcher pair (with `-sv_root`/`-sv_lib`, with
 `EPITOME_SV_LIBS`, and with the library named to `epitome-iverilog`). It
 covers each kind of argument and result in each direction, stack-passed

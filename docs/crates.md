@@ -63,7 +63,7 @@ these compile, and the crates that used them were re-run.
 
 Fixed: x86's own intrinsics now have entries in the machine description,
 found from what LLVM's llc makes of each (see
-`codegen/targets/x86_64/discover_intrinsics.py`), and are checked against
+`crates/codegen/targets/x86_64/discover_intrinsics.py`), and are checked against
 llc by `tests/intrinsics.rs` (`x86.txt`); those that are more than one
 instruction (`rdtsc`, `xgetbv`, the carries) are rewritten before code
 generation. All of these compile, and the crates that used them were
@@ -94,7 +94,7 @@ re-run.
 
 - [ ] `encoding_rs` 0.8.40, 0.8.42: a cast from a vector narrower than a register to a split one, in `iso_2022_jp::is_mapped_for_two_byte_encode`. In: reqwest, syn
 - [x] cpufeatures 0.3.1's test `x86`: Intel-syntax inline assembly (core's `cpuid` sequence) is written with AT&T registers, `mov %r8, rbx` and `xchg %r8, rbx`, which do not assemble. In: cpufeatures. Fixed: inline
-  assembly in Intel's syntax is turned into AT&T's (`codegen/src/intel.rs`).
+  assembly in Intel's syntax is turned into AT&T's (`crates/codegen/src/intel.rs`).
 - [ ] autocfg 1.5.1's test `wrappers` and idna 1.1.0's test `tests`: `0 objects for the crate in the archive, not one`. In: autocfg, idna
 
 - [x] A `select` by a vector of booleans that came from bits (a load of a

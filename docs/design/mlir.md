@@ -179,7 +179,7 @@ Every operation can be written in the generic form:
 
 The grammar is short and fixed ([language](../mlir/01-language.md)), so
 the parser is written by hand, as `epitome_ir`'s is. The lexer returns
-slices of the source, as `ir/src/lexer.rs` does, but makes them on
+slices of the source, as `crates/ir/src/lexer.rs` does, but makes them on
 demand from a byte offset rather than all at once: how MLIR text divides
 depends on where the parser is. `4x8xf32` in a shape is read as
 characters, and the body of a dialect type or attribute
@@ -234,7 +234,7 @@ or `firtool` on our own inputs and record what they print in
 The verifier checks what every dialect relies on:
 
 - each block in an SSACFG region ends in a terminator, and definitions
-  dominate uses (the dominance code of `opt/src/cfg.rs`, reused through a
+  dominate uses (the dominance code of `crates/opt/src/cfg.rs`, reused through a
   small trait over "a graph of blocks");
 - graph regions, such as a `hw.module`'s body, have one block and any
   order of operations;
@@ -438,7 +438,7 @@ Where it is simpler than upstream:
 - **Shapes are static.** Dynamic dimensions (`torch.bind_symbolic_shape`)
   and views (`aten.view`) are not lowered yet.
 
-The checks (`mlir/tests/torch.rs`):
+The checks (`crates/mlir/tests/torch.rs`):
 
 - each stage's output prints, reads back and prints the same;
 - upstream's verifier (torch-mlir's Python bindings) accepts every stage
@@ -521,7 +521,7 @@ tokens:
 | results nothing uses dropped (the argmax of softmax's `max`) | 37 |
 | vector constants made once outside loops; `exp` with fused multiply-adds | 33 |
 
-`linalg-vectorize=<width>` (`mlir/src/linalg_vectorize.rs`) lowers a
+`linalg-vectorize=<width>` (`crates/mlir/src/linalg_vectorize.rs`) lowers a
 `linalg.generic` on buffers to loops whose innermost one takes `width`
 elements at a time, with `vector.load`, `vector.store`,
 `vector.broadcast` and the body on `vector<width x f32>`, when the
@@ -549,7 +549,7 @@ the attention's small transposes.
 a kernel for with calls to the kernel, a tile at a time, as upstream lowers
 `linalg.matmul` to `arm_sme` outer products. It runs on buffers, after
 `bufferize` and before `linalg-to-loops`. What a target has, and the
-kernels themselves, are data in `mlir/targets/<target>.mlir`:
+kernels themselves, are data in `crates/mlir/targets/<target>.mlir`:
 
 ```mlir
 "epitome.kernel"() <{op = "matmul", element = f32,
@@ -580,7 +580,7 @@ body that multiplies the inputs and adds to the output) becomes:
 
 The kernel for AArch64 with SME (`aarch64-sme`) is written with Epitome's
 SME intrinsics, which the code generator's description implements
-(`codegen/targets/aarch64/45-sme.ll`, feature `sme`, CPU `apple-m4`):
+(`crates/codegen/targets/aarch64/45-sme.ll`, feature `sme`, CPU `apple-m4`):
 `smstart`, `ptrue`, `whilelt` for the last tile's columns, `ld1w` of a row
 of C into a horizontal slice of `za0.s`, `fmopa` of a column of A and a row
 of B (a recipe: two `ld1w` into fixed `z0` and `z1`, then `fmopa`), `st1w`
@@ -602,7 +602,7 @@ with the tiles one above another. Rows past the last 64 go to the 16-row
 kernel, then loops.
 
 On TinyStories-1M, `--sme` (`examples/llm.rs`) takes generation
-from 2.1 to 32 tokens a second, with the same tokens. `mlir/tests/sme.rs`
+from 2.1 to 32 tokens a second, with the same tokens. `crates/mlir/tests/sme.rs`
 checks a 70 x 40 by 40 x 50 product, which has rows past the last whole
 tile and a narrow last tile of columns, against a plain one on an M4.
 
@@ -657,13 +657,13 @@ when its output step did.
 
 JAX exports StableHLO (`jax.jit(f).lower(x).compiler_ir("stablehlo")`,
 printed in the generic form). `stablehlo-to-linalg`
-(`mlir/src/stablehlo_to_linalg.rs`, written from the StableHLO
+(`crates/mlir/src/stablehlo_to_linalg.rs`, written from the StableHLO
 specification's definitions) takes it to `linalg` on tensors, after which
 the pipeline is the one a PyTorch model takes:
 
 | StableHLO | `linalg` on tensors |
 | --- | --- |
-| element-wise operations (`add`, `multiply`, `exponential`, `logistic`, `tanh`, `maximum`, ...) | a `linalg.generic`, its body from `mlir/dialects/stablehlo.mlir`, data as for `torch` |
+| element-wise operations (`add`, `multiply`, `exponential`, `logistic`, `tanh`, `maximum`, ...) | a `linalg.generic`, its body from `crates/mlir/dialects/stablehlo.mlir`, data as for `torch` |
 | `constant` | `arith.constant`; data over 64 bytes becomes a `dense_resource` blob, as weights are |
 | `broadcast_in_dim` | a generic reading the operand through the dimensions it maps to; of a scalar constant, a `linalg.fill` |
 | `dot_general` | a generic over batch, free and contracting dimensions, operands transposed first where needed so that a product has `linalg.matmul`'s or `linalg.batch_matmul`'s maps (a constant's transpose is folded away; the SME kernels match) |
@@ -676,8 +676,8 @@ the pipeline is the one a PyTorch model takes:
 exports (64 positions: a projection, GELU, a leaky ReLU, four heads, a causal
 softmax, an output projection, 32 KB of weights), links it with a Rust
 driver and compares it with JAX's own output, which
-`mlir/tests/stablehlo.rs` also does from a copy of the export
-(`mlir/tests/jax`). On an M4 Pro:
+`crates/mlir/tests/stablehlo.rs` also does from a copy of the export
+(`crates/mlir/tests/jax`). On an M4 Pro:
 
 | Built with | Largest difference from JAX (of the largest value) | A call |
 | --- | --- | --- |
@@ -695,7 +695,7 @@ memory traffic for both front ends.
 
 On x86-64 (`examples/llm.rs` on an x86-64 Linux machine) the code
 generator targets AVX2 and FMA, `linalg-vectorize=8`, and `--avx512`
-takes matrix products to `mlir/targets/x86-avx512.mlir` (written by
+takes matrix products to `crates/mlir/targets/x86-avx512.mlir` (written by
 `gen_x86_avx512.py`): BF16 kernels for 4 rows and for 1, which take B
 packed as section 5.9's BF16 kernel does. A block of rows of A is rounded
 to BF16 into `at` (`vcvtneps2bf16`); for each 64-column panel, the block's
@@ -741,7 +741,7 @@ in the order the scalar loops do. `math-polynomial-approximation` expands
 ## 6. Dialect descriptions
 
 A description is written in the dialect it lowers to. `torch` lowers to
-`linalg`, so its descriptions are MLIR (`mlir/dialects/torch.mlir`): for
+`linalg`, so its descriptions are MLIR (`crates/mlir/dialects/torch.mlir`): for
 each operation and kind of element, the `linalg.generic` body in `arith`,
 the roles of the operation's operands, and its indexing maps when it is
 not element by element.
@@ -877,12 +877,12 @@ match them, Epitome writes its own header and says so.
 
 The result is one function with one very large block, and a few
 branches for clock edges. That is the shape [parallel](parallel.md) and
-`opt/tests/scaling.rs` test for.
+`crates/opt/tests/scaling.rs` test for.
 
 ### 7.3 Wide integers
 
 Hardware values are often wider than 128 bits: a 512-bit bus, a
-1024-bit cache line. `codegen/src/wide.rs` splits integers of 65 to 128
+1024-bit cache line. `crates/codegen/src/wide.rs` splits integers of 65 to 128
 bits into two `i64` halves. Hardware needs any width:
 
 - **Generalise `wide.rs` to `N` words.** `add` and `sub` carry through
@@ -966,8 +966,8 @@ by the tools named beside it, with their versions:
 | `firrtl/primops/`, `comb/` | every FIRRTL primitive operation, and every `comb` operation, lowered | the description of `comb` (section 6) |
 | `verilog/counter/` | SystemVerilog → `circt-verilog` → `moore` → `hw` | level H, from Verilog |
 
-Each becomes a test in `mlir/tests/`, in the style of
-`opt/tests/examples.rs`:
+Each becomes a test in `crates/mlir/tests/`, in the style of
+`crates/opt/tests/examples.rs`:
 
 1. **Round trip**: parse and print the generic form; parsing that again
    gives the same.
@@ -976,7 +976,7 @@ Each becomes a test in `mlir/tests/`, in the style of
    result where they are installed.
 3. **Threads**: 1 thread against 8 gives the same output.
 4. **Scaling**: the generated arrays of cells, as in
-   `opt/tests/scaling.rs`.
+   `crates/opt/tests/scaling.rs`.
 
 ## 9. Clean-room rules for MLIR
 
@@ -1014,9 +1014,9 @@ inputs, such as the examples in section 8, may be kept in the repository.
 2. **The generic form.** `ir`, `syntax`, `verify` and `epitome-mlir-opt`:
    parse and print the generic form of any dialect, with round-trip tests
    on every example. **Partial:** parsing, printing and the tool are done
-   (`mlir/src`), and the 74 examples, printed generically with and without
+   (`crates/mlir/src`), and the 74 examples, printed generically with and without
    locations by `circt-opt` and torch-mlir, round-trip exactly
-   (`mlir/tests/corpus`); `verify` is not started.
+   (`crates/mlir/tests/corpus`); `verify` is not started.
 3. **Level 0, the `llvm` dialect**, and `epitome-mlir-translate`. With
    it, arcilator's output and fully lowered upstream pipelines compile.
    Milestone: the Chisel examples simulate from arcilator's `llvm`

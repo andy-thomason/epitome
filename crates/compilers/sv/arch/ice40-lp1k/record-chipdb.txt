@@ -1,4 +1,4 @@
-# Facts taken from IceStorm's chip database (a data file; see sv/src/arch/ice40/chipdb.rs),
+# Facts taken from IceStorm's chip database (a data file; see crates/compilers/sv/src/arch/ice40/chipdb.rs),
 # in a compact form. Regenerate with the ice40_arch example's --chipdb option.
 device 14 18
 tile io 0 1

@@ -13,7 +13,7 @@ LLVM keeps, changes and drops. The tool was Apple clang 21.0.0
 (clang-2100.3.34.2), observed on 2026-10-13.
 
 Observed rules can change between LLVM versions. Each rule is covered by a
-test in `ir/tests/metadata.rs`, so a change shows up when the expected
+test in `crates/ir/tests/metadata.rs`, so a change shows up when the expected
 files are regenerated with a newer clang.
 
 ## Metadata identity
@@ -150,7 +150,7 @@ Found by assembling Epitome's own AArch64 assembly with
 `clang --target=aarch64-linux-gnu -c` (ELF) and `clang -c` (Mach-O), and
 reading the object files (Apple clang 21.0.0, 2026-10-19). The ELF rules
 first. Epitome's object writer does the same, and
-`codegen/tests/programs.rs` and `codegen/tests/sqlite.rs` check it does.
+`crates/codegen/tests/programs.rs` and `crates/codegen/tests/sqlite.rs` check it does.
 
 - **Calls to local functions in the same section are resolved** in place,
   with no relocation. Calls to global functions keep `R_AARCH64_CALL26`,

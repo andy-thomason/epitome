@@ -173,7 +173,7 @@ fn driver(top: &str, io: &Io) -> String {
         None => "t->eval();".into(),
     };
     format!(
-        r#"// Written by epitome-sv (sv/src/verilator.rs): Verilator's model of {top},
+        r#"// Written by epitome-sv (crates/compilers/sv/src/verilator.rs): Verilator's model of {top},
 // run on stimulus for many instances.
 #include <chrono>
 #include <cstdint>

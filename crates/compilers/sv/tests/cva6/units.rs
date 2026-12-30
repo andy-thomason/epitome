@@ -1,8 +1,8 @@
 //! The units of the CVA6 RISC-V core that epitome-sv's netlist compiles,
 //! in the cv64a6_imafdc_sv39 configuration: their files in a CVA6
 //! checkout, the wrapper each is built under (beside this file), and the
-//! stimulus each is run on. Shared by the tests (`sv/tests/cva6.rs`,
-//! `netlist.rs`, `lanes.rs`) and the example (`sv/examples/cva6.rs`).
+//! stimulus each is run on. Shared by the tests (`crates/compilers/sv/tests/cva6.rs`,
+//! `netlist.rs`, `lanes.rs`) and the example (`crates/compilers/sv/examples/cva6.rs`).
 //!
 //! Only names of CVA6's files are here, never its source: the checkout is
 //! fetched at run time. The wrappers are Epitome's own, written from the

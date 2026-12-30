@@ -1,9 +1,9 @@
 {
 "device": {"part": "iCE40LP1K", "package": "CM36", "board": "iCESugar-nano", "asc_device": "1k", "width": 14, "height": 18},
 "sources": {
-  "experiment": "icepack (IceStorm 00da9c3e6cef) run as a black box: sv/src/arch/ice40/experiment.rs",
-  "icebox": "icebox_vlog and icebox_explain (pinned IceStorm commit) run as black boxes: sv/src/arch/ice40/icebox.rs",
-  "chipdb": "IceStorm's chip database, a data file made by icebox_chipdb (pinned IceStorm commit) run as a black box: sv/src/arch/ice40/chipdb.rs",
+  "experiment": "icepack (IceStorm 00da9c3e6cef) run as a black box: crates/compilers/sv/src/arch/ice40/experiment.rs",
+  "icebox": "icebox_vlog and icebox_explain (pinned IceStorm commit) run as black boxes: crates/compilers/sv/src/arch/ice40/icebox.rs",
+  "chipdb": "IceStorm's chip database, a data file made by icebox_chipdb (pinned IceStorm commit) run as a black box: crates/compilers/sv/src/arch/ice40/chipdb.rs",
   "datasheet": "Lattice iCE40 LP/HX Family Data Sheet, FPGA-DS-02029, Table 1.1 and section 2"
 },
 "resources": [

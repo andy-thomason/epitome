@@ -1,5 +1,5 @@
 ; The x86-64 description: what is done by calling the runtime (see
-; codegen/src/runtime.rs and docs/design/targets.md, "Runtime calls").
+; crates/codegen/src/runtime.rs and docs/design/targets.md, "Runtime calls").
 ;
 ; Quad precision (fp128, Rust's f128, C's __float128): no instruction does
 ; its arithmetic, so the runtime's functions do (libgcc's and

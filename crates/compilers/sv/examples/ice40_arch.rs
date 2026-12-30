@@ -4,11 +4,11 @@
 //!
 //!     cargo run --release -p epitome-sv --example ice40_arch -- [--replay] [--part DIR]
 //!
-//! Each part has three sources, each with its record in `sv/arch/<part>/`:
+//! Each part has three sources, each with its record in `crates/compilers/sv/arch/<part>/`:
 //!
 //! - the `icepack` experiments (`record-icepack.txt`), rerun when
 //!   `icepack` is found (`Icepack::find`; `python3
-//!   sv/tools/ice40_asc_check.py --install-only` builds it);
+//!   crates/compilers/sv/tools/ice40_asc_check.py --install-only` builds it);
 //! - the chip database (`record-chipdb.txt`), made again when the `icebox`
 //!   tools are found (`Icebox::find`: the same pinned IceStorm checkout);
 //! - the `icebox` experiments (`record-icebox.txt`), rerun with the same

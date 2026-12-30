@@ -1,7 +1,7 @@
 # mem2reg
 
 `mem2reg` turns local variables that a front end put in memory into SSA
-values. It is in `opt/src/mem2reg.rs`. For sources and status labels, see
+values. It is in `crates/opt/src/mem2reg.rs`. For sources and status labels, see
 the [index](README.md).
 
 ## What it does
@@ -24,7 +24,7 @@ cond:                                   ...
   ...                                   %add = add i32 %s, %i
 ```
 
-`opt/tests/examples/mem2reg.ll` has a loop, an if/else, several stores in
+`crates/opt/tests/examples/mem2reg.ll` has a loop, an if/else, several stores in
 one block, a path with no store, and allocas that must stay.
 
 ## Which allocas
@@ -74,7 +74,7 @@ makes an alloca promotable, because the callee that took its address is
 now part of the caller.
 
 On the test programs built by clang without its own passes, with
-`opt/tests/programs`:
+`crates/opt/tests/programs`:
 
 | Program | Input | Ours without mem2reg | Ours with mem2reg | LLVM `-O2` |
 | --- | --- | --- | --- | --- |

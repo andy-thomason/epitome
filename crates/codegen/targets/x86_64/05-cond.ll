@@ -1,5 +1,5 @@
 ; x86-64's flags and the conditions that read them. The conventions are
-; those of codegen/targets/aarch64/00-base.ll.
+; those of crates/codegen/targets/aarch64/00-base.ll.
 ;
 ; The flags, lazily: the two values last compared, sign-extended (which
 ; keeps both their signed and unsigned order), as AArch64's are. cmp and

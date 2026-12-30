@@ -8,7 +8,7 @@
 //! - `recursion`: turning recursion into loops with an explicit stack.
 //! - `pipeline`: the passes above, run together.
 //! - `combine`: rewriting instructions into simpler ones, from rules in
-//!   `opt/rules/combine.rules`, matched with a discrimination tree.
+//!   `crates/opt/rules/combine.rules`, matched with a discrimination tree.
 //! - `aa`: basic alias analysis: whether two accesses can overlap, and
 //!   whether an instruction can read or write a location.
 //! - `sroa`: splitting allocas into pieces `mem2reg` can promote.

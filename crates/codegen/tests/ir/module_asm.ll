@@ -1,7 +1,7 @@
 ; The module's own assembly (Rust's global_asm!, ctor's registrations):
 ; a section pushed and popped, data and a function defined there, used by
 ; the module's code. (In the older form, a line each, which the clang
-; this is compared with reads; ir/tests/features.rs reads the newer.)
+; this is compared with reads; crates/ir/tests/features.rs reads the newer.)
 target triple = "arm64-apple-macosx14.0.0"
 
 module asm ".pushsection __DATA,__my_table,regular,no_dead_strip"

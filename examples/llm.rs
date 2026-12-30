@@ -17,7 +17,7 @@
 //! tokenizes a prompt and runs the model to choose each next token.
 //!
 //! With `--sme`, matrix products go to the SME kernels of
-//! `mlir/targets/aarch64-sme.mlir` (`linalg-to-kernels`, after `bufferize`),
+//! `crates/mlir/targets/aarch64-sme.mlir` (`linalg-to-kernels`, after `bufferize`),
 //! and the code generator targets `apple-m4`; without it, they are loops.
 //! Element-wise work and reductions are vectorized for NEON
 //! (`linalg-vectorize=4`), and `exp` and `tanh` are arithmetic rather than
@@ -25,7 +25,7 @@
 //!
 //! On x86-64 the code generator targets AVX2 and FMA, vectors of eight
 //! (`linalg-vectorize=8`); `--avx512` is `--sme`'s counterpart, matrix
-//! products by the kernels of `mlir/targets/x86-avx512.mlir`, which need
+//! products by the kernels of `crates/mlir/targets/x86-avx512.mlir`, which need
 //! AVX-512 and AVX512-BF16 and so `--weights=bf16`; only they use them.
 //!
 //! `--weights=bf16` (with `--sme` or `--avx512`) stores constant weights in that format,

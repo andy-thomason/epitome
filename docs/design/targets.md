@@ -3,7 +3,7 @@
 A machine is its description: `.ll` files read at run time. Adding a
 machine, a CPU or a relocation means writing a description file. You don't
 change Epitome's Rust or rebuild `epitome-llc`. AArch64 is built in for
-convenience. RISC-V RV64 (`codegen/targets/riscv64/`) is not: it is read
+convenience. RISC-V RV64 (`crates/codegen/targets/riscv64/`) is not: it is read
 from disk like any description someone else might write.
 
 This document covers:
@@ -71,7 +71,7 @@ comes last, is what turns it off for such IR.
 
 ## The machine as a whole
 
-`codegen/src/machine.rs` reads four lists of named metadata. AArch64's are
+`crates/codegen/src/machine.rs` reads four lists of named metadata. AArch64's are
 in `targets/aarch64/01-target.ll`, and RISC-V's in
 `targets/riscv64/00-base.ll`.
 
@@ -219,7 +219,7 @@ An entry needs features through `"feature"="zbb"` (comma-separated when it
 needs several). AArch64's generated vector entries all carry
 `"feature"="neon"`.
 
-`codegen/src/features.rs` works out each function's features, in this
+`crates/codegen/src/features.rs` works out each function's features, in this
 order:
 
 1. The CPU's features. The CPU is the one `--mcpu` names; failing that,
@@ -441,7 +441,7 @@ still assumes about a machine:
 errors (`--verbose` lists every message):
 
 ```
-$ epitome-llc --check-target --target=codegen/targets/riscv64
+$ epitome-llc --check-target --target=crates/codegen/targets/riscv64
 208 instructions, 0 condition forms, 300 patterns, 1 convention (lp64d), 1 CPU, 13 relocations
 warn structure  33 requirements
        warning: feature zbb is needed by entries, but no CPU has it (only --mattr=+zbb turns it on)
@@ -453,7 +453,7 @@ ok   smoke      5 compilations of the smoke program
 0 errors, 1 warnings
 ```
 
-It takes well under a second. `codegen/src/check/` has the checks:
+It takes well under a second. `crates/codegen/src/check/` has the checks:
 
 | Check | Finds |
 | --- | --- |
@@ -467,7 +467,7 @@ It cannot show that an instruction's body says what the hardware does, or
 that a template is written as other assemblers write it. A template whose
 operands are in the wrong order still reads back as itself. Only comparing
 with other tools, or running code, can show those. `tests/riscv.rs` and
-`tests/programs.rs` run code. `codegen/tests/describe.rs` checks both
+`tests/programs.rs` run code. `crates/codegen/tests/describe.rs` checks both
 descriptions, and checks that the checks find the mistakes they are for:
 it breaks the RISC-V description in six ways, one at a time.
 
@@ -615,7 +615,7 @@ general, or is driven by a parameter:
     holds a `jal`.
 - **No vector registers.** Every vector is done lane by lane.
 
-`codegen/tests/riscv.rs` tests it without a RISC-V toolchain:
+`crates/codegen/tests/riscv.rs` tests it without a RISC-V toolchain:
 
 - **Compiling.** `basic`, `bits`, `divs`, `loops`, `calls`, `floats` and
   `vectors` from `tests/programs/` are built from clang's IR (LP64,
@@ -653,7 +653,7 @@ between instructions, and it has nothing for that yet.
 
 ## AMD R600 (Evergreen)
 
-`codegen/targets/r600` describes AMD's Evergreen shader cores (Radeon HD
+`crates/codegen/targets/r600` describes AMD's Evergreen shader cores (Radeon HD
 5000 and 6000) for assembly and disassembly. `gen_r600.py` writes it from
 the microcode formats of AMD's "Evergreen Family Instruction Set
 Architecture" (2011). The assembly syntax is what LLVM's r600 back end
@@ -693,7 +693,7 @@ instruction selection, which needs groups and clauses
 
 ## AMD gfx1151 (RDNA 3.5)
 
-`codegen/targets/gfx1151` describes AMD's RDNA 3.5 GPUs (gfx1151, Strix
+`crates/codegen/targets/gfx1151` describes AMD's RDNA 3.5 GPUs (gfx1151, Strix
 Halo's Radeon 8060S) for assembly and disassembly, in wave32.
 `gen_gfx1151.py` writes it from AMD's machine-readable ISA specification of
 RDNA 3.5 (`amdgpu_isa_rdna3_5.xml`, from AMD GPUOpen's "Machine-Readable GPU
@@ -786,7 +786,7 @@ for 0; wave64; and instruction selection.
 ## Pointers of 32 bits
 
 A description says its machine's pointer size with a data layout of its
-own, `target datalayout = "e-p:32:32-..."`, as `codegen/tests/pointers32/
+own, `target datalayout = "e-p:32:32-..."`, as `crates/codegen/tests/pointers32/
 mem32.ll` and `stack32.ll` do (made-up 32-bit control cores with memory,
 and with a stack). Without one, pointers are 64 bits.
 

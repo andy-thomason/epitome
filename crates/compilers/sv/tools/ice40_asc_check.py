@@ -1,7 +1,7 @@
 """Checks an iCE40 `.asc` file by running IceStorm's `icepack` on it as a
 black box, and says what the bitstream it makes holds.
 
-    python3 sv/tools/ice40_asc_check.py design.asc [--bin design.bin] [--board icesugar-nano]
+    python3 crates/compilers/sv/tools/ice40_asc_check.py design.asc [--bin design.bin] [--board icesugar-nano]
 
 `icepack` is built on first use, from a pinned commit of IceStorm
 (github.com/YosysHQ/icestorm), into ~/.cache/epitome (or $XDG_CACHE_HOME);

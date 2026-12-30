@@ -1,4 +1,4 @@
-# The standard combines. See opt/src/combine/dsl.rs for the language.
+# The standard combines. See crates/opt/src/combine/dsl.rs for the language.
 #
 # Rules are tried in file order and the first that applies wins, so more
 # specific rules go first. Commutative operations (add, mul, and, or, xor,

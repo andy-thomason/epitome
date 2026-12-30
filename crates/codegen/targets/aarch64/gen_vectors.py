@@ -2,7 +2,7 @@
 description: one entry per instruction and arrangement. Run it from
 anywhere:
 
-    python3 codegen/targets/aarch64/gen_vectors.py
+    python3 crates/codegen/targets/aarch64/gen_vectors.py
 
 The description stays data: the output is checked in, and the code
 generator reads only the .ll files.

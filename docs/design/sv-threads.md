@@ -1,6 +1,6 @@
 # SystemVerilog simulation on many threads: a plan
 
-`epitome-sv` compiles a design into a netlist simulator (`sv/src/netlist.rs`)
+`epitome-sv` compiles a design into a netlist simulator (`crates/compilers/sv/src/netlist.rs`)
 that runs on one thread. This document plans running one large design
 on many threads: how the design is cut into tasks, how the state is laid
 out so that tasks never write the same bytes, and how the tasks are run.

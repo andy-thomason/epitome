@@ -2,14 +2,14 @@
 //! LP1K of the iCESugar-nano), described from experiments with IceStorm's
 //! `icepack` run as a black box, and from Lattice's public datasheets. Nothing here comes from
 //! IceStorm's, nextpnr's or Yosys's sources, chip databases or
-//! documentation. `sv/arch/README.md` has the method and what is mapped.
+//! documentation. `crates/compilers/sv/arch/README.md` has the method and what is mapped.
 //!
 //! - [`experiment`] runs the experiments and records what they found, as
 //!   a [`Device`]; [`Device::to_record`] and [`Device::from_record`] keep
-//!   it in `sv/arch/<part>/record-icepack.txt`, so that the description
+//!   it in `crates/compilers/sv/arch/<part>/record-icepack.txt`, so that the description
 //!   can be made again where `icepack` is not installed.
 //! - [`describe`] turns a [`Device`] into the machine-readable description,
-//!   `sv/arch/<part>/description.json`.
+//!   `crates/compilers/sv/arch/<part>/description.json`.
 //! - [`bitstream`] packs and unpacks bitstreams with a [`Device`], in place
 //!   of `icepack`; the tests compare the two.
 
@@ -211,7 +211,7 @@ impl Device {
     pub fn to_record(&self) -> String {
         let mut s = String::new();
         let f = &self.format;
-        s.push_str("# What sv/src/arch/ice40/experiment.rs found by running icepack; regenerate with\n");
+        s.push_str("# What crates/compilers/sv/src/arch/ice40/experiment.rs found by running icepack; regenerate with\n");
         s.push_str("# `cargo run --release -p epitome-sv --example ice40_arch -- --rerun`.\n");
         writeln!(s, "icepack {}", self.icepack).unwrap();
         writeln!(s, "device {} {} {}", self.asc_device, self.width, self.height).unwrap();

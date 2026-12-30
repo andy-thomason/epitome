@@ -1,7 +1,7 @@
 //! The `.asc` text form of an iCE40 configuration, the form IceStorm's
 //! `icepack` reads and `icepack -u` writes. What is known of it here was
 //! learnt from `icepack` as a program (see `experiment.rs`), and from
-//! what `sv/tools/ice40_asc_check.py` already relied on:
+//! what `crates/compilers/sv/tools/ice40_asc_check.py` already relied on:
 //!
 //! - `.comment`, then lines of text up to the next line starting `.`;
 //! - `.device NAME` (`5k` for the UP5K: the die, not the package);

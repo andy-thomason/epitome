@@ -1,7 +1,7 @@
 # Borrowck: what is left, and where to fix it
 
 State at `borrowck-1` (commit `ad4ae18`): **757 of 1,097** borrowck UI tests pass; **340** are listed in
-`epitome-rustc/tests/ui_borrowck_todo.txt`. This note groups those 340 by the compiler part they need, so
+`crates/compilers/epitome-rustc/tests/ui_borrowck_todo.txt`. This note groups those 340 by the compiler part they need, so
 that each batch can be done in one sitting. Appendix A lists every test under its group; the groups were made
 by a script from the failure shape, the expected error codes and the test source, so a few tests are in the
 wrong group. Check the first one or two of a group before trusting it.
@@ -22,7 +22,7 @@ wrong group. Check the first one or two of a group before trusting it.
 
 Do not read rustc's `compiler/` source (see `CLAUDE.md`). `.stderr` files and rustc's behaviour are fair.
 
-## Where things live (`epitome-rustc/src/`)
+## Where things live (`crates/compilers/epitome-rustc/src/`)
 
 | File | What it does | Typical edits |
 |---|---|---|

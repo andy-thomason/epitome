@@ -12,7 +12,7 @@
 //! and `NAME.svg` (the placed and routed design over the die) to `--out`
 //! (by default `target/ice40_flow`). `--package` and `--pins` (a
 //! constraints file of `port pin` lines) are by default the board's, such
-//! as `sv/arch/ice40-up5k/flow/icesugar.pins`. `-D` defines a preprocessor
+//! as `crates/compilers/sv/arch/ice40-up5k/flow/icesugar.pins`. `-D` defines a preprocessor
 //! macro. `--check` first runs the source through Epitome's interpreter and the
 //! mapped cells on random stimulus, which must agree. `--program` writes
 //! the bitstream to the board with `icesprog`, once `icesprog -p` has
@@ -121,7 +121,7 @@ fn run() -> Result<(), String> {
     let svg_path = write(format!("{top}.svg"), svg.as_bytes())?;
     eprintln!("wrote {} and {}", bin.display(), svg_path.display());
     if args.iter().any(|a| a == "--program") {
-        let ip = Icesprog::find().ok_or("icesprog is not built (see sv/arch/README.md)")?;
+        let ip = Icesprog::find().ok_or("icesprog is not built (see crates/compilers/sv/arch/README.md)")?;
         ip.expect(brd)?;
         ip.program(&b.bitstream)?;
         eprintln!("programmed");

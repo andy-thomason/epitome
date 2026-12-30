@@ -1,5 +1,5 @@
 ; The AArch64 description: what is done by calling the runtime (see
-; codegen/src/runtime.rs and docs/design/targets.md, "Runtime calls").
+; crates/codegen/src/runtime.rs and docs/design/targets.md, "Runtime calls").
 ;
 ; Quad precision (fp128): no instruction does its arithmetic, so the
 ; runtime's functions do (libgcc's and compiler-rt's names, which Rust's

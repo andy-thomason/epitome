@@ -4,7 +4,7 @@
 //! integer whose bytes are all one byte) to contiguous addresses from one
 //! base are one `llvm.memset`, when they cover at least `MIN_BYTES` in at
 //! least `MIN_STORES` stores. Code generation writes a small memset back as
-//! the widest stores the alignment allows (`codegen/src/prepare.rs`), so
+//! the widest stores the alignment allows (`crates/codegen/src/prepare.rs`), so
 //! eight `i8` zeros become one 8-byte store.
 //!
 //! The order of writes is kept. A run is looked for between instructions

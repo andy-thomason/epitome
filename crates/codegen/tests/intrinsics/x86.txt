@@ -1,7 +1,7 @@
 # x86's own intrinsics (llvm.x86.*, as Rust's core::arch and C's immintrin.h
 # make them): what tests/intrinsics.rs does with each (see there for the
 # form of a line). Their signatures and features are those
-# codegen/targets/x86_64/intrinsics.txt has (from Rust's core::arch,
+# crates/codegen/targets/x86_64/intrinsics.txt has (from Rust's core::arch,
 # corrected by llc), their constant arguments 4; what reads or changes the
 # machine's state is built, not run. The machine running it decides
 # which run: those needing features it lacks are built only.

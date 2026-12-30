@@ -300,7 +300,7 @@ impl Chipdb {
     /// The facts in a compact text form of the record's kind.
     pub fn to_text(&self) -> String {
         let mut s = String::new();
-        s.push_str("# Facts taken from IceStorm's chip database (a data file; see sv/src/arch/ice40/chipdb.rs),\n");
+        s.push_str("# Facts taken from IceStorm's chip database (a data file; see crates/compilers/sv/src/arch/ice40/chipdb.rs),\n");
         s.push_str("# in a compact form. Regenerate with the ice40_arch example's --chipdb option.\n");
         writeln!(s, "device {} {}", self.width, self.height).unwrap();
         for (k, x, y) in &self.tiles {

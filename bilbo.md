@@ -1,6 +1,6 @@
 # bilbo: incomplete features in Epitome
 
-From the "Not done" notes in `epitome-rustc/docs/design.md`, the todo files, and what turned up while finishing proc macros. Roughly by how much each matters.
+From the "Not done" notes in `crates/compilers/epitome-rustc/docs/design.md`, the todo files, and what turned up while finishing proc macros. Roughly by how much each matters.
 
 1. ~~**Unwinding and backtraces**~~ — done (#372): panics unwind, drops run, `catch_unwind`, aborts like rustc (double panic, `extern "C"`), JIT hosts unwind. Backtraces are frame addresses only (no names or lines: needs `addr2line`/`object` and DWARF).
 2. **Trait-solver gaps behind the typeck failures**

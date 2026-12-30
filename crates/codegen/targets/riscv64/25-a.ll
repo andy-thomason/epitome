@@ -1,5 +1,5 @@
 ; The RISC-V RV64 description: the A extension, atomics, and fences. Written by gen_riscv64.py; the
-; conventions are those of codegen/targets/aarch64/00-base.ll.
+; conventions are those of crates/codegen/targets/aarch64/00-base.ll.
 
 ; Each read-modify-write (amoadd and the rest) loads the old value into its
 ; result and writes the new one; .aq acquires, .rl releases, .aqrl does

@@ -1,5 +1,5 @@
 //! Tools for the iCESugar's demonstration computer
-//! (`sv/arch/ice40-up5k/flow/rv32i.sv`): an assembler for RV32I, the
+//! (`crates/compilers/sv/arch/ice40-up5k/flow/rv32i.sv`): an assembler for RV32I, the
 //! RISC-V base integer instructions, and an emulator to check the board
 //! against. Both are written from the RISC-V unprivileged specification's
 //! instruction formats and are only as complete as the demonstration needs.

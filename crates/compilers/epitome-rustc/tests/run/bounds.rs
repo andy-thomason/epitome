@@ -1,5 +1,5 @@
 //! Indexing in loops whose own counter keeps the index in range: the
-//! optimiser removes those bounds checks (`opt/src/implied.rs`). Slices of
+//! optimiser removes those bounds checks (`crates/opt/src/implied.rs`). Slices of
 //! every length from empty up, so each loop runs zero, one and many times,
 //! and checks that must stay.
 #![no_std]

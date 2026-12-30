@@ -29,7 +29,7 @@ assembled for a machine without D, and are not used to disassemble.
 Entries are "asmonly": the assembler reads them and the disassembler writes
 them, but instruction selection does not use them. Run:
 
-    python3 codegen/targets/riscv64/gen_opcodes.py path/to/riscv-opcodes
+    python3 crates/codegen/targets/riscv64/gen_opcodes.py path/to/riscv-opcodes
 
 The output is checked in; the code generator reads only the .ll files.
 """

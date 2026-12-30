@@ -108,7 +108,7 @@ not, or must do it another way:
 
 Integers wider than the machine's widest class need care. Index arithmetic
 from JAX and PyTorch is `i64` even when every index fits in 32 bits, and so
-is Rust's `usize` on a 64-bit target. A narrowing pass (`ir/src/narrow.rs`),
+is Rust's `usize` on a 64-bit target. A narrowing pass (`crates/ir/src/narrow.rs`),
 before `fits` and `prepare`, rewrites a wide computation in the machine's
 widest integers where only the low bits of its values are needed. It
 bounds each wide value's bits from what it is made of (extensions,
@@ -135,7 +135,7 @@ text, with the module's types and the declarations it uses) beside the
 object file, for another tool. A call to it is kept, and is treated as
 reading and writing all memory unless its own memory attributes say less.
 `optnone` already keeps a function out of the inliner and the pipeline
-(`opt/src/inline.rs`, `opt/src/pipeline.rs`); `"epitome-opaque"` adds
+(`crates/opt/src/inline.rs`, `crates/opt/src/pipeline.rs`); `"epitome-opaque"` adds
 keeping it out of code generation. On a machine that lacks `calls`, a call
 to an opaque function must have a role that turns it into something the
 machine does do (`"role"="launch"`, an instruction that starts another
@@ -181,7 +181,7 @@ above (no stack, no calls, no general memory in the ALU clauses) and
 because it is VLIW: up to five operations issued together in a group, and
 loops counted by hardware.
 
-`codegen/targets/r600` describes it for assembly and disassembly, from the
+`crates/codegen/targets/r600` describes it for assembly and disassembly, from the
 Evergreen document's microcode formats (`targets.md`, "AMD R600
 (Evergreen)"). LLVM's r600 back end has no assembler, so `llvm-mc` cannot
 check it; but `llc -show-mc-encoding` writes each instruction's bytes
@@ -203,7 +203,7 @@ which belongs in a plan of its own:
 
 ## A toy machine, and Rust
 
-`codegen/tests/partial/tiny.ll` describes a made-up control core: sixteen
+`crates/codegen/tests/partial/tiny.ll` describes a made-up control core: sixteen
 32-bit registers, arithmetic, compare-and-branch and `halt`, lacking
 memory, calls, floating point, `i64`, `indirect` and `trap`.
 `tests/partial.rs` checks it passes `--check-target`, compiles Rust's
@@ -217,7 +217,7 @@ for a bare-metal target with 32-bit `u32` arithmetic, optimised (at
 
     rustc --crate-type=lib --target riscv64imac-unknown-none-elf \
           -C opt-level=2 -C panic=abort --emit=llvm-ir fib.rs
-    epitome-llc --target=codegen/tests/partial/tiny.ll fib.ll -o fib.o
+    epitome-llc --target=crates/codegen/tests/partial/tiny.ll fib.ll -o fib.o
 
 The convention names the triple (`riscv64`) among its own, so the module's
 triple selects it.

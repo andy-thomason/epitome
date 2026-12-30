@@ -1,5 +1,5 @@
 // Kernels for x86-64 with AVX-512 and AVX512-BF16: data for
-// `mlir/src/linalg_kernels.rs` (`--pass=linalg-to-kernels=x86-avx512`).
+// `crates/mlir/src/linalg_kernels.rs` (`--pass=linalg-to-kernels=x86-avx512`).
 // Written by gen_x86_avx512.py; do not edit. See aarch64-sme.mlir for what
 // an `epitome.kernel` says and the arguments its function takes.
 //

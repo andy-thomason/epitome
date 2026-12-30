@@ -4,7 +4,7 @@
 //! operation a `linalg.generic` (with `tensor.empty`, `linalg.fill` and
 //! `tensor.pad` where it needs them), each literal an `arith.constant`.
 //!
-//! What each operation computes is data, in `mlir/dialects/torch.mlir`:
+//! What each operation computes is data, in `crates/mlir/dialects/torch.mlir`:
 //! its operands' roles, its indexing maps and its body. This pass reads
 //! those descriptions and builds the operations from them. Shapes must be
 //! static, as `torch.export` gives them for a fixed input size.

@@ -121,7 +121,7 @@ numbers and the metadata numbering, which can be computed first.
 
 ### Code generation
 
-`epitome-llc` compiles functions on every core too (`codegen/src/lib.rs`,
+`epitome-llc` compiles functions on every core too (`crates/codegen/src/lib.rs`,
 `-j` to choose how many). Functions are independent once optimised, so
 there is no ordering:
 
@@ -203,7 +203,7 @@ in allocas) and of loads and stores through pointers that may alias.
 `tests/parallel.rs` checks every stage of code generation: a block four
 times bigger must take less than ten times as long (linear is four).
 
-The optimiser is checked the same way (`opt/tests/scaling.rs`): a chain of
+The optimiser is checked the same way (`crates/opt/tests/scaling.rs`): a chain of
 diamonds, a chain of blocks, thousands of calls in one block, and a big
 block of loads and stores. Reading every pass for [autochop](chop.md)
 found several things quadratic in a function's size there, listed in
@@ -410,7 +410,7 @@ kept two calls to `unwrap_unchecked`, a function that is one move.
 
 Two steps break such cycles.
 
-**Before the call graph** (`opt/src/prefold.rs`), each function's
+**Before the call graph** (`crates/opt/src/prefold.rs`), each function's
 conditional branches on a constant, or on an `icmp` of two integer
 constants, and its `switch`es on a constant, become plain branches, and
 the blocks no longer reached are deleted. That is what can be seen without
@@ -430,7 +430,7 @@ functions count as in the same SCC only if they are in the same piece.
 Only the SCC's own task sets its members' pieces, before publishing them,
 so the result is still the same for any number of threads.
 
-**Cutting what is left** (`opt/src/cut.rs`). A piece that is still a
+**Cutting what is left** (`crates/opt/src/cut.rs`). A piece that is still a
 cycle of several functions is cut: a set of its calls is chosen such that
 the members' other calls among themselves are acyclic, and every other
 call within the cycle may be inlined. The members are finished in the

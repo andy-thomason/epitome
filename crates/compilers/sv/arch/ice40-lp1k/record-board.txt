@@ -1,4 +1,4 @@
-# What sv/src/arch/ice40/board.rs saw on the board: experiment, expected, observed,
+# What crates/compilers/sv/src/arch/ice40/board.rs saw on the board: experiment, expected, observed,
 # and the bitstream's length and hash. Regenerate with the ice40_board example.
 board iCESugar-Nano w25q32
 exp lut-cell-0 echo echo 32216 2a3f8fc1b4cf411b

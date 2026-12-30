@@ -1,5 +1,5 @@
 ; x86-64's integer instructions for selection. Written by gen_sel.py; do
-; not edit. The conventions are those of codegen/targets/aarch64/00-base.ll,
+; not edit. The conventions are those of crates/codegen/targets/aarch64/00-base.ll,
 ; and docs/design/x86.md has the plan.
 
 define i64 @ADD64rr(i64 "reg"="r64" "tied" %n, i64 "reg"="r64" %m) "enc"="rex(1, m, 0, d) | 00000001 | rr(m, d)" "asm"="addq {m}, {d}" "clobbers"="flags" "role"="add2.r64" "nodecode" {

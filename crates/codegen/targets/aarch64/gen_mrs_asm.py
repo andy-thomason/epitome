@@ -20,7 +20,7 @@ Entries are "asmonly": the assembler reads them and the disassembler writes
 them, but instruction selection does not use them and their bodies say
 nothing. Run:
 
-    python3 codegen/targets/aarch64/gen_mrs_asm.py path/to/Instructions.json
+    python3 crates/codegen/targets/aarch64/gen_mrs_asm.py path/to/Instructions.json
 
 It needs clang (any version with the AArch64 target). The output is checked
 in; the code generator reads only the .ll files.

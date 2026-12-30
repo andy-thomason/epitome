@@ -2,7 +2,7 @@
 //!
 //!     cargo run --release -p epitome-sv --example ice40_svg -- [--part DIR] [--asc FILE | --bin FILE | --experiment NAME] [--out FILE]
 //!
-//! By default, each part in `PARTS` to `sv/arch/<part>/device.svg`. With a
+//! By default, each part in `PARTS` to `crates/compilers/sv/arch/<part>/device.svg`. With a
 //! configuration, an `.asc` file, a bitstream or one of the board
 //! experiments (`board::experiments`, LP1K), it is laid over the die;
 //! `--out` says where the picture goes (by default beside the part's

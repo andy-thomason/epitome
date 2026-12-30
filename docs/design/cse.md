@@ -1,7 +1,7 @@
 # Common-subexpression elimination
 
 CSE replaces an instruction that computes what a dominating instruction
-already computed. It is in `opt/src/cse.rs` and runs in the pipeline after
+already computed. It is in `crates/opt/src/cse.rs` and runs in the pipeline after
 the combiner, on each function. For sources and status labels, see the
 [index](README.md).
 

@@ -1,5 +1,5 @@
 ; The x86-64 description: the files, and the machine as a whole. The
-; conventions are those of codegen/targets/aarch64/00-base.ll; the plan is
+; conventions are those of crates/codegen/targets/aarch64/00-base.ll; the plan is
 ; docs/design/x86.md.
 ;
 ; The description is these files, read in name order as one module:

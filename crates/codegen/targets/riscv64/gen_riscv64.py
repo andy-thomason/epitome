@@ -2,11 +2,11 @@
 
 The description is data, read by epitome-llc at start-up like the
 built-in AArch64 one, but not built in: point at it with
---target=codegen/targets/riscv64, or put codegen/targets on
+--target=crates/codegen/targets/riscv64, or put crates/codegen/targets on
 EPITOME_TARGET_PATH and say --target=riscv64. This script only writes it;
 run it from anywhere:
 
-    python3 codegen/targets/riscv64/gen_riscv64.py
+    python3 crates/codegen/targets/riscv64/gen_riscv64.py
 
 From the RISC-V Instruction Set Manual, Volume I (Unprivileged ISA): RV64I,
 the M extension, F and D, and Zbb; and the RISC-V ELF psABI (the LP64D
@@ -31,7 +31,7 @@ def out(name, text):
 
 
 HEADER = """; The RISC-V RV64 description: {what}. Written by gen_riscv64.py; the
-; conventions are those of codegen/targets/aarch64/00-base.ll.
+; conventions are those of crates/codegen/targets/aarch64/00-base.ll.
 """
 
 # ---------------------------------------------------------------------------

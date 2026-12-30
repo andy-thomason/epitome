@@ -30,7 +30,7 @@ local-exec offsets on RISC-V). Compact unwind and debug info: **Later**.
 
 ## The object model
 
-`codegen/src/object.rs` describes an object file without committing to a
+`crates/codegen/src/object.rs` describes an object file without committing to a
 format: sections (`Text`, `Data`, `Bss`, `ReadOnly`, `RelRo`) with their
 bytes and alignment, symbols (function, object or undefined; local or
 global; with section, value and size), and relocations (offset, kind,
@@ -187,7 +187,7 @@ symbols, then the object's own; then global ones, defined and undefined.
 
 ## Loading code into the process
 
-`codegen/src/load.rs` runs compiled code in the compiler's own process, for
+`crates/codegen/src/load.rs` runs compiled code in the compiler's own process, for
 clients that compile and run (epitome-sv's netlist tests): no assembly, no
 object file, no linker, no `dlopen`.
 
@@ -225,7 +225,7 @@ x86-64 Linux the whole region is mapped writable and the code then
 loaded, and thread-local variables cannot be.
 
 For CVA6's `id_stage` (9,000 lines of IR, 10 functions; the
-`file_timing` test in `codegen/tests/load.rs`, with `EPITOME_LOAD_IR`):
+`file_timing` test in `crates/codegen/tests/load.rs`, with `EPITOME_LOAD_IR`):
 
 | | M-series Mac | x86-64, AVX-512 (a shared, busy machine) |
 | --- | --- | --- |
@@ -245,7 +245,7 @@ epitome-as file.s -o file.o        # Mach-O or ELF, as the assembly is written
 epitome-as --format=elf file.s     # say which
 ```
 
-The assembler (`codegen/src/assembler.rs`) reads instructions with the
+The assembler (`crates/codegen/src/assembler.rs`) reads instructions with the
 machine description, run backwards: each entry's `"asm"` template says how
 it is written. The templates whose first word is a line's mnemonic are
 tried (or whose literal start is, for `b.{c}`). A template is literal text
@@ -355,7 +355,7 @@ the description's encodings:
 
 ## Checks
 
-- `codegen/tests/programs.rs`, for each test program in each of its four
+- `crates/codegen/tests/programs.rs`, for each test program in each of its four
   builds (step 8 is for both formats):
   - **3b.** clang's assembly of our Mach-O assembly, read back by
     `epitome-objdump`, gives our assembly: every mnemonic (or an alias),
@@ -373,7 +373,7 @@ the description's encodings:
   - **8.** `epitome-as` makes, of our assembly, byte for byte the object
     `epitome-llc` writes directly. So three ways to the object file
     agree: clang's assembler, ours, and none.
-- `codegen/tests/sqlite.rs`: SQLite's three builds (clang `-O2` IR with
+- `crates/codegen/tests/sqlite.rs`: SQLite's three builds (clang `-O2` IR with
   and without vectorising, and `-O0` IR through `epitome-opt`), each
   linked from our assembly and from our own Mach-O object, run the SQL
   workloads and must answer as clang's build does; each Mach-O object must
@@ -381,7 +381,7 @@ the description's encodings:
   makes of the assembly (as must the ELF objects). The same as 5 and 6 for ELF, from the
   `-O2` IR with and without vectorising: about 357,000 and 375,000
   instructions, with every relocation and symbol.
-- `codegen/tests/objdump.rs`: clang's own `-O2` builds of the test programs
+- `crates/codegen/tests/objdump.rs`: clang's own `-O2` builds of the test programs
   and of SQLite (237,143 words), disassembled by `epitome-objdump` and by
   the system's objdump. Every word we decode must be, to objdump, the same
   instruction (mnemonic, or an alias). About 89% of SQLite's words decode;

@@ -13,7 +13,7 @@
 //!    enums, which later commits change. None of CVA6 is part of Epitome.
 //! 2. **Build.** Each unit of the core that the netlist compiles today, in
 //!    the cv64a6_imafdc_sv39 configuration, under a wrapper of Epitome's
-//!    own (`sv/tests/cva6/`), is preprocessed, parsed, elaborated, lowered
+//!    own (`crates/compilers/sv/tests/cva6/`), is preprocessed, parsed, elaborated, lowered
 //!    to Epitome IR with the IR builder, optimised by epitome-opt,
 //!    compiled by epitome-codegen and loaded into this process
 //!    (`epitome_sv::model`), all in memory: no IR or assembly text, no

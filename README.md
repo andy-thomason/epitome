@@ -17,14 +17,14 @@ there is its own.
   LLVM's. Much of what LLVM does in separate passes (instcombine,
   reassociate, DSE, parts of GVN and memcpyopt) is one rule-driven
   combiner here, with its rules in a small language
-  (`opt/rules/combine.rules`), and memory dependences are found on demand
+  (`crates/opt/rules/combine.rules`), and memory dependences are found on demand
   rather than kept up to date.
 - **Data-driven code generation.** A machine is a description written as
   LLVM IR: each instruction is a function whose body says what it
   computes, with its encoding and assembly as attributes. Selection,
   encoding, assembly, disassembly and the checks are all made from it, so a
   new machine or CPU is a set of description files, not new code
-  (`codegen/targets/`).
+  (`crates/codegen/targets/`).
 - **Multithreaded throughout.** Optimisation runs on many functions at
   once, in call-graph order, and so does code generation; the output is
   the same for any number of threads.
@@ -32,8 +32,8 @@ there is its own.
   basic blocks, such as those generated from SystemVerilog by simulators:
   every pass is kept close to linear in a block's size, with budgets on the
   searches that could grow, and tests check that time grows in proportion
-  as blocks and functions grow (`opt/tests/scaling.rs`,
-  `codegen/tests/parallel.rs`).
+  as blocks and functions grow (`crates/opt/tests/scaling.rs`,
+  `crates/codegen/tests/parallel.rs`).
 
 ## Clean-room policy
 
@@ -49,7 +49,7 @@ cargo build --release --workspace
 cargo test --release --workspace
 ```
 
-The tests in `opt/tests/programs.rs` and `opt/tests/examples.rs` also build
+The tests in `crates/opt/tests/programs.rs` and `crates/opt/tests/examples.rs` also build
 and run their output with `clang` when it is installed.
 
 ## On x86-64 Linux
@@ -133,7 +133,7 @@ A whole language model from Hugging Face, exported from PyTorch as MLIR
 (with torch-mlir's Python environment and `transformers`), and compiled
 into an executable with a Rust driver. Without a flag, matrix products are
 loops vectorised for AVX2 and FMA; `--avx512 --weights=bf16` uses the
-AVX-512 BF16 kernels of `mlir/targets/x86-avx512.mlir`:
+AVX-512 BF16 kernels of `crates/mlir/targets/x86-avx512.mlir`:
 
 ```sh
 cd $EPI
@@ -183,12 +183,12 @@ What each target can do:
   but images. It agrees with llvm-mc 22 on 34,597 lines.
 
 Optimisations in `epitome-opt` (each call-graph SCC bottom-up, on many
-threads; `opt/src/pipeline.rs`):
+threads; `crates/opt/src/pipeline.rs`):
 
 - `sroa` and `mem2reg` (allocas to SSA values), again after inlining;
 - inlining with a cost model, and recursion removal (self-recursion to
   loops or an explicit stack; tail calls eliminated);
-- the combiner (`opt/rules/combine.rules`), which does the work of
+- the combiner (`crates/opt/rules/combine.rules`), which does the work of
   instcombine, DCE, DSE, reassociate, store-to-load forwarding over memory
   SSA, and parts of bdce, aggressive-instcombine and globalopt;
 - constant calls folded (part of ipsccp), and simplifycfg;
@@ -220,22 +220,22 @@ Optimisations in `epitome-llc`:
 - `epitome-rustc`: a Rust compiler that does not use rustc. Parsing,
   macro expansion, name resolution and type checking work, and run on
   `core`, `alloc` and `std` in 1.3 s; lowering to Epitome IR is next. See
-  `epitome-rustc/README.md`.
+  `crates/compilers/epitome-rustc/README.md`.
 - `ir` (`epitome-ir`): the IR, with a parser and printer for `.ll` files,
   and builders for making it in code (`epitome_ir::build`).
 - `opt` (`epitome-opt`): optimisation passes, run on many functions in
   parallel. So far: the call graph, an inliner with a cost model,
   recursion removal, and a rule-driven combiner whose rules are in
-  `opt/rules/combine.rules`. See `docs/design/parallel.md` and
+  `crates/opt/rules/combine.rules`. See `docs/design/parallel.md` and
   `docs/design/combine.md`.
 - `codegen` (`epitome-codegen`): code generation from machine
   descriptions written in LLVM IR: instruction selection, register
   allocation, frames, and assembly, object files (Mach-O and ELF) and
   disassembly; `epitome-as` assembles, and `epitome-objdump`
-  disassembles. AArch64 and x86-64 (`codegen/targets/aarch64/`,
-  `codegen/targets/x86_64/`) are built in; other machines and CPUs are
+  disassembles. AArch64 and x86-64 (`crates/codegen/targets/aarch64/`,
+  `crates/codegen/targets/x86_64/`) are built in; other machines and CPUs are
   description files read at run time, such as RISC-V RV64
-  (`codegen/targets/riscv64/`). See `docs/design/isel.md`,
+  (`crates/codegen/targets/riscv64/`). See `docs/design/isel.md`,
   `docs/design/targets.md` and `docs/design/objects.md`.
 
 - `mlir` (`epitome-mlir`): MLIR. A parser and printer for the generic
@@ -282,7 +282,7 @@ cargo run --release -p epitome-codegen --bin epitome-as -- file.s -o file.o
 
 # Another machine, from its description's files; with a CPU and features.
 cargo run --release -p epitome-codegen --bin epitome-llc -- \
-    --target=codegen/targets/riscv64 --mattr=+zbb file.ll -o file.o
+    --target=crates/codegen/targets/riscv64 --mattr=+zbb file.ll -o file.o
 cargo run --release -p epitome-codegen --bin epitome-llc -- --mcpu=apple-m1 --mattr=-neon file.ll
 
 # Or by name, from the directories in EPITOME_TARGET_PATH (and objdump
@@ -313,7 +313,7 @@ cargo run --release --example llm -- target/smollm2 --sme
 target/smollm2/llm "Once upon a time, there was a little dog called"
 ```
 
-`epitome-opt --help` lists the options. `opt/tests/examples` has small
+`epitome-opt --help` lists the options. `crates/opt/tests/examples` has small
 inputs with their expected output.
 
 ## Building IR in code

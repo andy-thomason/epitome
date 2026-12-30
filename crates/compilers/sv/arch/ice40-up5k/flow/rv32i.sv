@@ -2,7 +2,7 @@
 // RISC-V base integer instructions, 8 KB of memory holding its program
 // (rv32i_demo.s, assembled into rv32i_demo.svh) and data, and a UART at
 // 115200 baud from the 12 MHz clock. The memory map is in
-// sv/src/arch/ice40/rv32i.rs, whose emulator says what the board sends.
+// crates/compilers/sv/src/arch/ice40/rv32i.rs, whose emulator says what the board sends.
 //
 // The processor takes four clocks an instruction (five for a load):
 //   fetch:   the instruction is read from memory.

@@ -1,5 +1,5 @@
 //! The combiner: rewrites instructions into simpler equivalents, driven by
-//! the rules in `opt/rules/combine.rules`.
+//! the rules in `crates/opt/rules/combine.rules`.
 //!
 //! - `dsl`: the rule language and its parser.
 //! - `tree`: the discrimination tree that finds the rules matching an
@@ -56,7 +56,7 @@ pub fn standard() -> &'static Matcher {
     static M: OnceLock<Matcher> = OnceLock::new();
     M.get_or_init(|| {
         let rules = dsl::parse_rules(include_str!("../../rules/combine.rules"))
-            .unwrap_or_else(|e| panic!("opt/rules/combine.rules: {e}"));
+            .unwrap_or_else(|e| panic!("crates/opt/rules/combine.rules: {e}"));
         Matcher::new(rules)
     })
 }

@@ -1,5 +1,5 @@
 ; The RISC-V RV64 description: Zbb, basic bit manipulation (feature zbb). Written by gen_riscv64.py; the
-; conventions are those of codegen/targets/aarch64/00-base.ll.
+; conventions are those of crates/codegen/targets/aarch64/00-base.ll.
 
 declare i64 @llvm.smax.i64(i64, i64)
 

@@ -1,7 +1,7 @@
 # Loops: rotation, induction variables and trip counts
 
-Three modules work on loops: `opt/src/loops.rs` finds them,
-`opt/src/rotate.rs` rotates them, and `opt/src/indvars.rs` simplifies
+Three modules work on loops: `crates/opt/src/loops.rs` finds them,
+`crates/opt/src/rotate.rs` rotates them, and `crates/opt/src/indvars.rs` simplifies
 their counters and works out how many times they run. For sources and
 status labels, see the [index](README.md).
 
@@ -111,7 +111,7 @@ change in the loop, `indvars`:
 The combiner adds `icmp ugt x, 0 -> icmp ne x, 0` and related rules, so an
 unsigned countdown's test is already exact.
 
-`opt/tests/examples/loops.ll` has a summing loop (exact test, widened
+`crates/opt/tests/examples/loops.ll` has a summing loop (exact test, widened
 counter), a loop whose result is its counter (exit value), an unsigned
 countdown and a loop with a constant trip count. For
 
@@ -141,7 +141,7 @@ with the remark `loop %for.body runs %n times when entered`.
 
 ## Strength reduction
 
-`opt/src/lsr.rs`. In a rotated loop whose counter `i` steps by 1 and has
+`crates/opt/src/lsr.rs`. In a rotated loop whose counter `i` steps by 1 and has
 an exact exit test, when every other use of `i` is an index into an array
 whose base does not change in the loop, `getelementptr T, ptr %a, i64 %i`,
 used only as an address for loads and stores:

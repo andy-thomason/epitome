@@ -1,5 +1,5 @@
 ; The RISC-V RV64 description: the LP64D calling convention. Written by gen_riscv64.py; the
-; conventions are those of codegen/targets/aarch64/00-base.ll.
+; conventions are those of crates/codegen/targets/aarch64/00-base.ll.
 
 ; The RISC-V ELF psABI's LP64D: integer arguments in a0-a7, floating-point
 ; ones in fa0-fa7, stack arguments in 8-byte slots, and variadic arguments

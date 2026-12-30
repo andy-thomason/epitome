@@ -1,9 +1,9 @@
 // A model of the iCE40's block RAM primitive, SB_RAM40_4K, as icebox_vlog
 // prints it for a configured RAM: for simulating that Verilog against a
-// design's source (sv/tests/ice40_flow.rs). Ports and parameters are as
+// design's source (crates/compilers/sv/tests/ice40_flow.rs). Ports and parameters are as
 // Lattice documents the primitive; the data pins each mode uses and where
 // their bits sit in the 256 words of 16 bits are what the board showed
-// (sv/src/arch/ice40/board.rs, ram_mode_bit):
+// (crates/compilers/sv/src/arch/ice40/board.rs, ram_mode_bit):
 //   mode 0 (256x16): all 16 pins, MASK bits set to keep bits from a write;
 //   mode m (1 512x8, 2 1024x4, 3 2048x2): word ADDR[7:0], and pin p with
 //   p % 2^m = 2^(m-1) - 1 holding bit (p - p % 2^m) + ADDR[10:8].

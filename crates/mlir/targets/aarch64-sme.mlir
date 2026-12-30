@@ -1,5 +1,5 @@
 // Kernels for AArch64 with the Scalable Matrix Extension: data for
-// `mlir/src/linalg_kernels.rs` (`--pass=linalg-to-kernels=aarch64-sme`).
+// `crates/mlir/src/linalg_kernels.rs` (`--pass=linalg-to-kernels=aarch64-sme`).
 // See docs/design/mlir.md, section 5.8.
 //
 // An `epitome.kernel` says which `linalg.generic` a kernel computes (its

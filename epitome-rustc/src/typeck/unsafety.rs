@@ -146,6 +146,36 @@ impl Walk<'_, '_> {
         }
     }
 
+    /// The names of the fields of struct `d` that are `unsafe`.
+    fn unsafe_fields(&self, d: DefId) -> Vec<String> {
+        let def = &self.r.defs[d.0 as usize];
+        let ast = &self.crates[def.krate as usize].files[def.file as usize].ast;
+        let mut out = Vec::new();
+        let mut stack = vec![def.node];
+        while let Some(x) = stack.pop() {
+            match ast.kind(x) {
+                Kind::FieldDef if keyword(ast, x, "unsafe") => {
+                    if let Some(nm) = ast.child(x, Kind::Name) {
+                        out.push(ast.text(nm).trim().to_string());
+                    }
+                }
+                Kind::Fn | Kind::Impl | Kind::Block => {}
+                _ => stack.extend(ast.children(x).iter().copied()),
+            }
+        }
+        out
+    }
+
+    fn adt_of(&self, mut t: Ty) -> Option<DefId> {
+        while let TyKind::Ref(_, inner) = self.tcx.kind(t) {
+            t = inner;
+        }
+        match self.tcx.kind(t) {
+            TyKind::Adt(d, _) => Some(d),
+            _ => None,
+        }
+    }
+
     fn is_union(&self, t: Ty) -> bool {
         let mut t = t;
         while let TyKind::Ref(_, inner) = self.tcx.kind(t) {
@@ -207,8 +237,21 @@ impl Walk<'_, '_> {
                     self.report(n, at);
                 }
             }
+            Kind::StructExpr => {
+                if let Some(d) = self.written_ty(n).and_then(|t| self.adt_of(t))
+                    && !self.unsafe_fields(d).is_empty()
+                {
+                    self.report(n, at);
+                }
+            }
             Kind::Field => {
                 if let Some(&base) = kids.first() {
+                    if let Some(d) = self.ty(base).and_then(|t| self.adt_of(t))
+                        && let Some(&nm) = kids.last()
+                        && self.unsafe_fields(d).iter().any(|f| *f == ast.text(nm).trim())
+                    {
+                        self.report(n, at);
+                    }
                     if !at.unread && self.ty(base).is_some_and(|t| self.is_union(t)) {
                         self.report(n, at);
                     }
@@ -238,6 +281,17 @@ impl Walk<'_, '_> {
                 }
             }
             Kind::StructPat => {
+                if let Some(d) = self.written_ty(n).and_then(|t| self.adt_of(t)) {
+                    let fields = self.unsafe_fields(d);
+                    if !fields.is_empty() {
+                        for &c in &kids[1..] {
+                            let name = ast.text(c).split(':').next().unwrap_or("").trim().trim_start_matches("ref ").trim_start_matches("mut ").trim().to_string();
+                            if fields.contains(&name) {
+                                self.report(c, at);
+                            }
+                        }
+                    }
+                }
                 if self.written_ty(n).is_some_and(|t| self.is_union(t)) {
                     for &c in &kids[1..] {
                         let reads = ast.kind(c) == Kind::FieldPat

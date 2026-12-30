@@ -1455,7 +1455,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let mut stack = vec![n];
         while let Some(x) = stack.pop() {
             if self.ast.kind(x) == Kind::ArrayType
-                && let Some(&len) = self.ast.children(x).iter().rev().find(|&&c| self.ast.kind(c) == Kind::Field)
+                && let Some(&len) = self.ast.children(x).iter().rev().find(|&&c| matches!(self.ast.kind(c), Kind::Field | Kind::Call))
             {
                 let usize_ = self.mk(TyKind::Uint(UintTy::Usize));
                 self.expr(len, Some(usize_));

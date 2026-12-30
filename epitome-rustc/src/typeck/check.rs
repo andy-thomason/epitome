@@ -493,6 +493,11 @@ pub(super) struct FnCtxt<'a, 's> {
     late_bounds: FastSet<NodeId>,
     /// Bounds `for` and `?` need, judged once the body's types are known.
     pub(super) needed: Vec<Required>,
+    /// Results of async blocks and closures, not known while `?` is met.
+    pub(super) async_rets: Vec<Ty>,
+    pub(super) late_try: Vec<(NodeId, Ty, DefId, Ty)>,
+    /// A type alias's `impl Trait` bounds the hidden type must meet with only the alias's own where clauses: (at, hidden, trait, args, alias, alias args).
+    pub(super) alias_needed: Vec<(NodeId, Ty, DefId, Vec<Ty>, DefId, Vec<Ty>)>,
     /// The types written in the body, to be judged well formed.
     written: Vec<(NodeId, Ty)>,
     /// Comparisons an impl was chosen for, whose own bounds are still to
@@ -589,6 +594,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
             wanted: Vec::new(),
             late_bounds: FastSet::default(),
             needed: Vec::new(),
+            async_rets: Vec::new(),
+            late_try: Vec::new(),
+            alias_needed: Vec::new(),
             written: Vec::new(),
             compared: Vec::new(),
             negated: Vec::new(),
@@ -944,9 +952,47 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let TyKind::Opaque(o, l) = self.tcx.kind(t) else { continue };
                 let def = self.tcx.opaque(o);
                 let (params, args) = (self.tcx.all_params(def.owner), self.tcx.tys(l));
+                let alias = self.r.defs[def.owner.0 as usize].kind == crate::resolve::DefKind::TypeAlias;
+                let tail = self.ast.child(node, Kind::Block).and_then(|b| self.ast.children(b).last().copied().filter(|&c| crate::lower::is_expr(self.ast.kind(c))));
                 for tr in def.bounds {
                     let tr = super::traits::subst_trait_ref(self.tcx, &tr, &params, &args);
+                    if alias && self.tcx.tys(tr.args).len() <= 8 {
+                        self.alias_needed.push((if !self.tcx.tys(tr.args).is_empty() { at } else { tail.unwrap_or(at) }, v, tr.def, self.tcx.tys(tr.args).to_vec(), def.owner, args.to_vec()));
+                        continue;
+                    }
                     self.require(at, v, tr.def, self.tcx.tys(tr.args).to_vec());
+                }
+            }
+        }
+        // What an impl method returns where its trait's says `impl Trait`.
+        if let Some(at) = written
+            && self.r.defs[self.owner.0 as usize].kind == crate::resolve::DefKind::AssocFn
+            && let Some(parent) = self.tcx.generics[self.owner.0 as usize].parent
+            && let Some(imp) = self.tcx.impls.iter().find(|x| x.def == parent)
+            && let Some(itr) = imp.trait_ref.clone()
+            && let Some(sig) = self.tcx.fn_sig[self.owner.0 as usize]
+            && let name = self.r.defs[self.owner.0 as usize].name
+            && let Some(tf) = self.trait_item(itr.def, name, crate::resolve::Ns::Value)
+            && let Some(tsig) = self.tcx.fn_sig[tf.0 as usize]
+        {
+            let out = self.tcx.sig_of(sig).output;
+            let tout = self.tcx.sig_of(tsig).output;
+            let simple = |cx: &Self, t: Ty| !cx.tcx.has_infer(t) && !has_opaque(cx.tcx, t) && !has_projection_ty(cx.tcx, t) && !matches!(cx.tcx.kind(t), TyKind::AsyncBlock(..) | TyKind::Error | TyKind::Param(_));
+            if let TyKind::Opaque(o, _) = self.tcx.kind(tout)
+                && simple(self, out)
+            {
+                let def = self.tcx.opaque(o);
+                let params = self.tcx.all_params(tf);
+                let mut args = vec![imp.self_ty];
+                args.extend(self.tcx.tys(itr.args));
+                if params.len() == args.len() && def.owner == tf {
+                    for tr in def.bounds {
+                        let tr = super::traits::subst_trait_ref(self.tcx, &tr, &params, &args);
+                        let targs = self.tcx.tys(tr.args).to_vec();
+                        if !targs.iter().any(|&a| has_opaque(self.tcx, a) || has_projection_ty(self.tcx, a)) {
+                            self.require(at, out, tr.def, targs);
+                        }
+                    }
                 }
             }
         }
@@ -5033,6 +5079,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
             None => expected_ret.unwrap_or_else(|| self.infer.fresh()),
         };
         let body = *kids.last().unwrap();
+        if is_async {
+            self.async_rets.push(ret);
+        }
         let saved_ret = std::mem::replace(&mut self.ret, ret);
         let saved_co = self.coroutine.take();
         let saved_try = std::mem::take(&mut self.try_blocks);
@@ -5246,6 +5295,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         if keyword("async") && !keyword("gen") {
             let tcx = self.tcx;
             let out = self.infer.fresh();
+            self.async_rets.push(out);
             let saved_ret = std::mem::replace(&mut self.ret, out);
             let saved_co = self.coroutine.take();
             let saved_try = std::mem::take(&mut self.try_blocks);

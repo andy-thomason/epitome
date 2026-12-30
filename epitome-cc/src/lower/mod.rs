@@ -1,0 +1,646 @@
+//! Lowering C to Epitome IR.
+//!
+//! The syntax tree goes straight to IR through `FunctionBuilder`: there is no
+//! typed tree in between. Types are worked out as expressions are lowered
+//! (`expr`), against scopes kept here. A local variable is an `alloca` in the
+//! entry block, loaded and stored at each use; the optimiser's `mem2reg` makes
+//! them registers.
+//!
+//! A struct or union is an array of whole words of the right size and
+//! alignment in the IR, and its members are reached by byte offsets, so C's
+//! layout (`ctype`) does not depend on how the IR lays out structs.
+
+mod ctype;
+mod expr;
+mod init;
+mod stmt;
+
+pub use ctype::{CTy, CTypes, TyKind};
+
+use crate::ast::{Ast, Kind, NodeId};
+use crate::pp::{FxMap, Std, Sym};
+use crate::source::Loc;
+use ctype::{CFunc, Member};
+use epitome_ir::module::{Function, GlobalId, Linkage, Module, Value};
+use epitome_ir::types::{TypeId, Types};
+
+#[derive(Clone, Debug)]
+pub struct LowerError {
+    pub loc: Loc,
+    pub msg: String,
+}
+
+pub(crate) type Res<T = ()> = Result<T, LowerError>;
+
+/// What a name stands for.
+#[derive(Clone)]
+pub(crate) enum Ent {
+    /// A variable: the address of its storage.
+    Var { ptr: Value, ty: CTy },
+    /// A function, with its IR declaration once something needs it.
+    Func { ty: CTy, gid: Option<GlobalId>, linkage: Linkage },
+    Typedef(CTy),
+    /// An enumeration constant.
+    Const(i64, CTy),
+    /// A global variable declared and not yet needed by the IR (`extern int x;`).
+    ExternVar { ty: CTy },
+}
+
+#[derive(Default)]
+struct Scope {
+    names: FxMap<Sym, Ent>,
+    tags: FxMap<Sym, CTy>,
+}
+
+/// Storage class and function specifiers of a declaration.
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct Storage {
+    pub typedef: bool,
+    pub extern_: bool,
+    pub static_: bool,
+    pub inline: bool,
+    pub thread: bool,
+}
+
+pub struct Lowerer<'a> {
+    pub(crate) ast: &'a Ast,
+    pub(crate) types: CTypes,
+    scopes: Vec<Scope>,
+    irty: FxMap<CTy, TypeId>,
+    nstr: u32,
+    nstatic: u32,
+    pub(crate) std: Std,
+}
+
+/// The x86-64 Linux data layout, as the code generator's own target says.
+const DATA_LAYOUT: &str = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128";
+
+pub fn lower(ast: &Ast, std: Std) -> Result<Module, LowerError> {
+    let mut m = Module::default();
+    m.data_layout = Some(DATA_LAYOUT.as_bytes().to_vec());
+    m.triple = Some(b"x86_64-unknown-linux-gnu".to_vec());
+    let mut l = Lowerer::new(ast, std);
+    for &d in ast.children(ast.root) {
+        match ast.kind(d) {
+            Kind::Declaration => l.top_declaration(&mut m, d)?,
+            Kind::FunctionDef => l.function_def(&mut m, d)?,
+            Kind::StaticAssert => l.static_assert(d)?,
+            _ => {}
+        }
+    }
+    Ok(m)
+}
+
+impl<'a> Lowerer<'a> {
+    fn new(ast: &'a Ast, std: Std) -> Lowerer<'a> {
+        Lowerer { ast, types: CTypes::new(), scopes: vec![Scope::default()], irty: FxMap::default(), nstr: 0, nstatic: 0, std }
+    }
+
+    pub(crate) fn err<T>(&self, n: NodeId, msg: impl Into<String>) -> Res<T> {
+        Err(LowerError { loc: self.ast.loc(n), msg: msg.into() })
+    }
+
+    // ---- scopes ----
+
+    pub(crate) fn push_scope(&mut self) {
+        self.scopes.push(Scope::default());
+    }
+
+    pub(crate) fn pop_scope(&mut self) {
+        self.scopes.pop();
+    }
+
+    pub(crate) fn declare(&mut self, name: Sym, e: Ent) {
+        self.scopes.last_mut().unwrap().names.insert(name, e);
+    }
+
+    /// Declare at file scope (a block-scope `extern` or function declaration).
+    pub(crate) fn declare_global_name(&mut self, name: Sym, e: Ent) {
+        self.scopes[0].names.insert(name, e);
+    }
+
+    pub(crate) fn lookup(&self, name: Sym) -> Option<&Ent> {
+        self.scopes.iter().rev().find_map(|s| s.names.get(&name))
+    }
+
+    pub(crate) fn lookup_mut(&mut self, name: Sym) -> Option<&mut Ent> {
+        self.scopes.iter_mut().rev().find_map(|s| s.names.get_mut(&name))
+    }
+
+    fn lookup_tag(&self, name: Sym) -> Option<CTy> {
+        self.scopes.iter().rev().find_map(|s| s.tags.get(&name).copied())
+    }
+
+    // ---- the IR type of a C type ----
+
+    pub(crate) fn ir_ty(&mut self, types: &mut Types, t: CTy) -> TypeId {
+        if let Some(&x) = self.irty.get(&t) {
+            return x;
+        }
+        let r = match self.types.kind(t).clone() {
+            TyKind::Void => types.void(),
+            TyKind::Bool => types.int(8),
+            TyKind::Int { bits, .. } => types.int(bits as u32),
+            TyKind::Float { bits: 16 } => types.intern(epitome_ir::types::Type::Half),
+            TyKind::Float { bits: 32 } => types.float(),
+            TyKind::Float { bits: 80 } => types.intern(epitome_ir::types::Type::X86Fp80),
+            TyKind::Float { bits: 128 } => types.intern(epitome_ir::types::Type::Fp128),
+            TyKind::Float { .. } => types.double(),
+            TyKind::Ptr(_) => types.ptr(0),
+            TyKind::Array(e, n) => {
+                let et = self.ir_ty(types, e);
+                types.array(n.unwrap_or(0), et)
+            }
+            TyKind::Func(f) => {
+                let ret = self.ir_ty(types, f.ret);
+                let ps: Vec<TypeId> = f.params.iter().map(|p| self.ir_ty(types, *p)).collect();
+                types.function(ret, &ps, f.variadic)
+            }
+            TyKind::Record(id) => {
+                let r = &self.types.records[id as usize];
+                let (size, align) = (r.size, r.align.max(1));
+                let word = types.int((align * 8) as u32);
+                types.array(size / align, word)
+            }
+        };
+        self.irty.insert(t, r);
+        r
+    }
+
+    // ---- declaration specifiers ----
+
+    pub(crate) fn specs(&mut self, n: NodeId) -> Res<(CTy, Storage)> {
+        let ast = self.ast;
+        let mut st = Storage::default();
+        let (mut signed, mut unsigned, mut short, mut long, mut ch, mut int_, mut float, mut double, mut void, mut boolean, mut int128, mut complex) = (false, false, false, 0, false, false, false, false, false, false, false, false);
+        let mut named: Option<CTy> = None;
+        for &c in ast.children(n) {
+            match ast.kind(c) {
+                Kind::Keyword => match ast.tokens_of(c)[0].text() {
+                    "typedef" => st.typedef = true,
+                    "extern" => st.extern_ = true,
+                    "static" => st.static_ = true,
+                    "inline" | "__inline" | "__inline__" => st.inline = true,
+                    "_Thread_local" | "__thread" | "thread_local" => st.thread = true,
+                    "signed" | "__signed__" | "__signed" => signed = true,
+                    "unsigned" => unsigned = true,
+                    "short" => short = true,
+                    "long" => long += 1,
+                    "char" => ch = true,
+                    "int" => int_ = true,
+                    "float" => float = true,
+                    "double" => double = true,
+                    "void" => void = true,
+                    "_Bool" | "bool" => boolean = true,
+                    "__int128" | "__int128_t" => int128 = true,
+                    "__uint128_t" => {
+                        int128 = true;
+                        unsigned = true;
+                    }
+                    "_Complex" | "__complex__" => complex = true,
+                    "__builtin_va_list" => {
+                        // `struct { unsigned gp, fp; void *overflow, *reg_save; }[1]`, as the ABI has it.
+                        let w = self.types.int(32, false);
+                        let p = self.types.ptr(CTy(0));
+                        let _ = (w, p);
+                        let rec = self.types.new_record(None, false);
+                        let vp = self.types.void();
+                        let vp = self.types.ptr(vp);
+                        let u = self.types.int(32, false);
+                        let mem = |name: &str, ty: CTy, off: u64| Member { name: Some(Sym::new(name)), ty, offset: off, bits: None };
+                        self.types.complete_record(rec, vec![mem("gp_offset", u, 0), mem("fp_offset", u, 4), mem("overflow_arg_area", vp, 8), mem("reg_save_area", vp, 16)], false);
+                        named = Some(self.types.array(rec, Some(1)));
+                    }
+                    "const" | "volatile" | "restrict" | "__const" | "__const__" | "__volatile" | "__volatile__" | "__restrict" | "__restrict__" | "register" | "auto" | "_Noreturn" | "__auto_type" => {}
+                    "_Float16" | "__fp16" => named = Some(self.types.float(16)),
+                    "_Float32" => named = Some(self.types.float(32)),
+                    "_Float64" | "_Float32x" => named = Some(self.types.float(64)),
+                    "_Float128" | "__float128" => named = Some(self.types.float(128)),
+                    "_Float64x" => named = Some(self.types.float(80)),
+                    other => return self.err(c, format!("type specifier `{}` is not supported yet", other)),
+                },
+                Kind::Name => {
+                    let s = ast.tokens_of(c)[0].sym();
+                    match self.lookup(s) {
+                        Some(Ent::Typedef(t)) => named = Some(*t),
+                        _ => return self.err(c, format!("`{}` is not a type", s.as_str())),
+                    }
+                }
+                Kind::StructSpec => named = Some(self.struct_spec(c)?),
+                Kind::EnumSpec => named = Some(self.enum_spec(c)?),
+                Kind::TypeofSpec => {
+                    let k = ast.children(c);
+                    let e = *k.last().unwrap();
+                    named = Some(if ast.kind(e) == Kind::TypeName { self.type_name(e)? } else { return self.err(e, "typeof of an expression is not supported yet") });
+                }
+                Kind::AtomicSpec => named = Some(self.type_name(ast.children(c)[0])?),
+                Kind::AlignSpec | Kind::Attribute => {}
+                _ => {}
+            }
+        }
+        if let Some(t) = named {
+            return Ok((t, st));
+        }
+        let ty = if void {
+            self.types.void()
+        } else if boolean {
+            self.types.boolean()
+        } else if complex {
+            return self.err(n, "complex types are not supported yet");
+        } else if float {
+            self.types.float(32)
+        } else if double {
+            if long > 0 {
+                self.types.float(80)
+            } else {
+                self.types.float(64)
+            }
+        } else if ch {
+            self.types.int(8, !unsigned)
+        } else if short {
+            self.types.int(16, !unsigned)
+        } else if int128 {
+            self.types.int(128, !unsigned)
+        } else if long > 0 {
+            self.types.int(64, !unsigned)
+        } else if int_ || signed || unsigned {
+            self.types.int(32, !unsigned)
+        } else {
+            // Implicit int, which GNU C allows.
+            self.types.int(32, true)
+        };
+        Ok((ty, st))
+    }
+
+    fn struct_spec(&mut self, n: NodeId) -> Res<CTy> {
+        let ast = self.ast;
+        let kids = ast.children(n);
+        let union = ast.tokens_of(kids[0])[0].text() == "union";
+        let name = kids.iter().find(|k| ast.kind(**k) == Kind::Name).map(|k| ast.tokens_of(*k)[0].sym());
+        let members: Vec<NodeId> = kids.iter().copied().filter(|k| ast.kind(*k) == Kind::MemberDecl).collect();
+        let has_body = ast.tokens_of(n).iter().any(|t| t.is("{"));
+        let packed = kids.iter().any(|k| ast.kind(*k) == Kind::Attribute && ast.text(*k).contains("packed"));
+        // Find or make the type.
+        let found = name.and_then(|nm| if has_body { self.scopes.last().unwrap().tags.get(&nm).copied() } else { self.lookup_tag(nm) });
+        let ty = match found {
+            Some(t) => t,
+            None => {
+                let t = self.types.new_record(name, union);
+                if let Some(nm) = name {
+                    self.scopes.last_mut().unwrap().tags.insert(nm, t);
+                }
+                t
+            }
+        };
+        if !has_body {
+            return Ok(ty);
+        }
+        let mut out: Vec<Member> = Vec::new();
+        for md in members {
+            let mk = ast.children(md);
+            let (base, _) = self.specs(mk[0])?;
+            let declarators: Vec<NodeId> = mk[1..].iter().copied().filter(|k| ast.kind(*k) == Kind::MemberDeclarator).collect();
+            if declarators.is_empty() {
+                // An anonymous struct or union member.
+                if self.types.is_record(base) {
+                    out.push(Member { name: None, ty: base, offset: 0, bits: None });
+                }
+                continue;
+            }
+            for d in declarators {
+                let dk = ast.children(d);
+                let decl = dk.iter().copied().find(|k| matches!(ast.kind(*k), Kind::NameDecl | Kind::Pointer | Kind::ArrayDecl | Kind::FuncDecl | Kind::ParenDecl));
+                let width = dk.iter().copied().find(|k| !matches!(ast.kind(*k), Kind::NameDecl | Kind::Pointer | Kind::ArrayDecl | Kind::FuncDecl | Kind::ParenDecl | Kind::Attribute)).map(|e| self.const_eval(e)).transpose()?;
+                let (mty, mname) = self.derive(base, decl)?;
+                out.push(Member { name: mname, ty: mty, offset: 0, bits: width.map(|w| (0, w as u32)) });
+            }
+        }
+        self.types.complete_record(ty, out, packed);
+        Ok(ty)
+    }
+
+    fn enum_spec(&mut self, n: NodeId) -> Res<CTy> {
+        let ast = self.ast;
+        let int = self.types.int(32, true);
+        let mut next: i64 = 0;
+        for &c in ast.children(n) {
+            if ast.kind(c) != Kind::Enumerator {
+                continue;
+            }
+            let kids = ast.children(c);
+            let name = ast.tokens_of(kids[0])[0].sym();
+            if let Some(&e) = kids.iter().skip(1).find(|k| !matches!(ast.kind(**k), Kind::Attribute)) {
+                next = self.const_eval(e)?;
+            }
+            self.declare(name, Ent::Const(next, int));
+            next = next.wrapping_add(1);
+        }
+        Ok(int)
+    }
+
+    pub(crate) fn type_name(&mut self, n: NodeId) -> Res<CTy> {
+        let kids = self.ast.children(n);
+        let (base, _) = self.specs(kids[0])?;
+        Ok(self.derive(base, kids.get(1).copied())?.0)
+    }
+
+    /// Apply a declarator to a base type: the type declared, and the name.
+    pub(crate) fn derive(&mut self, base: CTy, decl: Option<NodeId>) -> Res<(CTy, Option<Sym>)> {
+        let Some(d) = decl else { return Ok((base, None)) };
+        let ast = self.ast;
+        let kids = ast.children(d);
+        match ast.kind(d) {
+            Kind::NameDecl => Ok((base, Some(ast.tokens_of(kids[0])[0].sym()))),
+            Kind::Pointer => {
+                let p = self.types.ptr(base);
+                let inner = kids.last().copied().filter(|k| matches!(ast.kind(*k), Kind::NameDecl | Kind::Pointer | Kind::ArrayDecl | Kind::FuncDecl | Kind::ParenDecl));
+                self.derive(p, inner)
+            }
+            Kind::ParenDecl => self.derive(base, Some(kids[0])),
+            Kind::ArrayDecl => {
+                let is_decl = |k: NodeId| matches!(ast.kind(k), Kind::NameDecl | Kind::Pointer | Kind::ArrayDecl | Kind::FuncDecl | Kind::ParenDecl);
+                let (inner, rest) = match kids.first() {
+                    Some(&k) if is_decl(k) => (Some(k), &kids[1..]),
+                    _ => (None, kids),
+                };
+                let size = match rest.iter().find(|k| !matches!(ast.kind(**k), Kind::Keyword | Kind::Op)) {
+                    Some(&e) => Some(self.const_eval(e)? as u64),
+                    None => None,
+                };
+                let a = self.types.array(base, size);
+                self.derive(a, inner)
+            }
+            Kind::FuncDecl => {
+                let (inner, pl) = match kids.len() {
+                    2 => (Some(kids[0]), kids[1]),
+                    _ => (None, kids[0]),
+                };
+                let f = self.func_type(base, pl)?;
+                self.derive(f, inner)
+            }
+            k => self.err(d, format!("unexpected declarator {:?}", k)),
+        }
+    }
+
+    /// A function type from its return type and `ParamList`.
+    fn func_type(&mut self, ret: CTy, pl: NodeId) -> Res<CTy> {
+        let (params, variadic) = self.params(pl)?;
+        let tys = params.iter().map(|p| p.1).collect();
+        Ok(self.types.func(ret, tys, variadic))
+    }
+
+    /// The parameters, with names, and whether the list ends in `...` or is unprototyped.
+    pub(crate) fn params(&mut self, pl: NodeId) -> Res<(Vec<(Option<Sym>, CTy)>, bool)> {
+        let ast = self.ast;
+        let kids = ast.children(pl);
+        let mut out = Vec::new();
+        let mut variadic = false;
+        // `f()` declares no prototype: any arguments.
+        if kids.is_empty() {
+            return Ok((out, true));
+        }
+        for &k in kids {
+            match ast.kind(k) {
+                Kind::Op => variadic = true,
+                Kind::IdentList => {
+                    let int = self.types.int(32, true);
+                    for &n in ast.children(k) {
+                        out.push((Some(ast.tokens_of(n)[0].sym()), int));
+                    }
+                }
+                Kind::Param => {
+                    let pk = ast.children(k);
+                    let (base, _) = self.specs(pk[0])?;
+                    let (mut ty, name) = self.derive(base, pk.get(1).copied())?;
+                    // `void` alone is no parameter.
+                    if self.types.is_void(ty) && name.is_none() && kids.len() == 1 {
+                        return Ok((out, false));
+                    }
+                    // Arrays and functions become pointers.
+                    if let TyKind::Array(e, _) = self.types.kind(ty).clone() {
+                        ty = self.types.ptr(e);
+                    } else if self.types.is_func(ty) {
+                        ty = self.types.ptr(ty);
+                    }
+                    out.push((name, ty));
+                }
+                _ => {}
+            }
+        }
+        Ok((out, variadic))
+    }
+
+    // ---- constant expressions ----
+
+    pub(crate) fn const_eval(&mut self, e: NodeId) -> Res<i64> {
+        let ast = self.ast;
+        let kids = ast.children(e);
+        match ast.kind(e) {
+            Kind::Number => {
+                let t = ast.tokens_of(e)[0].text();
+                match t {
+                    "true" => Ok(1),
+                    "false" | "nullptr" => Ok(0),
+                    _ => parse_int(t).map(|x| x.0 as i64).ok_or_else(|| LowerError { loc: ast.loc(e), msg: format!("`{}` is not an integer constant", t) }),
+                }
+            }
+            Kind::CharLit => Ok(expr::char_value(ast.tokens_of(e)[0].text()).map_err(|m| LowerError { loc: ast.loc(e), msg: m })?),
+            Kind::Paren => self.const_eval(kids[0]),
+            Kind::Name => match self.lookup(ast.tokens_of(e)[0].sym()) {
+                Some(Ent::Const(v, _)) => Ok(*v),
+                _ => self.err(e, format!("`{}` is not a constant", ast.text(e))),
+            },
+            Kind::Unary => {
+                let v = self.const_eval(kids[1])?;
+                Ok(match ast.tokens_of(kids[0])[0].text() {
+                    "-" => v.wrapping_neg(),
+                    "+" => v,
+                    "~" => !v,
+                    "!" => (v == 0) as i64,
+                    o => return self.err(e, format!("`{}` is not allowed in a constant expression", o)),
+                })
+            }
+            Kind::Binary => {
+                let op = ast.tokens_of(kids[1])[0].text();
+                if op == "&&" {
+                    return Ok((self.const_eval(kids[0])? != 0 && self.const_eval(kids[2])? != 0) as i64);
+                }
+                if op == "||" {
+                    return Ok((self.const_eval(kids[0])? != 0 || self.const_eval(kids[2])? != 0) as i64);
+                }
+                let (a, b) = (self.const_eval(kids[0])?, self.const_eval(kids[2])?);
+                Ok(match op {
+                    "+" => a.wrapping_add(b),
+                    "-" => a.wrapping_sub(b),
+                    "*" => a.wrapping_mul(b),
+                    "/" | "%" if b == 0 => return self.err(e, "division by zero in a constant expression"),
+                    "/" => a.wrapping_div(b),
+                    "%" => a.wrapping_rem(b),
+                    "<<" => a.wrapping_shl(b as u32),
+                    ">>" => a.wrapping_shr(b as u32),
+                    "&" => a & b,
+                    "|" => a | b,
+                    "^" => a ^ b,
+                    "<" => (a < b) as i64,
+                    ">" => (a > b) as i64,
+                    "<=" => (a <= b) as i64,
+                    ">=" => (a >= b) as i64,
+                    "==" => (a == b) as i64,
+                    "!=" => (a != b) as i64,
+                    o => return self.err(e, format!("`{}` is not allowed in a constant expression", o)),
+                })
+            }
+            Kind::Cond => {
+                let c = self.const_eval(kids[0])?;
+                match kids.len() {
+                    3 => self.const_eval(if c != 0 { kids[1] } else { kids[2] }),
+                    _ => {
+                        if c != 0 {
+                            Ok(c)
+                        } else {
+                            self.const_eval(kids[1])
+                        }
+                    }
+                }
+            }
+            Kind::Comma => self.const_eval(*kids.last().unwrap()),
+            Kind::Cast => {
+                let t = self.type_name(kids[0])?;
+                let v = self.const_eval(kids[1])?;
+                Ok(self.wrap_to(v, t))
+            }
+            Kind::SizeofType | Kind::AlignofType => {
+                let t = self.type_name(kids[0])?;
+                let (s, a) = self.types.size_align(t).ok_or_else(|| LowerError { loc: ast.loc(e), msg: "sizeof of an incomplete type".into() })?;
+                Ok(if ast.kind(e) == Kind::SizeofType { s } else { a } as i64)
+            }
+            k => self.err(e, format!("{:?} is not a constant expression", k)),
+        }
+    }
+
+    /// `v` as it would be after conversion to integer type `t`.
+    pub(crate) fn wrap_to(&self, v: i64, t: CTy) -> i64 {
+        match self.types.kind(t) {
+            TyKind::Bool => (v != 0) as i64,
+            TyKind::Int { bits, signed } if *bits < 64 => {
+                let m = (1i64 << *bits) - 1;
+                let x = v & m;
+                if *signed && x >> (*bits - 1) & 1 == 1 { x - (1i64 << *bits) } else { x }
+            }
+            _ => v,
+        }
+    }
+
+    fn static_assert(&mut self, n: NodeId) -> Res {
+        let kids = self.ast.children(n);
+        if self.const_eval(kids[0])? == 0 {
+            let msg = kids.get(1).map(|m| self.ast.text(*m)).unwrap_or_default();
+            return self.err(n, format!("static assertion failed: {}", msg));
+        }
+        Ok(())
+    }
+
+    // ---- top-level declarations ----
+
+    fn top_declaration(&mut self, m: &mut Module, d: NodeId) -> Res {
+        let ast = self.ast;
+        let kids = ast.children(d);
+        let (base, st) = self.specs(kids[0])?;
+        for &id in &kids[1..] {
+            if ast.kind(id) != Kind::InitDeclarator {
+                continue;
+            }
+            let ik = ast.children(id);
+            let (ty, name) = self.derive(base, Some(ik[0]))?;
+            let Some(name) = name else { continue };
+            if st.typedef {
+                self.declare(name, Ent::Typedef(ty));
+                continue;
+            }
+            if self.types.is_func(ty) {
+                let linkage = if st.static_ { Linkage::Internal } else { Linkage::External };
+                // Keep what an earlier declaration said, unless this adds a prototype.
+                self.declare(name, Ent::Func { ty, gid: None, linkage });
+                continue;
+            }
+            let init = ik.iter().skip(1).copied().find(|k| !matches!(ast.kind(*k), Kind::AsmLabel | Kind::Attribute));
+            self.global_variable(m, name, ty, init, st)?;
+        }
+        Ok(())
+    }
+
+    fn function_def(&mut self, m: &mut Module, f: NodeId) -> Res {
+        let ast = self.ast;
+        let kids = ast.children(f);
+        let (base, st) = self.specs(kids[0])?;
+        let (ty, name) = self.derive(base, Some(kids[1]))?;
+        let Some(name) = name else { return self.err(f, "a function needs a name") };
+        let TyKind::Func(ft) = self.types.kind(ty).clone() else { return self.err(f, "not a function") };
+        let linkage = if st.static_ { Linkage::Internal } else { Linkage::External };
+        // The parameter names come from the declarator of the function itself.
+        let pl = find_param_list(ast, kids[1]);
+        let params = match pl {
+            Some(p) => self.params(p)?.0,
+            None => vec![],
+        };
+        let existing = match self.lookup(name) {
+            Some(Ent::Func { gid, .. }) => *gid,
+            _ => None,
+        };
+        self.declare_global_name(name, Ent::Func { ty, gid: existing, linkage });
+        let body = *kids.last().unwrap();
+        self.lower_function(m, name, &ft, linkage, &params, body)?;
+        let gid = m.find_global(name.as_str());
+        self.declare_global_name(name, Ent::Func { ty, gid, linkage });
+        Ok(())
+    }
+}
+
+/// The `ParamList` of the function declarator a function definition's name is directly in.
+fn find_param_list(ast: &Ast, d: NodeId) -> Option<NodeId> {
+    let kids = ast.children(d);
+    match ast.kind(d) {
+        Kind::Pointer => kids.last().and_then(|k| find_param_list(ast, *k)),
+        Kind::ParenDecl => find_param_list(ast, kids[0]),
+        Kind::ArrayDecl => kids.first().and_then(|k| find_param_list(ast, *k)),
+        Kind::FuncDecl => {
+            if kids.len() == 2 {
+                let inner = kids[0];
+                let mut i = inner;
+                while ast.kind(i) == Kind::ParenDecl {
+                    i = ast.children(i)[0];
+                }
+                if ast.kind(i) == Kind::NameDecl {
+                    return Some(kids[1]);
+                }
+                return find_param_list(ast, inner);
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// An integer literal's value and whether it is unsigned or long, from its suffix.
+pub(crate) fn parse_int(t: &str) -> Option<(u64, bool, u32)> {
+    let s: String = t.chars().filter(|c| *c != '\'').collect();
+    let lower = s.to_ascii_lowercase();
+    let (radix, digits) = if let Some(r) = lower.strip_prefix("0x") {
+        (16, r.to_string())
+    } else if let Some(r) = lower.strip_prefix("0b") {
+        (2, r.to_string())
+    } else if lower.len() > 1 && lower.starts_with('0') {
+        (8, lower[1..].to_string())
+    } else {
+        (10, lower.clone())
+    };
+    let body = digits.trim_end_matches(|c| c == 'u' || c == 'l');
+    let suffix = &digits[body.len()..];
+    let mut v: u64 = 0;
+    for c in body.chars() {
+        v = v.checked_mul(radix as u64)?.checked_add(c.to_digit(radix)? as u64)?;
+    }
+    Some((v, suffix.contains('u'), suffix.matches('l').count() as u32))
+}
+
+pub(crate) fn _unused(_: CFunc, _: Function) {}

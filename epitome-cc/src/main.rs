@@ -29,6 +29,10 @@ fn main() -> ExitCode {
     let mut preprocess = false;
     let mut dump = false;
     let mut syntax_only = false;
+    let mut emit_ir = false;
+    let mut compile_only = false;
+    let mut opt = true;
+    let mut libs: Vec<String> = Vec::new();
     let mut dump_ast = false;
     let mut nostdinc = false;
     let mut args = std::env::args().skip(1);
@@ -40,6 +44,16 @@ fn main() -> ExitCode {
         let a = a.as_str();
         if a == "-E" {
             preprocess = true;
+        } else if a == "-S" || a == "--emit-ir" {
+            emit_ir = true;
+        } else if a == "-c" {
+            compile_only = true;
+        } else if a == "-O0" {
+            opt = false;
+        } else if a.starts_with("-O") {
+            opt = true;
+        } else if a.starts_with("-l") && a.len() > 2 {
+            libs.push(a.to_string());
         } else if a == "-fsyntax-only" {
             syntax_only = true;
         } else if a == "--dump-ast" {
@@ -84,9 +98,7 @@ fn main() -> ExitCode {
         opts.system.clear();
     }
     let Some(input) = input else { return usage("no input file") };
-    if !preprocess && !dump && !syntax_only {
-        return usage("only -E (preprocess) and -fsyntax-only are supported so far");
-    }
+
     let std = opts.std;
     let c23 = opts.std.c23();
     let mut pp = Preprocessor::new(opts);
@@ -112,6 +124,41 @@ fn main() -> ExitCode {
             }
             Err(e) => {
                 eprintln!("{}:{}: error: {}", pp.files.name(e.loc.file), e.loc.line, e.msg);
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if !preprocess && !dump {
+        if pp.has_errors() {
+            return ExitCode::FAILURE;
+        }
+        let ast = match epitome_cc::parse::parse(&toks, std) {
+            Ok(a) => a,
+            Err(e) => {
+                eprintln!("{}:{}: error: {}", pp.files.name(e.loc.file), e.loc.line, e.msg);
+                return ExitCode::FAILURE;
+            }
+        };
+        let mut module = match epitome_cc::lower::lower(&ast, std) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("{}:{}: error: {}", pp.files.name(e.loc.file), e.loc.line, e.msg);
+                return ExitCode::FAILURE;
+            }
+        };
+        if emit_ir {
+            let text = module.to_string();
+            let res = match &output {
+                Some(p) => std::fs::write(p, text),
+                None => std::io::stdout().write_all(text.as_bytes()),
+            };
+            return if res.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+        }
+        let out = output.clone().unwrap_or_else(|| if compile_only { input.with_extension("o") } else { PathBuf::from("a.out") });
+        return match epitome_cc::driver::build(&mut module, &out, opt, compile_only, &libs) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("epitome-cc: {}", e);
                 ExitCode::FAILURE
             }
         };

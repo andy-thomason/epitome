@@ -4710,7 +4710,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
         };
         let self_ty = self_ty.map(|t| if in_impl { receiver(self, t) } else { t });
         // (No `self` to name, in a free function: the resolver has said so.)
-        self.types.insert(deleg, self_ty.unwrap_or_else(|| tcx.error()));
+        if self_ty.is_some() || block.is_some() {
+            self.types.insert(deleg, self_ty.unwrap_or_else(|| tcx.error()));
+        }
         // (A path that did not resolve is said so by the resolver, or by
         // the check of a type's associated function.)
         if !matches!(self.res(path), Some(Res::Def(_))) && ast.child(path, Kind::QSelf).is_none() {

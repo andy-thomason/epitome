@@ -167,3 +167,85 @@ Three agents at once at most: (A) tasks 1+2 (they share expansion code, so one
 agent), (B) tasks 3 then 11, (C) tasks 5 or 8/9/15 (small, independent).
 Later rounds: 4, 7+16, 10, 6 (design note only). Each agent investigates first
 and reports a per-test split before implementing.
+
+## Notes from the macro and const-eval round (feat-macros)
+
+### Task 1, hygiene: how it works today and the per-test split
+
+Local-variable hygiene already exists: `Resolver::ctx_of` gives a token the
+index of the macro body it was written in (by the address of its text, as
+tokens are slices of the source), and `lookup_name` in `resolve/paths.rs`
+matches a local only in the same context, falling back to the macro's
+definition site. What was missing was hygiene of items and of associated
+items in macros 2.0 (`macro`, which is opaque by default).
+
+Done: an item whose name was written in an opaque macro 2.0's body is seen
+only by names written in that body (`lookup_in`, `resolve/mod.rs`);
+`#[rustc_macro_transparency = "opaque"]` counts as opaque; a path that
+falls back from the macro's definition site to the call site no longer sees
+the call site's prelude (`#[no_implicit_prelude]`); a lifetime parameter is
+hygienic only in an opaque macro (`duplicate_lifetimes`); an impl item and a
+trait item written in different opaque macros are different members
+(`assoc_item_ctxt`, the check is asymmetric: a trait item with a call-site
+name matches any).
+
+Fixed: `hygiene/arguments`, `rustc-macro-transparency`, `duplicate_lifetimes`,
+`cross-crate-name-hiding`, `cross-crate-name-hiding-2`.
+
+Left, with the reason:
+- `globs`: recursion limit while expanding (`n!(f)` defining `macro n`
+  inside itself), then glob hygiene.
+- `extern-prelude-from-opaque-fail*`: `extern crate` in an opaque macro adds
+  to the extern prelude only for names of the same context.
+- `privacy-early`: `use f as g` in a macro 2.0 body must resolve at the
+  definition site (imports do not use `def_site_module`), then E0364.
+- `nested_macro_privacy`, `macros/private-struct-member-macro-access-25386`:
+  a macro 2.0 defined by another macro's expansion has its body in the outer
+  macro's text, so `def_site` (by address range) gives the outer macro's
+  module, not the module the inner macro is defined in. Needs a real syntax
+  context per expansion (a table beside `Ast::origin`), not address ranges.
+- `no_implicit_prelude`: E0433 now reported; E0599 (`().clone()`) needs the
+  traits in scope computed per macro body, not per fn (`in_scope`).
+- `cross-crate-glob-hygiene`, `delegation/*-self-hygiene`,
+  `macros/metavar-expressions/concat-hygiene`: not triaged further
+  (`${concat}` must make a hygienic ident of the first piece's context).
+
+### Task 2, macro-argument checks
+
+The "as written" pass of `gate_diagnostics` (`typeck/gates.rs`, `forms`)
+now parses the arguments of every macro call (as items, else a type, else an
+expression) and gates the syntax found, whatever the macro does with them.
+Fixes `generic-const-items/feature-gate-generic_const_items`. The
+per-test split of the 13 `macros/` and 20 `proc-macro/` failures:
+- cheap, done: `repeated-macro-expansion-error` (a fault in a macro called
+  twice is two errors: the dedup in `typeck_diagnostics` is per node now);
+  `issue-118048` and `macro-span-issue-116502` need one E0121 per `_`
+  (was one per signature; generic defaults and where clauses are covered).
+- needs the stable-attribute tables for macros (`macro-stability`,
+  `macro-attr-feature-gate-cross-crate`, `expand-to-unstable`).
+- needs paths in built-in macro arguments resolved (`builtin-std-paths-fail`,
+  `meta-item-absolute-path`).
+- needs a trailing empty macro statement to type as `()`
+  (`empty-trailing-stmt`).
+- all of `proc-macro/` needs a proc-macro host that runs; not attempted.
+
+### Task 3, E0080 split (127 tests that expect it)
+
+By the first line of the expected message: arithmetic overflow 11 (+2
+negation, 2 shifts), static cycles 8, `unreachable` 7, size too big for the
+target 6, uninitialised memory read 6, writes into another static or
+read-only memory 8, explicit panics 12, non-const call 6, pointer to integer
+5, extern and thread-local statics 4, out-of-bounds 5, allocation errors
+10, validity of values (bool, enum, `NonNull`, references, wide pointers)
+about 25 and `TypeId` transmutes 5.
+Cheap, done in `lower/body.rs`, `lower/intrinsic.rs`, `lower/image.rs`:
+`unchecked_add/sub/mul/shl/shr` overflow, `unchecked_div/rem` by zero and
+`MIN / -1`, `ctlz_nonzero(0)`/`cttz_nonzero(0)`; `-128i8` is a literal, not
+a negation that overflows; an error is said once, at the first constant
+(a constant that reads another failed one, `const D: i8 = 50 - A`, no longer
+reports its own: `lower/eval.rs`).
+Not cheap: everything about validity needs a value validator over the
+interpreter's memory (`image.rs` has no types); pointer provenance needs
+byte-level pointer fragments; `static` mutation rules need to know which
+allocation is a static; `size too big` needs the layout error surfaced as
+E0080 from `[0u8; !0usize]` inside a const.

@@ -6,7 +6,7 @@
 
 use crate::ast::{Ast, Kind, NodeId};
 use crate::borrowck::Diagnostic;
-use crate::error::ErrorKind;
+use crate::error::{Code, ErrorKind};
 use crate::hash::{FastMap, FastSet};
 use crate::resolve::{DefId, DefKind, Res, Resolver};
 use crate::session::{ParsedCrate, Session, has_attribute};
@@ -100,7 +100,7 @@ impl<'s> Check<'_, 's> {
                 Kind::LifetimeParam => {
                     if let Some(&l) = ast.children(p).iter().find(|&&c| ast.kind(c) == Kind::Lifetime) {
                         let t = ast.token(l);
-                        self.once(&mut lifetimes, (t.0, self.r.ctx_of(t.0)), l, ErrorKind::ParameterTwice);
+                        self.once(&mut lifetimes, (t.0, if self.r.in_opaque_body(t.0) { self.r.ctx_of(t.0) } else { 0 }), l, ErrorKind::ParameterTwice);
                     }
                 }
                 _ => {
@@ -168,9 +168,25 @@ impl<'s> Check<'_, 's> {
             Kind::Const | Kind::Static | Kind::TypeAlias | Kind::Impl | Kind::FieldDef | Kind::TupleField => {
                 types.extend(ast.children(n).iter().copied().filter(|&t| crate::lower::is_type(ast.kind(t)) || ast.kind(t) == Kind::ImplTrait))
             }
+            Kind::Struct | Kind::Enum | Kind::Union => {}
             _ => return,
         }
-        if let Some(hole) = types.iter().find_map(|&t| self.hole(t)) {
+        // (Each `_`: a macro's type used twice is two errors.)
+        let mut holes: Vec<NodeId> = types.iter().filter_map(|&t| self.hole(t)).collect();
+        // A struct, enum, union or alias: the parameters' defaults and the
+        // bounds too.
+        if matches!(ast.kind(n), Kind::Struct | Kind::Enum | Kind::Union | Kind::TypeAlias) {
+            holes.extend(ast.children(n).iter().filter(|&&c| matches!(ast.kind(c), Kind::Generics | Kind::WhereClause)).filter_map(|&c| self.hole(c)));
+        }
+        // (Those written in the file are one error; those a macro wrote, one each.)
+        let mut written = false;
+        for hole in holes {
+            if ast.is_original(hole) {
+                if written {
+                    continue;
+                }
+                written = true;
+            }
             self.report(hole, ErrorKind::HoleInSignature);
         }
     }
@@ -446,6 +462,11 @@ impl<'s> Check<'_, 's> {
             })
             .collect();
         let mut mine = FastSet::default();
+        // Two names are the same member unless both were written in the
+        // bodies of different opaque macros 2.0 (hygiene of associated items).
+        let r = self.r;
+        let same = |a: &str, b: &str| a == b && !(r.in_opaque_body(a) && r.in_opaque_body(b) && r.ctx_of(a) != r.ctx_of(b));
+        let mut mine_names: Vec<(&str, Kind)> = Vec::new();
         for &m in ast.children(imp) {
             let kind = ast.kind(m);
             if !member(kind) {
@@ -454,6 +475,7 @@ impl<'s> Check<'_, 's> {
             let Some(at) = name_of(ast, m) else { continue };
             let name = ast.token(at).ident_name();
             mine.insert((name, kind));
+            mine_names.push((name, kind));
             // The same numbers of parameters as the trait's.
             if let Some(t) = other
                 .children(def.node)
@@ -489,11 +511,11 @@ impl<'s> Check<'_, 's> {
                     }
                 }
             }
-            if theirs.iter().any(|t| t.0 == name && t.1 == kind) {
+            if theirs.iter().any(|t| same(t.0, name) && t.1 == kind) {
                 continue;
             }
             // Named for a member of another sort, or for none.
-            let why = match (theirs.iter().any(|t| t.0 == name && (t.1 == Kind::TypeAlias) == (kind == Kind::TypeAlias)), kind) {
+            let why = match (theirs.iter().any(|t| same(t.0, name) && (t.1 == Kind::TypeAlias) == (kind == Kind::TypeAlias)), kind) {
                 (true, Kind::Const) => ErrorKind::ConstNotMember,
                 (true, Kind::Fn) => ErrorKind::MethodNotMember,
                 (true, _) => ErrorKind::TypeNotMember,
@@ -504,7 +526,7 @@ impl<'s> Check<'_, 's> {
             self.report(m, why);
         }
         let missing_one = !one_of.is_empty() && !one_of.iter().any(|n| mine.iter().any(|m| m.0 == n.as_str()));
-        if missing_one || theirs.iter().any(|t| t.2 && !mine.contains(&(t.0, t.1))) {
+        if missing_one || theirs.iter().any(|t| t.2 && !mine_names.iter().any(|m| same(t.0, m.0) && m.1 == t.1)) {
             let at = ast.children(imp).iter().copied().find(|&c| !matches!(ast.kind(c), Kind::Attribute | Kind::DocComment)).unwrap_or(imp);
             self.report(at, ErrorKind::MissingMembers);
         }
@@ -638,7 +660,8 @@ impl Session {
             }
         }
         out.sort_by(|a, b| (a.krate, &a.file, a.line, a.col, a.code).cmp(&(b.krate, &b.file, b.line, b.col, b.code)));
-        out.dedup();
+        // (Not the `_`s of a macro's type used twice: each is an error.)
+        out.dedup_by(|a, b| a == b && a.code != Code::E0121);
         out
     }
 }

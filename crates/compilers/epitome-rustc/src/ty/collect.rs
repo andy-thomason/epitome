@@ -481,6 +481,10 @@ fn signature<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, d: DefId) -> Option<SigOut
                 }
             }
             let mut output = output.unwrap_or_else(|| tcx.unit());
+            // A function of an `extern` block is unsafe unless written `safe`.
+            if kind == DefKind::ForeignFn && !ast.children(node).iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == "safe") {
+                unsafety = true;
+            }
             // `async fn`: a call gives a future of its own (as an `async`
             // block, at the function's node) whose output is the declared
             // return type.

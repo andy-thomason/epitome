@@ -339,11 +339,19 @@ fn impl_bounds(tcx: &TyCtxt, env: &Env, out: &mut Vec<Bound>) {
             TyKind::Projection(a, _) => given.iter().find(|g| g.0 == a).map(|g| g.2),
             _ => None,
         };
+        // (The supertraits of a derived `ConstParamTy_` are said at the type's name.)
+        let sup_at = match tcx.kind(i.self_ty) {
+            TyKind::Adt(a, _) if tcx.lang.get("const_param_ty") == Some(&tr.def) && kids(ast, node, |k| k == Kind::Attribute).iter().any(|&x| ast.text(x).contains("automatically_derived")) && env.r.defs[a.0 as usize].krate == k && env.r.defs[a.0 as usize].file == f => {
+                let (_, _, an) = env.at_of(a);
+                ast.child(an, Kind::Name).map_or((k, f, n), |nm| (k, f, nm))
+            }
+            _ => (k, f, n),
+        };
         let mut here = 0u32;
         for p in &tcx.predicates[tr.def.0 as usize] {
             let Pred::Trait(t, b) = p else { continue };
             let found = anchor(*t);
-            let at = found.unwrap_or((k, f, n));
+            let at = found.unwrap_or(sup_at);
             let targs = tcx.tys(b.args).into_iter().map(s).collect();
             // (Each one unmet at the impl itself is an error of its own.)
             let why = if found.is_none() && here > 0 { ErrorKind::TraitAlsoNotImplemented(here) } else { ErrorKind::TraitNotImplemented };
@@ -355,7 +363,7 @@ fn impl_bounds(tcx: &TyCtxt, env: &Env, out: &mut Vec<Bound>) {
             if !tcx.predicates[tr.def.0 as usize].iter().any(|p| matches!(p, Pred::Trait(_, b) if b.def == sup.def)) {
                 // (Each supertrait it lacks is an error of its own, at the one place.)
                 let why = if si == 0 { ErrorKind::TraitNotImplemented } else { ErrorKind::TraitAlsoNotImplemented(si as u32) };
-                out.push(Bound { at: (k, f, n), owner: i.def, ty: i.self_ty, tr: sup.def, args: targs.clone(), why });
+                out.push(Bound { at: sup_at, owner: i.def, ty: i.self_ty, tr: sup.def, args: targs.clone(), why });
             }
             // Its own supertraits too (`Complete: Partial: Copy` wants `T: Copy`).
             let mut work = vec![(sup.def, targs, 0u8)];
@@ -371,7 +379,7 @@ fn impl_bounds(tcx: &TyCtxt, env: &Env, out: &mut Vec<Bound>) {
                 }
                 for sup2 in tcx.traits.get(&d).into_iter().flat_map(|t| &t.supertraits) {
                     let a2: Vec<Ty> = tcx.tys(sup2.args).into_iter().map(|t| subst(tcx, t, &ps, &full)).collect();
-                    out.push(Bound { at: (k, f, n), owner: i.def, ty: i.self_ty, tr: sup2.def, args: a2.clone(), why: ErrorKind::TraitNotImplemented });
+                    out.push(Bound { at: sup_at, owner: i.def, ty: i.self_ty, tr: sup2.def, args: a2.clone(), why: ErrorKind::TraitNotImplemented });
                     work.push((sup2.def, a2, depth + 1));
                 }
             }
@@ -394,6 +402,11 @@ fn impl_bounds(tcx: &TyCtxt, env: &Env, out: &mut Vec<Bound>) {
     }
 }
 
+/// Whether `of` is a supertrait of `tr`, however far up.
+fn supertrait_of(tcx: &TyCtxt, tr: DefId, of: DefId, depth: u32) -> bool {
+    depth < 8 && tcx.traits.get(&tr).is_some_and(|t| t.supertraits.iter().any(|s| s.def == of || supertrait_of(tcx, s.def, of, depth + 1)))
+}
+
 /// E0277 for the bounds no impl or assumption satisfies.
 fn check_bounds<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index<'s>, mut bounds: Vec<Bound>, out: &mut Vec<(u32, u32, NodeId, ErrorKind)>) {
     bounds.sort_by_key(|b| b.owner);
@@ -414,6 +427,10 @@ fn check_bounds<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index<'s>, mut 
             // (Each distinct bound unmet at one place is an error of its own.)
             let key = (b.at, t, b.tr, args, b.why.clone());
             if failed.iter().any(|f| *f == key) {
+                continue;
+            }
+            // (A supertrait of one already unmet there follows from it.)
+            if tcx.impls.iter().any(|x| x.def == b.owner && x.trait_ref.as_ref().is_some_and(|t| tcx.lang.get("const_param_ty") == Some(&t.def))) && failed.iter().any(|f| f.0 == b.at && f.1 == t && f.2 != b.tr && supertrait_of(tcx, f.2, b.tr, 0)) {
                 continue;
             }
             let before = failed.iter().filter(|f| f.0 == b.at && f.1 == t && f.4 == ErrorKind::TraitNotImplemented).count() as u32;

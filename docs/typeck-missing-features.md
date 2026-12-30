@@ -167,3 +167,83 @@ Three agents at once at most: (A) tasks 1+2 (they share expansion code, so one
 agent), (B) tasks 3 then 11, (C) tasks 5 or 8/9/15 (small, independent).
 Later rounds: 4, 7+16, 10, 6 (design note only). Each agent investigates first
 and reports a per-test split before implementing.
+
+## Notes: medium features (branch feat-medium)
+
+### Task 9: unsized const params and `ConstParamTy`
+
+Done:
+- `#[derive(ConstParamTy)]` now writes `impl ConstParamTy_ for T {}` (it was
+  dropped silently). A derived impl's missing supertraits (`StructuralPartialEq`,
+  `Eq`) are said at the type's name, as rustc has them.
+- E0204 for an impl of `ConstParamTy_` (written or derived) for a type with a
+  field that is not `ConstParamTy_`, or for `&T` with such a `T`
+  (`coherence.rs`, `const_param_ty_impl`). A type may be a const parameter's if it is
+  an integer, `bool`, `char`, an array or tuple of such, an ADT with an impl,
+  and with `unsized_const_params` also `str`, slices and shared references.
+  The supertrait E0277s of an impl that is E0204 are not said (`typeck/mod.rs`).
+- E0658 `unsized_const_params` for a const parameter whose type is a
+  reference, slice or `str` (also through a local alias) when only
+  `adt_const_params` is on (`gates.rs`); the library's `implied_by` pairs
+  (`unsized_const_params` => `const_param_ty_trait`, `adt_const_params` =>
+  `min_adt_const_params`) enable the gate they imply.
+- A const item of slice type written as an array (`const V: [u32] = [0; 4]`)
+  says E0308 (the size error was already there); `[x; n]` where a slice is
+  wanted takes the element type from it.
+- E0277 for a const item of unsized type named as a generic const argument.
+
+Fixed tests (typeck todo): const_param_ty_bad, const_param_ty_impl_bad_field,
+const_param_ty_impl_no_structural_eq, nested_bad_const_param_ty,
+reference_pointee_is_const_param-1 and -2, unsized-anon-const-func-err,
+unsized-anon-const-struct-err, transmute-const-param-static-reference
+(`#adt_const_params`); `fn/issue-39259` also cleared. `unsized-anon-const-err-1`
+is down to one missing E0308 (the inner `[0; 4]` against `&u32` in
+`[[0; 4]; 4]`: the elements are expected `&u32` but no second error comes).
+
+Skipped: `unsized_field-1` (needs `aux-crate` in the CLI; the harness may pass),
+`unsizing-wfcheck-issue-126272` (needs `dyn` in a field type of a const param
+ADT, with the `Eq` of the derive on `Bar<dyn Debug>` failing: Sized and
+trait-bound errors from derived bodies), `const_param_ty_unchecked-unsupported`,
+`transmutable-ice-110969`, `size_of-dyn-trait-2/-3` (both need
+`generic_const_exprs`: `size_of::<dyn Send>()` in an impl header and a
+`where [u8; size_of::<T>() + 1]:` bound).
+
+### Task 15: trait-ambiguity reporting
+
+An obligation `closure: LocalTrait` where the trait has no impl whose self type
+could be a closure (and no blanket impl) is now certainly unmet whatever the
+closure's parameter types are (`obligations.rs`, `unmet_bound`: head `Closure`),
+so E0277 is said and E0282 is not. This gave the E0277 of
+`traits/explicit-reference-cast-unrelated-leaf` (one of its two; the second
+`for<'a> _: From<<closure as Output<'a>>::Type>` needs a bound with an
+unresolvable projection to count). Not done: `methods/filter-relevant-fn-bounds`
+(E0277 at the `where` clause for `<F as Output<'a>>::Type` with no `F: Output`,
+and the `FnOnce` closure mismatch), `const-generics/occurs-check/unused-substs-1`
+(`A<_>: Bar<_>` against an impl for `A<{6+1}>`: rustc's occurs check makes this
+unsatisfied, not ambiguous), `traits/explicit-reference-cast` (no error at all:
+`ToolA: From<&PathBuf>` with two other `From` impls is not judged).
+
+### Task 10: specialization and coherence
+
+Done:
+- `default impl`s are in no trait index (they are no impl of the trait), so
+  nothing overlapped them. Coherence now also checks every impl against the
+  `default impl`s of its trait (`default-impl-coherence-overlap-issue-77026`).
+- A `const impl` is not specialized by an impl that is not const: still E0119
+  (`specializing-constness`, `const-default-impl-non-const-specialized-impl`
+  in both revisions), and `overlap-const-with-nonconst` (both revisions) and
+  the first line of `const-default-bound-non-const-specialized-bound`.
+- An impl whose header has a projection that cannot be normalized
+  (`Trait<<T as Iterator>::Item> for T` with no `T: Iterator`) is not a
+  specialization of anything (`issue-45814#current`; the `#negative` revision
+  still fails).
+
+Skipped: `specialization-overlap-hygiene` (needs macro 2.0 hygiene, task 1),
+`overlap-due-to-unsatisfied-const-bound` (`type const` associated items),
+`bad-const-wf-doesnt-specialize` (const parameters of different types should
+not unify but still overlap), the `default`-item normalisation tests
+(`default-type-normalize-issue-50318`, `specialization-default-types`,
+`specialization-default-projection`: they need `default` associated types to
+stay opaque to normalisation, a trait-solver change), `issue-44861`,
+`issue-59435`, `issue-79224`, `specialize_on_type_error`, and
+`negative-impls/ambiguity-cause#negative_coherence`.

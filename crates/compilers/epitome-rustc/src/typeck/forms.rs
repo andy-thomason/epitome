@@ -277,6 +277,24 @@ impl<'s> Walk<'_, 's> {
             for a in wrong.into_iter().take(1) {
                 self.report(a, ErrorKind::ArgumentOrder);
             }
+            // A constant of a type with no size, as an argument.
+            for (a, &p) in ast.children(g).iter().copied().filter(|&a| !matches!(ast.kind(a), Kind::Lifetime | Kind::AssocConstraint)).zip(&params) {
+                if p != Kind::ConstParam {
+                    continue;
+                }
+                let path = match ast.kind(a) {
+                    Kind::PathType => ast.child(a, Kind::Path),
+                    Kind::PathExpr => ast.child(a, Kind::Path),
+                    _ => None,
+                };
+                if let Some(q) = path
+                    && let Some(&Res::Def(c)) = self.r.res_of(self.k as usize, self.f as usize, q)
+                    && self.r.defs[c.0 as usize].kind == DefKind::Const
+                    && self.tcx.type_of(c).is_some_and(|t| self.shapeless(t, 0))
+                {
+                    self.report(a, ErrorKind::SizeUnknown);
+                }
+            }
         }
     }
 

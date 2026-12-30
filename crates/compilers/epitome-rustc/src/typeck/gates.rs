@@ -363,6 +363,31 @@ impl Walk<'_, '_> {
         }
     }
 
+    /// Whether the type `t` (through the aliases written in this crate) is a
+    /// reference, a slice or `str`.
+    fn unsized_param_type(&self, ast: &Ast, t: NodeId, depth: u32) -> bool {
+        match ast.kind(t) {
+            Kind::RefType | Kind::SliceType => true,
+            Kind::PathType if depth < 6 => {
+                let Some(p) = ast.child(t, Kind::Path) else { return false };
+                if ast.text(p) == "str" {
+                    return true;
+                }
+                match self.r.res_of(self.k as usize, self.f as usize, p) {
+                    Some(&Res::Def(d)) if self.r.defs[d.0 as usize].kind == DefKind::TypeAlias && self.r.defs[d.0 as usize].krate == self.k => {
+                        let def = &self.r.defs[d.0 as usize];
+                        if def.file != self.f {
+                            return false;
+                        }
+                        ast.children(def.node).iter().copied().find(|&c| crate::lower::is_type(ast.kind(c))).is_some_and(|a| self.unsized_param_type(ast, a, depth + 1))
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
     fn walk(&mut self, n: NodeId, parent: Kind) {
         let own = own_unstable(&self.crates[self.k as usize].files[self.f as usize].ast, n);
         let pushed = own.is_some();
@@ -399,6 +424,17 @@ impl Walk<'_, '_> {
         if kind == Kind::AttrExpr && matches!(parent, Kind::ArrayType | Kind::MatchArm | Kind::LetStmt) && ast.is_original(n) && !self.enabled.contains("stmt_expr_attributes") {
             let d = self.session.diagnostic_at(ast, n, self.k, ErrorKind::Unstable);
             self.out.push(d);
+        }
+        // A const parameter of a type that is a reference, slice or `str`
+        // (as `adt_const_params` allows) needs `unsized_const_params`.
+        if kind == Kind::ConstParam
+            && ast.is_original(n)
+            && self.enabled.contains("adt_const_params")
+            && !self.enabled.contains("unsized_const_params")
+            && let Some(t) = ast.children(n).iter().copied().find(|&c| crate::lower::is_type(ast.kind(c)))
+            && self.unsized_param_type(ast, t, 0)
+        {
+            self.out.push(self.session.diagnostic_at(ast, t, self.k, ErrorKind::Unstable));
         }
         // `macro_rules!` with `attr` or `derive` rules.
         if kind == Kind::MacroRules && ast.is_original(n) {
@@ -643,6 +679,12 @@ impl Session {
                     if ast.kind(a) == Kind::InnerAttribute && ast.child(a, Kind::Path).is_some_and(|p| ast.text(p) == "feature") {
                         enabled.extend(words(ast, a));
                     }
+                }
+            }
+            // (A feature the library says another one implies: `implied_by`.)
+            for (feature, implied) in [("unsized_const_params", "const_param_ty_trait"), ("adt_const_params", "min_adt_const_params")] {
+                if enabled.contains(feature) {
+                    enabled.insert(implied);
                 }
             }
             // (The library's own crates play by other rules.)

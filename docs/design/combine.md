@@ -3,9 +3,9 @@
 The combiner rewrites instructions into simpler equivalents: `add(x, 0)`
 becomes `x`, `add(x, x)` becomes `shl(x, 1)`, `add(sub(x, 1), 1)` becomes
 `x`. The rewrites are rules in a small language, kept in
-`opt/rules/combine.rules`, and a discrimination tree finds the rules that
+`crates/opt/rules/combine.rules`, and a discrimination tree finds the rules that
 match an instruction without trying them one by one. The code is in
-`opt/src/combine/`. For sources and status labels, see the
+`crates/opt/src/combine/`. For sources and status labels, see the
 [index](README.md).
 
 The design is meant to grow beyond arithmetic to loads and stores, control
@@ -347,7 +347,7 @@ table at that type, as `has_shuffle` asks for shuffles, and when it
 removes at least one instruction. It is an elective change (autochop).
 
 **Done (7 November 2026), in the code generator** rather than here,
-since only it knows the description: `codegen/src/bitfn3.rs`, run in
+since only it knows the description: `crates/codegen/src/bitfn3.rs`, run in
 `prepare` after legalisation (so at legal widths). Trees are gathered
 from each block's last operation back, so a root is met before its
 operands. An operation with other uses may be taken in (computed again
@@ -367,7 +367,7 @@ rest of AVX-512's mask selection. On AArch64, SVE2's entries each give
 their fixed table; a table with no entry is not formed, so nothing needs
 expanding back. (The AArch64 description has no SVE2 entries yet.)
 
-**Checking.** `codegen/tests/avx512.rs`: 32 random trees of the bitwise
+**Checking.** `crates/codegen/tests/avx512.rs`: 32 random trees of the bitwise
 operations over three leaves, at 128, 256 and 512 bits and lanes of each
 width, and the full adder, each built by us and by clang and run on the
 same inputs (each must be `vpternlog` and nothing else); and every one of
@@ -478,7 +478,7 @@ them for the module.
 
 ## 4. Checking the rules
 
-`opt/tests/combine_rules.rs` checks every rule by brute force. It
+`crates/opt/tests/combine_rules.rs` checks every rule by brute force. It
 evaluates the pattern and the replacement with the folding code, which
 follows the LangRef: shifts by the width or more give poison, division by
 zero and signed overflow in division are undefined behaviour, and so on.
@@ -510,7 +510,7 @@ into `and`) need care. None of the standard rules do this.
 The combiner reads constants and types on every instruction it visits.
 With the tables behind a read-write lock, every read was an atomic update
 of the lock's cache line, and eight threads ran slower than one. The
-tables (`opt/src/table.rs`) are now frozen at the start of a phase, so
+tables (`crates/opt/src/table.rs`) are now frozen at the start of a phase, so
 existing entries are read with no synchronisation. Entries added during
 the phase go into an append-only list whose entries never move, so they are
 read without a lock too, and only adding an entry takes a lock.

@@ -1,5 +1,5 @@
 ; The RISC-V RV64 description: RV64I, the base integer instructions. Written by gen_riscv64.py; the
-; conventions are those of codegen/targets/aarch64/00-base.ll.
+; conventions are those of crates/codegen/targets/aarch64/00-base.ll.
 
 define i64 @ADD(i64 "reg"="x" %n, i64 "reg"="x" %m) "enc"="0000000 m:5 n:5 000 d:5 0110011" "asm"="add {d}, {n}, {m}" "role"="add" {
   %r = add i64 %n, %m

@@ -1,5 +1,5 @@
 ; x86-64's calling convention: the System V x86-64 psABI's. The properties
-; are those of codegen/targets/aarch64/70-abi.ll.
+; are those of crates/codegen/targets/aarch64/70-abi.ll.
 ;
 ; Integers and pointers in rdi, rsi, rdx, rcx, r8, r9, and back in rax and
 ; rdx; floating-point values in xmm0-xmm7, back in xmm0 and xmm1. The call

@@ -5,7 +5,7 @@ Arm publishes the A-profile architecture as JSON (AARCHMRS, the open-source
 package, under the BSD 3-clause license), from the A-Profile Architecture
 Exploration Tools downloads at developer.arm.com. Download it and run:
 
-    python3 codegen/targets/aarch64/check_mrs.py path/to/Instructions.json [--missing]
+    python3 crates/codegen/targets/aarch64/check_mrs.py path/to/Instructions.json [--missing]
 
 Each entry's encoding (its literal bits, from "enc") must lie inside one of
 Arm's A64 encodings: its literal bits must include that encoding's fixed

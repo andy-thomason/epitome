@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-/// The IceStorm commit `sv/tools/ice40_asc_check.py` builds.
+/// The IceStorm commit `crates/compilers/sv/tools/ice40_asc_check.py` builds.
 pub const ICESTORM_COMMIT: &str = "00da9c3e6ceff056248e3451dd6fd3210d6ceec9";
 
 #[derive(Clone, Debug)]

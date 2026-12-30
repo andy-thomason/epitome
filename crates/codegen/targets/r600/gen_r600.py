@@ -14,7 +14,7 @@ back end writes (`llc -mtriple=r600 -mcpu=cypress`), which has no
 assembler of its own to compare with; tests/r600.rs checks these entries
 against the encodings llc prints beside its assembly.
 
-    python3 codegen/targets/r600/gen_r600.py
+    python3 crates/codegen/targets/r600/gen_r600.py
 """
 import os
 

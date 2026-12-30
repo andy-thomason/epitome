@@ -1,4 +1,4 @@
-//! The iCESugar's RV32I computer (`sv/arch/ice40-up5k/flow/rv32i.sv`):
+//! The iCESugar's RV32I computer (`crates/compilers/sv/arch/ice40-up5k/flow/rv32i.sv`):
 //! assembles its program, `rv32i_demo.s`, into `rv32i_demo.svh`, and runs
 //! it on the emulator with the lines given (or a few of its own; the first
 //! starts it), printing what the board should send.

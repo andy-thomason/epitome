@@ -1,4 +1,4 @@
-"""The expected outputs for `mlir/tests/torch.rs`, computed by PyTorch.
+"""The expected outputs for `crates/mlir/tests/torch.rs`, computed by PyTorch.
 
 Each model is the one `docs/mlir/examples/pytorch/export.py` exported, with
 its weights read back from the exported `.torch.mlir` file, run on the

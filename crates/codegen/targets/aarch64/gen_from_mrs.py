@@ -5,7 +5,7 @@ Arm publishes the A-profile architecture as JSON (AARCHMRS, the open-source
 package, under the BSD 3-clause license), from the A-Profile Architecture
 Exploration Tools downloads at developer.arm.com. Download it and run:
 
-    python3 codegen/targets/aarch64/gen_from_mrs.py path/to/Instructions.json
+    python3 crates/codegen/targets/aarch64/gen_from_mrs.py path/to/Instructions.json
 
 For each entry in ENTRIES below, the bit layout is taken from Arm's
 encoding of that name: which bits are fixed, and which belong to which

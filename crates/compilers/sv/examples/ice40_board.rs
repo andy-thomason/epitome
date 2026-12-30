@@ -1,6 +1,6 @@
 //! Runs the board experiments (`epitome_sv::arch::ice40::board`) on an
 //! iCESugar-nano, and records what it did in
-//! `sv/arch/ice40-lp1k/record-board.txt`.
+//! `crates/compilers/sv/arch/ice40-lp1k/record-board.txt`.
 //!
 //!     cargo run --release -p epitome-sv --example ice40_board -- [--install] [--only NAME|PREFIX*]
 //!

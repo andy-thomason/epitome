@@ -216,7 +216,7 @@ The tree follows the Rust Reference's grammar:
   the rule that a block-like expression ends a statement without `;`.
 
 The parser is hand-written recursive descent, building with a node stack
-(`mark` / `finish(mark, kind)`), as `sv/src/parse` does. The first error
+(`mark` / `finish(mark, kind)`), as `crates/compilers/sv/src/parse` does. The first error
 stops the parse. Where a fixed lookahead is not enough (a parameter that
 is `pattern: Type` or only a `Type`; a generic argument that is `Item =
 T` or a type) it tries one reading and backs up.
@@ -1264,7 +1264,7 @@ Getting `core` through the code generator needed, besides `--lib`:
   function's intrinsics need (`aesdec` needs `aes`).
 - The calls of LLVM intrinsics of vectors not lowered, as above.
 - x86-64 entries for the intrinsics `core::arch` uses that the generated
-  ones lack (`codegen/targets/x86_64/11-intrinsics.ll`): `crc32`,
+  ones lack (`crates/codegen/targets/x86_64/11-intrinsics.ll`): `crc32`,
   `fxsave` and `fxrstor`, `xbegin` and `xtest`, and `movrs` (as a plain
   load) and `prefetchrs` (as nothing), which are newer than the
   `llvm-mc` the encodings are checked with.
@@ -1485,7 +1485,7 @@ What a program with `std` needs beyond its code:
 - **Unwinding.** `std` gets `panic_unwind`, which raises the exception
   with `_Unwind_RaiseException` and finds the handlers with `std`'s own
   `rust_eh_personality` (pure Rust, reading the tables the code generator
-  writes: the Itanium LSDA of `codegen/src/eh.rs` and the CFI of
+  writes: the Itanium LSDA of `crates/codegen/src/eh.rs` and the CFI of
   `unwind.rs`). In the lowering (`lower/drop.rs`, "unwinding"):
   - Every call made with something to drop is an `invoke` whose unwind
     edge is a *cleanup pad*: one per set of live roots, which lands, drops
@@ -1506,7 +1506,7 @@ What a program with `std` needs beyond its code:
     is a landing pad catching everything, which calls the catch function
     with the exception.
   - The proc-macro JIT hosts unwind too, on x86-64 Linux: the loader
-    (`codegen/src/load.rs`) loads the unwind and exception tables and
+    (`crates/codegen/src/load.rs`) loads the unwind and exception tables and
     registers them with libgcc's `__register_frame`, the host is built
     with `panic_unwind`, and its entry point catches a panic and returns a
     status (the macro is then an error, its guards dropped). Elsewhere a
@@ -1772,7 +1772,7 @@ is plain `std` threads.
 - **Expansion:** `-Zunpretty=expanded` from the real rustc (run as a
   program) against our `--pretty` after expansion, compared as token
   streams.
-- **Run tests:** programs in `epitome-rustc/tests/run/`, compiled by
+- **Run tests:** programs in `crates/compilers/epitome-rustc/tests/run/`, compiled by
   both rustc and us and run; the outputs must match (section 8.4).
 - **rustc's UI tests:** `tests/ui_check_pass.rs` takes the `check-pass`
   tests of rust-lang/rust's `tests/ui` (programs rustc accepts; used as

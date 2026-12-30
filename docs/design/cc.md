@@ -23,7 +23,7 @@ in a small crate that both depend on.
 | Piece | Verdict |
 |---|---|
 | `epitome-ir`, `-opt`, `-codegen` | Reuse as they are. Most of the shared value is here. |
-| `epitome_ir::layout::DataLayout` (`struct_layout`, `alloc_size`, alignment) | Use for C struct layout. `epitome-rustc/src/layout.rs` (981 lines) imports `ty`, `resolve`, `typeck` and `consteval`, so it cannot be reused. |
+| `epitome_ir::layout::DataLayout` (`struct_layout`, `alloc_size`, alignment) | Use for C struct layout. `crates/compilers/epitome-rustc/src/layout.rs` (981 lines) imports `ty`, `resolve`, `typeck` and `consteval`, so it cannot be reused. |
 | `hash.rs`, `intern.rs`, `pool.rs` (about 325 lines) | Neutral. Move to the shared crate. |
 | `source.rs`, `error.rs` (about 1,030 lines) | Share the diagnostic and source-map types. Leave behind the Rust error codes, which are most of `error.rs`. |
 | `lexer.rs` (651 lines) | Not reusable. It has Rust editions, lifetimes and raw strings. C needs digraphs, header names, preprocessing numbers and encoding prefixes. |

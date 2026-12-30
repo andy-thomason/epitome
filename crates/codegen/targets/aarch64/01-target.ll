@@ -1,5 +1,5 @@
 ; The AArch64 description: the machine as a whole. The conventions are in
-; 00-base.ll, and the forms of these lists in codegen/src/machine.rs.
+; 00-base.ll, and the forms of these lists in crates/codegen/src/machine.rs.
 
 ; ===========================================================================
 ; Registers: for each class, the names of its registers in number order.

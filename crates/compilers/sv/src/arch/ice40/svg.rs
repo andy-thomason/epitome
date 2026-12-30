@@ -166,7 +166,7 @@ pub fn render_svg(d: &Device, db: &Chipdb, sem: &Semantics, opts: &SvgOptions) -
     writeln!(s, r#"<rect class="bg" width="{width}" height="{height}"/>"#).unwrap();
     let name = p.map_or("iCE40".to_string(), |p| format!("{} ({}, {})", p.name, p.package, p.board));
     writeln!(s, r#"<text class="h1" x="{MARGIN}" y="30">{}</text>"#, esc(&name)).unwrap();
-    let caption = opts.caption.clone().unwrap_or_else(|| format!("{} x {} tiles, from epitome-sv's description (sv/arch)", d.width, d.height));
+    let caption = opts.caption.clone().unwrap_or_else(|| format!("{} x {} tiles, from epitome-sv's description (crates/compilers/sv/arch)", d.width, d.height));
     writeln!(s, r#"<text class="h2" x="{MARGIN}" y="46">{}</text>"#, esc(&caption)).unwrap();
 
     // Pins, by I/O tile and pad.

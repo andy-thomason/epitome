@@ -5,7 +5,7 @@ before this load" is an edge to follow rather than a search. It is the
 analysis that dead-store elimination, load forwarding across blocks,
 `memcpyopt`, and `licm` for loads need. The plan is for the combiner to
 match on these edges, as on any other operand (see [combines](combine.md)).
-The code is in `opt/src/memssa.rs`. The form follows LLVM's
+The code is in `crates/opt/src/memssa.rs`. The form follows LLVM's
 [MemorySSA](https://llvm.org/docs/MemorySSA.html) document. For sources and
 status labels, see the [index](README.md).
 
@@ -128,7 +128,7 @@ there first, the answers would depend on timing.
 
 ## 4. Checks
 
-`opt/tests/memssa.rs`:
+`crates/opt/tests/memssa.rs`:
 
 - **Soundness, by brute force.** For every load and store, a search
   backwards over the CFG, which knows nothing of memory SSA, follows every

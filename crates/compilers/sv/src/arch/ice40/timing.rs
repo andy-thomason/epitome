@@ -51,7 +51,7 @@ impl Model {
 
     pub fn to_record(&self) -> String {
         format!(
-            "# What the timing experiments on the board found (sv/src/arch/ice40/timing.rs), in ns.\n# {}\nlut {:.4}\nhop {:.4}\ncarry {:.4}\nram {:.4}\n",
+            "# What the timing experiments on the board found (crates/compilers/sv/src/arch/ice40/timing.rs), in ns.\n# {}\nlut {:.4}\nhop {:.4}\ncarry {:.4}\nram {:.4}\n",
             self.source, self.lut, self.hop, self.carry, self.ram
         )
     }

@@ -1,9 +1,9 @@
 {
 "device": {"part": "iCE40UP5K", "package": "SG48", "board": "iCESugar", "asc_device": "5k", "width": 26, "height": 32},
 "sources": {
-  "experiment": "icepack (IceStorm 00da9c3e6cef) run as a black box: sv/src/arch/ice40/experiment.rs",
-  "icebox": "icebox_vlog and icebox_explain (pinned IceStorm commit) run as black boxes: sv/src/arch/ice40/icebox.rs",
-  "chipdb": "IceStorm's chip database, a data file made by icebox_chipdb (pinned IceStorm commit) run as a black box: sv/src/arch/ice40/chipdb.rs",
+  "experiment": "icepack (IceStorm 00da9c3e6cef) run as a black box: crates/compilers/sv/src/arch/ice40/experiment.rs",
+  "icebox": "icebox_vlog and icebox_explain (pinned IceStorm commit) run as black boxes: crates/compilers/sv/src/arch/ice40/icebox.rs",
+  "chipdb": "IceStorm's chip database, a data file made by icebox_chipdb (pinned IceStorm commit) run as a black box: crates/compilers/sv/src/arch/ice40/chipdb.rs",
   "datasheet": "Lattice iCE40 UltraPlus Family Data Sheet, FPGA-DS-02008, Table 1.1 and section 2"
 },
 "resources": [

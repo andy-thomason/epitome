@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Writes x86-avx512.mlir: matrix kernels for x86-64 with AVX-512 and
-AVX512-BF16, data for `mlir/src/linalg_kernels.rs`
+AVX512-BF16, data for `crates/mlir/src/linalg_kernels.rs`
 (`--pass=linalg-to-kernels=x86-avx512`). The kernels differ only in how
 many rows of C one call computes, so they are written from one template.
 
@@ -179,7 +179,7 @@ def matmul_bf16(rows, zeroed=False):
 
 def main():
     sys.stdout.write("""// Kernels for x86-64 with AVX-512 and AVX512-BF16: data for
-// `mlir/src/linalg_kernels.rs` (`--pass=linalg-to-kernels=x86-avx512`).
+// `crates/mlir/src/linalg_kernels.rs` (`--pass=linalg-to-kernels=x86-avx512`).
 // Written by gen_x86_avx512.py; do not edit. See aarch64-sme.mlir for what
 // an `epitome.kernel` says and the arguments its function takes.
 //

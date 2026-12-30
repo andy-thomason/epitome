@@ -1,5 +1,5 @@
 ; The RISC-V RV64 description: the M extension, multiplication and division. Written by gen_riscv64.py; the
-; conventions are those of codegen/targets/aarch64/00-base.ll.
+; conventions are those of crates/codegen/targets/aarch64/00-base.ll.
 
 define i64 @MUL(i64 "reg"="x" %n, i64 "reg"="x" %m) "enc"="0000001 m:5 n:5 000 d:5 0110011" "asm"="mul {d}, {n}, {m}" "feature"="m" {
   %r = mul i64 %n, %m

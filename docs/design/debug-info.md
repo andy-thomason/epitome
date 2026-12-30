@@ -15,7 +15,7 @@ arguments as a plain list of metadata references.
 That is enough to read clang's output and print it back exactly, including
 LLVM's numbering. The rules in
 [observed behaviour](../llvm-ir/08-observed-behaviour.md) are implemented in
-`ir/src/metadata.rs`. Nothing looks inside a node, though:
+`crates/ir/src/metadata.rs`. Nothing looks inside a node, though:
 
 - An unknown field name, a missing required field, a repeated field, or a
   value of the wrong kind (`line: "x"`) is accepted.
@@ -125,7 +125,7 @@ and so will we.
 | # | Step | Done when |
 | --- | --- | --- |
 | 1 | Read Source Level Debugging. Add a debug-info chapter to `docs/llvm-ir/` covering every node, field, flag, `DW_OP` and record. | Every field of every kind is listed with its meaning, or marked **Not documented**. |
-| 2 | Probe clang for each kind: field print order, which defaults are always printed, which fields are required, which errors are fatal and which are warnings. Record results in the observed-behaviour chapter. | A golden pair (input and clang output) for every kind in `ir/tests/metadata/`. |
+| 2 | Probe clang for each kind: field print order, which defaults are always printed, which fields are required, which errors are fatal and which are warnings. Record results in the observed-behaviour chapter. | A golden pair (input and clang output) for every kind in `crates/ir/tests/metadata/`. |
 | 3 | Typed model, parser and printer. | The corpus and golden tests still match clang exactly. Hand-written fields in any order print in LLVM's order. |
 | 4 | DWARF constant and flag enums, `DW_OP` table with operand counts. | Unknown names are parse errors with positions. |
 | 5 | Typed debug records. | `#dbg_assign` with the wrong argument kinds is an error. |

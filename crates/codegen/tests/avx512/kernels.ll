@@ -1936,7 +1936,7 @@ define void @novl_selects_v8i32(ptr %a, ptr %b, ptr %o) #2 {
   ret void
 }
 
-; Chains of bitwise logic over three values (codegen/src/bitfn3.rs): random
+; Chains of bitwise logic over three values (crates/codegen/src/bitfn3.rs): random
 ; trees of and, or, xor and not, each made one vpternlog; and the full
 ; adder, whose a ^ b two trees share.
 define void @ternlog0(ptr %pa, ptr %pb, ptr %pc, ptr %o) #0 {

@@ -1781,7 +1781,7 @@ def ternary_logic():
     """vpternlogd and vpternlogq: any function of three bits, its truth
     table the immediate, as the code generator's own intrinsic
     llvm.epitome.bitfn3 (docs/design/combine.md, "Three-input bit
-    functions"; codegen/src/bitfn3.rs makes them). Bit k of the table is
+    functions"; crates/codegen/src/bitfn3.rs makes them). Bit k of the table is
     the value where the inputs are bits k of 0xf0, 0xcc and 0xaa: the
     first operand is also the destination. At 512 bits, and with avx512vl
     at 128 and 256. (Doublewords' for any lanes but quadwords, which are
@@ -2075,7 +2075,7 @@ def intrinsics():
 
 def main():
     out.append("""; x86-64's integer instructions for selection. Written by gen_sel.py; do
-; not edit. The conventions are those of codegen/targets/aarch64/00-base.ll,
+; not edit. The conventions are those of crates/codegen/targets/aarch64/00-base.ll,
 ; and docs/design/x86.md has the plan.
 """)
     alu()

@@ -1,5 +1,5 @@
 ; The RISC-V RV64 description: the F and D extensions, floating point. Written by gen_riscv64.py; the
-; conventions are those of codegen/targets/aarch64/00-base.ll.
+; conventions are those of crates/codegen/targets/aarch64/00-base.ll.
 
 define double @FADDD(double "reg"="d" %n, double "reg"="d" %m) "enc"="0000001 m:5 n:5 111 d:5 1010011" "asm"="fadd.d {d}, {n}, {m}" "feature"="d" {
   %r = fadd double %n, %m

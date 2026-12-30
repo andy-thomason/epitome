@@ -166,8 +166,8 @@ pipeline is ours to design.
 
 ### Block placement
 
-Blocks are placed after allocation and frames (`codegen/src/layout.rs`),
-from what the IR says about which are rarely run (`codegen/src/cold.rs`,
+Blocks are placed after allocation and frames (`crates/codegen/src/layout.rs`),
+from what the IR says about which are rarely run (`crates/codegen/src/cold.rs`,
 from the prepared IR, recorded on each machine block as `cold`). A block
 is cold when:
 

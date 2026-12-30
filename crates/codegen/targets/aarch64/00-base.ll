@@ -2,7 +2,7 @@
 ; docs/design/targets.md.
 ;
 ; It is in the .ll files of this directory, read in the order of their
-; names as one module (codegen/src/target.rs lists them, as it is built in):
+; names as one module (crates/codegen/src/target.rs lists them, as it is built in):
 ;
 ;   00-base.ll      these conventions, the flags, condition forms,
 ;                   comparisons, branches and selects

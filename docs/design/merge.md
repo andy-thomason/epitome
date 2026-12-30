@@ -1,6 +1,6 @@
 # Merging identical functions and constants
 
-`opt/src/merge.rs` keeps identical functions once, and identical constant
+`crates/opt/src/merge.rs` keeps identical functions once, and identical constant
 globals once. It is the last pass of the pipeline: it runs after the
 bottom-up passes and the interprocedural ones, once each function is as
 simple as it will get and the dead ones are deleted, and the functions

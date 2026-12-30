@@ -1,5 +1,5 @@
 // How each `torch` operation becomes `linalg` on tensors: data for
-// `mlir/src/torch_to_linalg.rs`. See `docs/design/mlir.md`, section 6.
+// `crates/mlir/src/torch_to_linalg.rs`. See `docs/design/mlir.md`, section 6.
 //
 // Each entry describes one operation for one kind of element, `float` or
 // `int`. Its body is the `linalg.generic` body, written for `f32` (or

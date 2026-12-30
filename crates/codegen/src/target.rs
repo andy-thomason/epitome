@@ -630,7 +630,7 @@ fn read_path(path: &str) -> Result<Vec<(String, String)>, String> {
     names.iter().map(|f| Ok((f.file_name().unwrap().to_string_lossy().into_owned(), read(f)?))).collect()
 }
 
-/// The built-in AArch64 description (`codegen/targets/aarch64/`), its files
+/// The built-in AArch64 description (`crates/codegen/targets/aarch64/`), its files
 /// in order. Together they are one module.
 pub const AARCH64_FILES: &[(&str, &str)] = &[
     ("00-base.ll", include_str!("../targets/aarch64/00-base.ll")),
@@ -804,7 +804,7 @@ pub fn mask_lanes(m: &Module, c: ConstId) -> Option<Vec<i32>> {
     }
 }
 
-/// The RISC-V RV64 description (`codegen/targets/riscv64/`), its files in
+/// The RISC-V RV64 description (`crates/codegen/targets/riscv64/`), its files in
 /// order. Together they are one module.
 pub const RISCV64_FILES: &[(&str, &str)] = &[
     ("00-base.ll", include_str!("../targets/riscv64/00-base.ll")),

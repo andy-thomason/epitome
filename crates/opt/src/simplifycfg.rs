@@ -1,7 +1,7 @@
 //! Simplifying the control-flow graph.
 //!
 //! Branches themselves are simplified by the combiner: rules such as
-//! `condbr(true, ^a, ^b) -> br(^a)` in `opt/rules/combine.rules`, and a
+//! `condbr(true, ^a, ^b) -> br(^a)` in `crates/opt/rules/combine.rules`, and a
 //! built-in fold for `switch`. What is left here changes the shape of the
 //! graph rather than one instruction:
 //!

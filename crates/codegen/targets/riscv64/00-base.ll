@@ -1,5 +1,5 @@
 ; The RISC-V RV64 description: the files, and the machine as a whole. Written by gen_riscv64.py; the
-; conventions are those of codegen/targets/aarch64/00-base.ll.
+; conventions are those of crates/codegen/targets/aarch64/00-base.ll.
 
 ; The description is these files, read in name order as one module:
 ;

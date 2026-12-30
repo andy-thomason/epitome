@@ -91,7 +91,7 @@ pub fn board(name: &str) -> Option<&'static Board> {
 }
 
 impl Board {
-    /// The part's description: `sv/arch/<part>`.
+    /// The part's description: `crates/compilers/sv/arch/<part>`.
     pub fn arch(&self) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("arch").join(self.part)
     }
@@ -593,7 +593,7 @@ pub fn run(ip: &Icesprog, serial: &PathBuf, exps: &[Experiment], log: &mut dyn F
 
 pub fn results_text(board: &str, flash: &str, r: &Results) -> String {
     let mut s = String::new();
-    s.push_str("# What sv/src/arch/ice40/board.rs saw on the board: experiment, expected, observed,\n");
+    s.push_str("# What crates/compilers/sv/src/arch/ice40/board.rs saw on the board: experiment, expected, observed,\n");
     s.push_str("# and the bitstream's length and hash. Regenerate with the ice40_board example.\n");
     writeln!(s, "board {board} {flash}").unwrap();
     for (n, e, o, len, h) in r {

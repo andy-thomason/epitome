@@ -5,8 +5,8 @@ Alias analysis answers two questions for other passes:
 - can two memory accesses touch the same bytes (`BasicAa::alias`)?
 - can an instruction read or write a given location (`BasicAa::mod_ref`)?
 
-It is in `opt/src/aa.rs`. It needs the sizes of types, which come from the
-data layout, in `ir/src/layout.rs`. For sources and status labels, see the
+It is in `crates/opt/src/aa.rs`. It needs the sizes of types, which come from the
+data layout, in `crates/ir/src/layout.rs`. For sources and status labels, see the
 [index](README.md).
 
 ## Data layout

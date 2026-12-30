@@ -1,5 +1,5 @@
 // How each element-wise `stablehlo` operation becomes the body of a
-// `linalg.generic`: data for `mlir/src/stablehlo_to_linalg.rs`. See
+// `linalg.generic`: data for `crates/mlir/src/stablehlo_to_linalg.rs`. See
 // `docs/design/mlir.md`, section 5.10.
 //
 // Each entry describes one operation for one kind of element, `float` or

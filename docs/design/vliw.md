@@ -25,7 +25,7 @@ status labels, see the [index](README.md).
 ## 1. Bundles
 
 `!target.bundles` lists the bundle formats, as property pairs
-(`codegen/src/bundle.rs`):
+(`crates/codegen/src/bundle.rs`):
 
 ```llvm
 !target.bundles = !{!20}

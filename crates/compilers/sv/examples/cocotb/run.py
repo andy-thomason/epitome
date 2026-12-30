@@ -5,7 +5,7 @@ links of those names to `epitome-iverilog` and `epitome-vvp` first on it.
 The binaries are taken from `EPITOME_SV_BIN`, or else from the workspace's
 `target/release` (build them with `cargo build --release -p epitome-sv`).
 
-    python3 sv/examples/cocotb/run.py
+    python3 crates/compilers/sv/examples/cocotb/run.py
 
 The exit status is 0 when every test passes.
 """

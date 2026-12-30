@@ -7,7 +7,7 @@
 //! specification's definitions of the operations.
 //!
 //! What each element-wise operation computes is data, in
-//! `mlir/dialects/stablehlo.mlir`, as for `torch`. The structural
+//! `crates/mlir/dialects/stablehlo.mlir`, as for `torch`. The structural
 //! operations are here:
 //!
 //! - `broadcast_in_dim`: a generic reading the operand through the

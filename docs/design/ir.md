@@ -152,7 +152,7 @@ exists.
 | `gvn` | Removes fully and partially redundant instructions and loads. CSE covers the fully redundant ones within a dominator path; the combiner forwards stored values to loads and reuses loads under the same memory version, across joins ([combines](combine.md)). Partial redundancy is not done. | Partial |
 | `jump-threading` | Routes edges past blocks whose branch result is already known. | Planned |
 | `sink` | Moves instructions into the successor blocks that need them. | Later |
-| `memcpyopt` | Removes `memcpy` calls and turns runs of stores into `memset`. Runs of stores become `memset` (`opt/src/memcpyopt.rs`), which code generation writes back as wide stores when small. Removing copies is not done. | Partial |
+| `memcpyopt` | Removes `memcpy` calls and turns runs of stores into `memset`. Runs of stores become `memset` (`crates/opt/src/memcpyopt.rs`), which code generation writes back as wide stores when small. Removing copies is not done. | Partial |
 | `tailcallelim` | Turns self-recursive tail calls into loops. Part of recursion removal; see [parallel](parallel.md). Marking the calls that may reuse the caller's frame `tail`, in functions with no allocas, variable arguments or `byval` parameters, is `tailmark.rs`. | Done |
 | `normalize` | Renames and reorders instructions into a form that diffs well. | Later |
 
@@ -171,7 +171,7 @@ exists.
 | `loop-simplify` | Gives every loop a preheader, dedicated exits and a single backedge. | Planned |
 | `lcssa` | Adds PHIs at loop exits for values used outside the loop. | Planned |
 | `loop-rotate` | Rotates loops into a simpler form. See [loops](loops.md). | Done |
-| `licm` | Moves loop-invariant code out of loops and promotes memory to registers. Invariant arithmetic that cannot trap, and loads whose clobber is outside the loop from blocks that run on every way out (`opt/src/licm.rs`). Promotion to registers is not done. | Partial |
+| `licm` | Moves loop-invariant code out of loops and promotes memory to registers. Invariant arithmetic that cannot trap, and loads whose clobber is outside the loop from blocks that run on every way out (`crates/opt/src/licm.rs`). Promotion to registers is not done. | Partial |
 | `indvars` | Canonicalises induction variables and exit conditions. Exact exit tests, exit values, widening and trip counts for constant steps, without scalar evolution; see [loops](loops.md). | Partial |
 | `loop-deletion` | Removes finite loops with no side effects and no used results. | Planned |
 | `loop-unroll` | Unrolls loops. Works best after `indvars`. | Planned |

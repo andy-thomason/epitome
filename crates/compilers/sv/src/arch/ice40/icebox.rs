@@ -873,7 +873,7 @@ fn parallel(jobs: Vec<(&str, &str)>, ib: &Icebox) -> Result<Vec<String>, String>
 impl Semantics {
     pub fn to_text(&self) -> String {
         let mut s = String::new();
-        s.push_str("# What sv/src/arch/ice40/icebox.rs found by running icebox_vlog and icebox_explain as black boxes.\n");
+        s.push_str("# What crates/compilers/sv/src/arch/ice40/icebox.rs found by running icebox_vlog and icebox_explain as black boxes.\n");
         writeln!(s, "runs {}", self.runs).unwrap();
         for (lc, bits) in self.lut.iter().enumerate() {
             for (i, (r, c)) in bits.iter().enumerate() {

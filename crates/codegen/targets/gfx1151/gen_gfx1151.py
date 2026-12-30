@@ -12,7 +12,7 @@ at a time, and what llvm-mc writes for each is that value's name; where in
 the line it writes them makes the template. Each entry is then checked on
 random operand values against llvm-mc.
 
-    python3 codegen/targets/gfx1151/gen_gfx1151.py amdgpu_isa_rdna3_5.xml
+    python3 crates/codegen/targets/gfx1151/gen_gfx1151.py amdgpu_isa_rdna3_5.xml
 
 It needs llvm-mc with the AMDGPU target (LLVM 22; `LLVM_MC` names it),
 and runs llvm-mc in up to 16 processes at once: about two hours for the

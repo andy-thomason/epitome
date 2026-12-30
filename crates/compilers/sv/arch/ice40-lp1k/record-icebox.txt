@@ -1,4 +1,4 @@
-# What sv/src/arch/ice40/icebox.rs found by running icebox_vlog and icebox_explain as black boxes.
+# What crates/compilers/sv/src/arch/ice40/icebox.rs found by running icebox_vlog and icebox_explain as black boxes.
 runs 279
 lut 0 0 0 40
 lut 0 1 1 40

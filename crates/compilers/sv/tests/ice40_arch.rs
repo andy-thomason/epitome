@@ -1,4 +1,4 @@
-//! The iCE40 descriptions (`sv/arch/ice40-*`, one per part): each agrees
+//! The iCE40 descriptions (`crates/compilers/sv/arch/ice40-*`, one per part): each agrees
 //! with its records, its sources agree with each other, and it predicts
 //! what the tools do. The tests that need `icepack` or the `icebox` tools
 //! say so and pass without them; `ICE40_REQUIRE_TOOLS=1` makes their

@@ -1,4 +1,4 @@
-# What sv/src/arch/ice40/experiment.rs found by running icepack; regenerate with
+# What crates/compilers/sv/src/arch/ice40/experiment.rs found by running icepack; regenerate with
 # `cargo run --release -p epitome-sv --example ice40_arch -- --rerun`.
 icepack 00da9c3e6cef
 device 5k 26 32

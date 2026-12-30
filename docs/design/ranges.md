@@ -14,11 +14,11 @@ what holds where: here, that the loop's own test dominates the check.
 Two pieces do this, from the LangRef and from LLVM's behaviour as a program
 (what `opt` does to such loops, not how):
 
-1. **What dominating branches imply** (`opt/src/implied.rs`, done): the
+1. **What dominating branches imply** (`crates/opt/src/implied.rs`, done): the
    comparisons a branch established on the path to a block, and what
    follows from them. LLVM calls its versions correlated value propagation
    and constraint elimination.
-2. **Value ranges** (`opt/src/ranges.rs`, done): what each integer can
+2. **Value ranges** (`crates/opt/src/ranges.rs`, done): what each integer can
    be, as an interval, from constants, masks, casts, arithmetic, loop
    counters and, where a value is used, the branch conditions in force.
    `implied` asks them as part of its search.
@@ -134,7 +134,7 @@ bound the counter.
 
 ### Results
 
-`opt/tests/examples/bounds_checks.ll` has `sum`, `dot` and `rev` in the
+`crates/opt/tests/examples/bounds_checks.ll` has `sum`, `dot` and `rev` in the
 shape epitome-rustc gives them, and a function whose checks must stay. All
 three checked loops lose their checks, rotate and get exact exit tests;
 `sum` and `dot` then step by pointer:
@@ -152,7 +152,7 @@ ok:                                               ; preds = %ok, %start
   br i1 %lt, label %ok, label %done
 ```
 
-`epitome-rustc/tests/run/bounds.rs` runs the three, and loops whose
+`crates/compilers/epitome-rustc/tests/run/bounds.rs` runs the three, and loops whose
 checks stay, over slices of every length.
 
 ### What it cannot do
@@ -249,7 +249,7 @@ cannot run, and nothing is concluded from them.
 
 ### What ranges change
 
-`opt/tests/examples/ranges.ll`:
+`crates/opt/tests/examples/ranges.ll`:
 
 - `for i in 0..8 { s += a[2 * i + 1] }` over `[u64; 16]`: the check goes,
   `a[2 * i + 2]`'s stays;

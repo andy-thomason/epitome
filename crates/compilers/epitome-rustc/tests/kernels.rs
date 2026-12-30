@@ -1,7 +1,7 @@
 //! Kernels: each program in `tests/kernels/` has functions marked
 //! `#[epitome::target("riscv64")]`. One that says `//! run on: riscv64`
 //! is compiled for RISC-V only (`--emit=kernels`) and run on codegen's RV64
-//! machine (`codegen/tests/riscv/emu.rs`) from its kernel `main`; one that
+//! machine (`crates/codegen/tests/riscv/emu.rs`) from its kernel `main`; one that
 //! says `//! run on: host` is built whole (optimised, and with `-O0`) and
 //! run here, its calls of kernels launching them on the RV64 interpreter
 //! compiled into it. What each prints must be what its `//! prints:` lines

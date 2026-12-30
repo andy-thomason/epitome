@@ -1,5 +1,5 @@
 ; The RISC-V RV64 description: recipes, for IR with no single instruction. Written by gen_riscv64.py; the
-; conventions are those of codegen/targets/aarch64/00-base.ll.
+; conventions are those of crates/codegen/targets/aarch64/00-base.ll.
 
 define i1 @icmp.eq.x(i64 "reg"="x" %a, i64 "reg"="x" %b) "recipe"="icmp.eq.x.expand" {
   %r = icmp eq i64 %a, %b

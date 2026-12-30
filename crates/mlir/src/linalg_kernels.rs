@@ -4,7 +4,7 @@
 //! on AArch64 with SME.
 //!
 //! Which operations a target has kernels for, and the kernels themselves,
-//! are data: `mlir/targets/<name>.mlir` (the pass is
+//! are data: `crates/mlir/targets/<name>.mlir` (the pass is
 //! `linalg-to-kernels=<name>`, or `=<path>` for a file of one's own). Each
 //! `epitome.kernel` there gives the indexing maps, iterators, body and
 //! element type of the `linalg.generic` it computes, the size of a tile of
@@ -32,7 +32,7 @@ const BUILT_IN: &[(&str, &str)] = &[
     ("x86-avx512", include_str!("../targets/x86-avx512.mlir")),
 ];
 
-/// Lowers what `kernels` (a name in `mlir/targets`, or a path) has kernels
+/// Lowers what `kernels` (a name in `crates/mlir/targets`, or a path) has kernels
 /// for. `name:bf16` (or another format) also allows the kernels whose
 /// constant weights are stored in that format (`weights = "bf16"`), which
 /// round them, and so are used only when asked for.

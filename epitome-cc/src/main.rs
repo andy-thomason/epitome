@@ -1,7 +1,7 @@
 //! `epitome-cc`: so far, only `-E`, the preprocessor.
 //!
 //! ```text
-//! epitome-cc -E [-I DIR] [-iquote DIR] [-isystem DIR] [-nostdinc]
+//! epitome-cc [-E | -fsyntax-only | --dump-ast] [-I DIR] [-iquote DIR] [-isystem DIR] [-nostdinc]
 //!            [-D NAME[=VALUE]] [-U NAME] [-include FILE] [-std=STD]
 //!            [-dM] [-o OUT] FILE.c
 //! ```
@@ -28,6 +28,8 @@ fn main() -> ExitCode {
     let mut output: Option<PathBuf> = None;
     let mut preprocess = false;
     let mut dump = false;
+    let mut syntax_only = false;
+    let mut dump_ast = false;
     let mut nostdinc = false;
     let mut args = std::env::args().skip(1);
     // An option's value may follow it or be joined to it (`-I dir`, `-Idir`).
@@ -38,6 +40,11 @@ fn main() -> ExitCode {
         let a = a.as_str();
         if a == "-E" {
             preprocess = true;
+        } else if a == "-fsyntax-only" {
+            syntax_only = true;
+        } else if a == "--dump-ast" {
+            syntax_only = true;
+            dump_ast = true;
         } else if a == "-dM" {
             dump = true;
         } else if a == "-nostdinc" {
@@ -77,9 +84,10 @@ fn main() -> ExitCode {
         opts.system.clear();
     }
     let Some(input) = input else { return usage("no input file") };
-    if !preprocess && !dump {
-        return usage("only -E (preprocess) is supported so far");
+    if !preprocess && !dump && !syntax_only {
+        return usage("only -E (preprocess) and -fsyntax-only are supported so far");
     }
+    let std = opts.std;
     let c23 = opts.std.c23();
     let mut pp = Preprocessor::new(opts);
     for (def, v) in &defs {
@@ -88,6 +96,25 @@ fn main() -> ExitCode {
     let toks = pp.preprocess_file(&input);
     for d in &pp.diags {
         eprintln!("{}", pp.files.render(d));
+    }
+    if syntax_only && !preprocess {
+        if pp.has_errors() {
+            return ExitCode::FAILURE;
+        }
+        return match epitome_cc::parse::parse(&toks, std) {
+            Ok(ast) => {
+                if dump_ast {
+                    for c in ast.children(ast.root) {
+                        println!("{}", ast.dump(*c));
+                    }
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{}:{}: error: {}", pp.files.name(e.loc.file), e.loc.line, e.msg);
+                ExitCode::FAILURE
+            }
+        };
     }
     let text = if dump { pp.macro_defs().join("\n") + "\n" } else { render(&toks, c23) };
     let res = match &output {

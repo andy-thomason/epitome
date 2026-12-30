@@ -14,7 +14,7 @@ mod sym;
 mod token;
 
 pub use render::render;
-pub use sym::Sym;
+pub use sym::{Fx, FxMap, Sym};
 pub use token::{PpToken, lex, lex_line};
 
 use crate::lexer::{Dialect, Kind};

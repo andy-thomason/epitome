@@ -3616,6 +3616,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let it = self.expr(rest[1], None);
                 // `for await`: `IntoAsyncIterator::into_async_iter(it)`, its `Item`s polled.
                 let awaited = kids.iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == "await");
+                // `for x in *boxed_dyn_iterator`: a `dyn` is not itself an iterator.
+                if !awaited && matches!(tcx.kind(self.infer.shallow(it)), TyKind::Dyn(_)) {
+                    self.err(rest[1], ErrorKind::TraitNotImplemented);
+                }
                 let item = if awaited { self.async_iter_item(n, rest[1], it) } else { self.iter_item(rest[1], it) };
                 if !awaited {
                     self.record_for(n, it);

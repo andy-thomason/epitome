@@ -2882,8 +2882,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
             }
             (_, TyKind::Dyn(_)) if super::wf::is_unsized(tcx, &self.env, self.owner, t, 0) => false,
-            (_, TyKind::Dyn(d)) => match tcx.dyn_of(d).traits.first() {
-                Some(tr) => {
+            (_, TyKind::Dyn(d)) => {
+                let dy = tcx.dyn_of(d);
+                if dy.traits.is_empty() {
+                    return true;
+                }
+                // Every trait of the object (`dyn Tr + Send`) must hold of the type.
+                for tr in dy.traits.iter() {
                     let args = tcx.tys(tr.args);
                     if !self.select(t, tr.def, &args, 0).holds() {
                         return false;
@@ -2896,10 +2901,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         let p = self.project_or_var(assoc, &pa);
                         self.infer.unify(p, b);
                     }
-                    true
                 }
-                None => true,
-            },
+                true
+            }
             _ => false,
         }
     }

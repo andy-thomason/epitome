@@ -11,7 +11,7 @@ use super::stmt::Fx;
 use super::{CTy, Ent, Lowerer, Res, Storage};
 use crate::ast::{Kind, NodeId};
 use crate::pp::Sym;
-use epitome_ir::module::{ConstKind, Constant, ConstId, Global, GlobalId, Linkage, Module, Value};
+use epitome_ir::module::{ConstKind, Constant, ConstId, Global, GlobalId, ICmpPred, Linkage, Module, Value};
 
 /// Where a global initializer's address points.
 #[derive(Clone)]
@@ -364,7 +364,7 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
     pub(crate) fn compound_literal(&mut self, e: NodeId) -> Res<Lv> {
         let ast = self.l.ast;
         let kids = ast.children(e);
-        let mut ty = self.l.type_name(kids[0])?;
+        let mut ty = self.type_name(kids[0])?;
         ty = self.complete_array(ty, kids[1])?;
         let slot = self.alloca(ty);
         self.init_local(slot, ty, kids[1])?;
@@ -374,6 +374,9 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
     /// Calls the compiler knows: returns `None` if `name` is not one of them.
     pub(crate) fn builtin(&mut self, e: NodeId, name: &str, args: &[NodeId]) -> Res<Option<Val>> {
         let _ = e;
+        if name.starts_with("__atomic_") || name.starts_with("__sync_") {
+            return self.atomic_builtin(name, args);
+        }
         match name {
             "__builtin_expect" | "__builtin_expect_with_probability" if !args.is_empty() => {
                 let v = self.rvalue(args[0])?;
@@ -423,11 +426,450 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
                 Ok(Some(Val { v: r, ty }))
             }
             "__builtin_constant_p" => {
+                self.rvalue_discard(args.first().copied())?;
                 let int = self.int_ty();
                 Ok(Some(self.iconst(int, 0)))
             }
+            "__builtin_signbit" | "__builtin_signbitf" | "__builtin_isnan" | "__builtin_isinf" | "__builtin_isfinite" | "__builtin_isunordered" | "__builtin_isgreater" | "__builtin_isgreaterequal"
+            | "__builtin_isless" | "__builtin_islessequal" | "__builtin_islessgreater" | "__builtin_isnormal" | "__builtin_isinf_sign"
+                if !args.is_empty() =>
+            {
+                let a = self.rvalue(args[0])?;
+                let mut ty = if self.l.types.is_float(a.ty) { a.ty } else { self.l.types.float(64) };
+                let b = if args.len() > 1 { Some(self.rvalue(args[1])?) } else { None };
+                if let Some(b) = b {
+                    ty = self.common(a.ty, b.ty);
+                }
+                let x = self.convert(a, ty)?;
+                let it = self.irt(ty);
+                let bits = self.bits_of(ty);
+                if bits > 64 {
+                    return self.fail("this builtin on long double is not supported yet");
+                }
+                let r = match name {
+                    "__builtin_signbit" | "__builtin_signbitf" => {
+                        let int_t = self.b.module().types.int(bits);
+                        let raw = self.b.bitcast(x.v, int_t);
+                        let sh = self.b.const_int(int_t, bits as i64 - 1);
+                        let s = self.b.lshr(raw, sh);
+                        let int = self.int_ty();
+                        let sv = Val { v: s, ty: self.l.types.int(bits as u8, false) };
+                        return Ok(Some(self.convert(sv, int)?));
+                    }
+                    "__builtin_isnan" => self.b.fcmp(epitome_ir::module::FCmpPred::Uno, x.v, x.v),
+                    "__builtin_isinf" | "__builtin_isinf_sign" | "__builtin_isfinite" | "__builtin_isnormal" => {
+                        let f = self.b.module().declare(&format!("llvm.fabs.f{}", bits), it, &[it], false);
+                        let ab = self.b.call(f, &[x.v]).unwrap();
+                        let inf = self.b.const_float(it, f64::INFINITY);
+                        match name {
+                            "__builtin_isinf" | "__builtin_isinf_sign" => self.b.fcmp(epitome_ir::module::FCmpPred::Oeq, ab, inf),
+                            "__builtin_isfinite" => self.b.fcmp(epitome_ir::module::FCmpPred::Olt, ab, inf),
+                            _ => {
+                                let min = self.b.const_float(it, if bits == 32 { f32::MIN_POSITIVE as f64 } else { f64::MIN_POSITIVE });
+                                let ge = self.b.fcmp(epitome_ir::module::FCmpPred::Oge, ab, min);
+                                let lt = self.b.fcmp(epitome_ir::module::FCmpPred::Olt, ab, inf);
+                                self.b.and(ge, lt)
+                            }
+                        }
+                    }
+                    _ => {
+                        let Some(b) = b else { return self.fail("this builtin takes two arguments") };
+                        let y = self.convert(b, ty)?;
+                        use epitome_ir::module::FCmpPred as P;
+                        let p = match name {
+                            "__builtin_isunordered" => P::Uno,
+                            "__builtin_isgreater" => P::Ogt,
+                            "__builtin_isgreaterequal" => P::Oge,
+                            "__builtin_isless" => P::Olt,
+                            "__builtin_islessequal" => P::Ole,
+                            _ => P::One,
+                        };
+                        self.b.fcmp(p, x.v, y.v)
+                    }
+                };
+                Ok(Some(self.bool_to_int(r)))
+            }
+            // A few x86 builtins the standard headers' inline functions are made of.
+            "__builtin_ia32_pause" => {
+                let z = self.void_const();
+                Ok(Some(Val { v: z, ty: self.l.types.void() }))
+            }
+            "__builtin_ia32_lfence" | "__builtin_ia32_sfence" | "__builtin_ia32_mfence" => {
+                self.b.push(epitome_ir::module::Op::Fence { scope: None, ordering: epitome_ir::module::Ordering::SeqCst }, None);
+                let z = self.void_const();
+                Ok(Some(Val { v: z, ty: self.l.types.void() }))
+            }
+            "__builtin_ia32_bsrsi" | "__builtin_ia32_bsrdi" if args.len() == 1 => {
+                // The index of the highest set bit: width - 1 - leading zeros.
+                let bits: u8 = if name.ends_with("di") { 64 } else { 32 };
+                let ty = self.l.types.int(bits, true);
+                let v = self.rvalue(args[0])?;
+                let v = self.convert(v, ty)?;
+                let it = self.irt(ty);
+                let i1 = self.b.module().types.int(1);
+                let f = self.b.module().declare(&format!("llvm.ctlz.i{}", bits), it, &[it, i1], false);
+                let no = self.b.const_int(i1, 0);
+                let lz = self.b.call(f, &[v.v, no]).unwrap();
+                let top = self.b.const_int(it, bits as i64 - 1);
+                Ok(Some(Val { v: self.b.sub(top, lz), ty }))
+            }
+            "__builtin_trap" | "__builtin_abort" => {
+                let void = self.b.module().types.void();
+                let f = self.b.module().declare("llvm.trap", void, &[], false);
+                self.b.call(f, &[]);
+                let z = self.void_const();
+                Ok(Some(Val { v: z, ty: self.l.types.void() }))
+            }
+            "__builtin_prefetch" => {
+                for &a in args {
+                    self.rvalue(a)?;
+                }
+                let z = self.void_const();
+                Ok(Some(Val { v: z, ty: self.l.types.void() }))
+            }
+            "__builtin_assume_aligned" if !args.is_empty() => {
+                let p = self.rvalue(args[0])?;
+                for &a in &args[1..] {
+                    self.rvalue(a)?;
+                }
+                Ok(Some(p))
+            }
+            "__builtin_object_size" => {
+                for &a in args {
+                    self.rvalue(a)?;
+                }
+                let u = self.l.types.ulong();
+                Ok(Some(self.iconst(u, -1)))
+            }
+            "__builtin_choose_expr" if args.len() == 3 => {
+                let c = self.l.const_eval(args[0])?;
+                Ok(Some(self.rvalue(if c != 0 { args[1] } else { args[2] })?))
+            }
+            "__builtin_alloca" | "__builtin_alloca_with_align" if !args.is_empty() => {
+                let n = self.rvalue(args[0])?;
+                let u = self.l.types.ulong();
+                let n = self.convert(n, u)?;
+                let (i8t, ptr, i64t) = {
+                    let t = &mut self.b.module().types;
+                    (t.int(8), t.ptr(0), t.int(64))
+                };
+                let _ = i64t;
+                let v = self.b.push(epitome_ir::module::Op::Alloca { inalloca: false, ty: i8t, count: Some(n.v), align: epitome_ir::module::Align::new(16), addrspace: None }, Some(ptr)).unwrap();
+                let vt = self.l.types.void();
+                let p = self.l.types.ptr(vt);
+                Ok(Some(Val { v, ty: p }))
+            }
+            "__builtin_nan" | "__builtin_nans" | "__builtin_nanf" | "__builtin_nansf" => {
+                for &a in args {
+                    self.rvalue(a)?;
+                }
+                let float = name.ends_with('f');
+                let ty = self.l.types.float(if float { 32 } else { 64 });
+                let it = self.irt(ty);
+                Ok(Some(Val { v: self.b.const_float(it, f64::NAN), ty }))
+            }
+            "__builtin_inf" | "__builtin_inff" | "__builtin_huge_val" | "__builtin_huge_valf" => {
+                let float = name.ends_with('f');
+                let ty = self.l.types.float(if float { 32 } else { 64 });
+                let it = self.irt(ty);
+                Ok(Some(Val { v: self.b.const_float(it, f64::INFINITY), ty }))
+            }
+            "__builtin_popcount" | "__builtin_popcountl" | "__builtin_popcountll" | "__builtin_clz" | "__builtin_clzl" | "__builtin_clzll" | "__builtin_ctz" | "__builtin_ctzl" | "__builtin_ctzll"
+            | "__builtin_ffs" | "__builtin_ffsl" | "__builtin_ffsll" | "__builtin_parity" | "__builtin_parityl" | "__builtin_parityll"
+                if args.len() == 1 =>
+            {
+                let bits: u8 = if name.ends_with('l') { 64 } else { 32 };
+                let uty = self.l.types.int(bits, false);
+                let v = self.rvalue(args[0])?;
+                let v = self.convert(v, uty)?;
+                let it = self.irt(uty);
+                let i1 = self.b.module().types.int(1);
+                let kind = &name["__builtin_".len()..].trim_end_matches('l');
+                let r = match *kind {
+                    "popcount" | "parity" => {
+                        let f = self.b.module().declare(&format!("llvm.ctpop.i{}", bits), it, &[it], false);
+                        let c = self.b.call(f, &[v.v]).unwrap();
+                        if *kind == "parity" {
+                            let one = self.b.const_int(it, 1);
+                            self.b.and(c, one)
+                        } else {
+                            c
+                        }
+                    }
+                    "clz" | "ctz" | "ffs" => {
+                        let f = self.b.module().declare(&format!("llvm.{}.i{}", if *kind == "clz" { "ctlz" } else { "cttz" }, bits), it, &[it, i1], false);
+                        let no = self.b.const_int(i1, 0);
+                        let c = self.b.call(f, &[v.v, no]).unwrap();
+                        if *kind == "ffs" {
+                            // 0 if the argument is 0, else the index of the lowest set bit plus one.
+                            let one = self.b.const_int(it, 1);
+                            let plus = self.b.add(c, one);
+                            let zero = self.b.const_int(it, 0);
+                            let is0 = self.b.icmp(ICmpPred::Eq, v.v, zero);
+                            self.b.select(is0, zero, plus)
+                        } else {
+                            c
+                        }
+                    }
+                    _ => unreachable!(),
+                };
+                let int = self.int_ty();
+                let r = self.convert(Val { v: r, ty: uty }, int)?;
+                Ok(Some(r))
+            }
+            "__builtin_abs" | "__builtin_labs" | "__builtin_llabs" if args.len() == 1 => {
+                let ty = self.l.types.int(if name == "__builtin_abs" { 32 } else { 64 }, true);
+                let v = self.rvalue(args[0])?;
+                let v = self.convert(v, ty)?;
+                let it = self.irt(ty);
+                let z = self.b.const_int(it, 0);
+                let neg = self.b.sub(z, v.v);
+                let isneg = self.b.icmp(ICmpPred::Slt, v.v, z);
+                Ok(Some(Val { v: self.b.select(isneg, neg, v.v), ty }))
+            }
+            "__builtin_add_overflow" | "__builtin_sub_overflow" | "__builtin_mul_overflow" | "__builtin_sadd_overflow" | "__builtin_uadd_overflow" | "__builtin_ssub_overflow" | "__builtin_usub_overflow"
+            | "__builtin_smul_overflow" | "__builtin_umul_overflow" | "__builtin_saddl_overflow" | "__builtin_uaddl_overflow" | "__builtin_smull_overflow" | "__builtin_umull_overflow"
+                if args.len() == 3 =>
+            {
+                let res = self.rvalue(args[2])?;
+                let Some(rt) = self.l.types.pointee(res.ty) else { return self.fail("the overflow result must be a pointer") };
+                let (a, b) = (self.rvalue(args[0])?, self.rvalue(args[1])?);
+                // The operation is done in the type of the result; checking against a wider type is not supported.
+                let (a, b) = (self.convert(a, rt)?, self.convert(b, rt)?);
+                let it = self.irt(rt);
+                let signed = self.l.types.is_signed(rt);
+                let op = if name.contains("add") { "add" } else if name.contains("sub") { "sub" } else { "mul" };
+                let i1 = self.b.module().types.int(1);
+                let st = self.b.module().types.struct_of(&[it, i1]);
+                let bits = self.bits_of(rt);
+                let f = self.b.module().declare(&format!("llvm.{}{}.with.overflow.i{}", if signed { "s" } else { "u" }, op, bits), st, &[it, it], false);
+                let r = self.b.call(f, &[a.v, b.v]).unwrap();
+                let val = self.b.extract_value(r, &[0]);
+                let ov = self.b.extract_value(r, &[1]);
+                self.b.store(val, res.v);
+                Ok(Some(self.bool_to_int(ov)))
+            }
             _ => Ok(None),
         }
+    }
+}
+
+impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
+    /// Check an expression without generating code for it (`sizeof`, `__builtin_constant_p`).
+    fn rvalue_discard(&mut self, e: Option<NodeId>) -> Res {
+        if let Some(e) = e {
+            let cp = self.b.checkpoint();
+            let r = self.rvalue(e);
+            self.b.rollback(cp);
+            r?;
+        }
+        Ok(())
+    }
+}
+
+/// GCC's `__atomic_*` and `__sync_*` builtins.
+impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
+    fn ordering_of(&mut self, e: Option<NodeId>) -> Res<epitome_ir::module::Ordering> {
+        use epitome_ir::module::Ordering as O;
+        let Some(e) = e else { return Ok(O::SeqCst) };
+        Ok(match self.l.const_eval(e).unwrap_or(5) {
+            0 => O::Monotonic,
+            1 | 2 => O::Acquire,
+            3 => O::Release,
+            4 => O::AcqRel,
+            _ => O::SeqCst,
+        })
+    }
+
+    /// The failure ordering of a compare-and-exchange may not be a release.
+    fn failure_ordering(o: epitome_ir::module::Ordering) -> epitome_ir::module::Ordering {
+        use epitome_ir::module::Ordering as O;
+        match o {
+            O::Release => O::Monotonic,
+            O::AcqRel => O::Acquire,
+            x => x,
+        }
+    }
+
+    fn atomic_builtin(&mut self, name: &str, args: &[NodeId]) -> Res<Option<Val>> {
+        use epitome_ir::module::{Atomic, Ordering as O, Op, RmwOp};
+        let seq = O::SeqCst;
+        let base = name.trim_start_matches("__atomic_").trim_start_matches("__sync_");
+        let is_sync = name.starts_with("__sync_");
+        // Fences and queries take no pointer.
+        match base {
+            "thread_fence" | "signal_fence" | "synchronize" => {
+                let ord = if is_sync { seq } else { self.ordering_of(args.first().copied())? };
+                self.b.push(Op::Fence { scope: if base == "signal_fence" { Some(b"singlethread".to_vec().into_boxed_slice()) } else { None }, ordering: ord }, None);
+                let z = self.void_const();
+                return Ok(Some(Val { v: z, ty: self.l.types.void() }));
+            }
+            "always_lock_free" | "is_lock_free" => {
+                let int = self.int_ty();
+                return Ok(Some(self.iconst(int, 1)));
+            }
+            _ => {}
+        }
+        if args.is_empty() {
+            return Ok(None);
+        }
+        let p = self.rvalue(args[0])?;
+        let Some(elem) = self.l.types.pointee(p.ty).map(|t| self.l.types.strip_atomic(t)) else { return self.fail("an atomic operation needs a pointer") };
+        let size = self.l.types.size_of(elem).unwrap_or(0);
+        if !self.l.types.is_scalar(elem) || !matches!(size, 1 | 2 | 4 | 8) {
+            return self.fail("an atomic operation on this type is not supported yet");
+        }
+        let it = self.irt(elem);
+        let align = epitome_ir::module::Align::new(size);
+        let order_arg = |k: usize| args.get(k).copied();
+        let rmw = |this: &mut Self, op: RmwOp, v: Val, ord: O| -> Val {
+            let r = this.b.push(Op::AtomicRmw { op, volatile: false, elementwise: false, ptr: p.v, value: v.v, scope: None, ordering: ord, align }, Some(it)).unwrap();
+            Val { v: r, ty: elem }
+        };
+        // `__atomic_X_n(ptr, value, order)` or `__sync_X(ptr, value)`.
+        let value_arg = |this: &mut Self, k: usize| -> Res<Val> {
+            let v = this.rvalue(args[k])?;
+            this.convert(v, elem)
+        };
+        match base {
+            "load_n" | "load" => {
+                let ord = self.ordering_of(order_arg(if base == "load" { 2 } else { 1 }))?;
+                let r = self.b.push(Op::Load { volatile: false, atomic: Some(Atomic { elementwise: false, scope: None, ordering: ord }), ptr: p.v, align }, Some(it)).unwrap();
+                if base == "load" {
+                    let dst = self.rvalue(args[1])?;
+                    self.b.store(r, dst.v);
+                    let z = self.void_const();
+                    return Ok(Some(Val { v: z, ty: self.l.types.void() }));
+                }
+                Ok(Some(Val { v: r, ty: elem }))
+            }
+            "store_n" | "store" => {
+                let ord = self.ordering_of(order_arg(2))?;
+                let v = if base == "store" {
+                    let src = self.rvalue(args[1])?;
+                    Val { v: self.b.load(it, src.v), ty: elem }
+                } else {
+                    value_arg(self, 1)?
+                };
+                self.b.push(Op::Store { volatile: false, atomic: Some(Atomic { elementwise: false, scope: None, ordering: ord }), value: v.v, ptr: p.v, align }, None);
+                let z = self.void_const();
+                Ok(Some(Val { v: z, ty: self.l.types.void() }))
+            }
+            "exchange_n" | "exchange" => {
+                let ord = self.ordering_of(order_arg(if base == "exchange" { 3 } else { 2 }))?;
+                if base == "exchange" {
+                    let src = self.rvalue(args[1])?;
+                    let v = Val { v: self.b.load(it, src.v), ty: elem };
+                    let old = rmw(self, RmwOp::Xchg, v, ord);
+                    let dst = self.rvalue(args[2])?;
+                    self.b.store(old.v, dst.v);
+                    let z = self.void_const();
+                    return Ok(Some(Val { v: z, ty: self.l.types.void() }));
+                }
+                let v = value_arg(self, 1)?;
+                Ok(Some(rmw(self, RmwOp::Xchg, v, ord)))
+            }
+            "lock_test_and_set" => {
+                let v = value_arg(self, 1)?;
+                Ok(Some(rmw(self, RmwOp::Xchg, v, O::Acquire)))
+            }
+            "lock_release" => {
+                let z = self.iconst_of(elem, 0);
+                self.b.push(Op::Store { volatile: false, atomic: Some(Atomic { elementwise: false, scope: None, ordering: O::Release }), value: z.v, ptr: p.v, align }, None);
+                let v = self.void_const();
+                Ok(Some(Val { v, ty: self.l.types.void() }))
+            }
+            "compare_exchange_n" | "compare_exchange" | "bool_compare_and_swap" | "val_compare_and_swap" => {
+                let (expected_ptr, success, failure);
+                let desired;
+                if is_sync {
+                    let old = value_arg(self, 1)?;
+                    desired = value_arg(self, 2)?;
+                    let tmp = self.alloca(elem);
+                    self.b.store(old.v, tmp);
+                    expected_ptr = tmp;
+                    success = seq;
+                    failure = seq;
+                } else {
+                    let e = self.rvalue(args[1])?;
+                    expected_ptr = e.v;
+                    desired = if base == "compare_exchange" {
+                        let d = self.rvalue(args[2])?;
+                        Val { v: self.b.load(it, d.v), ty: elem }
+                    } else {
+                        value_arg(self, 2)?
+                    };
+                    success = self.ordering_of(order_arg(4))?;
+                    failure = Self::failure_ordering(self.ordering_of(order_arg(5))?);
+                }
+                let weak = !is_sync && self.l.const_eval(args[3]).unwrap_or(0) != 0;
+                let expected = self.b.load(it, expected_ptr);
+                let i1 = self.b.module().types.int(1);
+                let st = self.b.module().types.struct_of(&[it, i1]);
+                let r = self.b.push(Op::CmpXchg { weak, volatile: false, ptr: p.v, cmp: expected, new: desired.v, scope: None, success, failure, align }, Some(st)).unwrap();
+                let old = self.b.extract_value(r, &[0]);
+                let ok = self.b.extract_value(r, &[1]);
+                if base == "val_compare_and_swap" {
+                    return Ok(Some(Val { v: old, ty: elem }));
+                }
+                if !is_sync {
+                    // On failure, the value found goes back in `*expected`.
+                    let (fail_bb, end) = (self.b.new_block("cas.fail"), self.b.new_block("cas.end"));
+                    self.b.cond_br(ok, end, fail_bb);
+                    self.b.at(fail_bb);
+                    self.b.store(old, expected_ptr);
+                    self.b.br(end);
+                    self.b.at(end);
+                }
+                Ok(Some(self.bool_to_int(ok)))
+            }
+            _ => {
+                // `fetch_add`, `add_fetch`, `fetch_and_add` and the rest.
+                let (op_name, returns_new) = if let Some(rest) = base.strip_prefix("fetch_and_") {
+                    (rest, false)
+                } else if let Some(rest) = base.strip_prefix("fetch_") {
+                    (rest, false)
+                } else if let Some(rest) = base.strip_suffix("_and_fetch") {
+                    (rest, true)
+                } else if let Some(rest) = base.strip_suffix("_fetch") {
+                    (rest, true)
+                } else {
+                    return Ok(None);
+                };
+                let op = match op_name {
+                    "add" => RmwOp::Add,
+                    "sub" => RmwOp::Sub,
+                    "and" => RmwOp::And,
+                    "or" => RmwOp::Or,
+                    "xor" => RmwOp::Xor,
+                    "nand" => RmwOp::Nand,
+                    _ => return Ok(None),
+                };
+                let v = value_arg(self, 1)?;
+                let ord = if is_sync { seq } else { self.ordering_of(order_arg(2))? };
+                let old = rmw(self, op, v, ord);
+                if !returns_new {
+                    return Ok(Some(old));
+                }
+                let new = match op {
+                    RmwOp::Add => self.b.add(old.v, v.v),
+                    RmwOp::Sub => self.b.sub(old.v, v.v),
+                    RmwOp::And => self.b.and(old.v, v.v),
+                    RmwOp::Or => self.b.or(old.v, v.v),
+                    RmwOp::Xor => self.b.xor(old.v, v.v),
+                    _ => {
+                        let a = self.b.and(old.v, v.v);
+                        let m = self.b.const_int(it, -1);
+                        self.b.xor(a, m)
+                    }
+                };
+                Ok(Some(Val { v: new, ty: elem }))
+            }
+        }
+    }
+
+    fn iconst_of(&mut self, ty: CTy, v: i64) -> Val {
+        self.iconst(ty, v)
     }
 }
 
@@ -684,7 +1126,7 @@ impl<'x, 'a> Sink for GlobalSink<'x, 'a> {
 
 impl<'a> Lowerer<'a> {
     /// The type of a simple expression without lowering it: names, members, indexes.
-    fn static_type(&mut self, e: NodeId) -> Option<CTy> {
+    pub(crate) fn static_type(&mut self, e: NodeId) -> Option<CTy> {
         let ast = self.ast;
         let kids = ast.children(e);
         match ast.kind(e) {
@@ -702,6 +1144,31 @@ impl<'a> Lowerer<'a> {
                 let t = self.static_type(kids[0])?;
                 self.types.pointee(t)
             }
+            Kind::Arrow => {
+                let t = self.static_type(kids[0])?;
+                let r = self.types.pointee(t)?;
+                let name = ast.tokens_of(kids[1])[0].sym();
+                self.types.find_member(r, name).map(|m| m.0.ty)
+            }
+            Kind::Unary if ast.tokens_of(kids[0])[0].text() == "*" => {
+                let t = self.static_type(kids[1])?;
+                self.types.pointee(t)
+            }
+            Kind::Cast => self.type_name(kids[0]).ok(),
+            Kind::StringLit => {
+                let n = string_bytes(ast, e).ok()?.len() as u64 + 1;
+                let c = self.types.char();
+                Some(self.types.array(c, Some(n)))
+            }
+            Kind::CharLit => Some(self.types.int(32, true)),
+            Kind::Number => {
+                let t = ast.tokens_of(e)[0].text();
+                if t.contains('.') {
+                    Some(self.types.float(64))
+                } else {
+                    Some(self.types.int(32, true))
+                }
+            }
             _ => None,
         }
     }
@@ -713,12 +1180,16 @@ impl<'a> Lowerer<'a> {
             return Ok(g);
         }
         let TyKind::Func(f) = self.types.kind(ty).clone() else { unreachable!() };
-        let ret = self.ir_ty(&mut m.types, f.ret);
-        let ps: Vec<_> = f.params.iter().map(|p| self.ir_ty(&mut m.types, *p)).collect();
+        let abi = self.abi_of(&mut m.types, &f);
+        let (ret, params) = self.ir_signature(&mut m.types, &f, &abi);
+        let ps: Vec<_> = params.iter().map(|p| p.0).collect();
         let g = m.declare(s.as_str(), ret, &ps, f.variadic);
         m.globals[g.index()].props.linkage = linkage;
         if let Some(Ent::Func { gid, .. }) = self.lookup_mut(s) {
             *gid = Some(g);
+        }
+        if let Some(def) = self.deferred.remove(&s) {
+            self.queue.push(def);
         }
         Ok(g)
     }

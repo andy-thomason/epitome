@@ -10,6 +10,7 @@
 //! alignment in the IR, and its members are reached by byte offsets, so C's
 //! layout (`ctype`) does not depend on how the IR lays out structs.
 
+mod abi;
 mod ctype;
 mod expr;
 mod init;
@@ -60,6 +61,8 @@ pub(crate) struct Storage {
     pub static_: bool,
     pub inline: bool,
     pub thread: bool,
+    /// `__auto_type`, or C23's `auto` with no type: the type comes from the initializer.
+    pub auto_type: bool,
 }
 
 pub struct Lowerer<'a> {
@@ -70,6 +73,12 @@ pub struct Lowerer<'a> {
     nstr: u32,
     nstatic: u32,
     pub(crate) std: Std,
+    /// `static` and `inline` functions defined and not yet needed, by name.
+    deferred: FxMap<Sym, NodeId>,
+    /// Deferred functions something referred to: to lower.
+    queue: Vec<NodeId>,
+    /// The types of `typeof(expression)`, worked out by the function lowering them.
+    pub(crate) typeof_cache: FxMap<NodeId, CTy>,
 }
 
 /// The x86-64 Linux data layout, as the code generator's own target says.
@@ -88,12 +97,16 @@ pub fn lower(ast: &Ast, std: Std) -> Result<Module, LowerError> {
             _ => {}
         }
     }
+    // The functions that were deferred and then used, and those they use in turn.
+    while let Some(f) = l.queue.pop() {
+        l.emit_function(&mut m, f)?;
+    }
     Ok(m)
 }
 
 impl<'a> Lowerer<'a> {
     fn new(ast: &'a Ast, std: Std) -> Lowerer<'a> {
-        Lowerer { ast, types: CTypes::new(), scopes: vec![Scope::default()], irty: FxMap::default(), nstr: 0, nstatic: 0, std }
+        Lowerer { ast, types: CTypes::new(), scopes: vec![Scope::default()], irty: FxMap::default(), nstr: 0, nstatic: 0, std, deferred: FxMap::default(), queue: Vec::new(), typeof_cache: FxMap::default() }
     }
 
     pub(crate) fn err<T>(&self, n: NodeId, msg: impl Into<String>) -> Res<T> {
@@ -147,13 +160,20 @@ impl<'a> Lowerer<'a> {
             TyKind::Float { bits: 128 } => types.intern(epitome_ir::types::Type::Fp128),
             TyKind::Float { .. } => types.double(),
             TyKind::Ptr(_) => types.ptr(0),
+            TyKind::BFloat => types.intern(epitome_ir::types::Type::BFloat),
+            TyKind::Atomic(t) => self.ir_ty(types, t),
+            TyKind::Vector(e, n) => {
+                let et = self.ir_ty(types, e);
+                types.vector(n as u32, et)
+            }
             TyKind::Array(e, n) => {
                 let et = self.ir_ty(types, e);
                 types.array(n.unwrap_or(0), et)
             }
             TyKind::Func(f) => {
-                let ret = self.ir_ty(types, f.ret);
-                let ps: Vec<TypeId> = f.params.iter().map(|p| self.ir_ty(types, *p)).collect();
+                let abi = self.abi_of(types, &f);
+                let (ret, params) = self.ir_signature(types, &f, &abi);
+                let ps: Vec<TypeId> = params.iter().map(|p| p.0).collect();
                 types.function(ret, &ps, f.variadic)
             }
             TyKind::Record(id) => {
@@ -174,6 +194,8 @@ impl<'a> Lowerer<'a> {
         let mut st = Storage::default();
         let (mut signed, mut unsigned, mut short, mut long, mut ch, mut int_, mut float, mut double, mut void, mut boolean, mut int128, mut complex) = (false, false, false, 0, false, false, false, false, false, false, false, false);
         let mut named: Option<CTy> = None;
+        let mut atomic = false;
+        let mut saw_auto = false;
         for &c in ast.children(n) {
             match ast.kind(c) {
                 Kind::Keyword => match ast.tokens_of(c)[0].text() {
@@ -211,8 +233,12 @@ impl<'a> Lowerer<'a> {
                         self.types.complete_record(rec, vec![mem("gp_offset", u, 0), mem("fp_offset", u, 4), mem("overflow_arg_area", vp, 8), mem("reg_save_area", vp, 16)], false);
                         named = Some(self.types.array(rec, Some(1)));
                     }
-                    "const" | "volatile" | "restrict" | "__const" | "__const__" | "__volatile" | "__volatile__" | "__restrict" | "__restrict__" | "register" | "auto" | "_Noreturn" | "__auto_type" => {}
+                    "_Atomic" => atomic = true,
+                    "__auto_type" => st.auto_type = true,
+                    "auto" => saw_auto = true,
+                    "const" | "volatile" | "restrict" | "__const" | "__const__" | "__volatile" | "__volatile__" | "__restrict" | "__restrict__" | "register" | "_Noreturn" => {}
                     "_Float16" | "__fp16" => named = Some(self.types.float(16)),
+                    "__bf16" => named = Some(self.types.intern(TyKind::BFloat)),
                     "_Float32" => named = Some(self.types.float(32)),
                     "_Float64" | "_Float32x" => named = Some(self.types.float(64)),
                     "_Float128" | "__float128" => named = Some(self.types.float(128)),
@@ -231,16 +257,33 @@ impl<'a> Lowerer<'a> {
                 Kind::TypeofSpec => {
                     let k = ast.children(c);
                     let e = *k.last().unwrap();
-                    named = Some(if ast.kind(e) == Kind::TypeName { self.type_name(e)? } else { return self.err(e, "typeof of an expression is not supported yet") });
+                    named = Some(if ast.kind(e) == Kind::TypeName {
+                        self.type_name(e)?
+                    } else if let Some(t) = self.typeof_cache.get(&c) {
+                        *t
+                    } else if let Some(t) = self.static_type(e) {
+                        t
+                    } else {
+                        return self.err(e, "typeof of an expression is not supported here");
+                    });
                 }
-                Kind::AtomicSpec => named = Some(self.type_name(ast.children(c)[0])?),
+                Kind::AtomicSpec => {
+                    let t = self.type_name(ast.children(c)[0])?;
+                    named = Some(self.types.intern(TyKind::Atomic(t)));
+                }
                 Kind::AlignSpec | Kind::Attribute => {}
                 _ => {}
             }
         }
+        // C23's `auto x = ...;`: no type given, so the initializer's.
+        if saw_auto && self.std.c23() && !(void || boolean || float || double || ch || short || int128 || long > 0 || int_ || signed || unsigned) && named.is_none() {
+            st.auto_type = true;
+        }
         if let Some(t) = named {
+            let t = if atomic { self.types.intern(TyKind::Atomic(t)) } else { t };
             return Ok((t, st));
         }
+        let _ = atomic;
         let ty = if void {
             self.types.void()
         } else if boolean {
@@ -269,6 +312,7 @@ impl<'a> Lowerer<'a> {
             // Implicit int, which GNU C allows.
             self.types.int(32, true)
         };
+        let ty = if atomic { self.types.intern(TyKind::Atomic(ty)) } else { ty };
         Ok((ty, st))
     }
 
@@ -380,6 +424,24 @@ impl<'a> Lowerer<'a> {
             }
             k => self.err(d, format!("unexpected declarator {:?}", k)),
         }
+    }
+
+    /// `__attribute__((vector_size(N)))` after a declarator makes the type a vector of `N` bytes.
+    pub(crate) fn apply_vector_attribute(&mut self, ty: CTy, attrs: &[NodeId]) -> CTy {
+        for &a in attrs {
+            if self.ast.kind(a) != Kind::Attribute {
+                continue;
+            }
+            let toks = self.ast.tokens_of(a);
+            let Some(p) = toks.iter().position(|t| matches!(t.text(), "vector_size" | "__vector_size__")) else { continue };
+            let n = toks[p..].iter().find(|t| t.kind() == crate::lexer::Kind::Number).and_then(|t| parse_int(t.text()));
+            if let (Some((bytes, _, _)), Some(es)) = (n, self.types.size_of(ty)) {
+                if es > 0 && bytes % es == 0 {
+                    return self.types.intern(TyKind::Vector(ty, bytes / es));
+                }
+            }
+        }
+        ty
     }
 
     /// A function type from its return type and `ParamList`.
@@ -509,6 +571,11 @@ impl<'a> Lowerer<'a> {
                 let v = self.const_eval(kids[1])?;
                 Ok(self.wrap_to(v, t))
             }
+            Kind::SizeofExpr => {
+                let Some(t) = self.static_type(kids[0]) else { return self.err(e, "sizeof of an expression this compiler cannot type here") };
+                let s = self.types.size_of(t).ok_or_else(|| LowerError { loc: ast.loc(e), msg: "sizeof of an incomplete type".into() })?;
+                Ok(s as i64)
+            }
             Kind::SizeofType | Kind::AlignofType => {
                 let t = self.type_name(kids[0])?;
                 let (s, a) = self.types.size_align(t).ok_or_else(|| LowerError { loc: ast.loc(e), msg: "sizeof of an incomplete type".into() })?;
@@ -551,8 +618,9 @@ impl<'a> Lowerer<'a> {
                 continue;
             }
             let ik = ast.children(id);
-            let (ty, name) = self.derive(base, Some(ik[0]))?;
+            let (mut ty, name) = self.derive(base, Some(ik[0]))?;
             let Some(name) = name else { continue };
+            ty = self.apply_vector_attribute(ty, &ik[1..]);
             if st.typedef {
                 self.declare(name, Ent::Typedef(ty));
                 continue;
@@ -569,14 +637,33 @@ impl<'a> Lowerer<'a> {
         Ok(())
     }
 
+    /// A function definition: lowered now, unless it is `static` or `inline` and nothing has
+    /// asked for it yet, when it waits to be used (so an unused one in a header costs nothing).
     fn function_def(&mut self, m: &mut Module, f: NodeId) -> Res {
         let ast = self.ast;
         let kids = ast.children(f);
         let (base, st) = self.specs(kids[0])?;
         let (ty, name) = self.derive(base, Some(kids[1]))?;
         let Some(name) = name else { return self.err(f, "a function needs a name") };
+        if st.static_ || st.inline {
+            let referenced = matches!(self.lookup(name), Some(Ent::Func { gid: Some(_), .. }));
+            if !referenced {
+                self.declare_global_name(name, Ent::Func { ty, gid: None, linkage: Linkage::Internal });
+                self.deferred.insert(name, f);
+                return Ok(());
+            }
+        }
+        self.emit_function(m, f)
+    }
+
+    fn emit_function(&mut self, m: &mut Module, f: NodeId) -> Res {
+        let ast = self.ast;
+        let kids = ast.children(f);
+        let (base, st) = self.specs(kids[0])?;
+        let (ty, name) = self.derive(base, Some(kids[1]))?;
+        let Some(name) = name else { return self.err(f, "a function needs a name") };
         let TyKind::Func(ft) = self.types.kind(ty).clone() else { return self.err(f, "not a function") };
-        let linkage = if st.static_ { Linkage::Internal } else { Linkage::External };
+        let linkage = if st.static_ || st.inline { Linkage::Internal } else { Linkage::External };
         // The parameter names come from the declarator of the function itself.
         let pl = find_param_list(ast, kids[1]);
         let params = match pl {

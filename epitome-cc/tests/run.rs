@@ -130,3 +130,133 @@ fn libc_and_output() {
         ("variadic", "#include <stdarg.h>\n#include <stdio.h>\nint sum(int n, ...) { va_list ap; va_start(ap, n); int s = 0; for (int i = 0; i < n; i++) s += va_arg(ap, int); va_end(ap); return s; }\nint main(void) { printf(\"%d\\n\", sum(4, 1, 2, 3, 4)); return 0; }"),
     ]);
 }
+
+/// Two translation units, each compiled by `a` and `b` (`"ours"` or `"gcc"`), linked and run.
+fn build_mixed(name: &str, units: &[(&str, &str)], by: &[&str]) -> Result<Outcome, String> {
+    let mut objs = Vec::new();
+    for (i, ((fname, src), who)) in units.iter().zip(by).enumerate() {
+        let c = scratch(&format!("{}_{}_{}.c", name, i, fname));
+        std::fs::write(&c, src).unwrap();
+        let o = scratch(&format!("{}_{}_{}.{}.o", name, i, fname, who));
+        let out = if *who == "ours" {
+            Command::new(env!("CARGO_BIN_EXE_epitome-cc")).arg("-c").arg(&c).arg("-o").arg(&o).output().unwrap()
+        } else {
+            Command::new("gcc").args(["-w", "-O0", "-c"]).arg(&c).arg("-o").arg(&o).output().unwrap()
+        };
+        if !out.status.success() {
+            return Err(format!("{} failed on {}: {}", who, fname, String::from_utf8_lossy(&out.stderr)));
+        }
+        objs.push(o);
+    }
+    let exe = scratch(&format!("{}_{}.exe", name, by.join("_")));
+    let l = Command::new("gcc").args(&objs).arg("-o").arg(&exe).arg("-lm").output().unwrap();
+    if !l.status.success() {
+        return Err(format!("link failed: {}", String::from_utf8_lossy(&l.stderr)));
+    }
+    Ok(run(&exe))
+}
+
+/// The functions in `lib`, called from `main_src`: every way round must agree with gcc alone.
+fn abi_case(name: &str, lib: &str, main_src: &str) -> Result<(), String> {
+    let units = [("lib", lib), ("main", main_src)];
+    let base = build_mixed(name, &units, &["gcc", "gcc"])?;
+    for by in [["ours", "gcc"], ["gcc", "ours"], ["ours", "ours"]] {
+        let got = build_mixed(name, &units, &by)?;
+        if got.code != base.code || got.stdout != base.stdout {
+            return Err(format!("[{} / {}] differs\n  gcc:  exit {:?} {:?}\n  got:  exit {:?} {:?}", by[0], by[1], base.code, base.stdout, got.code, got.stdout));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn struct_passing_agrees_with_gcc() {
+    if !gcc_ok() {
+        return;
+    }
+    let lib = r#"
+typedef struct { int a, b; } II;
+typedef struct { long a, b; } LL;
+typedef struct { double x, y; } DD;
+typedef struct { float x, y; } FF;
+typedef struct { int i; double d; } ID;
+typedef struct { double d; int i; } DI;
+typedef struct { char a, b, c; } C3;
+typedef struct { long a, b, c; } L3;
+typedef struct { int v[5]; } A5;
+typedef struct { float f; int i; } FI;
+typedef struct { short s; char c; } SC;
+II mkii(int a, int b) { II r = {a, b}; return r; }
+int sumii(II p) { return p.a * 10 + p.b; }
+LL mkll(long a, long b) { LL r = {a, b}; return r; }
+long sumll(LL p) { return p.a * 100 + p.b; }
+DD mkdd(double x, double y) { DD r = {x, y}; return r; }
+double sumdd(DD p) { return p.x * 2 + p.y; }
+FF mkff(float x, float y) { FF r = {x, y}; return r; }
+float sumff(FF p) { return p.x - p.y; }
+ID mkid(int i, double d) { ID r = {i, d}; return r; }
+double sumid(ID p) { return p.i + p.d; }
+DI mkdi(double d, int i) { DI r = {d, i}; return r; }
+double sumdi(DI p) { return p.d * 3 + p.i; }
+C3 mkc3(char a, char b, char c) { C3 r = {a, b, c}; return r; }
+int sumc3(C3 p) { return p.a + p.b * 2 + p.c * 3; }
+L3 mkl3(long a, long b, long c) { L3 r = {a, b, c}; return r; }
+long suml3(L3 p) { return p.a + p.b * 10 + p.c * 100; }
+A5 mka5(int s) { A5 r; for (int i = 0; i < 5; i++) r.v[i] = s + i; return r; }
+int suma5(A5 p) { int t = 0; for (int i = 0; i < 5; i++) t += p.v[i] * (i + 1); return t; }
+FI mkfi(float f, int i) { FI r = {f, i}; return r; }
+float sumfi(FI p) { return p.f + p.i; }
+SC mksc(short s, char c) { SC r = {s, c}; return r; }
+int sumsc(SC p) { return p.s * 3 + p.c; }
+/* Many arguments: the registers run out, and a struct goes to the stack whole. */
+long many(long a, long b, long c, long d, long e, II p, long f, L3 q, double x, DD y) { return a + b + c + d + e + sumii(p) + f + suml3(q) + (long)(x + y.x + y.y); }
+II pass(II p) { p.a += 1; return p; }
+"#;
+    let main_src = r#"
+#include <stdio.h>
+typedef struct { int a, b; } II;
+typedef struct { long a, b; } LL;
+typedef struct { double x, y; } DD;
+typedef struct { float x, y; } FF;
+typedef struct { int i; double d; } ID;
+typedef struct { double d; int i; } DI;
+typedef struct { char a, b, c; } C3;
+typedef struct { long a, b, c; } L3;
+typedef struct { int v[5]; } A5;
+typedef struct { float f; int i; } FI;
+typedef struct { short s; char c; } SC;
+II mkii(int, int); int sumii(II);
+LL mkll(long, long); long sumll(LL);
+DD mkdd(double, double); double sumdd(DD);
+FF mkff(float, float); float sumff(FF);
+ID mkid(int, double); double sumid(ID);
+DI mkdi(double, int); double sumdi(DI);
+C3 mkc3(char, char, char); int sumc3(C3);
+L3 mkl3(long, long, long); long suml3(L3);
+A5 mka5(int); int suma5(A5);
+FI mkfi(float, int); float sumfi(FI);
+SC mksc(short, char); int sumsc(SC);
+long many(long, long, long, long, long, II, long, L3, double, DD);
+II pass(II);
+int main(void) {
+  printf("%d\n", sumii(mkii(3, 4)));
+  printf("%ld\n", sumll(mkll(5, 6)));
+  printf("%.2f\n", sumdd(mkdd(1.5, 2.25)));
+  printf("%.2f\n", sumff(mkff(9.5f, 2.25f)));
+  printf("%.2f\n", sumid(mkid(7, 0.5)));
+  printf("%.2f\n", sumdi(mkdi(1.25, 3)));
+  printf("%d\n", sumc3(mkc3(1, 2, 3)));
+  printf("%ld\n", suml3(mkl3(1, 2, 3)));
+  printf("%d\n", suma5(mka5(10)));
+  printf("%.2f\n", sumfi(mkfi(1.5f, 4)));
+  printf("%d\n", sumsc(mksc(100, 7)));
+  II p = {1, 2}; L3 q = {10, 20, 30}; DD d = {0.5, 1.5};
+  printf("%ld\n", many(1, 2, 3, 4, 5, p, 6, q, 2.0, d));
+  II r = pass(p); printf("%d %d %d\n", r.a, r.b, p.a);
+  return 0;
+}
+"#;
+    if let Err(e) = abi_case("abi", lib, main_src) {
+        panic!("{}", e);
+    }
+}

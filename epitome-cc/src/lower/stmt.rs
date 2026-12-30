@@ -1,6 +1,7 @@
 //! Functions, statements and local declarations.
 
-use super::ctype::CFunc;
+use super::abi::{FnAbi, Pass};
+use super::ctype::{CFunc, TyKind};
 use super::expr::Val;
 use super::{CTy, Ent, Lowerer, Res, Storage};
 use crate::ast::{Kind, NodeId};
@@ -8,6 +9,7 @@ use crate::pp::{FxMap, Sym};
 use crate::source::Loc;
 use epitome_ir::build::FunctionBuilder;
 use epitome_ir::module::{BlockId, Function, Linkage, Module, Op, Value};
+use epitome_ir::types::TypeId;
 
 struct SwitchCx {
     cases: Vec<(i64, BlockId)>,
@@ -20,6 +22,11 @@ pub(crate) struct Fx<'l, 'a, 'm> {
     pub b: FunctionBuilder<'m>,
     pub l: &'l mut Lowerer<'a>,
     pub ret: CTy,
+    /// How this function's own result and parameters cross a call.
+    pub abi: FnAbi,
+    /// The IR result type, and for a result in memory the address it goes to.
+    pub ret_ir: TypeId,
+    pub sret: Option<Value>,
     entry: BlockId,
     terminated: bool,
     labels: FxMap<Sym, BlockId>,
@@ -33,17 +40,32 @@ pub(crate) struct Fx<'l, 'a, 'm> {
 
 impl<'a> Lowerer<'a> {
     pub(crate) fn lower_function(&mut self, m: &mut Module, name: Sym, ft: &CFunc, linkage: Linkage, params: &[(Option<Sym>, CTy)], body: NodeId) -> Res {
-        let ret_ir = self.ir_ty(&mut m.types, ft.ret);
+        let abi = self.abi_of(&mut m.types, ft);
+        let (ret_ir, ir_params) = self.ir_signature(&mut m.types, ft, &abi);
         let mut spec = Function::builder(name.as_str()).returns(ret_ir).linkage(linkage);
-        for (i, (n, t)) in params.iter().enumerate() {
-            let it = self.ir_ty(&mut m.types, *t);
-            spec = spec.param(&n.map(|s| s.as_str().to_string()).unwrap_or_else(|| format!("p{}", i)), it);
+        // The IR parameters: the result's address first if it goes through memory, then each argument's pieces.
+        let mut names: Vec<String> = Vec::new();
+        if abi.sret() {
+            names.push("sret".into());
+        }
+        for (i, (n, _)) in params.iter().enumerate() {
+            let base = n.map(|s| s.as_str().to_string()).unwrap_or_else(|| format!("p{}", i));
+            match &abi.params[i] {
+                Pass::Direct(pieces) => names.extend((0..pieces.len()).map(|k| format!("{}.{}", base, k))),
+                _ => names.push(base),
+            }
+        }
+        for ((t, attr), nm) in ir_params.into_iter().zip(names) {
+            spec = spec.param(&nm, t);
+            if let Some(a) = attr {
+                spec = spec.param_attribute(a);
+            }
         }
         if ft.variadic {
             spec = spec.varargs();
         }
         let b = spec.begin(m);
-        let mut fx = Fx { b, l: self, ret: ft.ret, entry: BlockId(0), terminated: false, labels: FxMap::default(), breaks: vec![], continues: vec![], switches: vec![], here: Loc::default(), fname: name.as_str().to_string() };
+        let mut fx = Fx { b, l: self, ret: ft.ret, abi, ret_ir, sret: None, entry: BlockId(0), terminated: false, labels: FxMap::default(), breaks: vec![], continues: vec![], switches: vec![], here: Loc::default(), fname: name.as_str().to_string() };
         fx.run(params, body, name.as_str() == "main")?;
         let loc = fx.l.ast.loc(body);
         fx.b.finish().map_err(|msg| super::LowerError { loc, msg })?;
@@ -57,10 +79,36 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
         let body_bb = self.b.new_block("body");
         self.b.at(body_bb);
         self.l.push_scope();
+        let mut ip = 0usize;
+        if self.abi.sret() {
+            self.sret = Some(self.b.param(0));
+            ip = 1;
+        }
         for (i, (n, t)) in params.iter().enumerate() {
-            let slot = self.alloca(*t);
-            let v = self.b.param(i);
-            self.b.store(v, slot);
+            let slot = match self.abi.params[i].clone() {
+                Pass::Own => {
+                    let slot = self.alloca(*t);
+                    let v = self.b.param(ip);
+                    ip += 1;
+                    self.b.store(v, slot);
+                    slot
+                }
+                Pass::Direct(pieces) => {
+                    let slot = self.pieces_slot(*t, &pieces);
+                    for (off, _) in &pieces {
+                        let v = self.b.param(ip);
+                        ip += 1;
+                        let at = self.offset(slot, *off);
+                        self.b.store(v, at);
+                    }
+                    slot
+                }
+                Pass::Indirect { .. } => {
+                    let p = self.b.param(ip);
+                    ip += 1;
+                    p
+                }
+            };
             if let Some(n) = n {
                 self.l.declare(*n, Ent::Var { ptr: slot, ty: *t });
             }
@@ -69,6 +117,10 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
         if !self.terminated {
             if self.l.types.is_void(self.ret) {
                 self.b.ret_void();
+            } else if self.l.types.is_record(self.ret) {
+                // Falling off the end of a function that returns a struct: the value is never used.
+                let u = self.b.module().undef(self.ret_ir);
+                self.b.ret(u);
             } else if is_main {
                 let z = self.iconst(self.ret, 0);
                 self.b.ret(z.v);
@@ -87,16 +139,42 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
 
     /// Stack space for a variable, in the entry block.
     pub(crate) fn alloca(&mut self, ty: CTy) -> Value {
+        let it = self.irt(ty);
+        let align = self.l.types.size_align(ty).map(|x| x.1).unwrap_or(1);
+        self.alloca_raw(it, align)
+    }
+
+    /// Stack space of an IR type, in the entry block.
+    pub(crate) fn alloca_raw(&mut self, it: TypeId, align: u64) -> Value {
         let cur = self.b.current_block();
         self.b.at(self.entry);
-        let it = self.irt(ty);
         let ptr = self.b.module().types.ptr(0);
-        let align = self.l.types.size_align(ty).map(|x| x.1).unwrap_or(1);
         let a = self.b.push(Op::Alloca { inalloca: false, ty: it, count: None, align: epitome_ir::module::Align::new(align), addrspace: None }, Some(ptr)).unwrap();
         if let Some(c) = cur {
             self.b.at(c);
         }
         a
+    }
+
+    /// The type a `DeclSpecs` names: `typeof(expression)` is worked out here, where there is code to type it by.
+    pub(crate) fn specs(&mut self, n: NodeId) -> Res<(CTy, super::Storage)> {
+        let ast = self.l.ast;
+        for &c in ast.children(n) {
+            if ast.kind(c) == Kind::TypeofSpec {
+                let e = *ast.children(c).last().unwrap();
+                if ast.kind(e) != Kind::TypeName && !self.l.typeof_cache.contains_key(&c) {
+                    let t = self.type_of_expr(e)?;
+                    self.l.typeof_cache.insert(c, t);
+                }
+            }
+        }
+        self.l.specs(n)
+    }
+
+    pub(crate) fn type_name(&mut self, n: NodeId) -> Res<CTy> {
+        let kids = self.l.ast.children(n);
+        let (base, _) = self.specs(kids[0])?;
+        Ok(self.l.derive(base, kids.get(1).copied())?.0)
     }
 
     // ---- control flow helpers ----
@@ -347,11 +425,55 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
     }
 
     fn ret_value(&mut self, v: Val) -> Res {
-        if self.l.types.is_record(v.ty) {
-            return self.fail("returning a struct by value is not supported yet");
+        if !self.l.types.is_record(v.ty) {
+            self.b.ret(v.v);
+            return Ok(());
         }
-        self.b.ret(v.v);
+        match self.abi.ret.clone() {
+            Pass::Direct(pieces) if pieces.is_empty() => self.b.ret_void(),
+            Pass::Direct(pieces) => {
+                // The struct's bytes, in a slot with room for whole pieces, loaded piece by piece.
+                let slot = self.pieces_slot(v.ty, &pieces);
+                self.copy_aggregate(slot, v.v, v.ty)?;
+                let mut agg = self.b.module().undef(self.ret_ir);
+                for (k, (off, t)) in pieces.iter().enumerate() {
+                    let at = self.offset(slot, *off);
+                    let p = self.b.load(*t, at);
+                    if pieces.len() == 1 {
+                        agg = p;
+                    } else {
+                        agg = self.b.insert_value(agg, p, &[k as u32]);
+                    }
+                }
+                self.b.ret(agg);
+            }
+            Pass::Indirect { .. } => {
+                let dst = self.sret.expect("the address for the result");
+                self.copy_aggregate(dst, v.v, v.ty)?;
+                self.b.ret(dst);
+            }
+            Pass::Own => return self.fail("a struct is returned as itself"),
+        }
         Ok(())
+    }
+
+    /// Stack space for the struct `ty` with room for the whole pieces it is passed in.
+    pub(crate) fn pieces_slot(&mut self, ty: CTy, pieces: &[(u64, TypeId)]) -> Value {
+        let size = self.l.types.size_of(ty).unwrap_or(0);
+        let mut end = size;
+        for (off, t) in pieces {
+            let psize = match self.b.module().types.get(*t) {
+                epitome_ir::types::Type::Int(b) => (*b as u64) / 8,
+                epitome_ir::types::Type::Float => 4,
+                _ => 8,
+            };
+            end = end.max(off + psize);
+        }
+        let align = self.l.types.size_align(ty).map(|x| x.1).unwrap_or(1).max(8);
+        let words = end.div_ceil(8);
+        let i64t = self.b.module().types.int(64);
+        let at = self.b.module().types.array(words, i64t);
+        self.alloca_raw(at, align)
     }
 
     /// The value of the last expression statement of a GNU `({ ... })`.
@@ -385,7 +507,7 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
     fn local_declaration(&mut self, d: NodeId) -> Res {
         let ast = self.l.ast;
         let kids = ast.children(d);
-        let (base, st) = self.l.specs(kids[0])?;
+        let (base, st) = self.specs(kids[0])?;
         for &id in &kids[1..] {
             if ast.kind(id) != Kind::InitDeclarator {
                 continue;
@@ -395,6 +517,16 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
             let (mut ty, name) = self.l.derive(base, Some(ik[0]))?;
             let Some(name) = name else { continue };
             let init = ik.iter().skip(1).copied().find(|k| !matches!(ast.kind(*k), Kind::AsmLabel | Kind::Attribute));
+            if st.auto_type {
+                let Some(i) = init else { return self.fail("`__auto_type` needs an initializer") };
+                let t = self.type_of_expr(i)?;
+                // An array or function in an initializer decays.
+                ty = match self.kind(t) {
+                    TyKind::Array(e, _) => self.l.types.ptr(e),
+                    TyKind::Func(_) => self.l.types.ptr(t),
+                    _ => t,
+                };
+            }
             if st.typedef {
                 self.l.declare(name, Ent::Typedef(ty));
                 continue;

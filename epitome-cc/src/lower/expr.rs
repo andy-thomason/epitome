@@ -136,7 +136,7 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
         self.l.types.kind(t).clone()
     }
 
-    fn bits_of(&self, t: CTy) -> u32 {
+    pub(crate) fn bits_of(&self, t: CTy) -> u32 {
         match self.l.types.kind(t) {
             TyKind::Bool => 8,
             TyKind::Int { bits, .. } | TyKind::Float { bits } => *bits as u32,
@@ -277,6 +277,16 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
     // ---- memory ----
 
     pub(crate) fn load(&mut self, lv: Lv) -> Res<Val> {
+        if let TyKind::Atomic(inner) = self.kind(lv.ty) {
+            if !self.l.types.is_scalar(inner) {
+                return self.fail("an atomic aggregate is not supported yet");
+            }
+            let size = self.l.types.size_of(inner).unwrap_or(0);
+            let it = self.irt(inner);
+            let ord = epitome_ir::module::Ordering::SeqCst;
+            let v = self.b.push(epitome_ir::module::Op::Load { volatile: false, atomic: Some(epitome_ir::module::Atomic { elementwise: false, scope: None, ordering: ord }), ptr: lv.addr, align: epitome_ir::module::Align::new(size) }, Some(it)).unwrap();
+            return Ok(Val { v, ty: inner });
+        }
         match self.kind(lv.ty) {
             TyKind::Array(e, _) => {
                 let p = self.l.types.ptr(e);
@@ -315,6 +325,13 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
 
     /// Store `v` (already of the lvalue's type) in `lv`.
     pub(crate) fn store(&mut self, lv: Lv, v: Val) -> Res {
+        if let TyKind::Atomic(inner) = self.kind(lv.ty) {
+            let size = self.l.types.size_of(inner).unwrap_or(0);
+            let c = self.convert(v, inner)?;
+            let ord = epitome_ir::module::Ordering::SeqCst;
+            self.b.push(epitome_ir::module::Op::Store { volatile: false, atomic: Some(epitome_ir::module::Atomic { elementwise: false, scope: None, ordering: ord }), value: c.v, ptr: lv.addr, align: epitome_ir::module::Align::new(size) }, None);
+            return Ok(());
+        }
         if self.l.types.is_record(lv.ty) {
             return self.copy_aggregate(lv.addr, v.v, lv.ty);
         }
@@ -403,7 +420,7 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
                 self.rvalue(kids[n - 1])
             }
             Kind::Cast => {
-                let t = self.l.type_name(kids[0])?;
+                let t = self.type_name(kids[0])?;
                 self.here = ast.loc(e);
                 if self.l.types.is_void(t) {
                     self.rvalue(kids[1])?;
@@ -426,11 +443,35 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
             Kind::StmtExpr => self.stmt_expr(e),
             Kind::VaArg => {
                 let ap = self.rvalue(kids[0])?;
-                let ty = self.l.type_name(kids[1])?;
+                let ty = self.type_name(kids[1])?;
                 if self.l.types.is_record(ty) {
                     return self.fail("va_arg of a struct is not supported yet");
                 }
                 self.va_arg(ap.v, ty)
+            }
+            Kind::TypesCompatible => {
+                let (a, b) = (self.type_name(kids[0])?, self.type_name(kids[1])?);
+                let int = self.int_ty();
+                Ok(self.iconst(int, (a == b) as i64))
+            }
+            Kind::Offsetof => {
+                let mut ty = self.type_name(kids[0])?;
+                let mut off: u64 = 0;
+                for &k in &kids[1..] {
+                    if ast.kind(k) == Kind::Name {
+                        let name = ast.tokens_of(k)[0].sym();
+                        let Some((m, o)) = self.l.types.find_member(ty, name) else { return self.fail(format!("no member `{}`", name.as_str())) };
+                        off += o;
+                        ty = m.ty;
+                    } else {
+                        let i = self.l.const_eval(k)?;
+                        let Some(el) = self.l.types.pointee(ty) else { return self.fail("offsetof of an index into a non-array") };
+                        off = (off as i64 + i * self.l.types.size_of(el).unwrap_or(1) as i64) as u64;
+                        ty = el;
+                    }
+                }
+                let u = self.l.types.ulong();
+                Ok(self.iconst(u, off as i64))
             }
             Kind::LabelAddr => self.fail("address of a label is not supported yet"),
             k => self.fail(format!("{:?} is not supported yet", k)),
@@ -560,10 +601,7 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
         let gid = match gid {
             Some(g) => g,
             None => {
-                let TyKind::Func(f) = self.kind(ty) else { return self.fail("not a function") };
-                let ret = self.irt(f.ret);
-                let ps: Vec<TypeId> = f.params.iter().map(|p| self.irt(*p)).collect();
-                let g = self.b.module().declare(s.as_str(), ret, &ps, f.variadic);
+                let g = self.l.func_global(self.b.module(), s)?;
                 self.b.module().globals[g.index()].props.linkage = linkage;
                 if let Some(Ent::Func { gid, .. }) = self.l.lookup_mut(s) {
                     *gid = Some(g);
@@ -577,7 +615,7 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
     fn sizeof(&mut self, e: NodeId) -> Res<Val> {
         let ast = self.l.ast;
         let kids = ast.children(e);
-        let ty = if ast.kind(e) == Kind::SizeofExpr { self.type_of_expr(kids[0])? } else { self.l.type_name(kids[0])? };
+        let ty = if ast.kind(e) == Kind::SizeofExpr { self.type_of_expr(kids[0])? } else { self.type_name(kids[0])? };
         self.here = ast.loc(e);
         let Some((s, a)) = self.l.types.size_align(ty) else {
             if self.l.types.is_void(ty) || self.l.types.is_func(ty) {
@@ -755,6 +793,9 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
     /// `++x`, `x++`, `--x`, `x--`.
     fn incdec(&mut self, target: NodeId, inc: bool, post: bool) -> Res<Val> {
         let lv = self.lvalue(target)?;
+        if matches!(self.kind(lv.ty), TyKind::Atomic(_)) {
+            return self.fail("++ and -- on an _Atomic object are not supported yet");
+        }
         let old = self.load(lv)?;
         let one = self.iconst_like(lv.ty, 1);
         let new = match self.kind(lv.ty) {
@@ -1021,9 +1062,12 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
         if op == "=" {
             let r = self.rvalue(kids[2])?;
             self.here = ast.loc(e);
-            let c = self.convert(r, lv.ty)?;
+            let c = self.convert(r, self.l.types.strip_atomic(lv.ty))?;
             self.store(lv, c)?;
             return Ok(c);
+        }
+        if matches!(self.kind(lv.ty), TyKind::Atomic(_)) {
+            return self.fail("a compound assignment on an _Atomic object is not supported yet");
         }
         let r = self.rvalue(kids[2])?;
         self.here = ast.loc(e);
@@ -1040,13 +1084,31 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
     fn call(&mut self, e: NodeId) -> Res<Val> {
         let ast = self.l.ast;
         let kids = ast.children(e);
-        let callee = kids[0];
+        let mut callee = kids[0];
         // Builtins that are not calls.
         if ast.kind(callee) == Kind::Name {
             if let Some(v) = self.builtin(e, ast.tokens_of(callee)[0].text(), &kids[1..])? {
                 return Ok(v);
             }
         }
+        // `__builtin_X` that the compiler does not know is the library's `X`, if that is declared.
+        let forwarded: Option<Sym> = if ast.kind(callee) == Kind::Name {
+            let s = ast.tokens_of(callee)[0].sym();
+            match s.as_str().strip_prefix("__builtin_") {
+                Some(rest) if self.l.lookup(s).is_none() => {
+                    let r = Sym::new(rest);
+                    if matches!(self.l.lookup(r), Some(Ent::Func { .. })) { Some(r) } else { self.libm_fallback(rest).map(|_| r) }
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(r) = forwarded {
+            // Rewrite as a call of `r`: look it up under that name.
+            return self.call_named(e, r, &kids[1..]);
+        }
+        let _ = &mut callee;
         let (fty, target): (CTy, Option<Value>) = match ast.kind(callee) {
             Kind::Name if matches!(self.l.lookup(ast.tokens_of(callee)[0].sym()), Some(Ent::Func { .. })) => {
                 let (t, _) = self.func_value(ast.tokens_of(callee)[0].sym())?;
@@ -1058,38 +1120,133 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
                 (t, Some(p.v))
             }
         };
+        self.emit_call(e, fty, target, ast.tokens_of(callee)[0].sym(), &kids[1..])
+    }
+
+    /// The call itself: arguments passed as the function's convention says, and the result gathered.
+    /// `target` is the function's address for a call through a pointer, else the function is `name`.
+    fn emit_call(&mut self, e: NodeId, fty: CTy, target: Option<Value>, name: Sym, args: &[NodeId]) -> Res<Val> {
+        use super::abi::Pass;
+        use epitome_ir::module::{Attr, Op};
         let TyKind::Func(ft) = self.kind(fty) else { return self.fail("not a function") };
-        let mut args = Vec::new();
-        for (i, &a) in kids[1..].iter().enumerate() {
-            let v = self.rvalue(a)?;
-            let v = match ft.params.get(i) {
-                Some(&p) => self.convert(v, p)?,
-                None => self.promote_arg(v)?,
-            };
-            args.push(v.v);
+        let abi = self.l.abi_of(&mut self.b.module().types, &ft);
+        if args.len() < ft.params.len() || (!ft.variadic && args.len() > ft.params.len()) {
+            return self.fail("wrong number of arguments");
         }
-        self.here = ast.loc(e);
-        let r = match target {
+        let mut ir_args: Vec<Value> = Vec::new();
+        let mut attrs: Vec<(usize, Attr)> = Vec::new();
+        let mut sret_tmp = None;
+        if let Pass::Indirect { ty } = abi.ret {
+            let tmp = self.alloca(ft.ret);
+            attrs.push((0, Attr::Type { name: "sret".into(), ty }));
+            ir_args.push(tmp);
+            sret_tmp = Some(tmp);
+        }
+        for (i, &a) in args.iter().enumerate() {
+            let v = self.rvalue(a)?;
+            match abi.params.get(i) {
+                Some(Pass::Own) => {
+                    let c = self.convert(v, ft.params[i])?;
+                    ir_args.push(c.v);
+                }
+                Some(Pass::Direct(pieces)) => {
+                    if v.ty != ft.params[i] {
+                        return self.fail("a struct argument of another type");
+                    }
+                    // Copy to a slot with room for whole pieces, then load them.
+                    let slot = self.pieces_slot(v.ty, pieces);
+                    self.copy_aggregate(slot, v.v, v.ty)?;
+                    for (off, t) in pieces {
+                        let at = self.offset(slot, *off);
+                        ir_args.push(self.b.load(*t, at));
+                    }
+                }
+                Some(Pass::Indirect { ty }) => {
+                    if v.ty != ft.params[i] {
+                        return self.fail("a struct argument of another type");
+                    }
+                    attrs.push((ir_args.len(), Attr::Type { name: "byval".into(), ty: *ty }));
+                    ir_args.push(v.v);
+                }
+                None => {
+                    if self.l.types.is_record(v.ty) {
+                        return self.fail("a struct among the variable arguments is not supported yet");
+                    }
+                    let p = self.promote_arg(v)?;
+                    ir_args.push(p.v);
+                }
+            }
+        }
+        self.here = self.l.ast.loc(e);
+        let got = match target {
             None => {
-                let s = ast.tokens_of(callee)[0].sym();
-                let g = match self.l.lookup(s) {
+                let g = match self.l.lookup(name) {
                     Some(Ent::Func { gid: Some(g), .. }) => *g,
                     _ => return self.fail("function not declared in the IR"),
                 };
-                self.b.call(g, &args)
+                self.b.call(g, &ir_args)
             }
             Some(p) => {
                 let it = self.irt(fty);
-                self.b.call_indirect(it, p, &args)
+                self.b.call_indirect(it, p, &ir_args)
             }
         };
-        match r {
-            Some(v) => Ok(Val { v, ty: ft.ret }),
-            None => {
-                let z = self.void_const();
-                Ok(Val { v: z, ty: ft.ret })
+        if !attrs.is_empty() {
+            if let Some(bb) = self.b.current_block() {
+                let f = self.b.function_mut();
+                let last = *f.blocks[bb.index()].insts.last().expect("the call");
+                if let Op::Call(c) = &mut f.insts[last.index()].op {
+                    for (k, a) in attrs {
+                        c.args[k].attrs.push(a);
+                    }
+                }
             }
         }
+        match &abi.ret {
+            Pass::Direct(pieces) => {
+                let slot = self.pieces_slot(ft.ret, pieces);
+                if let Some(v) = got {
+                    for (k, (off, t)) in pieces.iter().enumerate() {
+                        let piece = if pieces.len() == 1 { v } else { self.b.extract_value(v, &[k as u32]) };
+                        let _ = t;
+                        let at = self.offset(slot, *off);
+                        self.b.store(piece, at);
+                    }
+                }
+                Ok(Val { v: slot, ty: ft.ret })
+            }
+            Pass::Indirect { .. } => Ok(Val { v: sret_tmp.unwrap(), ty: ft.ret }),
+            Pass::Own => match got {
+                Some(v) => Ok(Val { v, ty: ft.ret }),
+                None => {
+                    let z = self.void_const();
+                    Ok(Val { v: z, ty: ft.ret })
+                }
+            },
+        }
+    }
+
+    /// Declare the library function `name` for a builtin used without its header: the C math
+    /// functions on `double` (or `float` with an `f` suffix).
+    fn libm_fallback(&mut self, name: &str) -> Option<()> {
+        const ONE: &[&str] = &["fabs", "sqrt", "floor", "ceil", "trunc", "round", "rint", "nearbyint", "exp", "log", "sin", "cos", "tan", "exp2", "log2", "log10", "cbrt", "asin", "acos", "atan", "sinh", "cosh", "tanh", "lround"];
+        const TWO: &[&str] = &["pow", "fmod", "atan2", "copysign", "fmin", "fmax", "hypot"];
+        let (base, single) = match name.strip_suffix('f') {
+            Some(b) if ONE.contains(&b) || TWO.contains(&b) => (b, true),
+            _ => (name, false),
+        };
+        let n = if ONE.contains(&base) { 1 } else if TWO.contains(&base) { 2 } else { return None };
+        let ty = self.l.types.float(if single { 32 } else { 64 });
+        let ret = if base == "lround" { self.l.types.long() } else { ty };
+        let f = self.l.types.func(ret, vec![ty; n], false);
+        self.l.declare_global_name(Sym::new(name), Ent::Func { ty: f, gid: None, linkage: epitome_ir::module::Linkage::External });
+        Some(())
+    }
+
+    /// A call of the declared function `name` with arguments `args`.
+    fn call_named(&mut self, e: NodeId, name: Sym, args: &[NodeId]) -> Res<Val> {
+        let (fty, _) = self.func_value(name)?;
+        self.emit_call(e, fty, None, name, args)
     }
 
     /// The default argument promotions.

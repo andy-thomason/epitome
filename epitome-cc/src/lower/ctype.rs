@@ -21,6 +21,12 @@ pub enum TyKind {
     Func(CFunc),
     /// A struct or union, by index into `CTypes::records`.
     Record(u32),
+    /// `__bf16`, the 16-bit brain float.
+    BFloat,
+    /// `_Atomic(T)`: loads and stores of it are atomic.
+    Atomic(CTy),
+    /// A GNU vector type, `__attribute__((vector_size(N)))`: `n` elements of a scalar type.
+    Vector(CTy, u64),
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -136,7 +142,19 @@ impl CTypes {
     }
 
     pub fn is_float(&self, t: CTy) -> bool {
-        matches!(self.kind(t), TyKind::Float { .. })
+        matches!(self.kind(t), TyKind::Float { .. } | TyKind::BFloat)
+    }
+
+    /// The type without `_Atomic`.
+    pub fn strip_atomic(&self, t: CTy) -> CTy {
+        match self.kind(t) {
+            TyKind::Atomic(i) => *i,
+            _ => t,
+        }
+    }
+
+    pub fn is_vector(&self, t: CTy) -> bool {
+        matches!(self.kind(t), TyKind::Vector(..))
     }
 
     pub fn is_arith(&self, t: CTy) -> bool {
@@ -195,6 +213,12 @@ impl CTypes {
                 80 => (16, 16),
                 b => ((*b as u64) / 8, (*b as u64) / 8),
             },
+            TyKind::BFloat => (2, 2),
+            TyKind::Atomic(t) => self.size_align(*t)?,
+            TyKind::Vector(e, n) => {
+                let (s, _) = self.size_align(*e)?;
+                (s * n, (s * n).next_power_of_two().min(64))
+            }
             TyKind::Ptr(_) => (8, 8),
             TyKind::Array(e, n) => {
                 let (s, a) = self.size_align(*e)?;

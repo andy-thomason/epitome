@@ -102,7 +102,7 @@ fn renumbered(text: &str) -> String {
 /// must match what torch-mlir's own tools print for them (the corpus).
 #[test]
 fn custom_forms_match_the_generic_form() {
-    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/mlir/examples/pytorch");
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/mlir/examples/pytorch");
     let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus");
     let mut files: Vec<_> = std::fs::read_dir(&examples)
         .unwrap()

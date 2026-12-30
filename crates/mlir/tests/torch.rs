@@ -45,7 +45,7 @@ fn cases() -> Vec<Case> {
 }
 
 fn examples() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/mlir/examples/pytorch")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/mlir/examples/pytorch")
 }
 
 /// The C type of a tensor element.

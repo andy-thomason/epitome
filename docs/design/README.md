@@ -83,7 +83,7 @@ short) has to do to work like LLVM. They are split into two halves:
 - [SystemVerilog on many threads: a plan](sv-threads.md): one large
   design's simulation cut into tasks, a state laid out so that no two
   tasks write the same bytes, and a lock-free runtime to run them.
-- [Rust](../../epitome-rustc/docs/design.md): `epitome-rustc`, a Rust
+- [Rust](../../crates/compilers/epitome-rustc/docs/design.md): `epitome-rustc`, a Rust
   compiler that does not use rustc: lexing and parsing to an AST, macro
   expansion (including existing proc macros), name resolution and types
   in side tables, and lowering the AST straight to Epitome IR.

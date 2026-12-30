@@ -87,7 +87,7 @@ fn jax_block_matches_jax() {
     let obj = tmp.join("block.o");
     std::fs::write(&obj, compiled.object_file(&t).unwrap()).unwrap();
     let exe = tmp.join("jax");
-    let driver = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/jax/driver.rs");
+    let driver = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/jax/driver.rs");
     let built = Command::new("rustc")
         .args(["--edition", "2024", "-O", "-C"])
         .arg(format!("link-arg={}", obj.display()))

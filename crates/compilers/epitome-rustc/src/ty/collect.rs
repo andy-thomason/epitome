@@ -79,6 +79,9 @@ pub(super) fn collect<'s>(crates: &[ParsedCrate<'s>], r: &Resolver<'s>) -> TyCtx
     for &d in &defs {
         let Some(out) = signature(&tcx, &env, d) else { continue };
         tcx.predicates[d.0 as usize] = out.preds;
+        if !out.neg.is_empty() {
+            tcx.neg_predicates.insert(d, out.neg);
+        }
         if let Some(a) = out.adt {
             tcx.adts.insert(d, a);
         }
@@ -279,7 +282,7 @@ fn impl_header<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, d: DefId) -> (ImplDef, b
 }
 
 /// The predicates of an item's generic parameters and `where` clause.
-fn predicates(l: &mut Lower, item: NodeId, preds: &mut Vec<Pred>) {
+fn predicates(l: &mut Lower, item: NodeId, preds: &mut Vec<Pred>, neg: &mut Vec<(Ty, DefId)>) {
     let ast = l.env.ast(l.k, l.file);
     // The bounds of `impl Trait` parameters.
     for p in l.tcx.generics[l.owner.0 as usize].own.clone() {
@@ -290,6 +293,7 @@ fn predicates(l: &mut Lower, item: NodeId, preds: &mut Vec<Pred>) {
                 for tr in l.bounds(b) {
                     push_trait(l.tcx, preds, t, tr);
                 }
+                neg.extend(l.neg_bounds(b).into_iter().map(|tr| (t, tr.def)));
             }
         }
     }
@@ -304,6 +308,7 @@ fn predicates(l: &mut Lower, item: NodeId, preds: &mut Vec<Pred>) {
                 for tr in l.bounds(b) {
                     push_trait(l.tcx, preds, t, tr);
                 }
+                neg.extend(l.neg_bounds(b).into_iter().map(|tr| (t, tr.def)));
             }
         }
     }
@@ -317,6 +322,7 @@ fn predicates(l: &mut Lower, item: NodeId, preds: &mut Vec<Pred>) {
                 for tr in l.bounds(b) {
                     push_trait(l.tcx, preds, t, tr);
                 }
+                neg.extend(l.neg_bounds(b).into_iter().map(|tr| (t, tr.def)));
             }
         }
     }
@@ -404,6 +410,7 @@ fn self_param_ty(l: &mut Lower, p: NodeId, self_ty: Ty) -> Ty {
 /// What `signature` works out for one item.
 struct SigOut<'s> {
     preds: Vec<Pred>,
+    neg: Vec<(Ty, DefId)>,
     adt: Option<AdtDef<'s>>,
     trait_def: Option<TraitDef>,
     fn_sig: Option<super::SigId>,
@@ -420,9 +427,9 @@ fn signature<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, d: DefId) -> Option<SigOut
     }
     let (at, ast) = node_of(env, d);
     let node = at.2;
-    let mut out = SigOut { preds: Vec::new(), adt: None, trait_def: None, fn_sig: None, counted: kind != DefKind::Impl, failed: false };
+    let mut out = SigOut { preds: Vec::new(), neg: Vec::new(), adt: None, trait_def: None, fn_sig: None, counted: kind != DefKind::Impl, failed: false };
     let mut l = Lower { tcx, env, expanding: FastSet::default(), impl_self: None, holes: false, k: at.0, file: at.1, owner: d, failed: false };
-    predicates(&mut l, node, &mut out.preds);
+    predicates(&mut l, node, &mut out.preds, &mut out.neg);
     match kind {
         DefKind::Struct | DefKind::Union => {
             let (ctor, fs) = fields(&mut l, node);

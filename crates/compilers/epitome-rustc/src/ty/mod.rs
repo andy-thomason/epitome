@@ -334,6 +334,8 @@ pub struct TraitDef {
 pub struct OpaqueDef {
     pub owner: DefId,
     pub bounds: Vec<TraitRef>,
+    /// `impl !Trait`: the traits the hidden type must not have.
+    pub neg_bounds: Vec<DefId>,
 }
 
 /// The types and signatures of a session's crates.
@@ -348,6 +350,8 @@ pub struct TyCtxt<'s> {
     /// Per `DefId`: generics, predicates, and (where it has one) its type.
     pub generics: Vec<Generics>,
     pub predicates: Vec<Vec<Pred>>,
+    /// Negative bounds (`T: !Copy`): per item, the type and trait.
+    pub neg_predicates: FastMap<DefId, Vec<(Ty, DefId)>>,
     /// Aliases (their target), constants, statics, and an impl's
     /// associated types; set once, when first worked out.
     type_of: Vec<std::sync::OnceLock<Ty>>,
@@ -394,6 +398,7 @@ impl<'s> TyCtxt<'s> {
             params: Vec::new(),
             generics: vec![Generics::default(); defs],
             predicates: vec![Vec::new(); defs],
+            neg_predicates: FastMap::default(),
             type_of: (0..defs).map(|_| std::sync::OnceLock::new()).collect(),
             fn_sig: vec![None; defs],
             adts: FastMap::default(),

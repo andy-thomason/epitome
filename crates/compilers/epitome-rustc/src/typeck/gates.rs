@@ -440,7 +440,9 @@ impl Walk<'_, '_> {
             Kind::Attribute | Kind::InnerAttribute => {
                 if let Some(path) = ast.child(n, Kind::Path) {
                     let name = ast.text(path);
-                    if (name.starts_with("rustc_") && name != "rustc_on_unimplemented" || name == "rustc_on_unimplemented") && !(self.enabled.contains("staged_api") && matches!(name.as_str(), "rustc_const_stable" | "rustc_const_unstable" | "rustc_allowed_through_unstable_modules" | "rustc_default_body_unstable" | "rustc_promotable")) {
+                    if name == "rustc_splat" {
+                        want("splat");
+                    } else if (name.starts_with("rustc_") && name != "rustc_on_unimplemented" || name == "rustc_on_unimplemented") && !(self.enabled.contains("staged_api") && matches!(name.as_str(), "rustc_const_stable" | "rustc_const_unstable" | "rustc_allowed_through_unstable_modules" | "rustc_default_body_unstable" | "rustc_promotable")) {
                         want("rustc_attrs");
                     }
                     if let Some(&(_, f)) = ATTRIBUTES.iter().find(|a| a.0 == name) {
@@ -724,6 +726,17 @@ impl Session {
                     };
                     if !enabled.contains(feature)
                         && let Some(at) = self.sources.find(at).map(|s| s.locate(at))
+                    {
+                        let kind = ErrorKind::Unstable;
+                        out.push(Diagnostic { krate: k, file: at.name, line: at.line, col: at.col, code: kind.code().expect("a diagnostic has a code"), kind });
+                    }
+                }
+            }
+            // Frontmatter (`---cargo`) is skipped by the lexer; it is a gate.
+            if !enabled.contains("frontmatter") && !enabled.contains("staged_api") {
+                for file in &crates[k as usize].files {
+                    if let Some((a, b)) = crate::lexer::file_frontmatter(&file.source.text)
+                        && let Some(at) = self.sources.find(&file.source.text[a..b]).map(|s| s.locate(&file.source.text[a..b]))
                     {
                         let kind = ErrorKind::Unstable;
                         out.push(Diagnostic { krate: k, file: at.name, line: at.line, col: at.col, code: kind.code().expect("a diagnostic has a code"), kind });

@@ -100,6 +100,44 @@ impl FnCtxt<'_, '_> {
         for (ty, tr, args) in bounds_at(self.tcx, d, &self.tcx.all_params(d), args) {
             self.require(at, ty, tr, args);
         }
+        if let Some(neg) = self.tcx.neg_predicates.get(&d) {
+            let (params, args) = (self.tcx.all_params(d), args);
+            if params.len() == args.len() {
+                for &(t, tr) in neg {
+                    self.neg_needed.push((at, subst(self.tcx, t, &params, args), tr));
+                }
+            }
+        }
+    }
+
+    /// E0277: `T: !Trait` needs a negative impl, or the same bound in scope
+    /// (`!Sized` also holds of what is unsized).
+    pub(super) fn check_negative(&mut self) {
+        let tcx = self.tcx;
+        for (at, ty, tr) in std::mem::take(&mut self.neg_needed) {
+            let ty = self.norm(ty);
+            let ty = self.infer.resolve(ty);
+            if tcx.has_infer(ty) || tcx.has_error(ty) {
+                continue;
+            }
+            let mut d = Some(self.owner);
+            let mut in_scope = false;
+            while let Some(x) = d {
+                in_scope |= tcx.neg_predicates.get(&x).is_some_and(|v| v.iter().any(|&(t, r)| t == ty && r == tr));
+                d = tcx.generics[x.0 as usize].parent;
+            }
+            let holds = in_scope
+                || (tcx.lang.get("sized") == Some(&tr) && matches!(tcx.kind(ty), TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(_)))
+                || self.index.negative_impls.get(&tr).cloned().unwrap_or_default().into_iter().any(|i| {
+                    let s = self.probe();
+                    let m = self.can_use(tcx.impls[i].def) && self.impl_matches(i, ty, &[], 1).is_some();
+                    self.rollback(s);
+                    m
+                });
+            if !holds {
+                self.located.push((at, ErrorKind::TraitNotImplemented));
+            }
+        }
     }
 
     /// Before numbers fall back: a bound only one impl fits says what

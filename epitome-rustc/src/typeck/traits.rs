@@ -2890,6 +2890,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 // Every trait of the object (`dyn Tr + Send`) must hold of the type.
                 for tr in dy.traits.iter() {
                     let args = tcx.tys(tr.args);
+                    if tcx.traits.get(&tr.def).is_some_and(|x| x.is_auto) && !tcx.has_infer(self.infer.resolve(t)) {
+                        // (`Rc<_>` as `dyn Send`.)
+                        if self.auto_fails(t, tr.def, &mut Vec::new()) {
+                            return false;
+                        }
+                        continue;
+                    }
                     if !self.select(t, tr.def, &args, 0).holds() {
                         return false;
                     }

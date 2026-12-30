@@ -802,6 +802,25 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
             self.check_const(n, d, &args);
             self.require_item(n, d, &args);
+            // A projection in a parameter's type (`x: T::A`) is a bound of its own.
+            if matches!(self.r.defs[d.0 as usize].kind, DefKind::Fn | DefKind::AssocFn)
+                && let Some(Some(sid)) = tcx.fn_sig.get(d.0 as usize)
+            {
+                let sig = tcx.sig_of(*sid);
+                let mut asked = Vec::new();
+                for x in tcx.tys(sig.inputs) {
+                    super::wf::projections(tcx, &self.env, x, &mut asked);
+                }
+                for (ty, tr, targs) in asked {
+                    let s = |t: Ty| subst(tcx, t, &params, &args);
+                    let ty = s(ty);
+                    if matches!(tcx.kind(self.infer.resolve(ty)), TyKind::Dyn(_)) {
+                        continue;
+                    }
+                    let targs: Vec<Ty> = targs.into_iter().map(s).collect();
+                    self.needed.push(Required { at: n, ty, tr, args: targs, why: ErrorKind::TraitAlsoNotImplemented(1) });
+                }
+            }
             // What a trait's item asks of the trait, in `d`'s parameters.
             let mut preds: Vec<(Ty, DefId, Vec<Ty>)> = Vec::new();
             if let Some(tr) = self.trait_of(d) {

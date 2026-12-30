@@ -1236,6 +1236,15 @@ pub fn quiet_ambiguity(diags: &mut Vec<crate::borrowck::Diagnostic>) {
     // mismatched with.
     let bad_impl: FastSet<(u32, String)> = diags.iter().filter(|d| matches!(d.code, E0562 | E0261 | E0405 | E0404 | E0201)).map(|d| (d.krate, d.file.clone())).collect();
     diags.retain(|d| d.kind != ErrorKind::MismatchedTypes || !bad_impl.contains(&(d.krate, d.file.clone())));
+    // An impl that is not allowed (E0210) or overlaps (E0119) says nothing of the bounds its header names.
+    let bad_header: Vec<(u32, String, usize)> = diags.iter().filter(|d| matches!(d.code, E0210 | E0119)).map(|d| (d.krate, d.file.clone(), d.line)).collect();
+    diags.retain(|d| d.kind != ErrorKind::TraitNotImplemented || !bad_header.iter().any(|b| b.0 == d.krate && b.1 == d.file && b.2 == d.line));
+    // A bound whose trait is not found (`where X: Debug`) is not one the body
+    // right under it fails.
+    let lost_bound: Vec<(u32, String, usize)> = diags.iter().filter(|d| matches!(d.code, E0405 | E0404)).map(|d| (d.krate, d.file.clone(), d.line)).collect();
+    diags.retain(|d| {
+        d.kind != ErrorKind::TraitNotImplemented || !lost_bound.iter().any(|b| b.0 == d.krate && b.1 == d.file && d.line > b.2 && d.line - b.2 <= 3)
+    });
     diags.retain(|d| {
         d.kind != ErrorKind::TraitNotImplemented
             || !bad_dyn.contains(&(d.krate, d.file.clone()))

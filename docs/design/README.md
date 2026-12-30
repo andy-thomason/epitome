@@ -87,6 +87,8 @@ short) has to do to work like LLVM. They are split into two halves:
   compiler that does not use rustc: lexing and parsing to an AST, macro
   expansion (including existing proc macros), name resolution and types
   in side tables, and lowering the AST straight to Epitome IR.
+- [epitome-cc: a C compiler](cc.md): a plan for a C front end that lowers
+  to Epitome IR, what of `epitome-rustc` to share, and the milestones.
 
 ## Clean-room rules
 

@@ -1,0 +1,1 @@
+#define MACRO_INCLUDED 5

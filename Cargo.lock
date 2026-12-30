@@ -59,6 +59,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "epitome-spec-c23"
+version = "0.1.0"
+
+[[package]]
 name = "epitome-sv"
 version = "0.1.0"
 dependencies = [

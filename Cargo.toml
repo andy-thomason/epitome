@@ -19,6 +19,7 @@ members = [
     "crates/compilers/epitome-cc",
     "crates/compilers/epitome-rustc",
     "crates/compilers/sv",
+    "crates/spec-tests/c23",
 ]
 
 # The SystemVerilog front end and interpreter are only useful optimised,

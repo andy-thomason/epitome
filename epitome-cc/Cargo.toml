@@ -1,0 +1,12 @@
+[package]
+name = "epitome-cc"
+version = "0.1.0"
+edition = "2024"
+repository = "https://github.com/andy-thomason/epitome"
+description = "A C compiler front end: the preprocessor so far (lexer, macros, conditionals, includes)"
+
+[dependencies]
+
+[[bin]]
+name = "epitome-cc"
+path = "src/main.rs"

@@ -1211,6 +1211,9 @@ pub fn quiet_ambiguity(diags: &mut Vec<crate::borrowck::Diagnostic>) {
     // A `_` written in a signature has no size to say is not known.
     let holes: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.code == E0121).map(|d| (d.krate, d.file.clone(), d.line)).collect();
     diags.retain(|d| d.kind != ErrorKind::TraitNotImplemented || !holes.contains(&(d.krate, d.file.clone(), d.line)));
+    // A signature with a lifetime missing has no type to be mismatched.
+    let no_lifetime: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.code == E0106).map(|d| (d.krate, d.file.clone(), d.line)).collect();
+    diags.retain(|d| d.kind != ErrorKind::MismatchedTypes || !no_lifetime.contains(&(d.krate, d.file.clone(), d.line)));
     let shadows: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.code == E0530).map(|d| (d.krate, d.file.clone(), d.line)).collect();
     diags.retain(|d| d.kind != ErrorKind::MismatchedTypes || !shadows.contains(&(d.krate, d.file.clone(), d.line)));
     // A type of infinite size has no parameters left unused to say.

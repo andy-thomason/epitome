@@ -206,7 +206,14 @@ pub(super) fn check_body<'s>(
             }
             let ret = cx.ret;
             let got = cx.expr(body, Some(ret));
-            cx.coerce(body, got, ret);
+            // A body with no tail is wrong where the return type is written.
+            let tailless = !ast.children(body).iter().rev().find(|&&c| !matches!(ast.kind(c), Kind::Lifetime | Kind::Keyword | Kind::InnerAttribute | Kind::EmptyStmt)).is_some_and(|&c| is_expr(ast.kind(c)));
+            let written = ast.children(item).iter().copied().filter(|&c| crate::ty::lower::is_type(ast.kind(c))).last();
+            let at = match written {
+                Some(w) if tailless && ast.kind(item) != Kind::Closure => w,
+                _ => body,
+            };
+            cx.coerce(at, got, ret);
         }
         _ => {
             // A constant or static: its value against its type.
@@ -224,7 +231,16 @@ pub(super) fn check_body<'s>(
                 last = x;
             }
             if !matches!(tcx.kind(last), TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(_)) {
-                cx.coerce(value, got, t);
+                // (`const { .. }` as an item: wrong at its tail.)
+                let at = if ast.kind(value) == Kind::ConstBlock || ast.kind(value) == Kind::Block && ast.children(value).iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == "const") {
+                    match ast.children(value).iter().rev().find(|&&c| !matches!(ast.kind(c), Kind::Lifetime | Kind::Keyword | Kind::InnerAttribute)) {
+                        Some(&l) if is_expr(ast.kind(l)) => cx.value_node(l),
+                        _ => value,
+                    }
+                } else {
+                    value
+                };
+                cx.coerce(at, got, t);
             }
             // A static is shared by every thread.
             if kind == DefKind::Static
@@ -461,6 +477,8 @@ pub(super) struct FnCtxt<'a, 's> {
     /// The types of the `try` blocks being checked, innermost last: where
     /// a `?` in them goes.
     pub(super) try_blocks: Vec<Ty>,
+    /// The return type a `return` was found not to meet (the others are not said to).
+    ret_failed: Option<Ty>,
     /// The variable standing for each opaque type this body defines (its
     /// hidden type), one for all its uses, and the opaque type.
     defined: FastMap<crate::ty::OpaqueId, (Ty, Ty)>,
@@ -576,6 +594,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             callee: None,
             diverging: Vec::new(),
             try_blocks: Vec::new(),
+            ret_failed: None,
             defined: FastMap::default(),
             loops: Vec::new(),
             errors: FastMap::default(),
@@ -1910,6 +1929,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// expression, the tail (as rustc points), through nested blocks.
     fn value_node(&self, mut n: NodeId) -> NodeId {
         let ast = self.ast;
+        // (`#[attr] expr` is wrong where the expression starts.)
+        while ast.kind(n) == Kind::AttrExpr {
+            match ast.children(n).last() {
+                Some(&e) if is_expr(ast.kind(e)) => n = e,
+                _ => break,
+            }
+        }
         while ast.kind(n) == Kind::Block {
             let kids = self.kids(n);
             // A block that is `async`, `try`, `gen` or `const` is a value
@@ -1997,6 +2023,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// A branch against a plain type wanted of the whole (`i32` for a `match` that is a
     /// function's tail): coerced to it where it is, so a branch of another type is the one
     /// said to be wrong, whichever comes first.
+    fn arm_expect_plain(&self, expect: Option<Ty>) -> bool {
+        let Some(e) = expect.map(|e| self.infer.resolve(e)) else { return false };
+        let tcx = self.tcx;
+        !tcx.has_infer(e) && !tcx.has_error(e) && matches!(tcx.kind(e), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char | TyKind::Adt(..))
+    }
+
     fn arm_to_expected(&mut self, n: NodeId, t: Ty, expect: Option<Ty>) -> Ty {
         let tcx = self.tcx;
         let Some(e) = expect.map(|e| self.infer.resolve(e)) else { return t };
@@ -3093,9 +3125,16 @@ impl<'a, 's> FnCtxt<'a, 's> {
                                     && matches!(tcx.kind(s.infer.shallow(tcx.tys(y)[0])), TyKind::Dyn(_))
                                     && !matches!(tcx.kind(s.infer.shallow(tcx.tys(x)[0])), TyKind::Dyn(_) | TyKind::Infer(_)))
                     };
+                    // A scalar or a reference where a parameter or another scalar is wanted: wrong at the field.
+                    let rigid = |k: TyKind| matches!(k, TyKind::Param(_) | TyKind::Bool | TyKind::Char | TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_));
+                    let wrong_field = w.is_some_and(|w| {
+                        let (wk, tk) = (tcx.kind(self.infer.shallow(w)), tcx.kind(self.infer.shallow(t)));
+                        let tvar = matches!(self.infer.var_kind(self.infer.shallow(t)), Some(VarKind::Int | VarKind::Float));
+                        rigid(wk) && (rigid(tk) || tvar || matches!(tk, TyKind::Ref(..))) && !tcx.has_error(self.infer.resolve(t))
+                    });
                     if let Some(w) = w
-                        && (pointer(t) && pointer(w) || boxed_dyn(self, t, w) || tcx.kind(self.infer.shallow(t)) == TyKind::Never)
-                        && self.coerce(e, t, w)
+                        && (pointer(t) && pointer(w) || boxed_dyn(self, t, w) || tcx.kind(self.infer.shallow(t)) == TyKind::Never || wrong_field)
+                        && (self.coerce(e, t, w) || wrong_field)
                     {
                         tys.push(w);
                     } else {
@@ -3496,6 +3535,34 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         }
                         let then = self.branch_to_expected(kids[1], then, expect);
                         let et = self.branch_to_expected(e, et, expect);
+                        // Each branch of a plain type wanted is the one said to be wrong.
+                        let tail_of = |s: &Self, b: NodeId| {
+                            if ast.kind(b) == Kind::Block {
+                                match s.kids(b).last() {
+                                    Some(&t) if ast.kind(t) == Kind::ExprStmt || is_expr(ast.kind(t)) => s.value_node(t),
+                                    _ => b,
+                                }
+                            } else {
+                                b
+                            }
+                        };
+                        let (then, et) = if self.arm_expect_plain(expect) {
+                            let ts = tail_of(self, kids[1]);
+                            let before = self.located.len();
+                            // (A branch with no tail is `()`, wrong where a value of an ADT is wanted.)
+                            let empty = |s: &Self, t: Ty| matches!(tcx.kind(s.infer.shallow(t)), TyKind::Tuple(l) if tcx.tys(l).is_empty());
+                            let then = if empty(self, then) && let Some(w) = expect && matches!(tcx.kind(self.infer.resolve(w)), TyKind::Adt(..)) {
+                                self.coerce(ts, then, w);
+                                w
+                            } else {
+                                self.arm_to_expected(ts, then, expect)
+                            };
+                            let es = tail_of(self, e);
+                            let et = if self.located.len() > before { et } else { self.arm_to_expected(es, et, expect) };
+                            (then, et)
+                        } else {
+                            (then, et)
+                        };
                         // `if c { &[] } else { a_slice }`: the array
                         // reference first, made a slice.
                         if let (TyKind::Ref(_, x), TyKind::Ref(_, y)) = (tcx.kind(self.infer.shallow(then)), tcx.kind(self.infer.shallow(et)))
@@ -3567,7 +3634,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         let t = self.branch_to_expected(body, t, expect);
                         // (After one arm is wrong, the others are not said to be: it is the first.)
                         let before = self.located.len();
-                        let t = if arm_failed { result.unwrap_or(t) } else { self.arm_to_expected(site, t, expect) };
+                        let unit_hint = kids.len() > 2 && ast.kind(body) != Kind::Block && expect.is_some_and(|e| matches!(tcx.kind(self.infer.resolve(e)), TyKind::Tuple(l) if tcx.tys(l).is_empty()));
+                        let t = if arm_failed { result.unwrap_or(t) } else if unit_hint { t } else { self.arm_to_expected(site, t, expect) };
                         if self.located.len() > before {
                             arm_failed = true;
                         }
@@ -3672,7 +3740,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     }
                     Some(&e) => {
                         let t = self.expr(e, Some(ret));
-                        self.coerce(e, t, ret);
+                        if self.ret_failed != Some(ret) {
+                            let before = self.located.len();
+                            self.coerce(e, t, ret);
+                            if self.located.len() > before {
+                                self.ret_failed = Some(ret);
+                            }
+                        }
                     }
                     None => {
                         let unit = self.unit();
@@ -3929,7 +4003,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         return tcx.error();
                     }
                     self.err(kids[1], ErrorKind::NotAssignable);
-                    return self.unit();
+                    return tcx.error();
                 }
                 let b = self.expr(kids[2], Some(a));
                 self.coerce(kids[2], b, a);
@@ -4866,7 +4940,39 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 Kind::StructBase => {
                     if let Some(&b) = fk.first() {
                         let t = self.expr(b, Some(adt_ty));
-                        self.coerce(b, t, adt_ty);
+                        // `..base` of the same struct with other arguments: the fields not
+                        // written must be of the same type in both.
+                        let st = self.infer.shallow(t);
+                        let changing = match (tcx.kind(st), d, variant.as_ref()) {
+                            (TyKind::Adt(d2, l2), Some(d), Some(v)) if d2 == d && tcx.adts.get(&d).is_some_and(|a| a.variants.len() == 1) => {
+                                let args2 = tcx.tys(l2).to_vec();
+                                let params = tcx.all_params(d);
+                                let written: Vec<&str> = kids[1..].iter().filter(|&&x| self.ast.kind(x) == Kind::FieldInit).map(|&x| self.ast.token(self.kids(x)[0]).0).collect();
+                                let mut ok = true;
+                                if args2.len() == params.len() && args2.len() == args.len() {
+                                    for fld in v.fields.iter().filter(|x| !written.contains(&x.name)) {
+                                        let (a1, a2) = (subst(tcx, fld.ty, &params, &args), subst(tcx, fld.ty, &params, &args2));
+                                        let (a1, a2) = (self.norm(a1), self.norm(a2));
+                                        if !self.infer.unify(a1, a2) {
+                                            ok = false;
+                                        }
+                                    }
+                                    Some(ok)
+                                } else {
+                                    None
+                                }
+                            }
+                            _ => None,
+                        };
+                        match changing {
+                            Some(true) => {}
+                            Some(false) => {
+                                self.err(b, ErrorKind::MismatchedTypes);
+                            }
+                            None => {
+                                self.coerce(b, t, adt_ty);
+                            }
+                        }
                     }
                 }
                 _ => {}
@@ -5279,7 +5385,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
             let saved_co = self.coroutine.replace((unit, yields));
             let saved_try = std::mem::take(&mut self.try_blocks);
             let saved_loops = std::mem::take(&mut self.loops);
-            self.stmts(&stmts, Some(unit));
+            let bt = self.stmts(&stmts, Some(unit));
+            // (What a `gen` block ends with is its return value, `()`.)
+            if let Some(&tail) = stmts.last().filter(|&&t| is_expr(ast.kind(t))) {
+                let at = self.value_node(tail);
+                self.coerce(at, bt, unit);
+            }
             self.ret = saved_ret;
             self.coroutine = saved_co;
             self.try_blocks = saved_try;
@@ -5371,7 +5482,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 Kind::EmptyStmt => {}
                 k if is_expr(k) => {
                     let is_tail = Some(i) == last;
-                    let t = self.expr(s, if is_tail { expect } else { None });
+                    let unit_hint = if !is_tail && matches!(k, Kind::If | Kind::Match) { Some(self.unit()) } else { None };
+                    let t = self.expr(s, if is_tail { expect } else { unit_hint });
                     if is_tail {
                         // After a statement that diverges, a block with
                         // nothing expected of it is `!` whatever its tail.
@@ -5782,8 +5894,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
                             {
                                 let derefs = self.pat_derefs.get(&p).copied().unwrap_or(0);
                                 let bytes = ast.text(k).starts_with('b');
-                                let slice = bytes && matches!(tcx.kind(shallow), TyKind::Slice(_));
-                                let fits = slice || self.infer.unify(inner, t);
+                                // (A byte string is a shared reference: it does not meet the `&mut` a pattern looked through.)
+                                let through_mut = bytes && by_ref && bm == Mutbl::Mut;
+                                let fits = if let (true, TyKind::Slice(se), TyKind::Array(ae, _)) = (bytes, tcx.kind(shallow), tcx.kind(self.infer.shallow(inner))) {
+                                    self.infer.unify(se, ae)
+                                } else {
+                                    self.infer.unify(inner, t)
+                                } && !through_mut;
                                 if kind == Kind::LitPat && !self.in_range_pat && (!fits || derefs != 1) && !tcx.has_error(self.infer.resolve(t)) {
                                     self.err(k, ErrorKind::MismatchedTypes);
                                 }

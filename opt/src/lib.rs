@@ -51,6 +51,7 @@ pub mod indvars;
 pub mod loopdel;
 pub mod inline;
 pub mod ipo;
+pub mod libcalls;
 pub mod licm;
 pub mod loopidiom;
 pub mod loops;

@@ -21,6 +21,7 @@ const USAGE: &str = "usage: epitome-opt [options] <file.ll>
                           and constants kept once),
                           memory (the combiner's memory rules) and
                           tailmark (marking calls tail),
+                          libcalls (printf as puts or putchar),
                           separated by commas (default: all)
   --no-inline             do not inline
   --no-combine            do not run the combiner
@@ -131,6 +132,7 @@ fn main() -> ExitCode {
                         "cse",
                         "memory",
                         "tailmark",
+                        "libcalls",
                         "ipo",
                         "merge",
                     ]
@@ -143,6 +145,7 @@ fn main() -> ExitCode {
                 opts.cse = list.contains(&"cse");
                 opts.memory = list.contains(&"memory");
                 opts.tailmark = list.contains(&"tailmark");
+                opts.libcalls = list.contains(&"libcalls");
                 opts.ipo = list.contains(&"ipo");
                 opts.mem2reg = list.contains(&"mem2reg");
                 opts.sroa = list.contains(&"sroa");

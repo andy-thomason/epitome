@@ -283,6 +283,22 @@ fn impl_bounds(tcx: &TyCtxt, env: &Env, out: &mut Vec<Bound>) {
         }
     }
     for i in &tcx.impls {
+        // An inherent impl's self type must be well formed (`impl<T> Foo<T>`
+        // where `Foo<T: Trait>`).
+        if i.trait_ref.is_none() && !i.negative {
+            let (k, f, node) = env.at_of(i.def);
+            let ast = env.ast(k, f);
+            if !kids(ast, node, |k| k == Kind::Attribute).iter().any(|&a| ast.text(a).contains("automatically_derived"))
+                && let Some(n) = kids(ast, node, is_type).pop()
+            {
+                let mut types = Vec::new();
+                named(tcx, i.self_ty, &mut types);
+                for (d, a) in types {
+                    bounds_of(tcx, (k, f, n), i.def, d, &a, out);
+                }
+            }
+            continue;
+        }
         let Some(tr) = i.trait_ref.as_ref().filter(|_| !i.negative) else { continue };
         let (k, f, node) = env.at_of(i.def);
         let ast = env.ast(k, f);
@@ -298,6 +314,12 @@ fn impl_bounds(tcx: &TyCtxt, env: &Env, out: &mut Vec<Bound>) {
         args.iter().for_each(|&a| named(tcx, a, &mut types));
         for (d, a) in types {
             bounds_of(tcx, (k, f, n), i.def, d, &a, out);
+        }
+        // `<X as Trait>::A` in the header needs `X: Trait`.
+        let mut projected = Vec::new();
+        args.iter().for_each(|&a| projections(tcx, env, a, &mut projected));
+        for (ty, tr, a) in projected {
+            out.push(Bound { at: (k, f, n), owner: i.def, ty, tr, args: a, why: ErrorKind::TraitNotImplemented });
         }
         let s = |t: Ty| subst(tcx, t, &params, &args);
         // The type this impl gives each associated type, and where.

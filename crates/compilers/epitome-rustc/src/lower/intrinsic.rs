@@ -257,6 +257,18 @@ impl Fx<'_, '_, '_, '_> {
                 self.store_imm(ov, f1.addr, 1);
                 Ok(Pv::Place(p))
             }
+            // (The unchecked ones are errors in a constant where they overflow.)
+            "unchecked_add" | "unchecked_sub" | "unchecked_mul" | "unchecked_shl" | "unchecked_shr" if self.cx.const_eval => {
+                let op = match name {
+                    "unchecked_add" => "+",
+                    "unchecked_sub" => "-",
+                    "unchecked_mul" => "*",
+                    "unchecked_shl" => "<<",
+                    _ => ">>",
+                };
+                self.check_arith(op, args[0], args[1])?;
+                self.arith2(op, args)
+            }
             "unchecked_add" | "wrapping_add" => self.arith2("+", args),
             "unchecked_sub" | "wrapping_sub" => self.arith2("-", args),
             "unchecked_mul" | "wrapping_mul" => self.arith2("*", args),
@@ -370,6 +382,11 @@ impl Fx<'_, '_, '_, '_> {
             "ctpop" | "ctlz" | "cttz" | "ctlz_nonzero" | "cttz_nonzero" | "bswap" | "bitreverse" => {
                 let x = self.imm(args[0])?;
                 let it = self.b.type_of(x);
+                if name.ends_with("_nonzero") && self.cx.const_eval {
+                    let z = self.b.const_int(it, 0);
+                    let signed = self.signed(args[0].ty);
+                    self.overflow_check(if name == "ctlz_nonzero" { "ctlz" } else { "cttz" }, signed, x, z);
+                }
                 let base = name.trim_end_matches("_nonzero");
                 let f = format!("llvm.{base}.i{}", self.bits(it));
                 let r = if matches!(base, "ctlz" | "cttz") {
@@ -915,10 +932,13 @@ impl Fx<'_, '_, '_, '_> {
 
     fn arith2(&mut self, op: &str, args: Vec<Operand>) -> R<Pv> {
         if op == "/" || op == "%" {
-            // Unchecked: no test for zero.
+            // Unchecked: no test for zero (but a constant says it).
             let x = self.imm(args[0])?;
             let y = self.imm(args[1])?;
             let signed = self.signed(args[0].ty);
+            if self.cx.const_eval {
+                self.overflow_check(if op == "/" { "div" } else { "rem" }, signed, x, y);
+            }
             let bop = match (op, signed) {
                 ("/", true) => BinOp::SDiv,
                 ("/", false) => BinOp::UDiv,

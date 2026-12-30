@@ -35,6 +35,8 @@ pub(crate) struct Fx<'l, 'a, 'm> {
     switches: Vec<SwitchCx>,
     /// The place of the construct being lowered, for errors.
     pub here: Loc,
+    /// This function's `__func__`, made on first use: one array, whatever number of uses.
+    pub(crate) func_name: Option<super::expr::Lv>,
     pub fname: String,
 }
 
@@ -65,7 +67,7 @@ impl<'a> Lowerer<'a> {
             spec = spec.varargs();
         }
         let b = spec.begin(m);
-        let mut fx = Fx { b, l: self, ret: ft.ret, abi, ret_ir, sret: None, entry: BlockId(0), terminated: false, labels: FxMap::default(), breaks: vec![], continues: vec![], switches: vec![], here: Loc::default(), fname: name.as_str().to_string() };
+        let mut fx = Fx { b, l: self, ret: ft.ret, abi, ret_ir, sret: None, entry: BlockId(0), terminated: false, labels: FxMap::default(), breaks: vec![], continues: vec![], switches: vec![], here: Loc::default(), func_name: None, fname: name.as_str().to_string() };
         fx.run(params, body, name.as_str() == "main")?;
         let loc = fx.l.ast.loc(body);
         fx.b.finish().map_err(|msg| super::LowerError { loc, msg })?;
@@ -144,6 +146,29 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
         self.alloca_raw(it, align)
     }
 
+    /// Stack space for an object of type `ty`, at least `align`-aligned. The stack is 16-aligned, and
+    /// a slot asked for with more is not honoured by the code generator, so more space is taken and
+    /// the address rounded up to the alignment here.
+    pub(crate) fn alloca_aligned(&mut self, ty: CTy, align: u64) -> Value {
+        let (size, natural) = self.l.types.size_align(ty).unwrap_or((0, 1));
+        let a = align.max(natural);
+        if a <= 16 {
+            return self.alloca(ty);
+        }
+        let (i8t, i64t, ptr) = {
+            let t = &mut self.b.module().types;
+            (t.int(8), t.int(64), t.ptr(0))
+        };
+        let arr = self.b.module().types.array(size + a, i8t);
+        let raw = self.alloca_raw(arr, 16);
+        let n = self.b.cast(epitome_ir::module::CastOp::PtrToInt, raw, i64t);
+        let up = self.b.const_int(i64t, (a - 1) as i64);
+        let n = self.b.add(n, up);
+        let mask = self.b.const_int(i64t, -(a as i64));
+        let n = self.b.and(n, mask);
+        self.b.cast(epitome_ir::module::CastOp::IntToPtr, n, ptr)
+    }
+
     /// Stack space of an IR type, in the entry block.
     pub(crate) fn alloca_raw(&mut self, it: TypeId, align: u64) -> Value {
         let cur = self.b.current_block();
@@ -160,7 +185,7 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
     pub(crate) fn specs(&mut self, n: NodeId) -> Res<(CTy, super::Storage)> {
         let ast = self.l.ast;
         for &c in ast.children(n) {
-            if ast.kind(c) == Kind::TypeofSpec {
+            if ast.kind(c) == Kind::TypeofSpec && !matches!(ast.tokens_of(c)[0].text(), "_BitInt" | "__BitInt") {
                 let e = *ast.children(c).last().unwrap();
                 if ast.kind(e) != Kind::TypeName && !self.l.typeof_cache.contains_key(&c) {
                     let t = self.type_of_expr(e)?;
@@ -536,17 +561,19 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
                 continue;
             }
             if st.extern_ {
-                self.l.declare(name, Ent::ExternVar { ty });
+                self.l.declare(name, Ent::ExternVar { ty, thread: st.thread });
                 continue;
             }
             if let Some(i) = init {
                 ty = self.complete_array(ty, i)?;
             }
             if st.static_ {
+                self.l.check_alignas(id, ty, st)?;
                 self.static_local(name, ty, init, st)?;
                 continue;
             }
-            let slot = self.alloca(ty);
+            self.l.check_alignas(id, ty, st)?;
+            let slot = self.alloca_aligned(ty, st.align);
             self.l.declare(name, Ent::Var { ptr: slot, ty });
             if let Some(i) = init {
                 self.init_local(slot, ty, i)?;

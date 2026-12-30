@@ -397,8 +397,16 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
         match ast.kind(e) {
             Kind::Number => self.number(e),
             Kind::CharLit => {
-                let v = char_value(ast.tokens_of(e)[0].text()).map_err(|m| super::LowerError { loc: ast.loc(e), msg: m })?;
-                let t = self.int_ty();
+                let text = ast.tokens_of(e)[0].text();
+                let v = char_value(text).map_err(|m| super::LowerError { loc: ast.loc(e), msg: m })?;
+                // The type: char8_t, char16_t and char32_t for u8, u and U (unsigned char, short,
+                // int); wchar_t (int) for L; int for the rest.
+                let t = match &text[..text.find('\'').unwrap_or(0)] {
+                    "u8" => self.l.types.int(8, false),
+                    "u" => self.l.types.int(16, false),
+                    "U" => self.l.types.int(32, false),
+                    _ => self.int_ty(),
+                };
                 Ok(self.iconst(t, v))
             }
             Kind::StringLit => {
@@ -553,7 +561,8 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
             let (digits, bits) = if let Some(s) = lower.strip_suffix('f') {
                 (s, 32)
             } else if let Some(s) = lower.strip_suffix('l') {
-                (s, 64)
+                // A long double constant (its value is kept to double precision).
+                (s, 80)
             } else {
                 (lower.as_str(), 64)
             };
@@ -638,9 +647,12 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
 
     fn lvalue_or_rvalue_type(&mut self, e: NodeId) -> Res<CTy> {
         match self.l.ast.kind(e) {
-            Kind::Name | Kind::Index | Kind::Member | Kind::Arrow | Kind::StringLit => {
+            Kind::Name | Kind::Index | Kind::Member | Kind::Arrow | Kind::StringLit | Kind::CompoundLit => {
                 if let Kind::Name = self.l.ast.kind(e) {
-                    if !matches!(self.l.lookup(self.l.ast.tokens_of(e)[0].sym()), Some(Ent::Var { .. } | Ent::ExternVar { .. })) {
+                    let s = self.l.ast.tokens_of(e)[0].sym();
+                    // (`__func__` is an array of char, not a pointer to it.)
+                    let func_name = self.l.lookup(s).is_none() && matches!(s.as_str(), "__func__" | "__FUNCTION__" | "__PRETTY_FUNCTION__");
+                    if !func_name && !matches!(self.l.lookup(s), Some(Ent::Var { .. } | Ent::ExternVar { .. })) {
                         return Ok(self.rvalue(e)?.ty);
                     }
                 }
@@ -663,10 +675,14 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
             Kind::Name => {
                 let s = ast.tokens_of(e)[0].sym();
                 match self.l.lookup(s).cloned() {
-                    Some(Ent::Var { ptr, ty }) => Ok(Lv { addr: ptr, ty, bits: None }),
-                    Some(Ent::ExternVar { ty }) => {
-                        let ptr = self.extern_global(s, ty)?;
-                        Ok(Lv { addr: ptr, ty, bits: None })
+                    Some(Ent::Var { ptr, ty }) => {
+                        let addr = self.tls_address(ptr);
+                        Ok(Lv { addr, ty, bits: None })
+                    }
+                    Some(Ent::ExternVar { ty, thread }) => {
+                        let ptr = self.extern_global(s, ty, thread)?;
+                        let addr = self.tls_address(ptr);
+                        Ok(Lv { addr, ty, bits: None })
                     }
                     Some(Ent::Func { .. }) => {
                         let (ty, g) = self.func_value(s)?;
@@ -675,8 +691,13 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
                     Some(_) => self.fail(format!("`{}` is not a variable", s.as_str())),
                     None => match s.as_str() {
                         "__func__" | "__FUNCTION__" | "__PRETTY_FUNCTION__" => {
+                            if let Some(lv) = self.func_name {
+                                return Ok(lv);
+                            }
                             let name = self.fname.clone();
-                            self.string_global(name.as_bytes())
+                            let lv = self.string_global(name.as_bytes())?;
+                            self.func_name = Some(lv);
+                            Ok(lv)
                         }
                         _ => self.fail(format!("`{}` is not declared", s.as_str())),
                     },
@@ -1298,13 +1319,32 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
     }
 
     /// A variable declared `extern` and used here.
-    fn extern_global(&mut self, name: Sym, ty: CTy) -> Res<Value> {
+    fn extern_global(&mut self, name: Sym, ty: CTy, thread: bool) -> Res<Value> {
         let it = self.irt(ty);
         let g = match self.b.module().find_global(name.as_str()) {
             Some(g) => g,
-            None => epitome_ir::module::Global::builder(name.as_str()).ty(it).build(self.b.module()),
+            None => {
+                let g = epitome_ir::module::Global::builder(name.as_str()).ty(it).build(self.b.module());
+                if thread {
+                    self.b.module().globals[g.index()].props.thread_local = Some(epitome_ir::module::ThreadLocal::GeneralDynamic);
+                }
+                g
+            }
         };
         Ok(self.b.module().global_value(g))
+    }
+
+    /// The address of a global: itself, or for a thread-local one the address in this thread
+    /// (`llvm.threadlocal.address`).
+    fn tls_address(&mut self, ptr: Value) -> Value {
+        let Value::Const(c) = ptr else { return ptr };
+        let epitome_ir::module::ConstKind::Global(g) = self.b.module().constant(c).kind else { return ptr };
+        if self.b.module().globals[g.index()].props.thread_local.is_none() {
+            return ptr;
+        }
+        let pt = self.b.module().types.ptr(0);
+        let f = self.b.module().declare("llvm.threadlocal.address.p0", pt, &[pt], false);
+        self.b.call(f, &[ptr]).expect("a result")
     }
 
     pub(crate) fn block_id(&self) -> Option<BlockId> {

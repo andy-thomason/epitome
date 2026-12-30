@@ -238,15 +238,21 @@ impl CTypes {
 
     /// Fix the members of an incomplete record, working out the layout.
     /// A bit-field takes bits from the storage unit of its declared type.
-    pub fn complete_record(&mut self, t: CTy, mut members: Vec<Member>, packed: bool) {
+    pub fn complete_record(&mut self, t: CTy, members: Vec<Member>, packed: bool) {
+        self.complete_record_aligned(t, members, packed, &[]);
+    }
+
+    /// `complete_record`, where member `i` has at least `aligns[i]` alignment (an `alignas`; 0 or
+    /// missing for none).
+    pub fn complete_record_aligned(&mut self, t: CTy, mut members: Vec<Member>, packed: bool, aligns: &[u64]) {
         let TyKind::Record(id) = self.kind(t).clone() else { return };
         let union = self.records[id as usize].union;
         let (mut size, mut align) = (0u64, 1u64);
         // The bit position, from the start, of the next bit-field.
         let mut bitpos: u64 = 0;
-        for m in members.iter_mut() {
+        for (k, m) in members.iter_mut().enumerate() {
             let (msize, malign) = self.size_align(m.ty).unwrap_or((0, 1));
-            let malign = if packed { 1 } else { malign };
+            let malign = if packed { 1 } else { malign }.max(aligns.get(k).copied().unwrap_or(0));
             match m.bits {
                 Some((_, width)) if !union => {
                     let unit = (msize * 8).max(1);

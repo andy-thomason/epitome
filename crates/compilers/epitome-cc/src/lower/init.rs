@@ -86,14 +86,27 @@ impl<'s, S: Sink> Walker<'s, S> {
         match k {
             TyKind::Array(e, n) => {
                 let esize = self.s.types().size_of(e).unwrap_or(1);
+                // `char s[] = { "abc" }`: the string, in braces.
+                if braced && esize == 1 {
+                    if let Some(item) = cur.peek() {
+                        let v = self.value_of(item);
+                        if self.designation(item).is_none() && self.ast.kind(v) == Kind::StringLit {
+                            cur.pos += 1;
+                            return self.init(off, ty, v);
+                        }
+                    }
+                }
                 let mut i: u64 = 0;
                 while let Some(item) = cur.peek() {
                     if let Some(d) = self.designation(item) {
                         if !braced {
                             break;
                         }
+                        let next = self.next_position(ty, d)?;
                         self.designated(off, ty, cur, d)?;
-                        i = self.next_index_after(off, ty, cur, i);
+                        if let Some(n) = next {
+                            i = n;
+                        }
                         continue;
                     }
                     if n.map_or(false, |n| i >= n) {
@@ -116,8 +129,10 @@ impl<'s, S: Sink> Walker<'s, S> {
                         if !braced {
                             break;
                         }
+                        let next = self.next_position(ty, d)?;
                         self.designated(off, ty, cur, d)?;
-                        i = members.len();
+                        // A member found through an anonymous member: no more positional items.
+                        i = next.map_or(members.len(), |n| n as usize);
                         continue;
                     }
                     // Unnamed bit-fields and padding are skipped; a union takes only its first member.
@@ -260,12 +275,24 @@ impl<'s, S: Sink> Walker<'s, S> {
         }
     }
 
-    /// After a designator, positional items continue after the designated element.
-    fn next_index_after(&mut self, _off: u64, _ty: CTy, cur: &mut Cursor, i: u64) -> u64 {
-        // The designated index is not tracked past the designator; the common cases
-        // (a designated list, or designators then nothing) are right.
-        let _ = cur;
-        i
+    /// Where positional items go on after a designation: the element or member after the one the
+    /// first part of the designator names (the last of a range). (Inside a nested designator such
+    /// as `[2].x` the standard continues in the same element; this goes on to the next one.)
+    fn next_position(&mut self, ty: CTy, d: NodeId) -> Res<Option<u64>> {
+        let Some(&p) = self.ast.children(d).first() else { return Ok(None) };
+        match (self.ast.kind(p), self.s.types().kind(ty).clone()) {
+            (Kind::DesigIndex | Kind::DesigRange, TyKind::Array(..)) => {
+                let last = *self.ast.children(p).last().unwrap();
+                Ok(Some(self.s.lowerer().const_eval(last)? as u64 + 1))
+            }
+            (Kind::DesigField, TyKind::Record(id)) => {
+                let name = self.ast.tokens_of(self.ast.children(p)[0])[0].sym();
+                let rec = self.s.types().records[id as usize].clone();
+                let at = rec.members.as_ref().and_then(|ms| ms.iter().position(|m| m.name == Some(name)));
+                Ok(at.map(|k| k as u64 + 1))
+            }
+            _ => Ok(None),
+        }
     }
 }
 
@@ -873,12 +900,33 @@ impl<'l, 'a, 'm> Fx<'l, 'a, 'm> {
     }
 }
 
+/// The string literal that is all of a braced initializer list, if it is: `{ "abc" }`.
+fn lone_string(ast: &crate::ast::Ast, list: NodeId) -> Option<NodeId> {
+    let [item] = ast.children(list) else { return None };
+    let v = match ast.kind(*item) {
+        Kind::InitItem => {
+            let k = ast.children(*item);
+            if k.len() != 1 {
+                return None;
+            }
+            k[0]
+        }
+        _ => *item,
+    };
+    (ast.kind(v) == Kind::StringLit).then_some(v)
+}
+
 /// `int a[] = {1,2,3}` is `int a[3]`; `char s[] = "ab"` is `char s[3]`.
 fn complete_array_type(l: &mut Lowerer<'_>, ty: CTy, init: NodeId) -> Res<CTy> {
     let TyKind::Array(e, None) = l.types.kind(ty).clone() else { return Ok(ty) };
     let ast = l.ast;
     let n = match ast.kind(init) {
         Kind::StringLit => string_bytes(ast, init).map(|b| b.len() as u64 + 1).map_err(|m| super::LowerError { loc: ast.loc(init), msg: m })?,
+        // `char s[] = { "abc" }` is the string.
+        Kind::InitList if lone_string(ast, init).is_some() && l.types.size_of(e) == Some(1) => {
+            let s = lone_string(ast, init).unwrap();
+            string_bytes(ast, s).map(|b| b.len() as u64 + 1).map_err(|m| super::LowerError { loc: ast.loc(s), msg: m })?
+        }
         Kind::InitList => {
             let mut max = 0u64;
             let mut i = 0u64;
@@ -944,17 +992,38 @@ impl<'x, 'a> GlobalSink<'x, 'a> {
                 if op != "+" && op != "-" {
                     return Ok(None);
                 }
-                let Some((t, add)) = self.address(kids[0])? else { return Ok(None) };
-                let Ok(n) = self.l.const_eval(kids[2]) else { return Ok(None) };
-                let elem = self.pointee_size(kids[0]);
+                // `pointer + n`, `pointer - n` and `n + pointer`, the offset scaled by the size of
+                // what the pointer points to.
+                let (p, n) = if op == "+" && self.address(kids[0])?.is_none() { (kids[2], kids[0]) } else { (kids[0], kids[2]) };
+                let Some((t, add)) = self.address(p)? else { return Ok(None) };
+                let Ok(n) = self.l.const_eval(n) else { return Ok(None) };
+                let Some(elem) = self.pointee_size(p) else { return Ok(None) };
                 Ok(Some((t, add + if op == "+" { n } else { -n } * elem)))
             }
             _ => Ok(None),
         }
     }
 
-    fn pointee_size(&mut self, _e: NodeId) -> i64 {
-        1
+    /// The size of what the pointer (or array) expression `e` points to or holds.
+    fn pointee_size(&mut self, e: NodeId) -> Option<i64> {
+        let ast = self.l.ast;
+        let kids = ast.children(e);
+        let target = match ast.kind(e) {
+            Kind::Paren => return self.pointee_size(kids[0]),
+            Kind::Binary => return self.pointee_size(kids[0]),
+            // The address of an object: points to that object.
+            Kind::Unary if ast.tokens_of(kids[0])[0].text() == "&" => self.l.static_type(kids[1])?,
+            Kind::Cast => {
+                let t = self.l.type_name(kids[0]).ok()?;
+                self.l.types.pointee(t)?
+            }
+            _ => {
+                // An array decays to a pointer to its element.
+                let t = self.l.static_type(e)?;
+                self.l.types.pointee(t)?
+            }
+        };
+        self.l.types.size_of(target).map(|n| n as i64)
     }
 
     fn lvalue_address(&mut self, e: NodeId) -> Res<Option<(Target, i64)>> {
@@ -1132,7 +1201,7 @@ impl<'a> Lowerer<'a> {
         match ast.kind(e) {
             Kind::Paren => self.static_type(kids[0]),
             Kind::Name => match self.lookup(ast.tokens_of(e)[0].sym())? {
-                Ent::Var { ty, .. } | Ent::ExternVar { ty } => Some(*ty),
+                Ent::Var { ty, .. } | Ent::ExternVar { ty, .. } => Some(*ty),
                 _ => None,
             },
             Kind::Member => {
@@ -1195,12 +1264,16 @@ impl<'a> Lowerer<'a> {
     }
 
     /// Define the global `name` of type `ty` with initializer `init` (or zero).
-    pub(crate) fn emit_global(&mut self, m: &mut Module, name: &str, ty: CTy, init: Option<NodeId>, linkage: Linkage, _st: Storage) -> Res<GlobalId> {
+    pub(crate) fn emit_global(&mut self, m: &mut Module, name: &str, ty: CTy, init: Option<NodeId>, linkage: Linkage, st: Storage) -> Res<GlobalId> {
         let ty = match init {
             Some(i) => complete_array_type(self, ty, i)?,
             None => ty,
         };
         let Some((size, align)) = self.types.size_align(ty) else { return Err(super::LowerError { loc: Default::default(), msg: format!("`{}` has an incomplete type", name) }) };
+        if st.align != 0 && st.align < align {
+            return Err(super::LowerError { loc: Default::default(), msg: format!("`{}`: an alignment of {} is less strict than the type's {}", name, st.align, align) });
+        }
+        let align = align.max(st.align);
         let ast = self.ast;
         let mut sink = GlobalSink { l: self, m, bytes: vec![0; size as usize], relocs: vec![] };
         if let Some(i) = init {
@@ -1250,13 +1323,16 @@ impl<'a> Lowerer<'a> {
             (st, Value::Const(m.consts.intern(Constant { ty: st, kind: ConstKind::Struct(parts) })))
         };
         let g = Global::builder(name).ty(gty).init(init_v).linkage(linkage).align(align).build(m);
+        if st.thread {
+            m.globals[g.index()].props.thread_local = Some(epitome_ir::module::ThreadLocal::GeneralDynamic);
+        }
         Ok(g)
     }
 
     /// A global variable at file scope: define it, or note it if `extern`.
     pub(crate) fn global_variable(&mut self, m: &mut Module, name: Sym, ty: CTy, init: Option<NodeId>, st: Storage) -> Res {
         if st.extern_ && init.is_none() {
-            self.declare_global_name(name, Ent::ExternVar { ty });
+            self.declare_global_name(name, Ent::ExternVar { ty, thread: st.thread });
             return Ok(());
         }
         let ty = match init {

@@ -276,3 +276,28 @@ fn constant_return_after_call_uses_no_callee_saved_register() {
     let text = String::from_utf8_lossy(&dis.stdout);
     assert!(!text.contains("rbx") && !text.contains("ebx"), "main uses rbx:\n{text}");
 }
+
+#[test]
+fn library_calls_on_constants_and_memory_functions() {
+    check_all(&[(
+        "libfold",
+        r#"#include <stdio.h>
+#include <string.h>
+struct S { int a[5]; double d; };
+int main(int argc, char **argv) {
+  char buf[32], big[200];
+  struct S x = {{1,2,3,4,5}, 2.5}, y;
+  memset(buf, 'x', 8); buf[8] = 0;
+  memcpy(&y, &x, sizeof x);
+  char *r = memcpy(big, "hello world", 12);
+  memmove(big + 2, big, 6);
+  memset(big + 20, argc, 10);
+  size_t n = strlen("constant string") + strlen(argv[0]) * 0;
+  int c1 = strcmp("abc", "abd"), c2 = strcmp("abc", "abc"), c3 = strncmp("abcdef", "abcxyz", 3);
+  int c4 = memcmp("abcd", "abce", 4);
+  printf("%s %d %d %s %s %zu %d %d %d %d %d\n", buf, y.a[4], (int)y.d, r, big, n, c1, c2, c3, c4, big[25]);
+  return 0;
+}
+"#,
+    )]);
+}

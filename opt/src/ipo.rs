@@ -108,7 +108,7 @@ pub fn run(m: &mut Module, cx: &Context) -> (Stats, Vec<(GlobalId, Vec<String>)>
     let mut remarks: Vec<(GlobalId, Vec<String>)> = Vec::new();
     for _ in 0..ROUNDS {
         let cg = CallGraph::build(m, cx.threads);
-        let (changed, r) = parallel_phase(m, cx.intrinsics, |sh| {
+        let (changed, r) = parallel_phase(m, cx.intrinsics.clone(), |sh| {
             let mut round = Round::new(sh, &cg, cx);
             round.constant_returns(&mut stats);
             if cx.inline {

@@ -44,8 +44,12 @@ pub struct FnSlot {
 }
 
 /// Functions a pass may call that must be declared before a phase starts.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Intrinsics {
+    /// Which of the module's functions are the C library's, by `GlobalId`
+    /// (`libfuncs::identify`); empty when that is off. The type table is
+    /// empty during the phase, so this is worked out before it.
+    pub libs: std::sync::Arc<[Option<crate::libfuncs::Lib>]>,
     /// `ptr @llvm.stacksave.p0()`
     pub stacksave: Option<GlobalId>,
     /// `void @llvm.stackrestore.p0(ptr)`
@@ -145,6 +149,11 @@ pub fn parallel_phase<R>(
 impl Shared<'_> {
     fn slot(&self, g: GlobalId) -> &FnSlot {
         self.slots[g.index()].as_ref().expect("not a function")
+    }
+
+    /// The C library function `g` is, if it is one and that is on.
+    pub fn lib(&self, g: GlobalId) -> Option<crate::libfuncs::Lib> {
+        self.intrinsics.libs.get(g.index()).copied().flatten()
     }
 
     pub fn is_function(&self, g: GlobalId) -> bool {

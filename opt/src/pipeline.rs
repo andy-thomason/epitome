@@ -307,7 +307,10 @@ fn optimise(m: &mut Module, opts: &Options) -> Report {
             report.libcalls = crate::libcalls::run(m);
         }
     }
-    let intrinsics = declare_intrinsics(m);
+    let mut intrinsics = declare_intrinsics(m);
+    if opts.libfuncs {
+        intrinsics.libs = (0..m.globals.len()).map(|g| crate::libfuncs::identify(m, GlobalId(g as u32))).collect();
+    }
     let deps = cg.scc_deps();
     let priority = cg.scc_priorities(&deps);
     report.total_work = cg.size.iter().map(|&s| s.max(1) as u64).sum();
@@ -335,7 +338,7 @@ fn optimise(m: &mut Module, opts: &Options) -> Report {
     let cuts = std::sync::Mutex::new(Vec::new());
     let task_nanos: Vec<std::sync::atomic::AtomicU64> = (0..cg.sccs.len()).map(|_| Default::default()).collect();
 
-    let ((), remarks) = parallel_phase(m, intrinsics, |sh| {
+    let ((), remarks) = parallel_phase(m, intrinsics.clone(), |sh| {
         for (g, line) in prefold_remarks {
             sh.remark(g, line);
         }
@@ -550,6 +553,12 @@ fn optimise(m: &mut Module, opts: &Options) -> Report {
                     let n = crate::constcall::run(sh, g, f);
                     if n > 0 {
                         sh.remark(g, format!("constcall: {n} calls worked out"));
+                        combine(g, f, None);
+                    }
+                    // Library calls on constant strings.
+                    let n = crate::libfold::run(sh, f);
+                    if n > 0 {
+                        sh.remark(g, format!("libfold: {n} library calls worked out"));
                         combine(g, f, None);
                     }
                 }
@@ -1012,6 +1021,7 @@ fn declare_intrinsics(m: &mut Module) -> Intrinsics {
         g
     };
     Intrinsics {
+        libs: Default::default(),
         stacksave: Some(declare("llvm.stacksave.p0", save_ty, &[])),
         stackrestore: Some(declare("llvm.stackrestore.p0", restore_ty, &[ptr])),
         memset: Some(declare("llvm.memset.p0.i64", memset_ty, &[ptr, i8t, i64t, i1t])),

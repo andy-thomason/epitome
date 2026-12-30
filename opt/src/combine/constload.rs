@@ -33,6 +33,32 @@ pub fn load_constant(sh: &Shared, f: &Function, ptr: Value, ty: TypeId) -> Optio
     read(sh, var.init?, offset as u64, ty).map(Value::Const)
 }
 
+/// The bytes from where `ptr` points to the end of the constant global it
+/// points into, if that is a byte string (or zeros) that cannot be replaced
+/// at link time: what `strlen` and `memcmp` of it can be worked out from.
+pub(crate) fn bytes_at(sh: &Shared, f: &Function, ptr: Value) -> Option<Vec<u8>> {
+    let (g, offset) = address(sh, f, ptr, 0)?;
+    let global = sh.module.global(g);
+    let GlobalKind::Variable(var) = &global.kind else { return None };
+    let replaceable = matches!(
+        global.props.linkage,
+        Linkage::Weak | Linkage::LinkOnce | Linkage::Common | Linkage::ExternWeak
+    );
+    if !var.constant || var.externally_initialized || replaceable || offset < 0 {
+        return None;
+    }
+    let offset = offset as usize;
+    match &sh.consts().get(var.init?).kind {
+        ConstKind::Bytes(b) => b.get(offset..).map(<[u8]>::to_vec),
+        ConstKind::Zero => {
+            let size = sh.layout.alloc_size(sh.types(), var.ty)? as usize;
+            if size > 1 << 16 { return None; }
+            Some(vec![0; size.checked_sub(offset)?])
+        }
+        _ => None,
+    }
+}
+
 /// A constant integer operand.
 fn int(sh: &Shared, v: Value) -> Option<i64> {
     let Value::Const(c) = v else { return None };
@@ -41,7 +67,7 @@ fn int(sh: &Shared, v: Value) -> Option<i64> {
 }
 
 /// The global and byte offset `v` points to, if both are constant.
-fn address(sh: &Shared, f: &Function, v: Value, depth: u32) -> Option<(GlobalId, i64)> {
+pub(crate) fn address(sh: &Shared, f: &Function, v: Value, depth: u32) -> Option<(GlobalId, i64)> {
     if depth > 16 {
         return None;
     }

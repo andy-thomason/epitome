@@ -109,3 +109,74 @@ fn without_libfuncs_nothing_is_assumed() {
     assert_eq!(out.matches("call i64 @strlen").count(), 2, "{out}");
     assert_eq!(out.matches("call i32 @abs").count(), 2, "{out}");
 }
+
+const FOLD: &str = r#"
+@a = private constant [6 x i8] c"hello\00"
+@b = private constant [6 x i8] c"help!\00"
+@m = private global [6 x i8] c"hello\00"
+declare i64 @strlen(ptr)
+declare i32 @strcmp(ptr, ptr)
+declare i32 @strncmp(ptr, ptr, i64)
+declare i32 @memcmp(ptr, ptr, i64)
+
+define i64 @all(ptr %p) {
+  %n = call i64 @strlen(ptr @a)
+  %m = call i64 @strlen(ptr getelementptr (i8, ptr @a, i64 2))
+  %c = call i32 @strcmp(ptr @a, ptr @b)
+  %d = call i32 @strncmp(ptr @a, ptr @b, i64 3)
+  %e = call i32 @memcmp(ptr @b, ptr @a, i64 4)
+  %cs = sext i32 %c to i64
+  %ds = sext i32 %d to i64
+  %es = sext i32 %e to i64
+  %s1 = add i64 %n, %m
+  %s2 = add i64 %s1, %cs
+  %s3 = add i64 %s2, %ds
+  %s4 = add i64 %s3, %es
+  ret i64 %s4
+}
+
+; Left alone: past the bytes, not a constant, a variable global.
+define i64 @kept(ptr %p) {
+  %a = call i32 @memcmp(ptr @b, ptr @a, i64 40)
+  %b = call i64 @strlen(ptr %p)
+  %c = call i64 @strlen(ptr @m)
+  %as = sext i32 %a to i64
+  %s = add i64 %as, %b
+  %t = add i64 %s, %c
+  ret i64 %t
+}
+"#;
+
+#[test]
+fn library_calls_on_constant_strings_are_worked_out() {
+    let (out, _) = optimise(FOLD, &Options::default());
+    // 5 + 3 + (-1) + 0 + 1
+    assert!(out.contains("ret i64 8"), "{out}");
+    let kept = &out[out.find("define i64 @kept").unwrap()..];
+    assert!(kept.contains("@memcmp(ptr @b, ptr @a, i64 40)"), "{out}");
+    assert!(kept.contains("@strlen(ptr %p)"), "{out}");
+    assert!(kept.contains("@strlen(ptr @m)"), "{out}");
+}
+
+#[test]
+fn memory_functions_become_intrinsics() {
+    let src = r#"
+declare ptr @memcpy(ptr, ptr, i64)
+declare ptr @memmove(ptr, ptr, i64)
+declare ptr @memset(ptr, i32, i64)
+define ptr @f(ptr %d, ptr %s, i64 %n, i32 %c) {
+  %a = call ptr @memcpy(ptr %d, ptr %s, i64 %n)
+  %b = call ptr @memmove(ptr %a, ptr %s, i64 8)
+  %e = call ptr @memset(ptr %b, i32 321, i64 %n)
+  %g = call ptr @memset(ptr %e, i32 %c, i64 %n)
+  ret ptr %g
+}
+"#;
+    let (out, report) = optimise(src, &Options::default());
+    assert_eq!(report.libcalls, 3, "{out}");
+    assert!(out.contains("@llvm.memcpy.p0.p0.i64(ptr %d, ptr %s, i64 %n, i1 false)"), "{out}");
+    assert!(out.contains("@llvm.memmove.p0.p0.i64(ptr %d, ptr %s, i64 8, i1 false)"), "{out}");
+    // 321 is the byte 65; a byte that is not constant stays a library call.
+    assert!(out.contains("@llvm.memset.p0.i64(ptr %d, i8 65, i64 %n, i1 false)"), "{out}");
+    assert!(out.contains("@memset(ptr %d, i32 %c, i64 %n)"), "{out}");
+}

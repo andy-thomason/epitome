@@ -1,6 +1,6 @@
 //! `printf` calls that are `puts` or `putchar`, made so. When the result is
 //! not used (`puts` returns a different value) and `printf` is the C
-//! library's (a declaration `i32 (ptr, ...)` named `printf`):
+//! library's (`libfuncs::identify`):
 //!
 //! - `printf("text\n")`, a constant format with no `%` and no other
 //!   newline-free ending, becomes `puts("text")`; the format `"\n"` alone is
@@ -37,14 +37,10 @@ enum Plan {
 pub fn run(m: &mut Module) -> usize {
     let Some(printf) = m.globals.iter().position(|g| g.name.as_deref() == Some("printf")) else { return 0 };
     let printf = GlobalId(printf as u32);
-    let (i32t, ptr) = (m.types.int(32), m.types.ptr(0));
-    match &m.globals[printf.index()].kind {
-        GlobalKind::Function(f) => match m.types.get(f.ty) {
-            Type::Function { ret, params, varargs: true } if *ret == i32t && params.first() == Some(&ptr) => {}
-            _ => return 0,
-        },
-        _ => return 0,
+    if crate::libfuncs::identify(m, printf) != Some(crate::libfuncs::Lib::Printf) {
+        return 0;
     }
+    let (i32t, ptr) = (m.types.int(32), m.types.ptr(0));
     // Plans, by function and instruction.
     let mut plans: Vec<(usize, InstId, Plan)> = Vec::new();
     for (gi, g) in m.globals.iter().enumerate() {

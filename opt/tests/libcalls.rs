@@ -58,3 +58,54 @@ fn another_printf_is_left_alone() {
     let (out, report) = optimise(src, &Options::default());
     assert_eq!(report.libcalls, 0, "{out}");
 }
+
+const LIB: &str = r#"
+declare i64 @strlen(ptr)
+declare i32 @abs(i32)
+declare ptr @malloc(i64)
+declare void @free(ptr)
+declare void @other(ptr)
+declare i64 @memcmp(ptr, ptr, i32)
+
+define i64 @f(ptr %p, i32 %x) {
+  %a = call i64 @strlen(ptr %p)
+  %dead = call i64 @strlen(ptr %p)
+  %c = call i32 @abs(i32 %x)
+  %d = call i32 @abs(i32 %x)
+  %t = zext i32 %c to i64
+  %u = zext i32 %d to i64
+  %v = add i64 %a, %t
+  %w = add i64 %v, %u
+  ret i64 %w
+}
+"#;
+
+#[test]
+fn library_declarations_get_their_attributes() {
+    let (out, report) = optimise(LIB, &Options::default());
+    assert!(out.contains("declare i64 @strlen(ptr readonly nocapture) nounwind willreturn memory(argmem: read)"), "{out}");
+    assert!(out.contains("declare i32 @abs(i32) nounwind willreturn memory(none)"), "{out}");
+    assert!(out.contains("declare noalias ptr @malloc(i64)"), "{out}");
+    // Another function's name, and a type that is not the library's
+    // (memcmp's length is a size_t, not an i32), are left alone.
+    assert!(out.contains("declare void @other(ptr)\n"), "{out}");
+    assert!(out.contains("declare i64 @memcmp(ptr, ptr, i32)\n"), "{out}");
+    assert!(report.libfuncs >= 4, "{out}");
+}
+
+#[test]
+fn what_the_attributes_allow() {
+    let (out, _) = optimise(LIB, &Options::default());
+    // The unused strlen goes; the two abs calls are one.
+    assert_eq!(out.matches("call i64 @strlen").count(), 1, "{out}");
+    assert_eq!(out.matches("call i32 @abs").count(), 1, "{out}");
+}
+
+#[test]
+fn without_libfuncs_nothing_is_assumed() {
+    let (out, report) = optimise(LIB, &Options { libfuncs: false, ..Options::default() });
+    assert_eq!(report.libfuncs, 0);
+    assert!(out.contains("declare i64 @strlen(ptr)\n"), "{out}");
+    assert_eq!(out.matches("call i64 @strlen").count(), 2, "{out}");
+    assert_eq!(out.matches("call i32 @abs").count(), 2, "{out}");
+}

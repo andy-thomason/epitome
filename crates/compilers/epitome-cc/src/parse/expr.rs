@@ -79,7 +79,8 @@ impl Parser {
     /// Does a type name start `n` tokens ahead?
     pub(super) fn starts_type_name(&self, n: usize) -> bool {
         match self.t_at(n) {
-            Tk::TypeSpec | Tk::BitInt | Tk::Qual | Tk::Struct | Tk::Union | Tk::Enum | Tk::Typeof | Tk::Atomic | Tk::Alignas | Tk::Attribute => true,
+            // (A storage class: C23's `(static int){ 0 }`, a compound literal.)
+            Tk::TypeSpec | Tk::BitInt | Tk::Qual | Tk::Struct | Tk::Union | Tk::Enum | Tk::Typeof | Tk::Atomic | Tk::Alignas | Tk::Attribute | Tk::Storage => true,
             Tk::Ident => self.toks.get(self.pos + n).map_or(false, |t| self.is_typedef_name(t.sym())),
             _ => false,
         }

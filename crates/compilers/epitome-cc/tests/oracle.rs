@@ -433,7 +433,19 @@ fn macro_tables_match() {
         let want = norm(&String::from_utf8_lossy(&out.stdout));
         let mut pp = ours(m, &[]);
         pp.preprocess_file(&path);
-        let got = norm(&pp.macro_defs().join("\n"));
+        let mut got = norm(&pp.macro_defs().join("\n"));
+        // C23 as published gives these two the value 202311L (GCC 13 has 201404L), and defines the
+        // `#embed` macros (GCC 13 has no `#embed`).
+        let mut want = want;
+        // epitome-cc has no complex types: it says so (GCC has them).
+        assert_eq!(got.remove("__STDC_NO_COMPLEX__").as_deref(), Some("1"), "[{}] __STDC_NO_COMPLEX__", m.name);
+        for (k, v) in [("__STDC_IEC_60559_BFP__", "202311L"), ("__STDC_IEC_60559_COMPLEX__", "202311L"), ("__STDC_EMBED_NOT_FOUND__", "0"), ("__STDC_EMBED_FOUND__", "1"), ("__STDC_EMBED_EMPTY__", "2")] {
+            if matches!(m.name, "c23" | "gnu23") {
+                assert_eq!(got.get(k).map(String::as_str), Some(v), "[{}] {}", m.name, k);
+                got.remove(k);
+                want.remove(k);
+            }
+        }
         let only_ours: Vec<_> = got.keys().filter(|k| !want.contains_key(*k)).collect();
         let only_gcc: Vec<_> = want.keys().filter(|k| !got.contains_key(*k)).collect();
         let differ: Vec<_> = got.iter().filter(|(k, v)| want.get(*k).map_or(false, |w| w != *v)).map(|(k, _)| k).collect();
@@ -468,7 +480,7 @@ fn has_attribute_values() {
          #if __has_attribute(noreturn) == 202202 && __has_attribute(deprecated) == 201904 && __has_attribute(fallthrough) == 201910 && __has_attribute(aligned) == 1 && __has_attribute(__aligned__) == 1 && __has_attribute(gnu::aligned) == 1 && !__has_attribute(nonesuch)\nattr\n#endif\n\
          #if __has_c_attribute(noreturn) == 202202 && __has_c_attribute(__deprecated__) == 201904 && __has_c_attribute(maybe_unused) == 202106 && __has_c_attribute(nodiscard) == 202003 && __has_c_attribute(fallthrough) == 201910 && __has_c_attribute(gnu::aligned) == 1 && __has_c_attribute(aligned) == 0 && __has_c_attribute(__gnu__::__packed__) == 1\nc_attr\n#endif\n\
          #if __has_builtin(__builtin_expect) && __has_builtin(__builtin_memcpy) && __has_builtin(memcpy) && __has_builtin(__builtin_ia32_pause) && !__has_builtin(nonesuch) && __has_builtin(__builtin_add_overflow)\nbuiltin\n#endif\n\
-         #if defined(__has_feature) || defined(__has_extension) || defined(__has_embed)\nbad\n#endif\n",
+         #if defined(__has_feature) || defined(__has_extension)\nbad\n#endif\n",
     );
 }
 

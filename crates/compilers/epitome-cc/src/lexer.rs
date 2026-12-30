@@ -193,6 +193,38 @@ const PUNCTS: &[&str] = &[
 ];
 const PUNCT1: &[u8] = b"[](){}.&*+-~!/%<>^|?:;=,#";
 
+/// The length of a universal character name (`\\uXXXX` or `\\UXXXXXXXX`) at the start of `b`, or 0.
+fn ucn_len(b: &[u8]) -> usize {
+    let n = match b.get(1) {
+        Some(b'u') => 6,
+        Some(b'U') => 10,
+        _ => return 0,
+    };
+    if b.len() >= n && b[0] == b'\\' && b[2..n].iter().all(|c| c.is_ascii_hexdigit()) { n } else { 0 }
+}
+
+/// An identifier's spelling with its universal character names replaced by the characters, so that
+/// `caf\u00e9` and `café` are one name.
+pub fn canonical_ident(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('\\') {
+        return text.into();
+    }
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find('\\') {
+        out.push_str(&rest[..at]);
+        let n = ucn_len(rest[at..].as_bytes());
+        let hex = &rest[at + 2..at + n.max(2)];
+        match u32::from_str_radix(hex, 16).ok().and_then(char::from_u32) {
+            Some(c) if n > 0 => out.push(c),
+            _ => out.push_str(&rest[at..at + n.max(1)]),
+        }
+        rest = &rest[at + n.max(1)..];
+    }
+    out.push_str(rest);
+    out.into()
+}
+
 fn is_ident_start(c: u8) -> bool {
     c.is_ascii_alphabetic() || c == b'_' || c == b'$' || c >= 0x80
 }
@@ -206,10 +238,19 @@ fn is_ident_cont(c: u8) -> bool {
 pub fn scan_token(b: &[u8], i: usize, header_ok: bool, c23: bool) -> (Kind, usize) {
     let n = b.len();
     let c = b[i];
-    if is_ident_start(c) {
+    if is_ident_start(c) || ucn_len(&b[i..]) > 0 {
         let mut j = i + 1;
-        while j < n && is_ident_cont(b[j]) {
-            j += 1;
+        if c == b'\\' {
+            j = i + ucn_len(&b[i..]);
+        }
+        loop {
+            if j < n && is_ident_cont(b[j]) {
+                j += 1;
+            } else if j < n && b[j] == b'\\' && ucn_len(&b[j..]) > 0 {
+                j += ucn_len(&b[j..]);
+            } else {
+                break;
+            }
         }
         if j < n && (b[j] == b'"' || b[j] == b'\'') && matches!(&b[i..j], b"u8" | b"u" | b"U" | b"L") {
             return scan_quoted(b, j, i);

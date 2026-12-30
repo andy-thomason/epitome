@@ -1,6 +1,6 @@
 // clause: 6.4.4.3
 // expect: run
-// gcc: no: gcc 13 does not allow enumeration constants wider than int in C23 mode
+// gcc: yes
 // 6.4.4.3 (C23): an enumeration constant that does not fit int gives the
 // enumeration a wider type, and the constant has that type.
 enum Big { Small = 1, Large = 0x1'0000'0000LL };

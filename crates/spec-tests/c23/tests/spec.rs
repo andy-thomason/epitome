@@ -231,9 +231,17 @@ fn epitome_cc_as_listed() {
     let names: BTreeSet<&String> = all.iter().map(|c| &c.name).collect();
     let stale: Vec<&String> = known.keys().filter(|k| !names.contains(k)).collect();
     eprintln!("spec c23: {} cases, {} pass, {} listed as not yet done", all.len(), all.len() - failing - unexpected.len(), failing);
-    assert!(unexpected.is_empty(), "cases that fail and are not in known-failures.txt:\n{}", unexpected.join("\n"));
-    assert!(fixed.is_empty(), "cases that now pass: take them out of known-failures.txt:\n{}", fixed.join("\n"));
-    assert!(stale.is_empty(), "known-failures.txt names cases that do not exist: {stale:?}");
+    let mut problems = Vec::new();
+    if !unexpected.is_empty() {
+        problems.push(format!("cases that fail and are not in known-failures.txt:\n{}", unexpected.join("\n")));
+    }
+    if !fixed.is_empty() {
+        problems.push(format!("cases that now pass: take them out of known-failures.txt:\n{}", fixed.join("\n")));
+    }
+    if !stale.is_empty() {
+        problems.push(format!("known-failures.txt names cases that do not exist: {stale:?}"));
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n\n"));
 }
 
 /// The cases are right: gcc (13, -std=c2x) does what each says, where it

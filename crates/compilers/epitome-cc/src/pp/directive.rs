@@ -83,7 +83,8 @@ impl Preprocessor {
                 return Some(t);
             }
             "assert" | "unassert" => self.warn(loc, format!("#{} is not supported", name)),
-            "embed" => self.error(loc, "#embed is not supported yet"),
+            "embed" if self.opts.std.embed() => self.do_embed(rest, loc),
+            "embed" => self.error(loc, "#embed is a C23 directive (not in this mode)"),
             _ => self.error(loc, format!("invalid preprocessing directive #{}", name)),
         }
         None
@@ -196,7 +197,12 @@ impl Preprocessor {
                 && old.body.len() == m.body.len()
                 && old.body.iter().zip(&m.body).all(|(a, b)| a.sym() == b.sym() && a.space() == b.space());
             if !same {
-                self.warn(loc, format!("\"{}\" redefined", name.as_str()));
+                // A constraint of 6.10.4: an error in ISO C, a warning in GNU C.
+                if self.opts.std.gnu() {
+                    self.warn(loc, format!("\"{}\" redefined", name.as_str()));
+                } else {
+                    self.error(loc, format!("\"{}\" redefined", name.as_str()));
+                }
             }
         }
         self.set_macro(name, Rc::new(m));
@@ -412,6 +418,10 @@ impl Preprocessor {
                 return Some((c, Some(k)));
             }
         }
+        // A header of C23 the system's compiler does not have yet: ours.
+        if !next && builtin_header(name).is_some() {
+            return Some((PathBuf::from(BUILTIN_DIR).join(name), None));
+        }
         None
     }
 
@@ -432,6 +442,145 @@ impl Preprocessor {
         self.push_file(path, idx, loc, &shown);
     }
 
+    /// The parts of an `#embed` or `__has_embed`: the resource, and the embed parameters
+    /// (`limit(n)`, `prefix(...)`, `suffix(...)`, `if_empty(...)`, each with its tokens).
+    fn embed_parts(&mut self, toks: &[PpToken], loc: Loc) -> Option<(PathBuf, EmbedParams)> {
+        let first = toks.first()?;
+        // The resource name is the first token (a string or header name), or a macro that gives one.
+        let (name, angled, used) = match first.kind() {
+            Kind::HeaderName | Kind::Str => match self.include_target(&toks[..1]) {
+                Some((n, a)) => (n, a, 1),
+                None => return None,
+            },
+            _ => {
+                self.error(loc, "#embed expects \"FILENAME\" or <FILENAME>");
+                return None;
+            }
+        };
+        let mut params = EmbedParams::default();
+        let mut i = used;
+        while i < toks.len() {
+            if toks[i].kind() != Kind::Ident {
+                self.error(loc, format!("unexpected `{}` in the embed parameters", toks[i].text()));
+                return None;
+            }
+            let mut pname = toks[i].text().to_string();
+            i += 1;
+            let mut vendor = false;
+            if i + 1 < toks.len() && toks[i].is("::") && toks[i + 1].kind() == Kind::Ident {
+                vendor = true;
+                pname = format!("{}::{}", pname, toks[i + 1].text());
+                i += 2;
+            }
+            // The tokens between the parentheses, if there are any.
+            let mut body: Vec<PpToken> = Vec::new();
+            let mut has_parens = false;
+            if i < toks.len() && toks[i].is("(") {
+                has_parens = true;
+                let mut depth = 0;
+                while i < toks.len() {
+                    if toks[i].is("(") {
+                        depth += 1;
+                        if depth == 1 {
+                            i += 1;
+                            continue;
+                        }
+                    } else if toks[i].is(")") {
+                        depth -= 1;
+                        if depth == 0 {
+                            i += 1;
+                            break;
+                        }
+                    }
+                    body.push(toks[i]);
+                    i += 1;
+                }
+            }
+            let plain = pname.trim_start_matches("__").trim_end_matches("__");
+            match (vendor, plain) {
+                (false, "limit") => {
+                    let ex = self.expand_list(body);
+                    match eval::evaluate(&ex, true) {
+                        Ok(v) if v.v >= 0 => params.limit = Some(v.v as u64),
+                        _ => {
+                            self.error(loc, "the limit of #embed is a non-negative constant expression");
+                            return None;
+                        }
+                    }
+                }
+                (false, "prefix") => params.prefix = body,
+                (false, "suffix") => params.suffix = body,
+                (false, "if_empty") => params.if_empty = body,
+                (false, _) => {
+                    self.error(loc, format!("unknown #embed parameter `{}`", pname));
+                    return None;
+                }
+                // A parameter of an implementation we do not know: it is ignored.
+                (true, _) => {
+                    let _ = has_parens;
+                }
+            }
+        }
+        let path = self.resolve_include(&name, angled, false).map(|p| p.0).unwrap_or_default();
+        params.found = !path.as_os_str().is_empty();
+        Some((path, params))
+    }
+
+    /// The bytes of the resource an `#embed` reads: at most `limit` of the file.
+    fn embed_bytes(&mut self, path: &Path, params: &EmbedParams, loc: Loc) -> Option<Vec<u8>> {
+        match std::fs::read(path) {
+            Ok(mut b) => {
+                if let Some(n) = params.limit {
+                    b.truncate(n as usize);
+                }
+                Some(b)
+            }
+            Err(e) => {
+                self.error(loc, format!("{}: {}", path.display(), e));
+                None
+            }
+        }
+    }
+
+    /// `#embed "file" parameters`: the bytes of the file as `a, b, c`, with the `prefix` and `suffix`
+    /// if there are any, or the `if_empty` tokens if there are none.
+    fn do_embed(&mut self, rest: &[PpToken], loc: Loc) {
+        let Some((path, params)) = self.embed_parts(rest, loc) else { return };
+        if !params.found {
+            self.error(loc, "#embed: No such file or directory");
+            return;
+        }
+        let Some(bytes) = self.embed_bytes(&path, &params, loc) else { return };
+        let mut out: Vec<PpToken> = Vec::new();
+        if bytes.is_empty() {
+            out.extend(params.if_empty.iter().copied());
+        } else {
+            out.extend(params.prefix.iter().copied());
+            for (k, b) in bytes.iter().enumerate() {
+                if k > 0 {
+                    out.push(PpToken::new(Kind::Punct, ",", loc));
+                }
+                out.push(PpToken::new(Kind::Number, &b.to_string(), loc));
+            }
+            out.extend(params.suffix.iter().copied());
+        }
+        // Read before anything else, and macro-expanded as they are read.
+        self.pending.extend(out.into_iter().rev());
+    }
+
+    /// `__has_embed`: 0 if there is no such resource, 2 if it is empty (or `limit(0)`), else 1.
+    pub(crate) fn has_embed(&mut self, group: &[PpToken], loc: Loc) -> u8 {
+        let Some((path, params)) = self.embed_parts(group, loc) else { return 0 };
+        if !params.found {
+            return 0;
+        }
+        match std::fs::metadata(&path) {
+            Ok(m) if m.len() == 0 || params.limit == Some(0) => 2,
+            Ok(_) => 1,
+            Err(_) => 0,
+        }
+    }
+
     /// Start reading `path`, which was found in search directory `idx`.
     pub(crate) fn push_file(&mut self, path: PathBuf, idx: Option<usize>, loc: Loc, shown: &str) {
         let canon = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
@@ -446,7 +595,8 @@ impl Preprocessor {
         let (_, toks) = if let Some(c) = self.cache.get(&canon) {
             c.clone()
         } else {
-            let bytes = match std::fs::read(&path) {
+            let own = path.strip_prefix(BUILTIN_DIR).ok().and_then(|n| builtin_header(&n.to_string_lossy()));
+            let bytes = match own.map(|t| Ok(t.as_bytes().to_vec())).unwrap_or_else(|| std::fs::read(&path)) {
                 Ok(b) => b,
                 Err(e) => {
                     self.error(loc, format!("{}: {}", shown, e));
@@ -471,6 +621,10 @@ impl Preprocessor {
             self.error(loc, "#line directive requires a simple digit sequence");
             return;
         };
+        if (n == 0 || n > 2147483647) && !self.opts.std.gnu() {
+            self.error(loc, "line number out of range");
+            return;
+        }
         let name = toks.get(1).filter(|t| t.kind() == Kind::Str).map(|t| unquote(&t.text()));
         self.set_line(n, name);
     }
@@ -618,4 +772,27 @@ fn detect_guard(toks: &[PpToken]) -> Option<Sym> {
         i += 1;
     }
     if state == 2 { guard } else { None }
+}
+
+/// Where the headers of our own are said to be.
+const BUILTIN_DIR: &str = "<epitome>";
+
+/// The text of the headers the compiler has itself: C23's `<stdbit.h>` and `<stdckdint.h>`, which
+/// GCC 13's library does not have.
+fn builtin_header(name: &str) -> Option<&'static str> {
+    match name {
+        "stdbit.h" => Some(include_str!("../include/stdbit.h")),
+        "stdckdint.h" => Some(include_str!("../include/stdckdint.h")),
+        _ => None,
+    }
+}
+
+/// What the parameters of an `#embed` say.
+#[derive(Default)]
+struct EmbedParams {
+    limit: Option<u64>,
+    prefix: Vec<PpToken>,
+    suffix: Vec<PpToken>,
+    if_empty: Vec<PpToken>,
+    found: bool,
 }

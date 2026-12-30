@@ -599,10 +599,13 @@ impl Preprocessor {
             "__has_attribute" | "__has_cpp_attribute" => "attribute",
             "__has_c_attribute" => "c_attribute",
             "__has_builtin" => "builtin",
+            "__has_embed" if self.opts.std.embed() => "embed",
             _ => return None,
         };
         let group = self.paren_group(at)?;
-        let value: String = if kind == "include" {
+        let value: String = if kind == "embed" {
+            self.has_embed(&group, at.loc()).to_string()
+        } else if kind == "include" {
             match self.include_target(&group) {
                 Some((name, angled)) => {
                     let next = at.text() == "__has_include_next";

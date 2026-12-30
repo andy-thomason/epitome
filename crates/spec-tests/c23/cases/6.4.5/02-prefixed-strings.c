@@ -13,7 +13,7 @@ int main(void) {
   if (sizeof(L"ab" "cd") != 5 * sizeof(wchar_t)) return __LINE__;
   const char32_t *s = U"xyz";
   if (s[0] != 'x' || s[3] != 0) return __LINE__;
-  const wchar_t *w = L"wé";
+  const wchar_t *w = L"w\u00e9";
   if (w[1] != 0xE9 || w[2] != 0) return __LINE__;
   return 0;
 }

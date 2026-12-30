@@ -155,12 +155,43 @@ impl FnCtxt<'_, '_> {
     /// `T: Baz`, only the first).
     pub(super) fn judge_required(&mut self) {
         let mut failed: Vec<(NodeId, Ty, DefId, Vec<Ty>, ErrorKind)> = Vec::new();
+        for (n, ret, fr, residual) in std::mem::take(&mut self.late_try) {
+            if self.infer.var_kind(self.infer.shallow(ret)).is_none() {
+                self.require(n, ret, fr, vec![residual]);
+            }
+        }
         for r in std::mem::take(&mut self.needed) {
             // (Compared as they simplify: `<T as X>::U: Clone` may be
             // `str: Clone`.)
             let Some((ty, args)) = self.unmet_bound(r.ty, r.tr, &r.args) else { continue };
-            if !failed.iter().any(|f| (f.0, f.1, f.2, &f.3) == (r.at, ty, r.tr, &args)) {
+            if !failed.iter().any(|f| (f.0, f.1, f.2, &f.3, &f.4) == (r.at, ty, r.tr, &args, &r.why)) {
                 failed.push((r.at, ty, r.tr, args, r.why));
+            }
+        }
+        // A type alias's `impl Trait` is met from the alias's own where clauses only.
+        for (at, v, tr, targs, alias, aargs) in std::mem::take(&mut self.alias_needed) {
+            let tcx = self.tcx;
+            let params = tcx.all_params(alias);
+            let mut env = Vec::new();
+            if params.len() == aargs.len() {
+                for p in tcx.predicates[alias.0 as usize].clone() {
+                    match p {
+                        crate::ty::Pred::Trait(t, r) => {
+                            let t = crate::ty::collect::subst(tcx, t, &params, &aargs);
+                            let r = super::traits::subst_trait_ref(tcx, &r, &params, &aargs);
+                            self.elaborate(t, &r, &mut env);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let saved = std::mem::replace(&mut self.env_preds, env);
+            let unmet = self.unmet_bound(v, tr, &targs);
+            self.env_preds = saved;
+            if let Some((ty, args)) = unmet
+                && !failed.iter().any(|f| (f.0, f.1, f.2, &f.3) == (at, ty, tr, &args))
+            {
+                failed.push((at, ty, tr, args, ErrorKind::TraitNotImplemented));
             }
         }
         let mut said: FastMap<NodeId, u32> = FastMap::default();
@@ -171,9 +202,11 @@ impl FnCtxt<'_, '_> {
             let before = said.entry(*at).or_default();
             if *before == 0 {
                 self.err(*at, why.clone());
-            } else if *why == ErrorKind::TraitNotImplemented && self.located.contains(&(*at, why.clone())) {
+            } else if matches!(why, ErrorKind::TraitNotImplemented | ErrorKind::TraitAlsoNotImplemented(_)) {
                 // (`err` keeps one error to a node: these go beside it.)
-                self.located.push((*at, ErrorKind::TraitAlsoNotImplemented(*before)));
+                if self.located.iter().any(|l| l.0 == *at && matches!(l.1, ErrorKind::TraitNotImplemented | ErrorKind::TraitAlsoNotImplemented(_))) {
+                    self.located.push((*at, ErrorKind::TraitAlsoNotImplemented(*before)));
+                }
             }
             *before += 1;
         }
@@ -244,7 +277,20 @@ impl FnCtxt<'_, '_> {
                 }
             }
         }
-        let t = settled(self, t)?;
+        let t = match settled(self, t) {
+            Some(t) => t,
+            // A struct with a `_` left in it (`Misc<_>: From<T>`) is judged by its head when the
+            // arguments are known and nothing else is wrong.
+            None => {
+                let rt = self.infer.resolve(t);
+                let known_args = args.iter().all(|&a| settled(self, a).is_some());
+                if !auto && known_args && self.located.is_empty() && !self.tcx.has_error(rt) && matches!(self.tcx.kind(rt), TyKind::Adt(..)) && !self.only_numeric_infer(rt) {
+                    rt
+                } else {
+                    return None;
+                }
+            }
+        };
         // `T: PartialEq` is `T: PartialEq<T>`; a trait missing arguments
         // has them filled in here, and is judged only if they are known.
         let args_in = args.to_vec();
@@ -313,6 +359,29 @@ impl FnCtxt<'_, '_> {
                     Pred::Trait(s, b) if *s == own && b.def != tr => self.unmet(t, b.def, &tcx.tys(b.args)),
                     _ => false,
                 });
+        }
+        // `dyn Tr<A = T>: Tr` needs `T` to meet the bounds declared on `A`.
+        if let TyKind::Dyn(d) = tcx.kind(t) {
+            for obj in tcx.dyn_of(d).traits {
+                if obj.def != tr && !self.has_supertrait(obj.def, tr, 0) {
+                    continue;
+                }
+                for &(assoc, value) in &obj.bindings {
+                    let value = self.infer.resolve(value);
+                    if tcx.has_infer(value) || tcx.has_error(value) || !self.is_judged(value) {
+                        continue;
+                    }
+                    for p in tcx.predicates[assoc.0 as usize].clone() {
+                        if let Pred::Trait(pt, b) = p
+                            && matches!(tcx.kind(pt), TyKind::Projection(x, _) if x == assoc)
+                            && tcx.tys(b.args).is_empty()
+                            && self.unmet(value, b.def, &[])
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
         }
         // (Traits the compiler implements itself are not judged.)
         if ["sized", "meta_sized", "pointee_sized", "destruct", "freeze", "unsize", "tuple_trait", "discriminant_kind", "pointee_trait", "async_fn", "async_fn_mut", "async_fn_once"]

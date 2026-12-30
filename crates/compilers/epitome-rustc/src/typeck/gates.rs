@@ -208,7 +208,8 @@ fn syntax(ast: &Ast, n: NodeId, parent: Kind, constant: bool, need: &mut Vec<&'s
                 }
             }
         Kind::TraitBound if keyword(ast, n, "async") => want("async_trait_bounds"),
-        Kind::RefType if keyword(ast, n, "pin") => want("pin_ergonomics"),
+        Kind::RefType | Kind::RefPat if keyword(ast, n, "pin") => want("pin_ergonomics"),
+        Kind::For if keyword(ast, n, "await") => want("async_for_loop"),
         Kind::AssocConstraint if kids.iter().any(|&c| ast.kind(c) == Kind::FnSugar && ast.children(c).iter().any(|&o| ast.kind(o) == Kind::Op && ast.text(o) == "..")) => {
                 want("return_type_notation")
             }
@@ -271,9 +272,16 @@ fn forms(session: &Session, ast: &Ast, k: u32, n: NodeId, parent: Kind, constant
         let at = match kind {
             Kind::Fn | Kind::Union if ast.child(n, Kind::Attribute).is_some() => ast.child(n, Kind::Name),
             Kind::Const => ast.child(n, Kind::Generics).or_else(|| ast.child(n, Kind::WhereClause)),
+            // At the word that is gated.
+            Kind::RefType | Kind::RefPat => ast.children(n).iter().copied().find(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == "pin"),
+            Kind::For => ast.children(n).iter().copied().find(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == "await"),
             _ => None,
         };
         out.push(session.diagnostic_at(ast, at.unwrap_or(n), k, ErrorKind::Unstable));
+        // `type const` is two errors: its syntax, and where it is (top-level, associated).
+        if kind == Kind::Const && keyword(ast, n, "type") && !enabled.contains("min_generic_const_args") {
+            out.push(session.diagnostic_at(ast, at.unwrap_or(n), k, ErrorKind::UnstableAgain));
+        }
     }
     let constant = matches!(kind, Kind::Const | Kind::Static) || constant && kind != Kind::Fn;
     for &c in ast.children(n) {
@@ -385,6 +393,12 @@ impl Walk<'_, '_> {
                     self.out.push(d);
                 }
             }
+        }
+        // An attribute on an expression in an array length, a match arm's
+        // body or a `let`'s value.
+        if kind == Kind::AttrExpr && matches!(parent, Kind::ArrayType | Kind::MatchArm | Kind::LetStmt) && ast.is_original(n) && !self.enabled.contains("stmt_expr_attributes") {
+            let d = self.session.diagnostic_at(ast, n, self.k, ErrorKind::Unstable);
+            self.out.push(d);
         }
         // `macro_rules!` with `attr` or `derive` rules.
         if kind == Kind::MacroRules && ast.is_original(n) {

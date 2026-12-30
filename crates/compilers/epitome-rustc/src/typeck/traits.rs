@@ -131,6 +131,22 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
             }
             if !matches!(self.tcx.kind(t), TyKind::Projection(..)) {
+                // `[<M<R, <A as Alloc<R>>::Buffer> as S>::Cell]: V`: the
+                // projections inside the type are worked out, as a body's
+                // types are, so that the bound meets what the body has.
+                if has_projection(self.tcx, t) {
+                    let nt = self.normalize(t, 1);
+                    let nt = self.infer.resolve(nt);
+                    if nt != t && !self.tcx.has_infer(nt) {
+                        let mut more = Vec::new();
+                        self.elaborate(nt, &tr, &mut more);
+                        for p in more {
+                            if !self.env_preds.contains(&p) {
+                                self.env_preds.push(p);
+                            }
+                        }
+                    }
+                }
                 continue;
             }
             let nt = self.normalize(t, 1);
@@ -2594,6 +2610,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
             // falls back to it says nothing.)
             if self.infer.var_kind(self.infer.shallow(ret)).is_none() {
                 self.require(n, ret, fr, vec![residual]);
+            } else if self.try_blocks.is_empty() && self.async_rets.iter().any(|&a| self.infer.shallow(a) == self.infer.shallow(ret)) {
+                self.late_try.push((n, ret, fr, residual));
             }
         }
     }
@@ -2866,9 +2884,21 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
             }
             (_, TyKind::Dyn(_)) if super::wf::is_unsized(tcx, &self.env, self.owner, t, 0) => false,
-            (_, TyKind::Dyn(d)) => match tcx.dyn_of(d).traits.first() {
-                Some(tr) => {
+            (_, TyKind::Dyn(d)) => {
+                let dy = tcx.dyn_of(d);
+                if dy.traits.is_empty() {
+                    return true;
+                }
+                // Every trait of the object (`dyn Tr + Send`) must hold of the type.
+                for tr in dy.traits.iter() {
                     let args = tcx.tys(tr.args);
+                    if tcx.traits.get(&tr.def).is_some_and(|x| x.is_auto) && !tcx.has_infer(self.infer.resolve(t)) {
+                        // (`Rc<_>` as `dyn Send`.)
+                        if self.auto_fails(t, tr.def, &mut Vec::new()) {
+                            return false;
+                        }
+                        continue;
+                    }
                     if !self.select(t, tr.def, &args, 0).holds() {
                         return false;
                     }
@@ -2880,10 +2910,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         let p = self.project_or_var(assoc, &pa);
                         self.infer.unify(p, b);
                     }
-                    true
                 }
-                None => true,
-            },
+                true
+            }
             _ => false,
         }
     }

@@ -149,6 +149,8 @@ pub enum ErrorKind {
     NoSuchTrait,
     /// An unstable thing without its feature.
     Unstable,
+    /// The second unstable thing of one place (`type const`: its syntax, and where it is).
+    UnstableAgain,
     PrivateField,
     PrivateFieldNamed,
     PrivateItem,
@@ -476,7 +478,7 @@ impl ErrorKind {
             PrivateItem => Code::E0624,
             PrivateName => Code::E0603,
             MacroPathNotFound => Code::E0433,
-            Unstable => Code::E0658,
+            Unstable | UnstableAgain => Code::E0658,
             Overlap => Code::E0119,
             Orphan => Code::E0117,
             UncoveredParameter => Code::E0210,
@@ -631,7 +633,7 @@ impl fmt::Display for ErrorKind {
             PrivateItem => "a private associated item",
             PrivateName => "a private item",
             MacroPathNotFound => "cannot find a macro at this path",
-            Unstable => "use of an unstable feature",
+            Unstable | UnstableAgain => "use of an unstable feature",
             Overlap => "conflicting implementations",
             Orphan => "only traits of this crate may be implemented for types outside it",
             UncoveredParameter => "a type parameter must be covered by a local type",

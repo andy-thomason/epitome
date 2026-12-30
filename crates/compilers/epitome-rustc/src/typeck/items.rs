@@ -403,7 +403,7 @@ impl<'s> Check<'_, 's> {
     }
 
     /// What an impl of a trait defines against what the trait has.
-    fn implementation(&mut self, imp: NodeId, trait_: DefId, partial: bool) {
+    fn implementation(&mut self, imp: NodeId, trait_: DefId, partial: bool, provided: &FastSet<(DefId, String)>) {
         let ast = self.ast;
         let def = &self.r.defs[trait_.0 as usize];
         if def.kind != DefKind::Trait {
@@ -429,10 +429,22 @@ impl<'s> Check<'_, 's> {
         let opaque = |a: &Ast, n: NodeId| a.children(n).iter().any(|&c| matches!(a.kind(c), Kind::MacroCall | Kind::Delegation));
         // (A `default impl` need not define everything, and gives the rest
         // to others.)
-        let theirs: Vec<_> = theirs.into_iter().map(|t| (t.0, t.1, t.2 && !partial)).collect();
-        if opaque(ast, imp) || opaque(other, def.node) || has_attribute(other, def.node, "rustc_must_implement_one_of") {
+        // (What a `default impl` of the trait defines is not missing from the others.)
+        let theirs: Vec<_> = theirs.into_iter().map(|t| (t.0, t.1, t.2 && !partial && !provided.contains(&(trait_, t.0.to_string())))).collect();
+        if opaque(ast, imp) || opaque(other, def.node) {
             return;
         }
+        // `#[rustc_must_implement_one_of(a, b)]`: the impl defines one of them.
+        let one_of: Vec<String> = other
+            .children(def.node)
+            .iter()
+            .filter(|&&a| other.kind(a) == Kind::Attribute && other.text(a).contains("rustc_must_implement_one_of"))
+            .flat_map(|&a| {
+                let t = other.text(a);
+                let inner = t.split_once("one_of(").map(|x| x.1.trim_end_matches(|c| c == ')' || c == ']' || c == ' ')).unwrap_or("");
+                inner.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect::<Vec<_>>()
+            })
+            .collect();
         let mut mine = FastSet::default();
         for &m in ast.children(imp) {
             let kind = ast.kind(m);
@@ -491,7 +503,8 @@ impl<'s> Check<'_, 's> {
             };
             self.report(m, why);
         }
-        if theirs.iter().any(|t| t.2 && !mine.contains(&(t.0, t.1))) {
+        let missing_one = !one_of.is_empty() && !one_of.iter().any(|n| mine.iter().any(|m| m.0 == n.as_str()));
+        if missing_one || theirs.iter().any(|t| t.2 && !mine.contains(&(t.0, t.1))) {
             let at = ast.children(imp).iter().copied().find(|&c| !matches!(ast.kind(c), Kind::Attribute | Kind::DocComment)).unwrap_or(imp);
             self.report(at, ErrorKind::MissingMembers);
         }
@@ -569,6 +582,19 @@ impl Session {
             ast.children(def.node).iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == "default")
         };
         let partial: FastSet<DefId> = tcx.impls.iter().filter(|i| is_default(i.def)).filter_map(|i| i.trait_ref.as_ref().map(|t| t.def)).collect();
+        let mut provided: FastSet<(DefId, String)> = FastSet::default();
+        for i in tcx.impls.iter().filter(|i| is_default(i.def)) {
+            let Some(t) = &i.trait_ref else { continue };
+            let def = &r.defs[i.def.0 as usize];
+            let ast = &crates[def.krate as usize].files[def.file as usize].ast;
+            for &m in ast.children(def.node) {
+                if matches!(ast.kind(m), Kind::Fn | Kind::Const | Kind::TypeAlias)
+                    && let Some(n) = name_of(ast, m)
+                {
+                    provided.insert((t.def, ast.token(n).ident_name().to_string()));
+                }
+            }
+        }
         let check = |k: u32, f: u32| Check { session: self, r, crates, ast: &crates[k as usize].files[f as usize].ast, k, f, out: Vec::new(), twice: false, fn_twice: false, around: Vec::new() };
         for i in &tcx.impls {
             let def = &r.defs[i.def.0 as usize];
@@ -579,7 +605,7 @@ impl Session {
             {
                 let mut c = check(def.krate, def.file);
                 if c.ast.kind(def.node) == Kind::Impl {
-                    c.implementation(def.node, t.def, partial.contains(&t.def));
+                    c.implementation(def.node, t.def, is_default(i.def) && partial.contains(&t.def), &provided);
                     out.append(&mut c.out);
                 }
             }

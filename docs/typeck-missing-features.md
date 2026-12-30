@@ -152,6 +152,46 @@ bounds the alias lacks. The failing obligation resolves from the defining
 function's environment, so there is nothing to tag; needs the body's use of
 the environment re-checked against the alias's own clauses.
 
+## Notes: small features (branch feat-small)
+
+- **11. `Const::Error`.** `Const::Error` already existed and `has_error`
+  looks at array lengths, but nothing produced it. `Lower::konst` now gives it
+  for `<P as Trait>::NAME` when `P` is a primitive and no impl of the (local)
+  trait could cover it (none for `P`, none generic), so
+  `[i32; <i32 as Foo>::ID]` has an error type and `assert_eq!(1, X)` no longer
+  gets a false E0308. Clears `associated-consts/associated-const-array-len`.
+  Only 1 test matched the described pattern in the todo list (not 30); the
+  other false E0308 with missing E0080 (`const-ptr/forbidden_slices`,
+  `statics/mutable_memory_validation`) are unrelated (pointer casts in
+  statics). Lengths that fail by evaluation (E0080) still give no error
+  constant: that needs task 3.
+- **12. Frontmatter.** `lexer::frontmatter_span` / `file_frontmatter` give the
+  block the lexer skips; the gate pass reports E0658 at its first line unless
+  `#![feature(frontmatter)]`. Clears `feature-gates/feature-gate-frontmatter`;
+  the `frontmatter/` tests already enable the feature.
+- **13. `aux-crate` in the CLI.** The CLI loads the last file's
+  `//@ aux-build` / `//@ aux-crate` crates before it (nested ones first, edition
+  and `--cfg` from their own directives, deps for the test restricted to std
+  plus its aux crates); `--no-aux` turns it off. Proc-macro aux crates are
+  not loaded (use `--extern`). No todo lines change; it is for triage.
+- **8. Negative bounds.** `T: !Trait` is no longer lowered as positive.
+  `TyCtxt::neg_predicates` keeps (type, trait) per item; `require_item` queues
+  them at each use and `check_negative` judges them after inference: held
+  by the same bound in scope, a negative impl, or `!Sized` for `str`, slices
+  and `dyn`. `impl !Trait` in return position (`OpaqueDef::neg_bounds`) is
+  judged on the hidden type. Clears `negative-sized`, `negative-metasized`
+  (both revisions) and `simple`. `opaque-type-unsatisfied-bound` still lacks
+  the `impl !Trait: Trait` errors (a negative bound should make `Trait`
+  unsatisfied for the opaque type). Negative bounds are not elaborated through
+  supertraits and not used in coherence.
+- **14. `eii` and `splat`.** `#[rustc_splat]` was gated by `rustc_attrs`; it is
+  `splat`, which removes the false E0658 on all 8 `splat/` tests and clears
+  `splat-invalid-trait-impl`. The other 7 need splat semantics (E0057 arity
+  with a splatted tuple, E0277 for non-tuple splat types, fn pointer casts) and
+  were not started. `eii/` (5) needs E0428/E0423 for the macro the attribute
+  declares and a signature check between declaration and implementation:
+  not started.
+
 ## Already-known regressions and oddities
 
 - `closures/local-type-mismatch-attribution-issue-127048`: extra E0277@39 in an

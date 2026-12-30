@@ -151,6 +151,7 @@ fn main() -> ExitCode {
     let mut tree: Option<PathBuf> = None;
     let mut cfg = CfgSet::host();
     let mut externs: Vec<(String, PathBuf)> = Vec::new();
+    let mut no_aux = false;
     let mut no_cfg = false;
     let mut with_std = false;
     let mut proc_macro_exe = false;
@@ -170,6 +171,7 @@ fn main() -> ExitCode {
             "--pretty" => print = true,
             "--roundtrip" => roundtrip = true,
             "--no-cfg" => no_cfg = true,
+            "--no-aux" => no_aux = true,
             "--list-files" => list_files = true,
             "--no-expand" => no_expand = true,
             "--expand-stats" => expand_stats = true,
@@ -392,6 +394,7 @@ fn main() -> ExitCode {
     // The standard library's crates (from rust-src) are built as rustc's
     // prebuilt `std` is: without `debug_assertions`.
     // (Not what is given on the command line, though it is in `library/`: the core tests.)
+    let mut base_cfg: Option<CfgSet> = None;
     let is_library = |p: &Path| p.to_string_lossy().contains("/lib/rustlib/src/rust/library/") && !files.iter().any(|f| f.as_path() == p);
     let library_cfg = (!no_cfg).then(|| {
         let mut c = cfg.clone();
@@ -402,6 +405,7 @@ fn main() -> ExitCode {
         if test_mode {
             cfg.set("test");
         }
+        base_cfg = Some(cfg.clone());
         options.cfg = Some(cfg);
     }
     // `--crate-type proc-macro`: the macro crate built into a host, at `-o`.
@@ -479,14 +483,55 @@ fn main() -> ExitCode {
         }
         runtime.push(CrateRoot::new("epitome_launch_rv64", path).edition(Edition::E2024));
     }
+    // `//@ aux-build` and `//@ aux-crate` of the last file: its auxiliary
+    // crates, loaded before it as the UI harness does.
+    let mut aux_roots: Vec<CrateRoot> = Vec::new();
+    let mut aux_names: Vec<String> = Vec::new();
+    if !no_aux
+        && !proc_macro_crate
+        && let Some(last) = files.last()
+    {
+        let mut aux = Vec::new();
+        let dir = last.parent().map(Path::to_path_buf).unwrap_or_default();
+        match aux_crates(&dir, last, edition, &mut aux, 0) {
+            Ok(()) => {
+                for a in aux {
+                    let mut c = base_cfg.clone();
+                    if let Some(c) = c.as_mut() {
+                        for o in &a.cfg {
+                            match o.split_once('=') {
+                                Some((n, v)) => c.set_value(n.trim(), v.trim().trim_matches('"')),
+                                None => c.set(o.trim()),
+                            };
+                        }
+                    }
+                    let mut all: Vec<String> = ["core", "alloc", "std", "proc_macro"].map(String::from).to_vec();
+                    all.extend(a.deps.iter().cloned());
+                    let mut root = CrateRoot::new(a.name.clone(), a.path.clone()).edition(a.edition).deps(all);
+                    if let Some(c) = c {
+                        root = root.cfg(c);
+                    }
+                    aux_names.push(a.name.clone());
+                    aux_roots.push(root);
+                }
+            }
+            Err(e) => eprintln!("warning: auxiliary crates not loaded: {e}"),
+        }
+    }
     let runtime_names: Vec<String> = runtime.iter().map(|r| r.name.clone()).collect();
     let roots: Vec<CrateRoot> = std_roots
         .into_iter()
         .chain(runtime)
+        .chain(aux_roots)
         .chain(files.iter().map(|f| {
             let name = crate_names.get(f).cloned().unwrap_or_else(|| crate_name(f));
             let e = crate_editions.iter().rev().find(|(n, _)| *n == name).map_or(edition, |(_, e)| *e);
             let mut root = CrateRoot::new(name, f).edition(e);
+            if !aux_names.is_empty() && files.last() == Some(f) {
+                let mut all: Vec<String> = ["core", "alloc", "std", "proc_macro"].map(String::from).to_vec();
+                all.extend(aux_names.iter().cloned());
+                root = root.deps(all);
+            }
             for (name, lib) in &externs {
                 root = root.proc_macro(name.clone(), lib.clone());
             }
@@ -1177,4 +1222,103 @@ mod tests {
         assert_eq!(crate_name(Path::new("my-crate/src/lib.rs")), "my_crate");
         assert_eq!(crate_name(Path::new("hello.rs")), "hello");
     }
+}
+
+/// An auxiliary crate named by a `//@ aux-build` or `//@ aux-crate` line.
+struct Aux {
+    name: String,
+    path: PathBuf,
+    edition: Edition,
+    cfg: Vec<String>,
+    deps: Vec<String>,
+}
+
+/// The name and file of `//@ aux-build: file.rs` (the file's stem, `-` as
+/// `_`, or its `#![crate_name]`) or `//@ aux-crate: [options:]name=file.rs`.
+fn aux_spec(dir: &Path, directive: &str, value: &str) -> Option<(String, String)> {
+    if directive == "aux-crate" {
+        let (name, file) = value.split_once('=')?;
+        let mut name = name.trim();
+        while let Some(i) = name.find(':') {
+            if name[i + 1..].starts_with(':') {
+                break;
+            }
+            name = &name[i + 1..];
+        }
+        return Some((name.to_string(), file.trim().to_string()));
+    }
+    let file = value.trim();
+    let stem = Path::new(file).file_stem()?.to_string_lossy().replace('-', "_");
+    let text = std::fs::read_to_string(dir.join(file)).ok()?;
+    let named = text
+        .split("#![crate_name")
+        .nth(1)
+        .and_then(|r| r.trim_start().strip_prefix('=')?.trim_start().strip_prefix('"')?.split('"').next().map(str::to_string));
+    Some((named.unwrap_or(stem), file.to_string()))
+}
+
+/// Adds the auxiliary crates of `file` (and theirs, first) to `out`, each
+/// once. Proc-macro auxiliary crates are not loaded (`--extern` does).
+fn aux_crates(dir: &Path, file: &Path, default: Edition, out: &mut Vec<Aux>, depth: usize) -> Result<(), String> {
+    if depth > 8 {
+        return Err("auxiliary crates nest too deeply".into());
+    }
+    let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let mut nested = Vec::new();
+    for line in text.lines() {
+        let Some(d) = line.trim_start().strip_prefix("//@") else { continue };
+        let (n, v) = d.split_once(':').map_or((d.trim(), ""), |(n, v)| (n.trim(), v.trim()));
+        if matches!(n, "aux-build" | "aux-crate") {
+            nested.push(aux_spec(dir, n, v).ok_or("bad auxiliary crate directive")?);
+        }
+    }
+    for (name, f) in &nested {
+        let path = dir.join(f);
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if text.contains("crate_type = \"proc-macro\"") {
+            continue;
+        }
+        let mut edition = Edition::E2015;
+        let mut cfg = Vec::new();
+        for line in text.lines() {
+            let Some(d) = line.trim_start().strip_prefix("//@") else { continue };
+            let (n, v) = d.split_once(':').map_or((d.trim(), ""), |(n, v)| (n.trim(), v.trim()));
+            match n {
+                "edition" => edition = Edition::parse(&v.chars().take_while(char::is_ascii_digit).collect::<String>()).unwrap_or(edition),
+                "compile-flags" => {
+                    let mut flags = v.split_whitespace();
+                    while let Some(f) = flags.next() {
+                        if f == "--cfg" {
+                            cfg.extend(flags.next().map(|c| c.trim_matches('\'').to_string()));
+                        } else if let Some(c) = f.strip_prefix("--cfg=") {
+                            cfg.push(c.trim_matches('\'').to_string());
+                        } else if f == "--edition" {
+                            edition = flags.next().and_then(Edition::parse).unwrap_or(edition);
+                        } else if let Some(e) = f.strip_prefix("--edition=") {
+                            edition = Edition::parse(e).unwrap_or(edition);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let before = out.len();
+        aux_crates(dir, &path, edition, out, depth + 1)?;
+        let mut deps = Vec::new();
+        for line in text.lines() {
+            if let Some(d) = line.trim_start().strip_prefix("//@")
+                && let Some((n, v)) = d.split_once(':')
+                && matches!(n.trim(), "aux-build" | "aux-crate")
+                && let Some((nn, _)) = aux_spec(dir, n.trim(), v.trim())
+            {
+                deps.push(nn);
+            }
+        }
+        let _ = before;
+        if !out.iter().any(|a| a.name == *name) {
+            out.push(Aux { name: name.clone(), path, edition, cfg, deps });
+        }
+    }
+    let _ = default;
+    Ok(())
 }

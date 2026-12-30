@@ -511,6 +511,8 @@ pub(super) struct FnCtxt<'a, 's> {
     late_bounds: FastSet<NodeId>,
     /// Bounds `for` and `?` need, judged once the body's types are known.
     pub(super) needed: Vec<Required>,
+    /// Negative bounds (`T: !Copy`) of what is used: where, type, trait.
+    pub(super) neg_needed: Vec<(NodeId, Ty, DefId)>,
     /// Results of async blocks and closures, not known while `?` is met.
     pub(super) async_rets: Vec<Ty>,
     pub(super) late_try: Vec<(NodeId, Ty, DefId, Ty)>,
@@ -613,6 +615,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             wanted: Vec::new(),
             late_bounds: FastSet::default(),
             needed: Vec::new(),
+            neg_needed: Vec::new(),
             async_rets: Vec::new(),
             late_try: Vec::new(),
             alias_needed: Vec::new(),
@@ -992,6 +995,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let (params, args) = (self.tcx.all_params(def.owner), self.tcx.tys(l));
                 let alias = self.r.defs[def.owner.0 as usize].kind == crate::resolve::DefKind::TypeAlias;
                 let tail = self.ast.child(node, Kind::Block).and_then(|b| self.ast.children(b).last().copied().filter(|&c| crate::lower::is_expr(self.ast.kind(c))));
+                for &n in &def.neg_bounds {
+                    self.neg_needed.push((at, v, n));
+                }
                 for tr in def.bounds {
                     let tr = super::traits::subst_trait_ref(self.tcx, &tr, &params, &args);
                     if alias && self.tcx.tys(tr.args).len() <= 8 {
@@ -1270,6 +1276,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // is not reported.
         self.check_bounds(&if self.located.is_empty() { Default::default() } else { fallen });
         self.check_needed();
+        self.check_negative();
         self.check_sized_locals();
         let captures: Vec<(crate::ty::ClosureId, Vec<super::Capture>)> =
             self.closures.clone().into_iter().map(|c| (c, self.captures(c))).collect();

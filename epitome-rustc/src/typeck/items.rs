@@ -403,7 +403,7 @@ impl<'s> Check<'_, 's> {
     }
 
     /// What an impl of a trait defines against what the trait has.
-    fn implementation(&mut self, imp: NodeId, trait_: DefId, partial: bool) {
+    fn implementation(&mut self, imp: NodeId, trait_: DefId, partial: bool, provided: &FastSet<(DefId, String)>) {
         let ast = self.ast;
         let def = &self.r.defs[trait_.0 as usize];
         if def.kind != DefKind::Trait {
@@ -429,7 +429,8 @@ impl<'s> Check<'_, 's> {
         let opaque = |a: &Ast, n: NodeId| a.children(n).iter().any(|&c| matches!(a.kind(c), Kind::MacroCall | Kind::Delegation));
         // (A `default impl` need not define everything, and gives the rest
         // to others.)
-        let theirs: Vec<_> = theirs.into_iter().map(|t| (t.0, t.1, t.2 && !partial)).collect();
+        // (What a `default impl` of the trait defines is not missing from the others.)
+        let theirs: Vec<_> = theirs.into_iter().map(|t| (t.0, t.1, t.2 && !partial && !provided.contains(&(trait_, t.0.to_string())))).collect();
         if opaque(ast, imp) || opaque(other, def.node) {
             return;
         }
@@ -581,6 +582,19 @@ impl Session {
             ast.children(def.node).iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == "default")
         };
         let partial: FastSet<DefId> = tcx.impls.iter().filter(|i| is_default(i.def)).filter_map(|i| i.trait_ref.as_ref().map(|t| t.def)).collect();
+        let mut provided: FastSet<(DefId, String)> = FastSet::default();
+        for i in tcx.impls.iter().filter(|i| is_default(i.def)) {
+            let Some(t) = &i.trait_ref else { continue };
+            let def = &r.defs[i.def.0 as usize];
+            let ast = &crates[def.krate as usize].files[def.file as usize].ast;
+            for &m in ast.children(def.node) {
+                if matches!(ast.kind(m), Kind::Fn | Kind::Const | Kind::TypeAlias)
+                    && let Some(n) = name_of(ast, m)
+                {
+                    provided.insert((t.def, ast.token(n).ident_name().to_string()));
+                }
+            }
+        }
         let check = |k: u32, f: u32| Check { session: self, r, crates, ast: &crates[k as usize].files[f as usize].ast, k, f, out: Vec::new(), twice: false, fn_twice: false, around: Vec::new() };
         for i in &tcx.impls {
             let def = &r.defs[i.def.0 as usize];
@@ -591,7 +605,7 @@ impl Session {
             {
                 let mut c = check(def.krate, def.file);
                 if c.ast.kind(def.node) == Kind::Impl {
-                    c.implementation(def.node, t.def, is_default(i.def) && partial.contains(&t.def));
+                    c.implementation(def.node, t.def, is_default(i.def) && partial.contains(&t.def), &provided);
                     out.append(&mut c.out);
                 }
             }

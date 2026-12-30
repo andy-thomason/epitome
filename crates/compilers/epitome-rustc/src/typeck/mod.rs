@@ -72,6 +72,8 @@ pub struct TypeckResults {
     pub checked: FastSet<DefId>,
     /// Every error found in a body: crate, file, node, and what.
     pub errors: Vec<(u32, u32, NodeId, ErrorKind)>,
+    /// Auto-trait bounds of `impl Trait` types met before what they hide was known.
+    pub deferred_auto: Vec<(u32, u32, NodeId, Ty, DefId)>,
     /// The counts behind `stats.reasons` and each crate's.
     reasons: FastMap<ErrorKind, usize>,
     crate_reasons: Vec<FastMap<ErrorKind, usize>>,
@@ -192,6 +194,7 @@ struct Body {
 /// What one body's check gives.
 struct BodyResult {
     owner: DefId,
+    deferred: Vec<(NodeId, Ty, DefId)>,
     k: u32,
     file: u32,
     types: Vec<(NodeId, Ty)>,
@@ -635,11 +638,47 @@ impl Session {
         let owners: Vec<DefId> = (0..r.defs.len() as u32).map(DefId).filter(|&d| body_of(r, d).is_some()).collect();
         let mut res = TypeckResults::empty(crates);
         self.typeck_owners(crates, r, tcx, index, &owners, &mut res);
+        self.judge_leaks(crates, r, tcx, index, &mut res);
         res.errors.extend(wf::check_items(tcx, &crate::ty::lower::Env { r, crates }, index));
         check::check_item_consts(tcx, r, crates, index, &mut res.errors);
         res.errors.extend(tcx.unfound.lock().unwrap().iter().cloned());
         wf::check_derives(tcx, &crate::ty::lower::Env { r, crates }, index, &mut res.errors);
         res
+    }
+
+    /// Judges again the auto-trait bounds of `impl Trait` types, now that the bodies that define
+    /// them have said what they hide (an auto trait leaks through `impl Trait`).
+    fn judge_leaks<'s>(&'s self, crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt<'s>, index: &Index<'s>, res: &mut TypeckResults) {
+        if res.deferred_auto.is_empty() {
+            return;
+        }
+        // What each closure holds, of the types of its body.
+        let mut held: FastMap<crate::ty::ClosureId, Vec<Ty>> = FastMap::default();
+        for (&c, caps) in &res.captures {
+            let (k, f, _) = tcx.closure_at(c);
+            let types = &res.types[k as usize][f as usize];
+            let mut v = Vec::new();
+            for x in caps.iter().filter(|x| x.whole) {
+                let Some(Some(t)) = types.get(x.local.0 as usize) else { continue };
+                if has_param(tcx, *t) {
+                    continue;
+                }
+                v.push(if x.by_value { *t } else { tcx.mk(crate::ty::TyKind::Ref(Mutbl::Not, *t)) });
+            }
+            held.insert(c, v);
+        }
+        let mut solver = Solver::new(tcx, r, crates, index);
+        solver.cx.foreign_captured = held;
+        let todo = std::mem::take(&mut res.deferred_auto);
+        for (k, f, at, t, tr) in todo {
+            let shown = crate::mono::reveal(tcx, &res.hidden, t);
+            if shown == t || has_param(tcx, shown) {
+                continue;
+            }
+            if solver.cx.auto_fails(shown, tr, &mut Vec::new()) && !res.errors.iter().any(|e| (e.0, e.1, e.2) == (k, f, at)) {
+                res.errors.push((k, f, at, ErrorKind::TraitNotImplemented));
+            }
+        }
     }
 
     /// Types the constant expressions `exprs` (crate, file, node and
@@ -724,7 +763,7 @@ impl Session {
 /// constant's or a static's.
 fn body_of(r: &Resolver, d: DefId) -> Option<Body> {
     let def = &r.defs[d.0 as usize];
-    let has = def.parent.is_some() && matches!(def.kind, DefKind::Fn | DefKind::AssocFn | DefKind::Const | DefKind::Static | DefKind::AssocConst);
+    let has = def.parent.is_some() && matches!(def.kind, DefKind::Fn | DefKind::AssocFn | DefKind::Const | DefKind::Static | DefKind::AssocConst | DefKind::Impl);
     has.then_some(Body { owner: d, k: def.krate, file: def.file, item: def.node })
 }
 
@@ -745,6 +784,7 @@ impl TypeckResults {
             reasons: FastMap::default(),
             crate_reasons: crates.iter().map(|_| FastMap::default()).collect(),
             errors: Vec::new(),
+            deferred_auto: Vec::new(),
         }
     }
 
@@ -752,6 +792,7 @@ impl TypeckResults {
     fn add(&mut self, res: BodyResult) {
         self.bodies.push(res.owner);
         self.hidden.extend(res.hidden);
+        self.deferred_auto.extend(res.deferred.into_iter().map(|(n, t, tr)| (res.k, res.file, n, t, tr)));
         self.closure_owners.extend(res.closures);
         self.captures.extend(res.captures);
         for s in [&mut self.stats, &mut self.crate_stats[res.k as usize]] {
@@ -861,6 +902,18 @@ pub(crate) fn collect_nodes(ast: &crate::ast::Ast, n: NodeId, out: &mut Vec<Node
         }
         out.push(c);
         collect_nodes(ast, c, out);
+    }
+}
+
+/// Whether a type names a generic parameter.
+fn has_param(tcx: &TyCtxt, t: Ty) -> bool {
+    use crate::ty::TyKind;
+    match tcx.kind(t) {
+        TyKind::Param(_) | TyKind::Projection(..) => true,
+        TyKind::Tuple(l) | TyKind::Adt(_, l) | TyKind::FnDef(_, l) | TyKind::Opaque(_, l) | TyKind::Closure(_, _, l) | TyKind::AsyncBlock(_, _, l) => tcx.tys(l).into_iter().any(|x| has_param(tcx, x)),
+        TyKind::Ref(_, x) | TyKind::Ptr(_, x) | TyKind::Slice(x) | TyKind::Array(x, _) => has_param(tcx, x),
+        TyKind::Dyn(_) => true,
+        _ => false,
     }
 }
 
@@ -1237,7 +1290,7 @@ pub fn quiet_ambiguity(diags: &mut Vec<crate::borrowck::Diagnostic>) {
     let bad_copy: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.kind == ErrorKind::NotCopy).map(|d| (d.krate, d.file.clone(), d.line)).collect();
     // An `impl Trait` where it is not allowed (E0562) has no type to be
     // mismatched with.
-    let bad_impl: FastSet<(u32, String)> = diags.iter().filter(|d| matches!(d.code, E0562 | E0261 | E0405 | E0404 | E0201)).map(|d| (d.krate, d.file.clone())).collect();
+    let bad_impl: FastSet<(u32, String)> = diags.iter().filter(|d| matches!(d.code, E0562 | E0261 | E0405 | E0404 | E0201) && d.kind != ErrorKind::ReuseTwice).map(|d| (d.krate, d.file.clone())).collect();
     diags.retain(|d| d.kind != ErrorKind::MismatchedTypes || !bad_impl.contains(&(d.krate, d.file.clone())));
     // An impl that is not allowed (E0210) or overlaps (E0119) says nothing of the bounds its header names.
     let bad_header: Vec<(u32, String, usize)> = diags.iter().filter(|d| matches!(d.code, E0210 | E0119)).map(|d| (d.krate, d.file.clone(), d.line)).collect();

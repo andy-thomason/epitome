@@ -167,3 +167,80 @@ Three agents at once at most: (A) tasks 1+2 (they share expansion code, so one
 agent), (B) tasks 3 then 11, (C) tasks 5 or 8/9/15 (small, independent).
 Later rounds: 4, 7+16, 10, 6 (design note only). Each agent investigates first
 and reports a per-test split before implementing.
+
+## Notes from the delegation / auto-trait / opaque-by-closure round
+
+### Task 5: delegation (`reuse`)
+
+Done. Fixed 11 of the 28 `delegation/` todo tests: `duplicate-definition-inside-trait-impl`,
+`explicit-paths`, `foreign-fn`, `generics/impl-to-trait-method`, `glob-glob-conflict`,
+`glob-non-fn`, `ice-issue-122550`, `ice-issue-138362`, `impl-reuse-non-reuse-items`,
+`method-call-choice`, `reuse-trait-path-with-empty-generics`.
+
+What was added:
+- `FnCtxt::delegation` (`typeck/check.rs`): a `reuse` is checked as the call it stands for. The
+  target path is typed like a path expression (qualified `<T as Tr>::f` and the `<T as Tr>::{a, b}`
+  list form give `Self`), its bounds are obliged (E0277 at the `reuse`), and the block, if any, is
+  the first argument: coerced to the target's first input (E0308), or auto-referenced when the path
+  names a method unqualified (a method call on the block). `self` in the block is the impl's type,
+  as `&self`/`&mut self`/`self` the trait's function has it in a trait impl, or the trait's `Self`
+  in a trait. Trait impls have no defs for their `reuse`s, so the impl itself is the owner and each
+  `reuse` of it is checked in `check_body` (`body_of` now takes `Impl` defs; it returns at once when
+  an impl has no `reuse`).
+- Without a block, in a trait impl, the first parameter (the impl's `Self`) must match the target's
+  (explicit-paths E0308 at `<S2 as Trait>::foo1`).
+- `typeck/items.rs::reused`: the members a trait impl's `reuse`s define, against the trait's: E0407
+  (not a member), E0324 (a constant or type of that name), E0423 (a constant or type reached by a
+  glob or `reuse impl` is no function), E0201 (`ReuseTwice`, with the E0061 and E0308 the second,
+  signature-less function gets), E0061 where the target's parameter count differs from the trait
+  function's, and E0046 through the existing missing-members check (which now also runs for
+  `reuse impl`).
+- Resolution: `reuse path` where the name exists in the type namespace is E0423, not E0425; a
+  target that resolves to a module, trait, type or constant is E0423; `<T as Tr>::{..}` resolves
+  the list's names in `Tr`; extern crate names count as type-namespace names.
+- A function of an `extern` block is `unsafe` unless written `safe` (the sig said so only for an
+  explicit `unsafe`), so `let _: extern "C" fn() = default_unsafe_foo` is E0308.
+
+Left (17 tests): `correct_body_owner_parent_found_in_diagnostics` (three E0261 for one lifetime
+in a block shared by a list, and E0308 is dropped beside E0261 by `quiet_ambiguity`),
+`ice-issue-124342` (excluded), `ice-line-bounds-issue-148732` (a delegation of an unresolved target
+needs a `fn()` signature), `ice-non-fn-target-in-trait-impl` (E0423 reported twice for
+`std::path::<>`), `impl-reuse-self-hygiene` and `self-hygiene` and `target-expr` (need macro
+hygiene, task 1, and E0401/E0434 for the block's own rib), `inherent-impls-receiver-mapping` (E0425
+x4 for a list prefix naming a type), `inherent-impls-recursive` (E0186 and a wrong `Self`),
+`method-probe-self-ty-infer-var` (E0282 for a block's type), `self-mapping-output-*` (wrapping the
+result with `From`, privacy of the struct literal in the block), `self-ty-ice-156388` (`Self: const
+Default`), and the `generics/` tests (E0107 on defaults, the generic-argument mapping of a
+delegated signature).
+
+### Task 7: auto traits through opaque types
+
+Fixed 2 tests: `impl-trait/auto-trait-leakage/auto-trait-leak2`,
+`type-alias-impl-trait/auto-trait-leakage2`.
+
+An auto-trait bound on a type that holds an opaque type used to be taken to hold. Now `judge_required`
+records such a bound (`deferred_auto`, in `BodyResult` and `TypeckResults`) and
+`TypeckResults::judge_leaks` judges it again once every body is checked: the opaque types are
+revealed with `mono::reveal`, closures of other bodies hold what `captures` and the node types say
+(`FnCtxt::foreign_captured`), and `auto_fails` decides. Types with generic parameters are skipped.
+
+Not done: `async-is-unwindsafe`, `issue-67893`, `partial-drop-partial-reinit`. Those need the
+coroutine witness (the values live across an `.await`), which Epitome does not compute at all: an
+async block is judged by its captures only. That is a liveness analysis of the body (MIR-like), a
+task of its own.
+
+### Task 16: opaque types defined by closures and async blocks
+
+Fixed 6 tests: `future`, `issue-53092`, `issue-90400-1`, `issue-90400-2`, `wf-check-fn-def`,
+`wf_check_closures`.
+
+Mechanism, `alias_wf` (`typeck/check.rs` queues it, `typeck/obligations.rs::judge_required` judges
+it): the hidden type of a type alias's or associated type's `impl Trait`, if it is a closure, async
+block, fn item or ADT, is well formed only if the bounds it relies on hold from the alias's own where
+clauses: the defining function's (and its impl's) predicates for a closure or async block, the item's
+for a fn item or struct, each with the alias's predicates (at the opaque's arguments) as the only
+environment. A bound that names a generic parameter and is not there is E0277 at the tail of the
+defining body.
+
+Left: `issue-89686` expects `T: Trait` unmet where the bound is the trait's own implicit `Self:
+Trait`, which Epitome keeps in no predicate list.

@@ -352,7 +352,10 @@ impl Session {
                     if glob && first != "self" || starts_unbound || starts_unbound_local || through_unbound {
                         continue;
                     }
-                    let value = matches!(ast.kind(parents[&n]), Kind::PathExpr | Kind::PathPat);
+                    // (`reuse path`: a function is wanted, not a list's prefix.)
+                    let value = matches!(ast.kind(parents[&n]), Kind::PathExpr | Kind::PathPat)
+                        || ast.kind(parents[&n]) == Kind::Delegation
+                            && !ast.children(parents[&n]).iter().any(|&c| matches!(ast.kind(c), Kind::UseGroup | Kind::UseGlob));
                     let bound = matches!(ast.kind(parents[&n]), Kind::TraitBound | Kind::ImplTrait)
                         || ast.kind(parents[&n]) == Kind::PathType && parents.get(&parents[&n]).is_some_and(|&g| ast.kind(g) == Kind::ImplTrait);
                     let kind = if private(r, k, module, rooted, &names, crates[k as usize].edition) {

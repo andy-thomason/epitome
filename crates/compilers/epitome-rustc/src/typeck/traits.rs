@@ -655,6 +655,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
             // A closure of this body is what it captured.
             TyKind::Closure(c, _, _) | TyKind::AsyncBlock(c, _, _) if self.closures.contains(&c) => self.captured_types(c),
+            // One of another body: what it was found to hold.
+            TyKind::Closure(c, _, _) | TyKind::AsyncBlock(c, _, _) if self.foreign_captured.contains_key(&c) => self.foreign_captured[&c].clone(),
             // An associated type of a parameter, that nothing says has it.
             TyKind::Projection(_, l) if tcx.tys(l).first().is_some_and(|&x| matches!(tcx.kind(self.infer.shallow(x)), TyKind::Param(_))) => return !self.assumed(t, tr, &[]),
             _ => return false,

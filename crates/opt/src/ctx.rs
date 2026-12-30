@@ -50,6 +50,8 @@ pub struct Intrinsics {
     /// (`libfuncs::identify`); empty when that is off. The type table is
     /// empty during the phase, so this is worked out before it.
     pub libs: std::sync::Arc<[Option<crate::libfuncs::Lib>]>,
+    /// `ptr @calloc(i64, i64)`, where the module has `malloc` (`allocopt.rs`).
+    pub calloc: Option<GlobalId>,
     /// `ptr @llvm.stacksave.p0()`
     pub stacksave: Option<GlobalId>,
     /// `void @llvm.stackrestore.p0(ptr)`

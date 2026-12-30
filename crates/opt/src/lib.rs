@@ -34,6 +34,7 @@
 //! See `docs/design/parallel.md` for the design.
 
 pub mod aa;
+pub mod allocopt;
 mod users;
 pub mod attrs;
 pub mod callgraph;

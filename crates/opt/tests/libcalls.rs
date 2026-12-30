@@ -180,3 +180,96 @@ define ptr @f(ptr %d, ptr %s, i64 %n, i32 %c) {
     assert!(out.contains("@llvm.memset.p0.i64(ptr %d, i8 65, i64 %n, i1 false)"), "{out}");
     assert!(out.contains("@memset(ptr %d, i32 %c, i64 %n)"), "{out}");
 }
+
+const ALLOC: &str = r#"
+declare ptr @malloc(i64)
+declare ptr @memset(ptr, i32, i64)
+declare void @free(ptr)
+declare void @use(ptr)
+
+define ptr @zeroed(i64 %n) {
+  %p = call ptr @malloc(i64 %n)
+  %q = call ptr @memset(ptr %p, i32 0, i64 %n)
+  ret ptr %p
+}
+
+define void @scratch(i64 %n) {
+  %p = call ptr @malloc(i64 %n)
+  store i32 1, ptr %p
+  %q = call ptr @memset(ptr %p, i32 7, i64 %n)
+  call void @free(ptr %p)
+  ret void
+}
+
+define void @unused() {
+  %p = call ptr @malloc(i64 16)
+  ret void
+}
+
+define ptr @kept(i64 %n) {
+  %p = call ptr @malloc(i64 %n)
+  %q = call ptr @memset(ptr %p, i32 0, i64 8)
+  call void @use(ptr %p)
+  ret ptr %p
+}
+
+define i8 @read(i64 %n) {
+  %p = call ptr @malloc(i64 %n)
+  %v = load i8, ptr %p
+  call void @free(ptr %p)
+  ret i8 %v
+}
+
+define void @nullfree() {
+  call void @free(ptr null)
+  ret void
+}
+"#;
+
+fn body<'a>(out: &'a str, name: &str) -> &'a str {
+    let at = out.find(&format!("define {name}")).unwrap_or_else(|| panic!("no {name} in\n{out}"));
+    let rest = &out[at..];
+    // Without the signature line, whose name may say "free" or "malloc".
+    let rest = &rest[rest.find('\n').unwrap()..];
+    &rest[..rest.find("\n}").unwrap()]
+}
+
+#[test]
+fn malloc_then_memset_to_zero_is_calloc() {
+    let (out, _) = optimise(ALLOC, &Options::default());
+    assert!(body(&out, "ptr @zeroed").contains("@calloc(i64 1, i64 %n)"), "{out}");
+    assert!(!body(&out, "ptr @zeroed").contains("malloc"), "{out}");
+    // Another length, and a pointer used after: stays a malloc and a memset.
+    let kept = body(&out, "ptr @kept");
+    assert!(kept.contains("@malloc(i64 %n)") && kept.contains("@llvm.memset"), "{out}");
+}
+
+#[test]
+fn allocations_nothing_reads_go() {
+    let (out, _) = optimise(ALLOC, &Options::default());
+    for f in ["void @scratch", "void @unused", "void @nullfree"] {
+        let b = body(&out, f);
+        assert!(!b.contains("malloc") && !b.contains("free") && !b.contains("memset") && !b.contains("store"), "{f}: {out}");
+    }
+}
+
+#[test]
+fn an_allocation_that_is_read_stays() {
+    let (out, _) = optimise(ALLOC, &Options::default());
+    let read = body(&out, "i8 @read");
+    assert!(read.contains("@malloc") && read.contains("@free"), "{out}");
+}
+
+#[test]
+fn no_calloc_is_left_declared_when_none_is_used() {
+    let src = "declare ptr @malloc(i64)\ndeclare void @use(ptr)\ndefine void @f(i64 %n) {\n  %p = call ptr @malloc(i64 %n)\n  call void @use(ptr %p)\n  ret void\n}\n";
+    let (out, _) = optimise(src, &Options::default());
+    assert!(!out.contains("calloc"), "{out}");
+}
+
+#[test]
+fn allocation_changes_need_libfuncs() {
+    let (out, _) = optimise(ALLOC, &Options { libfuncs: false, ..Options::default() });
+    assert!(out.contains("@malloc") && !out.contains("calloc"), "{out}");
+    assert_eq!(out.matches("call ptr @malloc").count(), 5, "{out}");
+}

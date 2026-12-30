@@ -301,3 +301,34 @@ int main(int argc, char **argv) {
 "#,
     )]);
 }
+
+#[test]
+fn malloc_calloc_and_free() {
+    check_all(&[(
+        "alloc",
+        r#"#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+int main(int argc, char **argv) {
+  size_t n = 100000 + argc;
+  unsigned char *z = malloc(n);
+  memset(z, 0, n);
+  long sum = 0;
+  for (size_t i = 0; i < n; i++) sum += z[i];
+  free(z);
+  char *scratch = malloc(64);
+  memset(scratch, 'x', 64);
+  scratch[3] = 1;
+  free(scratch);
+  char *unused = malloc(32);
+  (void)unused;
+  free(NULL);
+  int *keep = malloc(4 * sizeof(int));
+  for (int i = 0; i < 4; i++) keep[i] = i * argc;
+  printf("%ld %d %d\n", sum, keep[3], keep[1]);
+  free(keep);
+  return 0;
+}
+"#,
+    )]);
+}

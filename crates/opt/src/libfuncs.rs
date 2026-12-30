@@ -177,3 +177,34 @@ pub fn annotate(m: &mut Module) -> usize {
     }
     changed
 }
+
+/// Declares `ptr @calloc(i64, i64)` where the module declares the C
+/// library's `malloc` and no `calloc`, so that the optimiser can make
+/// `malloc` then `memset` to zero a `calloc` (`allocopt.rs`). An unused
+/// declaration is deleted again at the end. Only for 64-bit pointers.
+pub fn declare_calloc(m: &mut Module) {
+    if epitome_ir::layout::pointer_bits(m.data_layout.as_deref(), 0) != 64 {
+        return;
+    }
+    if m.globals.iter().any(|g| g.name.as_deref() == Some("calloc")) {
+        return;
+    }
+    if !(0..m.globals.len()).any(|g| identify(m, GlobalId(g as u32)) == Some(Lib::Malloc)) {
+        return;
+    }
+    let (ptr, i64t) = (m.types.ptr(0), m.types.int(64));
+    let ty = m.types.function(ptr, &[i64t, i64t], false);
+    let mut f = Function { ty, ..Default::default() };
+    for k in 0..2 {
+        let local = f.add_local(None, i64t, LocalDef::Param(k));
+        f.params.push(Param { local, attrs: vec![] });
+    }
+    let g = GlobalId(m.globals.len() as u32);
+    m.globals.push(Global {
+        name: Some("calloc".to_string()),
+        props: GlobalProps::default(),
+        attachments: vec![],
+        kind: GlobalKind::Function(Box::new(f)),
+    });
+    m.global_order.push(g);
+}

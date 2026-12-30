@@ -50,6 +50,8 @@ pub struct Options {
     pub memory: bool,
     /// Marking calls that may reuse the frame `tail` (`tailmark.rs`).
     pub tailmark: bool,
+    /// `printf` calls that are `puts` or `putchar` (`libcalls.rs`).
+    pub libcalls: bool,
     /// After the bottom-up passes, the interprocedural ones (`ipo.rs`):
     /// constant returns and arguments, argument promotion, leaf inlining.
     pub ipo: bool,
@@ -79,6 +81,7 @@ impl Default for Options {
             cse: true,
             memory: true,
             tailmark: true,
+            libcalls: true,
             ipo: true,
             mem2reg: true,
             sroa: true,
@@ -95,6 +98,8 @@ impl Default for Options {
 
 #[derive(Debug, Default)]
 pub struct Report {
+    /// `printf` calls made `puts` or `putchar`.
+    pub libcalls: usize,
     pub threads: usize,
     pub functions: usize,
     pub sccs: usize,
@@ -290,6 +295,10 @@ fn optimise(m: &mut Module, opts: &Options) -> Report {
         cycle_sizes: (0..cg.sccs.len()).filter(|&s| cg.is_recursive(s)).map(|s| cg.sccs[s].len()).collect(),
         ..Default::default()
     };
+    if opts.libcalls {
+        let n = crate::libcalls::run(m);
+        report.libcalls = n;
+    }
     let intrinsics = declare_intrinsics(m);
     let deps = cg.scc_deps();
     let priority = cg.scc_priorities(&deps);

@@ -124,10 +124,35 @@ pub(super) fn check_body<'s>(
 ) -> Option<BodyResult> {
     let ast = &crates[k as usize].files[file as usize].ast;
     let kind = r.defs[owner.0 as usize].kind;
-    let mut cx = FnCtxt::new(tcx, r, crates, index, owner, k, file);
-    // A function a `reuse` defines has no body of its own.
-    if matches!(ast.kind(item), Kind::Delegation | Kind::UseTree) {
+    // A trait impl's `reuse`s define no functions of their own, but have calls to check.
+    let reuses: Vec<NodeId> = if kind == DefKind::Impl && ast.child(item, Kind::ImplTrait).is_some() {
+        ast.children(item)
+            .iter()
+            .copied()
+            .filter(|&c| ast.kind(c) == Kind::Delegation && !ast.children(c).iter().any(|&x| ast.kind(x) == Kind::UseGlob))
+            .flat_map(|c| match ast.child(c, Kind::UseGroup) {
+                Some(g) => ast.children(g).to_vec(),
+                None => vec![c],
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if kind == DefKind::Impl && reuses.is_empty() {
         return None;
+    }
+    let mut cx = FnCtxt::new(tcx, r, crates, index, owner, k, file);
+    if kind == DefKind::Impl {
+        for c in reuses {
+            cx.delegation(owner, c);
+        }
+        return Some(cx.finish());
+    }
+    // A function a `reuse` defines has no body of its own: the call it
+    // stands for is checked.
+    if matches!(ast.kind(item), Kind::Delegation | Kind::UseTree) {
+        cx.delegation(owner, item);
+        return Some(cx.finish());
     }
     match kind {
         DefKind::Fn | DefKind::AssocFn => {
@@ -403,6 +428,11 @@ pub(super) struct FnCtxt<'a, 's> {
     pub(super) where_depth: u32,
     /// What each `impl Trait` is (known when types are concrete): a function's opaque result then is that.
     pub(super) revealed: Option<&'a crate::hash::FastMap<crate::ty::OpaqueId, Ty>>,
+    /// Auto-trait bounds met by taking an `impl Trait` to have the trait: judged again
+    /// when what it hides is known (at the node, of the type, for the trait).
+    pub(super) deferred_auto: Vec<(NodeId, Ty, DefId)>,
+    /// What closures of other bodies hold, for judging auto traits of what they are.
+    pub(super) foreign_captured: crate::hash::FastMap<crate::ty::ClosureId, Vec<Ty>>,
     /// How many `select`s are open, one in another.
     pub(super) select_nesting: u32,
     /// The `(type, trait)` selections in progress, and whether one came back to itself.
@@ -520,6 +550,9 @@ pub(super) struct FnCtxt<'a, 's> {
     pub(super) late_try: Vec<(NodeId, Ty, DefId, Ty)>,
     /// A type alias's `impl Trait` bounds the hidden type must meet with only the alias's own where clauses: (at, hidden, trait, args, alias, alias args).
     pub(super) alias_needed: Vec<(NodeId, Ty, DefId, Vec<Ty>, DefId, Vec<Ty>)>,
+    /// What a type alias's hidden type needs to be well formed, met from the alias's own
+    /// where clauses: the hidden type, the alias and its arguments.
+    pub(super) alias_wf: Vec<(NodeId, Ty, DefId, Vec<Ty>)>,
     /// The types written in the body, to be judged well formed.
     written: Vec<(NodeId, Ty)>,
     /// Comparisons an impl was chosen for, whose own bounds are still to
@@ -591,6 +624,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
             array_casts: Vec::new(),
             where_depth: 2,
             revealed: None,
+            deferred_auto: Vec::new(),
+            foreign_captured: Default::default(),
             select_nesting: 0,
             select_stack: Vec::new(),
             select_cycle: false,
@@ -621,6 +656,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             async_rets: Vec::new(),
             late_try: Vec::new(),
             alias_needed: Vec::new(),
+            alias_wf: Vec::new(),
             written: Vec::new(),
             compared: Vec::new(),
             negated: Vec::new(),
@@ -999,6 +1035,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let tail = self.ast.child(node, Kind::Block).and_then(|b| self.ast.children(b).last().copied().filter(|&c| crate::lower::is_expr(self.ast.kind(c))));
                 for &n in &def.neg_bounds {
                     self.neg_needed.push((at, v, n));
+                }
+                if matches!(self.r.defs[def.owner.0 as usize].kind, crate::resolve::DefKind::TypeAlias | crate::resolve::DefKind::AssocType) {
+                    self.alias_wf.push((tail.unwrap_or(at), v, def.owner, args.to_vec()));
                 }
                 for tr in def.bounds {
                     let tr = super::traits::subst_trait_ref(self.tcx, &tr, &params, &args);
@@ -1400,10 +1439,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 implicit.push((n, d, self.tcx.list(args)));
             }
         }
+        let deferred_vars = std::mem::take(&mut self.deferred_auto);
+        let deferred: Vec<(NodeId, Ty, DefId)> = deferred_vars.into_iter().map(|(n, t, tr)| (n, fin(&mut self, t), tr)).collect();
         let hidden_vars = std::mem::take(&mut self.hidden);
         let hidden: Vec<(crate::ty::OpaqueId, Ty)> = hidden_vars.into_iter().map(|(o, v)| (o, fin(&mut self, v))).collect();
         BodyResult {
             owner: self.owner,
+            deferred,
             hidden,
             closures: std::mem::take(&mut self.closures).into_iter().map(|c| (c, self.owner)).collect(),
             captures,
@@ -4608,6 +4650,139 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
     }
 
+    /// The call a `reuse` stands for: `target(expr, params..)`, the first
+    /// argument being the block of the `reuse` if it has one (a method
+    /// call on it, with the receiver adjusted, where the path names a
+    /// method unqualified).
+    fn delegation(&mut self, owner: DefId, item: NodeId) {
+        let tcx = self.tcx;
+        let ast = self.ast;
+        let deleg = if ast.kind(item) == Kind::Delegation {
+            item
+        } else {
+            let holds = |n: NodeId| {
+                ast.children(n).iter().any(|&g| ast.kind(g) == Kind::UseGroup && ast.children(g).contains(&item))
+            };
+            match (0..ast.nodes.len() as u32).map(NodeId).find(|&n| ast.kind(n) == Kind::Delegation && holds(n)) {
+                Some(n) => n,
+                None => return,
+            }
+        };
+        let Some(path) = ast.child(item, Kind::Path) else { return };
+        let block = ast.child(deleg, Kind::Block);
+        let qself_of = |p: NodeId| ast.child(p, Kind::QSelf);
+        let qself = qself_of(path).or_else(|| ast.child(deleg, Kind::Path).and_then(qself_of));
+        // A trait impl's function is the trait's own, of that name.
+        let in_impl = self.r.defs[owner.0 as usize].kind == DefKind::Impl;
+        let trait_fn: Option<(&'a Ast<'s>, NodeId)> = if in_impl {
+            let name = ast
+                .child(item, Kind::Rename)
+                .or_else(|| ast.child(deleg, Kind::Rename))
+                .and_then(|r| ast.child(r, Kind::Name))
+                .or_else(|| {
+                    let p = ast.child(item, Kind::Path)?;
+                    let seg = ast.children(p).iter().rev().find(|&&c| ast.kind(c) == Kind::Segment)?;
+                    ast.child(*seg, Kind::Name)
+                })
+                .map(|n| ast.token(n).ident_name());
+            tcx.impls.iter().find(|i| i.def == owner).and_then(|i| i.trait_ref.as_ref()).zip(name).and_then(|(t, name)| {
+                let td = &self.r.defs[t.def.0 as usize];
+                let o: &'a Ast<'s> = self.env.ast(td.krate, td.file);
+                let f = o.children(td.node).iter().copied().find(|&m| {
+                    o.kind(m) == Kind::Fn && o.child(m, Kind::Name).is_some_and(|x| o.token(x).ident_name() == name)
+                })?;
+                Some((o, f))
+            })
+        } else {
+            None
+        };
+        // `self` in the block: the impl's type, or the trait's `Self`.
+        // (Not the generics' parent: a `reuse` has the target's.)
+        let parent = if self.r.defs[owner.0 as usize].kind == DefKind::Impl {
+            Some(owner)
+        } else {
+            self.r.defs[owner.0 as usize].parent.and_then(|m| self.r.modules[m.0 as usize].def)
+        };
+        let self_ty = parent.and_then(|p| match self.r.defs[p.0 as usize].kind {
+            DefKind::Impl => {
+                let def = &self.r.defs[p.0 as usize];
+                tcx.self_ty.get(&(def.krate, def.file, def.node)).copied()
+            }
+            DefKind::Trait => tcx.all_params(p).first().map(|&s| tcx.mk(TyKind::Param(s))),
+            _ => None,
+        });
+        // (`&self`, `&mut self` or `self`, as the trait's function has it.)
+        let receiver = |this: &mut Self, st: Ty| -> Ty {
+            match trait_fn.and_then(|(o, f)| o.child(f, Kind::Params).and_then(|p| o.child(p, Kind::SelfParam)).map(|s| (o, s))) {
+                Some((o, s)) if o.children(s).iter().any(|&c| o.kind(c) == Kind::Op && o.token(c).0 == "&") => {
+                    let m = if o.children(s).iter().any(|&c| o.kind(c) == Kind::Keyword && o.token(c).0 == "mut") { Mutbl::Mut } else { Mutbl::Not };
+                    this.mk(TyKind::Ref(m, st))
+                }
+                _ => st,
+            }
+        };
+        let self_ty = self_ty.map(|t| if in_impl { receiver(self, t) } else { t });
+        // (No `self` to name, in a free function: the resolver has said so.)
+        self.types.insert(deleg, self_ty.unwrap_or_else(|| tcx.error()));
+        // (A path that did not resolve is said so by the resolver, or by
+        // the check of a type's associated function.)
+        if !matches!(self.res(path), Some(Res::Def(_))) && ast.child(path, Kind::QSelf).is_none() {
+            return;
+        }
+        let callee = self.path_value(item, path);
+        let TyKind::FnDef(d, l) = tcx.kind(callee) else { return };
+        let args = tcx.tys(l);
+        let in_trait = tcx.generics[d.0 as usize].parent.is_some_and(|p| self.r.defs[p.0 as usize].kind == DefKind::Trait);
+        if let Some(q) = qself
+            && in_trait
+            && let Some(&st) = ast.children(q).first()
+            && ast.child(path, Kind::QSelf).is_none()
+        {
+            let st = self.written_ty(st);
+            if let Some(&a) = args.first() {
+                self.infer.unify(a, st);
+            }
+        }
+        let Some((inputs, _)) = self.callable_sig(d, l) else { return };
+        // A trait impl's function takes its trait's parameters, which the
+        // target gets as they are: `Self` is the impl's type.
+        // (With a different number of parameters, that is all there is to say.)
+        if let Some((o, f)) = trait_fn
+            && let Some(p) = o.child(f, Kind::Params)
+            && o.children(p).iter().filter(|&&c| matches!(o.kind(c), Kind::Param | Kind::SelfParam)).count() != inputs.len()
+        {
+            return;
+        }
+        if block.is_none()
+            && in_impl
+            && let (Some(st), Some(&first)) = (self_ty, inputs.first())
+        {
+            let def = &self.r.defs[d.0 as usize];
+            let target = self.env.ast(def.krate, def.file);
+            if def.kind == DefKind::AssocFn && target.child(def.node, Kind::Params).is_some_and(|p| target.child(p, Kind::SelfParam).is_some()) {
+                let first = self.norm(first);
+                self.coerce(path, st, first);
+            }
+        }
+        let (Some(b), Some(&first)) = (block, inputs.first()) else { return };
+        let want = self.norm(first);
+        let got = self.expr(b, Some(want));
+        let def = &self.r.defs[d.0 as usize];
+        let target = self.env.ast(def.krate, def.file);
+        let method = def.kind == DefKind::AssocFn
+            && target.child(def.node, Kind::Params).is_some_and(|p| target.child(p, Kind::SelfParam).is_some());
+        let g = self.infer.shallow(got);
+        if method
+            && qself.is_none()
+            && let TyKind::Ref(_, inner) = tcx.kind(self.infer.shallow(want))
+            && !matches!(tcx.kind(g), TyKind::Ref(..))
+        {
+            self.infer.unify(inner, got);
+            return;
+        }
+        self.coerce(b, got, want);
+    }
+
     fn call(&mut self, n: NodeId, kids: &[NodeId], expect: Option<Ty>) -> Ty {
         let tcx = self.tcx;
         let mut c = kids[0];
@@ -6267,7 +6442,7 @@ pub(super) fn has_projection_ty(tcx: &crate::ty::TyCtxt, t: Ty) -> bool {
     }
 }
 
-fn has_opaque(tcx: &crate::ty::TyCtxt, t: Ty) -> bool {
+pub(super) fn has_opaque(tcx: &crate::ty::TyCtxt, t: Ty) -> bool {
     match tcx.kind(t) {
         TyKind::Opaque(..) => true,
         TyKind::Ref(_, x) => has_opaque(tcx, x),

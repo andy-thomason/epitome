@@ -402,6 +402,144 @@ impl<'s> Check<'_, 's> {
         }
     }
 
+    /// The functions the `reuse`s of a trait's impl define, against what the
+    /// trait has: added to `mine`. (`reuse Tr::*` and `reuse impl` define
+    /// one for each member of `Tr`, constants and types too.)
+    fn reused(&mut self, imp: NodeId, trait_: DefId, theirs: &[(&str, Kind, bool)], mine: &mut FastSet<(&'s str, Kind)>) {
+        let ast = self.ast;
+        let is_reuse_impl = ast.kind(imp) == Kind::Delegation;
+        let reuses: Vec<NodeId> = if is_reuse_impl {
+            vec![imp]
+        } else {
+            ast.children(imp).iter().copied().filter(|&c| ast.kind(c) == Kind::Delegation).collect()
+        };
+        let explicit: Vec<(&str, Kind)> = ast
+            .children(imp)
+            .iter()
+            .copied()
+            .filter(|&m| matches!(ast.kind(m), Kind::Fn | Kind::Const | Kind::TypeAlias))
+            .filter_map(|m| Some((ast.token(name_of(ast, m)?).ident_name(), ast.kind(m))))
+            .collect();
+        let last_name = |p: NodeId| {
+            ast.children(p).iter().rev().find(|&&c| ast.kind(c) == Kind::Segment).and_then(|&s| ast.child(s, Kind::Name))
+        };
+        let mut defined: FastSet<&str> = FastSet::default();
+        // The signature of a function, to say what a duplicate lacks.
+        let shape = |d: DefId| -> (usize, bool) {
+            let def = &self.r.defs[d.0 as usize];
+            let a = &self.crates[def.krate as usize].files[def.file as usize].ast;
+            let params = a.child(def.node, Kind::Params).map_or(0, |p| a.children(p).iter().filter(|&&c| matches!(a.kind(c), Kind::Param | Kind::SelfParam)).count());
+            (params, a.child(def.node, Kind::RetType).is_some())
+        };
+        for reuse in reuses {
+            // (Several errors of one `reuse` are at different nodes of it.)
+            let mut spread = ast.children(reuse).iter().copied().filter(|&c| !matches!(ast.kind(c), Kind::Attribute | Kind::DocComment)).collect::<Vec<_>>();
+            spread.insert(0, reuse);
+            let mut spots = spread.into_iter().cycle();
+            // (name, the member's kind in the glob's trait, target function)
+            let mut made: Vec<(&'s str, Kind, Option<DefId>)> = Vec::new();
+            let glob = is_reuse_impl || ast.children(reuse).iter().any(|&c| ast.kind(c) == Kind::UseGlob);
+            if glob {
+                // The trait: `reuse impl Tr for T`, or the prefix.
+                let tp = if is_reuse_impl {
+                    ast.children(reuse).iter().copied().find(|&c| ast.kind(c) == Kind::PathType).and_then(|t| ast.children(t).first().copied())
+                } else {
+                    ast.child(reuse, Kind::Path)
+                };
+                let Some(Res::Def(td)) = tp.and_then(|p| self.r.res_of(self.k as usize, self.f as usize, p)).cloned() else { continue };
+                if self.r.defs[td.0 as usize].kind != DefKind::Trait {
+                    continue;
+                }
+                let def = &self.r.defs[td.0 as usize];
+                let o = &self.crates[def.krate as usize].files[def.file as usize].ast;
+                let tm = def.module;
+                let mut members: Vec<(&'s str, Kind)> = Vec::new();
+                for &m in o.children(def.node) {
+                    if matches!(o.kind(m), Kind::Fn | Kind::Const | Kind::TypeAlias)
+                        && let Some(n) = name_of(o, m)
+                    {
+                        members.push((o.token(n).ident_name(), o.kind(m)));
+                    }
+                }
+                members.sort_by_key(|m| m.1 != Kind::Fn);
+                for (n, k) in members {
+                    if explicit.contains(&(n, k)) {
+                        continue;
+                    }
+                    let target = tm.and_then(|tm| match self.r.lookup(tm, n, crate::resolve::Ns::Value, tm) {
+                        Some(Res::Def(d)) => Some(d),
+                        _ => None,
+                    });
+                    made.push((n, k, target.filter(|_| k == Kind::Fn)));
+                }
+            } else if let Some(g) = ast.child(reuse, Kind::UseGroup) {
+                for &t in ast.children(g) {
+                    let Some(p) = ast.child(t, Kind::Path) else { continue };
+                    let name = ast.child(t, Kind::Rename).and_then(|r| ast.child(r, Kind::Name)).or_else(|| last_name(p));
+                    if let Some(n) = name {
+                        let target = match self.r.res_of(self.k as usize, self.f as usize, p) {
+                            Some(&Res::Def(d)) if self.r.defs[d.0 as usize].kind == DefKind::AssocFn => Some(d),
+                            _ => None,
+                        };
+                        made.push((ast.token(n).ident_name(), Kind::Fn, target));
+                    }
+                }
+            } else if let Some(p) = ast.child(reuse, Kind::Path) {
+                let name = ast.child(reuse, Kind::Rename).and_then(|r| ast.child(r, Kind::Name)).or_else(|| last_name(p));
+                if let Some(n) = name {
+                    let target = match self.r.res_of(self.k as usize, self.f as usize, p) {
+                        Some(&Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::AssocFn | DefKind::Fn) => Some(d),
+                        _ => None,
+                    };
+                    made.push((ast.token(n).ident_name(), Kind::Fn, target));
+                }
+            }
+            for (n, from, target) in made {
+                if !defined.insert(n) {
+                    // A function twice: the second has no signature to call
+                    // with (its parameters and result are missing).
+                    self.report(reuse, ErrorKind::ReuseTwice);
+                    if let Some((params, ret)) = target.map(shape) {
+                        if params > 0 {
+                            self.report(reuse, ErrorKind::WrongArgCount);
+                        }
+                        if ret {
+                            self.report(reuse, ErrorKind::MismatchedTypes);
+                        }
+                    }
+                    continue;
+                }
+                // Not a function of the trait it is for: the other sort of
+                // member of that name, or none.
+                if !theirs.iter().any(|t| t.0 == n && t.1 == Kind::Fn) {
+                    let why = if theirs.iter().any(|t| t.0 == n) { ErrorKind::MethodNotMember } else { ErrorKind::NoTraitMethod };
+                    self.report(spots.next().unwrap_or(reuse), why);
+                }
+                // A constant or type reached by a glob is no function.
+                if from != Kind::Fn {
+                    self.report(spots.next().unwrap_or(reuse), ErrorKind::TypeAsValue);
+                }
+                // Called with the parameters of the trait's function, which
+                // the target need not take as many of.
+                if let Some(t) = target {
+                    let td = &self.r.defs[trait_.0 as usize];
+                    let o = &self.crates[td.krate as usize].files[td.file as usize].ast;
+                    let theirs_params = o
+                        .children(td.node)
+                        .iter()
+                        .copied()
+                        .find(|&m| o.kind(m) == Kind::Fn && name_of(o, m).is_some_and(|x| o.token(x).ident_name() == n))
+                        .and_then(|m| o.child(m, Kind::Params))
+                        .map(|p| o.children(p).iter().filter(|&&c| matches!(o.kind(c), Kind::Param | Kind::SelfParam)).count());
+                    if theirs_params.is_some_and(|c| c != shape(t).0) {
+                        self.report(reuse, ErrorKind::WrongArgCount);
+                    }
+                }
+                mine.insert((n, Kind::Fn));
+            }
+        }
+    }
+
     /// What an impl of a trait defines against what the trait has.
     fn implementation(&mut self, imp: NodeId, trait_: DefId, partial: bool, provided: &FastSet<(DefId, String)>) {
         let ast = self.ast;
@@ -426,12 +564,13 @@ impl<'s> Check<'_, 's> {
                 Some((name, other.kind(m), required))
             })
             .collect();
-        let opaque = |a: &Ast, n: NodeId| a.children(n).iter().any(|&c| matches!(a.kind(c), Kind::MacroCall | Kind::Delegation));
+        let opaque = |a: &Ast, n: NodeId| a.children(n).iter().any(|&c| matches!(a.kind(c), Kind::MacroCall));
+        let other_opaque = other.children(def.node).iter().any(|&c| other.kind(c) == Kind::Delegation);
         // (A `default impl` need not define everything, and gives the rest
         // to others.)
         // (What a `default impl` of the trait defines is not missing from the others.)
         let theirs: Vec<_> = theirs.into_iter().map(|t| (t.0, t.1, t.2 && !partial && !provided.contains(&(trait_, t.0.to_string())))).collect();
-        if opaque(ast, imp) || opaque(other, def.node) {
+        if opaque(ast, imp) || opaque(other, def.node) || other_opaque {
             return;
         }
         // `#[rustc_must_implement_one_of(a, b)]`: the impl defines one of them.
@@ -446,6 +585,7 @@ impl<'s> Check<'_, 's> {
             })
             .collect();
         let mut mine = FastSet::default();
+        self.reused(imp, trait_, &theirs, &mut mine);
         for &m in ast.children(imp) {
             let kind = ast.kind(m);
             if !member(kind) {
@@ -604,7 +744,7 @@ impl Session {
                 && only.contains(&def.krate)
             {
                 let mut c = check(def.krate, def.file);
-                if c.ast.kind(def.node) == Kind::Impl {
+                if matches!(c.ast.kind(def.node), Kind::Impl | Kind::Delegation) {
                     c.implementation(def.node, t.def, is_default(i.def) && partial.contains(&t.def), &provided);
                     out.append(&mut c.out);
                 }

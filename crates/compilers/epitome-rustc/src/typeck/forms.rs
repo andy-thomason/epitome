@@ -1083,6 +1083,17 @@ impl<'s> Walk<'_, 's> {
             // `reuse X::foo`, of a function of a type's own: not found, as a trait's only are.
             Kind::Delegation => {
                 let path = kids.iter().find_map(|&c| ast.child(c, Kind::Path).or((ast.kind(c) == Kind::Path).then_some(c)));
+                // `reuse a::module;`, `reuse Trait::CONST;`: not a function.
+                let listed = kids.iter().any(|&c| matches!(ast.kind(c), Kind::UseGroup | Kind::UseGlob))
+                    || kids.iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == "impl");
+                if let Some(p) = path
+                    && !listed
+                    && let Some(&Res::Def(d)) = self.r.res_of(self.k as usize, self.f as usize, p)
+                    && matches!(self.r.defs[d.0 as usize].kind, DefKind::Mod | DefKind::Trait | DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::TypeAlias | DefKind::AssocConst | DefKind::Const | DefKind::Static | DefKind::AssocType)
+                {
+                    let at = ast.children(p).iter().rev().find(|&&s| ast.kind(s) == Kind::Segment).and_then(|&s| ast.child(s, Kind::Name)).unwrap_or(p);
+                    self.report(at, ErrorKind::TypeAsValue);
+                }
                 if let Some(p) = path
                     && let Some(Res::Partial(base, 1)) = self.r.res_of(self.k as usize, self.f as usize, p)
                     && matches!(**base, Res::Def(d) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Enum | DefKind::Union))

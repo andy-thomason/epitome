@@ -474,7 +474,15 @@ impl<'w, 's> Walker<'w, 's> {
                 Kind::Path => self.path(c, Ns::Value),
                 // `Tr::{a, b}`: each a function of `Tr`.
                 Kind::UseGroup => {
-                    let module = prefix.and_then(|p| self.out[p.0 as usize].clone()).and_then(|r| self.r.module_of_res(&r));
+                    // (`<T as Tr>::{..}`: the functions of `Tr`.)
+                    let traits = prefix
+                        .and_then(|p| self.ast.child(p, Kind::QSelf))
+                        .and_then(|q| self.ast.children(q).get(1).copied())
+                        .and_then(|t| self.ast.children(t).first().copied())
+                        .and_then(|tp| self.out[tp.0 as usize].clone());
+                    let module = traits
+                        .or_else(|| prefix.and_then(|p| self.out[p.0 as usize].clone()))
+                        .and_then(|r| self.r.module_of_res(&r));
                     for &t in self.ast.children(c) {
                         let Some(p) = self.ast.child(t, Kind::Path) else { continue };
                         let name = self.ast.children(p).iter().find_map(|&s| self.ast.child(s, Kind::Name));

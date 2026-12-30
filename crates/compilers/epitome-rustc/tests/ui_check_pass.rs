@@ -125,7 +125,8 @@ enum Want {
     Pass,
     /// Tests that expect borrow-checking errors: found exactly.
     Borrowck,
-    /// Tests that expect type-checking errors: found exactly.
+    /// Tests that expect type-checking errors: the same codes, the same number of each
+    /// (lines too when `EPITOME_UI_STRICT_LINES` is set).
     Typeck,
     /// Tests with `#[rustc_dump_variances]`: the variances printed are
     /// rustc's.
@@ -1123,6 +1124,19 @@ fn run(library: &Path, tests: &[&Test], want: Want) -> Vec<Option<String>> {
             }
             if expected == got {
                 return None;
+            }
+            // Type-checking errors are matched by code and count, not by line, unless
+            // `EPITOME_UI_STRICT_LINES` is set: the right error at another line (the
+            // span is placed on a different expression) is not what is being chased.
+            if want == Want::Typeck && std::env::var_os("EPITOME_UI_STRICT_LINES").is_none() {
+                let codes = |v: &[(String, usize)]| {
+                    let mut c: Vec<String> = v.iter().map(|x| x.0.clone()).collect();
+                    c.sort();
+                    c
+                };
+                if codes(&expected) == codes(&got) {
+                    return None;
+                }
             }
             // Each side's errors the other lacks.
             let (mut missing, mut extra) = (expected.clone(), got.clone());

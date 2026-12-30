@@ -19,7 +19,7 @@ use crate::pretty::pretty_node;
 
 /// The derives this module writes.
 pub const BUILTIN_DERIVES: &[&str] =
-    &["Reborrow", "CoerceShared", "Clone", "Copy", "Debug", "Default", "PartialEq", "Eq", "PartialOrd", "Ord", "Hash"];
+    &["Reborrow", "CoerceShared", "Clone", "Copy", "Debug", "Default", "PartialEq", "Eq", "PartialOrd", "Ord", "Hash", "ConstParamTy"];
 
 /// A struct's or variant's fields.
 enum Fields {
@@ -341,6 +341,7 @@ pub fn derive(ast: &Ast, item: NodeId, which: &str, constant: bool) -> Result<St
     let pk = s.packed && which != "PartialOrd";
     let text = match which {
         "Copy" => s.imp("::core::marker::Copy", ""),
+        "ConstParamTy" => s.imp("::core::marker::ConstParamTy_", ""),
         "Reborrow" => s.imp("::core::marker::Reborrow", ""),
         "CoerceShared" => {
             // The target is named by `#[coerce_shared(Target)]`.
@@ -575,7 +576,7 @@ mod tests {
     #[test]
     fn structs() {
         let impls = derive_all("struct P<'a, T: Copy = u8, const N: usize> where T: Send { x: &'a T, y: [u8; N] }");
-        assert_eq!(impls.len(), 9);
+        assert_eq!(impls.len(), 10);
         for i in &impls {
             parses(i);
         }
@@ -599,7 +600,7 @@ mod tests {
     fn enums() {
         let src = "enum E { A, B(u8), #[default] C, D { x: u8 } }";
         let impls = derive_all(src);
-        assert_eq!(impls.len(), 9);
+        assert_eq!(impls.len(), 10);
         for i in &impls {
             parses(i);
         }
@@ -615,6 +616,6 @@ mod tests {
         assert!(wide[2].contains("let values: &[&dyn ::core::fmt::Debug] = &[__self_0, __self_1, __self_2, __self_3, __self_4, &__self_5];"));
         assert!(wide[2].contains("::core::fmt::Formatter::debug_tuple_fields_finish(f, \"A\", values)"));
         // An enum without `#[default]` has no `Default`.
-        assert_eq!(derive_all("enum F { A }").len(), 8);
+        assert_eq!(derive_all("enum F { A }").len(), 9);
     }
 }

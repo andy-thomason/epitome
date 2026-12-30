@@ -289,6 +289,7 @@ impl FnCtxt<'_, '_> {
                     TyKind::Adt(d, _) => Some((0, d.0)),
                     TyKind::Slice(_) => Some((4, 0)),
                     TyKind::Array(..) => Some((5, 0)),
+                    TyKind::Closure(..) => Some((12, 0)),
                     _ => None,
                 })
             {
@@ -306,6 +307,7 @@ impl FnCtxt<'_, '_> {
                         TyKind::Int(_) => (9, 0),
                         TyKind::Uint(_) => (10, 0),
                         TyKind::Float(_) => (11, 0),
+                        TyKind::Closure(..) => (12, 0),
                         _ => return None,
                     })
                 };

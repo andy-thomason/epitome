@@ -230,7 +230,9 @@ pub(super) fn check_body<'s>(
             {
                 last = x;
             }
-            if !matches!(tcx.kind(last), TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(_)) {
+            // (An array written out is not the slice, though: its type is said.)
+            let array_for_slice = kind == DefKind::Const && matches!(tcx.kind(t), TyKind::Slice(_)) && matches!(ast.kind(value), Kind::Array | Kind::ArrayRepeat);
+            if array_for_slice || !matches!(tcx.kind(last), TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(_)) {
                 // (`const { .. }` as an item: wrong at its tail.)
                 let at = if ast.kind(value) == Kind::ConstBlock || ast.kind(value) == Kind::Block && ast.children(value).iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == "const") {
                     match ast.children(value).iter().rev().find(|&&c| !matches!(ast.kind(c), Kind::Lifetime | Kind::Keyword | Kind::InnerAttribute)) {
@@ -3256,7 +3258,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 self.mk(TyKind::Array(elem, c))
             }
             Kind::ArrayRepeat => {
-                let elem = self.infer.fresh();
+                // (Where a slice is wanted, its elements are what each is.)
+                let elem = match expect.map(|e| tcx.kind(self.infer.shallow(e))) {
+                    Some(TyKind::Slice(t)) if self.r.defs[self.owner.0 as usize].kind == DefKind::Const => t,
+                    _ => self.infer.fresh(),
+                };
                 let t = self.expr(kids[0], Some(elem));
                 self.coerce(kids[0], t, elem);
                 let usize_ = self.mk(TyKind::Uint(UintTy::Usize));
@@ -6252,7 +6258,7 @@ fn is_generic_arg(k: Kind) -> bool {
 
 /// Whether `t` has an `impl Trait` in it (at the top, behind references,
 /// or among type arguments).
-fn has_projection_ty(tcx: &crate::ty::TyCtxt, t: Ty) -> bool {
+pub(super) fn has_projection_ty(tcx: &crate::ty::TyCtxt, t: Ty) -> bool {
     match tcx.kind(t) {
         TyKind::Projection(..) => true,
         TyKind::Ref(_, x) | TyKind::Ptr(_, x) | TyKind::Slice(x) | TyKind::Array(x, _) => has_projection_ty(tcx, x),

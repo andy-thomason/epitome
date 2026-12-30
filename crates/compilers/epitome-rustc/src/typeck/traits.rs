@@ -1130,6 +1130,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let mut hb = self.full_trait_args(tb.def, st, targs);
         hb.insert(0, st);
         let mut ok = ha.len() == hb.len() && !ha.iter().chain(&hb).any(|&t| tcx.has_error(t));
+        // (A header with a projection that stays one is no header to specialize by.)
+        if ok {
+            let stuck: Vec<Ty> = ha.clone();
+            ok = !stuck.into_iter().any(|t| {
+                let n = self.normalize(t, 1);
+                super::check::has_projection_ty(tcx, self.infer.resolve(n))
+            });
+        }
         if ok {
             for (x, y) in ha.into_iter().zip(hb) {
                 if !self.infer.unify(x, y) {

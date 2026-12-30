@@ -140,6 +140,9 @@ pub enum ErrorKind {
     DropOnNonAdt,
     /// `NotCopy`, of a derived impl: said at the field.
     NotCopyField,
+    /// `ConstParamTy_` implemented for a type with a field that is none (as `NotCopy`, and `NotConstParamTyField` at the field).
+    NotConstParamTy,
+    NotConstParamTyField,
     ImplNeedsUnsafe,
     ImplNotUnsafe,
     SelfOnlyInImpl,
@@ -484,7 +487,7 @@ impl ErrorKind {
             UncoveredParameter => Code::E0210,
             Unconstrained => Code::E0207,
             CopyAndDrop => Code::E0184,
-            NotCopy | NotCopyField => Code::E0204,
+            NotCopy | NotCopyField | NotConstParamTy | NotConstParamTyField => Code::E0204,
             DropOnNonAdt => Code::E0120,
             ImplNeedsUnsafe => Code::E0200,
             ImplNotUnsafe => Code::E0199,
@@ -640,6 +643,7 @@ impl fmt::Display for ErrorKind {
             Unconstrained => "an unconstrained parameter of an impl",
             CopyAndDrop => "`Copy` on a type with a destructor",
             NotCopy | NotCopyField => "`Copy` cannot be implemented for this type",
+            NotConstParamTy | NotConstParamTyField => "the trait `ConstParamTy_` cannot be implemented for this type",
             DropOnNonAdt => "`Drop` can only be implemented for a struct, enum or union",
             ImplNeedsUnsafe => "the trait requires an `unsafe impl`",
             ImplNotUnsafe => "an `unsafe impl` of a safe trait",

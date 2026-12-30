@@ -1234,7 +1234,10 @@ pub fn quiet_ambiguity(diags: &mut Vec<crate::borrowck::Diagnostic>) {
     // A method called on a name that is no value (`Struct.new()`) is not missed.
     let not_value_here: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.code == E0423).map(|d| (d.krate, d.file.clone(), d.line)).collect();
     diags.retain(|d| d.kind != ErrorKind::MethodNotFound || !not_value_here.contains(&(d.krate, d.file.clone(), d.line)));
-    let bad_copy: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.kind == ErrorKind::NotCopy).map(|d| (d.krate, d.file.clone(), d.line)).collect();
+    let bad_copy: FastSet<(u32, String, usize)> = diags.iter().filter(|d| matches!(d.kind, ErrorKind::NotCopy | ErrorKind::NotConstParamTy | ErrorKind::NotConstParamTyField)).map(|d| (d.krate, d.file.clone(), d.line)).collect();
+    // The supertraits of a `ConstParamTy_` that cannot be implemented are not said, where the derive is.
+    let bad_cpt: FastSet<(u32, String, usize)> = diags.iter().filter(|d| matches!(d.kind, ErrorKind::NotConstParamTy | ErrorKind::NotConstParamTyField)).flat_map(|d| [(d.krate, d.file.clone(), d.line), (d.krate, d.file.clone(), d.line.saturating_sub(1))]).collect();
+    diags.retain(|d| !matches!(d.kind, ErrorKind::TraitNotImplemented | ErrorKind::TraitAlsoNotImplemented(_)) || !bad_cpt.contains(&(d.krate, d.file.clone(), d.line)));
     // An `impl Trait` where it is not allowed (E0562) has no type to be
     // mismatched with.
     let bad_impl: FastSet<(u32, String)> = diags.iter().filter(|d| matches!(d.code, E0562 | E0261 | E0405 | E0404 | E0201)).map(|d| (d.krate, d.file.clone())).collect();

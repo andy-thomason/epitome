@@ -315,6 +315,10 @@ impl<'a, 's> Cx<'a, 's> {
             let at = ast.child(item, Kind::ImplTrait);
             self.report(imp.def, at, ErrorKind::DropOnNonAdt);
         }
+        if tcx.lang.get("const_param_ty") == Some(&tr.def) && !imp.negative {
+            self.const_param_ty_impl(imp, ast, item);
+            return;
+        }
         if tcx.lang.get("copy") != Some(&tr.def) || imp.negative {
             return;
         }
@@ -358,6 +362,82 @@ impl<'a, 's> Cx<'a, 's> {
             }
             let at = ast.child(item, Kind::ImplTrait);
             self.report(imp.def, at, ErrorKind::NotCopy);
+        }
+    }
+
+    /// Whether crate `k` has `#![feature(name)]`.
+    fn has_feature(&self, k: u32, name: &str) -> bool {
+        self.crates[k as usize].files.first().is_some_and(|f| {
+            f.ast.children(f.ast.root).iter().any(|&a| f.ast.kind(a) == Kind::InnerAttribute && f.ast.text(a).contains("feature") && f.ast.text(a).split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == name))
+        })
+    }
+
+    /// Whether `t` may be the type of a const parameter, as `ConstParamTy_`
+    /// holds for it: the integers, `bool`, `char`, arrays and tuples of such,
+    /// the types with an impl of it, and with `unsized_const_params` also
+    /// `str`, slices and shared references.
+    fn const_param_ty(&self, t: Ty, unsized_ok: bool, depth: u32) -> bool {
+        let tcx = self.tcx;
+        if depth > 8 {
+            return true;
+        }
+        match tcx.kind(t) {
+            TyKind::Bool | TyKind::Char | TyKind::Int(_) | TyKind::Uint(_) | TyKind::Error | TyKind::Param(_) | TyKind::Projection(..) | TyKind::Opaque(..) | TyKind::Infer(_) => true,
+            TyKind::Tuple(l) => tcx.tys(l).into_iter().all(|x| self.const_param_ty(x, unsized_ok, depth + 1)),
+            TyKind::Array(x, _) => self.const_param_ty(x, unsized_ok, depth + 1),
+            TyKind::Slice(x) => unsized_ok && self.const_param_ty(x, unsized_ok, depth + 1),
+            TyKind::Str => unsized_ok,
+            TyKind::Ref(m, x) => unsized_ok && m == crate::ty::Mutbl::Not && self.const_param_ty(x, unsized_ok, depth + 1),
+            TyKind::Adt(d, _) => {
+                let Some(tr) = tcx.lang.get("const_param_ty") else { return true };
+                tcx.impls.iter().any(|i| !i.negative && i.trait_ref.as_ref().is_some_and(|x| x.def == *tr) && matches!(tcx.kind(i.self_ty), TyKind::Adt(x, _) if x == d))
+            }
+            _ => false,
+        }
+    }
+
+    /// An impl of `ConstParamTy_` for a type with a field that is not one
+    /// (E0204), or for a reference to such a type.
+    fn const_param_ty_impl(&mut self, imp: &ImplDef, ast: &Ast, item: NodeId) {
+        let tcx = self.tcx;
+        let k = self.r.defs[imp.def.0 as usize].krate;
+        if self.crates[k as usize].files.first().is_some_and(|f| f.ast.children(f.ast.root).iter().any(|&a| f.ast.kind(a) == Kind::InnerAttribute && f.ast.text(a).contains("staged_api"))) {
+            return;
+        }
+        let unsized_ok = self.has_feature(k, "unsized_const_params");
+        match tcx.kind(imp.self_ty) {
+            TyKind::Ref(_, x) => {
+                if !self.const_param_ty(x, unsized_ok, 0) {
+                    let at = ast.child(item, Kind::ImplTrait);
+                    self.report(imp.def, at, ErrorKind::NotConstParamTy);
+                }
+            }
+            TyKind::Adt(d, l) => {
+                let Some(adt) = tcx.adts.get(&d) else { return };
+                let params = tcx.all_params(d);
+                let args = tcx.tys(l);
+                if params.len() != args.len() {
+                    return;
+                }
+                let first = adt.variants.iter().flat_map(|v| &v.fields).position(|f| !self.const_param_ty(subst(tcx, f.ty, &params, &args), unsized_ok, 0));
+                let Some(first) = first else { return };
+                if has_attribute(ast, item, "automatically_derived") {
+                    let (tast, titem) = self.ast(d);
+                    let nodes = if self.r.defs[d.0 as usize].kind == DefKind::Enum { tast.children(titem).iter().copied().filter(|&c| tast.kind(c) == Kind::Variant).collect() } else { vec![titem] };
+                    let fields: Vec<NodeId> = nodes
+                        .iter()
+                        .flat_map(|&v| tast.children(v).iter().copied().filter(|&c| matches!(tast.kind(c), Kind::NamedFields | Kind::TupleFields)).collect::<Vec<_>>())
+                        .flat_map(|l| tast.children(l).iter().copied().filter(|&c| matches!(tast.kind(c), Kind::FieldDef | Kind::TupleField)).collect::<Vec<_>>())
+                        .collect();
+                    if fields.len() == adt.variants.iter().map(|v| v.fields.len()).sum::<usize>() {
+                        self.report(d, Some(fields[first]), ErrorKind::NotConstParamTyField);
+                        return;
+                    }
+                }
+                let at = ast.child(item, Kind::ImplTrait);
+                self.report(imp.def, at, ErrorKind::NotConstParamTy);
+            }
+            _ => {}
         }
     }
 
@@ -831,6 +911,11 @@ impl Session {
                 cx.orphan(imp, k);
                 cx.marked(imp);
             }
+            let const_impl = |i: usize| {
+                let def = &r.defs[tcx.impls[i].def.0 as usize];
+                let a = &crates[def.krate as usize].files[def.file as usize].ast;
+                a.kind(def.node) == Kind::Impl && keyword(a, def.node, "const")
+            };
             // Each impl against those of its trait before it.
             if !loose {
                 let mut solver = Solver::new(tcx, r, crates, &index);
@@ -850,10 +935,14 @@ impl Session {
                     let negative: Vec<usize> = index.negative_impls.get(&tr.def).cloned().unwrap_or_default();
                     let none = Default::default();
                     let ti = index.trait_impls.get(&tr.def).unwrap_or(&none);
-                    let others: Vec<usize> = match super::check::head(tcx, imp.self_ty) {
+                    let mut others: Vec<usize> = match super::check::head(tcx, imp.self_ty) {
                         Some(h) => ti.by_head.get(&h).into_iter().flatten().chain(&ti.blanket).copied().collect(),
                         None => ti.by_head.values().flatten().chain(&ti.blanket).copied().collect(),
                     };
+                    // (A `default impl` is no impl of the trait, but what overlaps it is as much in the way.)
+                    if !imp.negative {
+                        others.extend((0..tcx.impls.len()).filter(|&i| tcx.impls[i].partial && !tcx.impls[i].negative && tcx.impls[i].trait_ref.as_ref().is_some_and(|x| x.def == tr.def) && !tcx.has_error(tcx.impls[i].self_ty)));
+                    }
                     // (Of other crates, only those this one depends on.)
                     let earlier = |i: usize| {
                         let c = r.defs[tcx.impls[i].def.0 as usize].krate;
@@ -866,9 +955,10 @@ impl Session {
                             && tcx.impls[i].negative == imp.negative
                             && solver.overlaps(i, j, k)
                             // (With specialization, one that is more specific than the other is fine.)
+                            // (But a `const impl` is not specialized by one that is not.)
                             && !(specializing
-                                && (Solver::for_owner(tcx, r, crates, &index, tcx.impls[j].def).specializes(j, i)
-                                    || Solver::for_owner(tcx, r, crates, &index, tcx.impls[i].def).specializes(i, j)))
+                                && (!(const_impl(i) && !const_impl(j)) && Solver::for_owner(tcx, r, crates, &index, tcx.impls[j].def).specializes(j, i)
+                                    || !(const_impl(j) && !const_impl(i)) && Solver::for_owner(tcx, r, crates, &index, tcx.impls[i].def).specializes(i, j)))
                     }) {
                         let at = ast.child(item, Kind::ImplTrait);
                         cx.report(imp.def, at, ErrorKind::Overlap);

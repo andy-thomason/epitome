@@ -93,6 +93,9 @@ enum Key {
     BitInsert(TypeId, Value, Value, Value),
     /// Phis in the same block with the same entries.
     Phi(BlockId, TypeId, Vec<(BlockId, Value)>),
+    /// Calls that read and write no memory (`memory(none)`), on the same
+    /// function and arguments: the result is a function of the arguments.
+    Call(TypeId, TypeId, Value, Vec<Value>),
 }
 
 /// An order on values, for putting operands in canonical order.
@@ -124,8 +127,11 @@ fn swapped_fcmp(p: FCmpPred) -> FCmpPred {
 }
 
 /// The key of an instruction, or `None` if it must not be merged.
-fn key(op: &Op, ty: TypeId, block: BlockId) -> Option<Key> {
+fn key(sh: &Shared, op: &Op, ty: TypeId, block: BlockId) -> Option<Key> {
     Some(match op {
+        Op::Call(call) if call.bundles.is_empty() && crate::aa::call_memory(sh, call) == (false, false) => {
+            Key::Call(call.fn_ty, ty, call.callee, call.args.iter().map(|a| a.value).collect())
+        }
         Op::Binary { op, lhs, rhs, .. } => {
             let (mut a, mut b) = (*lhs, *rhs);
             if commutative(*op) && rank(b) < rank(a) {
@@ -421,7 +427,7 @@ pub fn run(sh: &Shared, f: &mut Function) -> Outcome {
                 }
                 continue;
             }
-            let Some(key) = key(&inst.op, ty, b) else { continue };
+            let Some(key) = key(sh, &inst.op, ty, b) else { continue };
             match table.get(&key) {
                 Some(&leader)
                     if epitome_ir::chop::allow(|| {

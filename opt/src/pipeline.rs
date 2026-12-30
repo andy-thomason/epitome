@@ -52,6 +52,9 @@ pub struct Options {
     pub tailmark: bool,
     /// `printf` calls that are `puts` or `putchar` (`libcalls.rs`).
     pub libcalls: bool,
+    /// The C library's functions known: their attributes (`libfuncs.rs`).
+    /// Off for `-fno-builtin` and freestanding programs, with `libcalls`.
+    pub libfuncs: bool,
     /// After the bottom-up passes, the interprocedural ones (`ipo.rs`):
     /// constant returns and arguments, argument promotion, leaf inlining.
     pub ipo: bool,
@@ -82,6 +85,7 @@ impl Default for Options {
             memory: true,
             tailmark: true,
             libcalls: true,
+            libfuncs: true,
             ipo: true,
             mem2reg: true,
             sroa: true,
@@ -98,6 +102,8 @@ impl Default for Options {
 
 #[derive(Debug, Default)]
 pub struct Report {
+    /// Library declarations given their known attributes.
+    pub libfuncs: usize,
     /// `printf` calls made `puts` or `putchar`.
     pub libcalls: usize,
     pub threads: usize,
@@ -295,9 +301,11 @@ fn optimise(m: &mut Module, opts: &Options) -> Report {
         cycle_sizes: (0..cg.sccs.len()).filter(|&s| cg.is_recursive(s)).map(|s| cg.sccs[s].len()).collect(),
         ..Default::default()
     };
-    if opts.libcalls {
-        let n = crate::libcalls::run(m);
-        report.libcalls = n;
+    if opts.libfuncs {
+        report.libfuncs = crate::libfuncs::annotate(m);
+        if opts.libcalls {
+            report.libcalls = crate::libcalls::run(m);
+        }
     }
     let intrinsics = declare_intrinsics(m);
     let deps = cg.scc_deps();

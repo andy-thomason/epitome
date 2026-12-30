@@ -642,6 +642,32 @@ impl MemoryEffects {
     }
 }
 
+/// What a call may do to memory, from the attributes on the call and on its
+/// callee: `(reads, writes)`. Neither: `memory(none)`.
+pub fn call_memory(sh: &Shared, call: &Call) -> (bool, bool) {
+    let m = sh.module;
+    let mut e = MemoryEffects::parse(m, &call.fn_attrs);
+    if let Some(callee) = sh.direct_callee(call).and_then(|g| sh.published(g)) {
+        e = e.intersect(MemoryEffects::parse(m, &callee.fn_attrs));
+    }
+    let any = e.argmem.union(e.other);
+    (any.0 & MemKind::READ.0 != 0, any.0 & MemKind::WRITE.0 != 0)
+}
+
+/// Whether the call, or its direct callee, has the keyword attribute `word`
+/// (`nounwind`, `willreturn`).
+pub fn call_has(sh: &Shared, call: &Call, word: &str) -> bool {
+    let m = sh.module;
+    crate::attrs::has(m, &call.fn_attrs, word)
+        || sh.direct_callee(call).and_then(|g| sh.published(g)).is_some_and(|f| crate::attrs::has(m, &f.fn_attrs, word))
+}
+
+/// A call that does nothing but compute its result: it writes nothing,
+/// does not unwind and returns, so with the result unused it can go.
+pub fn call_is_removable(sh: &Shared, call: &Call) -> bool {
+    !call_memory(sh, call).1 && call_has(sh, call, "nounwind") && call_has(sh, call, "willreturn")
+}
+
 /// Allocas and `noalias` call results whose address never leaves the
 /// function's own loads, stores and offsets.
 fn not_captured(sh: &Shared, f: &Function) -> HashSet<LocalId> {

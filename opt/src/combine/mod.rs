@@ -1152,7 +1152,7 @@ impl<'s, 'm, 'f> Combiner<'s, 'm, 'f> {
         let inst = &self.f.insts[i.index()];
         if let Some(r) = inst.result
             && self.uses[r.index()].is_empty()
-            && is_pure(&inst.op)
+            && (is_pure(&inst.op) || matches!(&inst.op, Op::Call(call) if crate::aa::call_is_removable(self.sh, call)))
             && self.allowed("(dead)", i)
         {
             self.erase(i);

@@ -52,6 +52,7 @@ pub mod loopdel;
 pub mod inline;
 pub mod ipo;
 pub mod libcalls;
+pub mod libfuncs;
 pub mod licm;
 pub mod loopidiom;
 pub mod loops;

@@ -1643,6 +1643,7 @@ fn redundant_copies(t: &Target, f: &mut MFunc) -> usize {
         _ => None,
     };
     let m = &t.machine;
+    let saved: Vec<u8> = f.abi.callee_saved().iter().chain(f.abi.fp_callee_saved().iter()).copied().collect();
     let mut removed = 0;
     for b in &mut f.blocks {
         // Register -> the register whose value it holds, and the class.
@@ -1711,6 +1712,28 @@ fn redundant_copies(t: &Target, f: &mut MFunc) -> usize {
                     });
                     break;
                 }
+            }
+        }
+        // In a block that ends the function, a callee-saved register written
+        // and not read again is dead: the epilogue puts the caller's value
+        // back (a constant whose copies were made in place leaves one, and
+        // the frame would save the register for nothing).
+        if b.succs.is_empty() {
+            for k in 0..keep.len() {
+                let d = match (regs(&keep[k]), konst(&keep[k])) {
+                    (Some((d, s)), _) if d != s => d,
+                    (None, Some(d)) => d,
+                    _ => continue,
+                };
+                let Reg::P(p) = d else { continue };
+                if dead[k] || !saved.contains(&p) {
+                    continue;
+                }
+                let read = keep[k + 1..].iter().any(|later| {
+                    let (_, uses) = regs_of(t, later);
+                    uses.contains(&d) || matches!(later.op, Opcode::Asm { .. })
+                });
+                dead[k] = !read && epitome_ir::chop::allow(|| format!("{name}: remove a callee-saved write nothing reads"));
             }
         }
         removed += dead.iter().filter(|&&x| x).count();

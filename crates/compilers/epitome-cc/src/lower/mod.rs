@@ -44,7 +44,7 @@ pub(crate) enum Ent {
     /// An enumeration constant.
     Const(i64, CTy),
     /// A global variable declared and not yet needed by the IR (`extern int x;`).
-    ExternVar { ty: CTy },
+    ExternVar { ty: CTy, thread: bool },
 }
 
 #[derive(Default)]
@@ -61,6 +61,8 @@ pub(crate) struct Storage {
     pub static_: bool,
     pub inline: bool,
     pub thread: bool,
+    /// The strictest `alignas` in the specifiers, in bytes; 0 for none.
+    pub align: u64,
     /// `__auto_type`, or C23's `auto` with no type: the type comes from the initializer.
     pub auto_type: bool,
 }
@@ -254,6 +256,10 @@ impl<'a> Lowerer<'a> {
                 }
                 Kind::StructSpec => named = Some(self.struct_spec(c)?),
                 Kind::EnumSpec => named = Some(self.enum_spec(c)?),
+                Kind::TypeofSpec if matches!(ast.tokens_of(c)[0].text(), "_BitInt" | "__BitInt") => {
+                    // (The parser reads `_BitInt(N)` as a typeof node.)
+                    return self.err(c, "`_BitInt` is not supported yet");
+                }
                 Kind::TypeofSpec => {
                     let k = ast.children(c);
                     let e = *k.last().unwrap();
@@ -271,9 +277,26 @@ impl<'a> Lowerer<'a> {
                     let t = self.type_name(ast.children(c)[0])?;
                     named = Some(self.types.intern(TyKind::Atomic(t)));
                 }
-                Kind::AlignSpec | Kind::Attribute => {}
+                Kind::AlignSpec => {
+                    // `alignas(type)` or `alignas(constant)`; 0 has no effect.
+                    let e = *ast.children(c).last().unwrap();
+                    let a = if ast.kind(e) == Kind::TypeName {
+                        let t = self.type_name(e)?;
+                        self.types.size_align(t).map_or(1, |x| x.1)
+                    } else {
+                        self.const_eval(e)? as u64
+                    };
+                    if a != 0 && !a.is_power_of_two() {
+                        return self.err(c, format!("`{}` is not a valid alignment", a));
+                    }
+                    st.align = st.align.max(a);
+                }
+                Kind::Attribute => {}
                 _ => {}
             }
+        }
+        if st.typedef && st.align != 0 {
+            return self.err(n, "an alignment specifier in a typedef");
         }
         // C23's `auto x = ...;`: no type given, so the initializer's.
         if saw_auto && self.std.c23() && !(void || boolean || float || double || ch || short || int128 || long > 0 || int_ || signed || unsigned) && named.is_none() {
@@ -340,14 +363,16 @@ impl<'a> Lowerer<'a> {
             return Ok(ty);
         }
         let mut out: Vec<Member> = Vec::new();
+        let mut extra: Vec<u64> = Vec::new();
         for md in members {
             let mk = ast.children(md);
-            let (base, _) = self.specs(mk[0])?;
+            let (base, mst) = self.specs(mk[0])?;
             let declarators: Vec<NodeId> = mk[1..].iter().copied().filter(|k| ast.kind(*k) == Kind::MemberDeclarator).collect();
             if declarators.is_empty() {
                 // An anonymous struct or union member.
                 if self.types.is_record(base) {
                     out.push(Member { name: None, ty: base, offset: 0, bits: None });
+                    extra.push(mst.align);
                 }
                 continue;
             }
@@ -356,30 +381,84 @@ impl<'a> Lowerer<'a> {
                 let decl = dk.iter().copied().find(|k| matches!(ast.kind(*k), Kind::NameDecl | Kind::Pointer | Kind::ArrayDecl | Kind::FuncDecl | Kind::ParenDecl));
                 let width = dk.iter().copied().find(|k| !matches!(ast.kind(*k), Kind::NameDecl | Kind::Pointer | Kind::ArrayDecl | Kind::FuncDecl | Kind::ParenDecl | Kind::Attribute)).map(|e| self.const_eval(e)).transpose()?;
                 let (mty, mname) = self.derive(base, decl)?;
+                self.check_alignas(d, mty, mst)?;
                 out.push(Member { name: mname, ty: mty, offset: 0, bits: width.map(|w| (0, w as u32)) });
+                extra.push(mst.align);
             }
         }
-        self.types.complete_record(ty, out, packed);
+        self.types.complete_record_aligned(ty, out, packed, &extra);
         Ok(ty)
+    }
+
+    /// An alignment specifier may not make an object less strictly aligned than its type.
+    pub(crate) fn check_alignas(&mut self, at: NodeId, ty: CTy, st: Storage) -> Res<()> {
+        if st.align != 0 {
+            if let Some((_, natural)) = self.types.size_align(ty) {
+                if st.align < natural {
+                    return self.err(at, format!("an alignment of {} is less strict than the type's {}", st.align, natural));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn enum_spec(&mut self, n: NodeId) -> Res<CTy> {
         let ast = self.ast;
         let int = self.types.int(32, true);
-        let mut next: i64 = 0;
-        for &c in ast.children(n) {
-            if ast.kind(c) != Kind::Enumerator {
-                continue;
+        let kids = ast.children(n);
+        let name = kids.iter().find(|k| ast.kind(**k) == Kind::Name).map(|k| ast.tokens_of(*k)[0].sym());
+        // `enum E : type`: the underlying type, fixed (C23).
+        let fixed = match kids.iter().find(|k| ast.kind(**k) == Kind::DeclSpecs) {
+            Some(&d) => Some(self.specs(d)?.0),
+            None => None,
+        };
+        let enumerators: Vec<NodeId> = kids.iter().copied().filter(|k| ast.kind(*k) == Kind::Enumerator).collect();
+        if enumerators.is_empty() {
+            // `enum E : T;` or a use of `enum E`: the type it was given, else int.
+            let t = fixed.or_else(|| name.and_then(|nm| self.lookup_tag(nm))).unwrap_or(int);
+            if let (Some(nm), Some(f)) = (name, fixed) {
+                self.scopes.last_mut().unwrap().tags.insert(nm, f);
             }
-            let kids = ast.children(c);
-            let name = ast.tokens_of(kids[0])[0].sym();
-            if let Some(&e) = kids.iter().skip(1).find(|k| !matches!(ast.kind(**k), Kind::Attribute)) {
+            return Ok(t);
+        }
+        let (mut next, mut vals) = (0i64, Vec::new());
+        for &c in &enumerators {
+            let k = ast.children(c);
+            let sym = ast.tokens_of(k[0])[0].sym();
+            if let Some(&e) = k.iter().skip(1).find(|k| !matches!(ast.kind(**k), Kind::Attribute)) {
                 next = self.const_eval(e)?;
             }
-            self.declare(name, Ent::Const(next, int));
+            // (Constants are usable in the rest of the list; int, or the fixed type, until the end.)
+            self.declare(sym, Ent::Const(next, fixed.unwrap_or(int)));
+            vals.push((c, sym, next));
             next = next.wrapping_add(1);
         }
-        Ok(int)
+        let ty = match fixed {
+            Some(f) => {
+                if let TyKind::Int { bits, signed } = self.types.kind(f).clone() {
+                    for &(c, sym, v) in &vals {
+                        let fits = if signed { (v as i128) >= -(1i128 << (bits - 1)) && (v as i128) < (1i128 << (bits - 1)) } else { v >= 0 && (bits >= 64 || (v as u128) < (1u128 << bits)) };
+                        if !fits {
+                            return self.err(c, format!("the value of `{}` does not fit the enumeration's type", sym.as_str()));
+                        }
+                    }
+                }
+                f
+            }
+            // Without one: int if every value fits it, else a type that holds them (long).
+            None if vals.iter().all(|v| i32::try_from(v.2).is_ok()) => int,
+            None => {
+                let long = self.types.int(64, true);
+                for &(_, sym, v) in &vals {
+                    self.declare(sym, Ent::Const(v, long));
+                }
+                long
+            }
+        };
+        if let Some(nm) = name {
+            self.scopes.last_mut().unwrap().tags.insert(nm, ty);
+        }
+        Ok(ty)
     }
 
     pub(crate) fn type_name(&mut self, n: NodeId) -> Res<CTy> {

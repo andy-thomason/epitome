@@ -260,3 +260,19 @@ int main(void) {
         panic!("{}", e);
     }
 }
+
+/// A constant returned after a call is made again where it is returned: the
+/// first one must not stay behind in a callee-saved register, which the
+/// frame would then save and restore for nothing (hello world was
+/// `push rbx; … mov ebx, 0 …; pop rbx`).
+#[test]
+fn constant_return_after_call_uses_no_callee_saved_register() {
+    let c = scratch("hello_ret.c");
+    std::fs::write(&c, "int printf(const char *, ...);\nint main(void) { printf(\"Hello, world\\n\"); return 0; }\n").unwrap();
+    let o = scratch("hello_ret.o");
+    let out = Command::new(env!("CARGO_BIN_EXE_epitome-cc")).arg("-c").arg(&c).arg("-o").arg(&o).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let Ok(dis) = Command::new("objdump").args(["-d", "-M", "intel"]).arg(&o).output() else { return };
+    let text = String::from_utf8_lossy(&dis.stdout);
+    assert!(!text.contains("rbx") && !text.contains("ebx"), "main uses rbx:\n{text}");
+}

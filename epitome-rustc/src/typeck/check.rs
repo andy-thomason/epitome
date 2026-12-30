@@ -1048,6 +1048,18 @@ impl<'a, 's> FnCtxt<'a, 's> {
 
     /// Whether `inner` is what initialises a `let` that binds `binding`, or
     /// the function it calls.
+    /// The pattern that binds a local named by `e`: what is unknown of it is said there.
+    fn local_of(&self, e: NodeId) -> Option<NodeId> {
+        let e = if self.ast.kind(e) == Kind::Paren { *self.ast.children(e).first()? } else { e };
+        if self.ast.kind(e) != Kind::PathExpr {
+            return None;
+        }
+        match self.res(*self.ast.children(e).first()?) {
+            Some(&Res::Local(p)) => Some(p),
+            _ => None,
+        }
+    }
+
     fn same_let(&self, binding: NodeId, inner: NodeId) -> bool {
         let ast = self.ast;
         let holds = |n: NodeId, x: NodeId| {
@@ -1062,7 +1074,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
         };
         (0..ast.nodes.len() as u32).map(NodeId).any(|n| matches!(ast.kind(n), Kind::LetStmt | Kind::Let)
             && holds(n, binding)
-            && ast.children(n).last().is_some_and(|&e| e == inner || ast.kind(e) == Kind::Call && ast.children(e).first() == Some(&inner)))
+            && ast.children(n).last().is_some_and(|&e| e == inner || ast.kind(e) == Kind::Call && ast.children(e).first() == Some(&inner)
+                // A closure or async block that is the initialiser: what is unknown is said inside it.
+                || ast.kind(e) == Kind::Block && e != inner && !holds(e, binding) && holds(e, inner)))
     }
 
     /// A number a bound is wanted of, where just one integer type has an
@@ -3229,6 +3243,21 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         self.infer.unify(src, target);
                     }
                 }
+                // What is plainly no cast is said so, whatever `_` the target holds.
+                if tcx.has_infer(self.infer.resolve(target)) && !tcx.has_error(self.infer.resolve(src)) {
+                    let (ks, kt) = (tcx.kind(self.norm(src)), tcx.kind(self.infer.shallow(target)));
+                    let prim = matches!(ks, TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char);
+                    let double = match (ks, kt) {
+                        (TyKind::Ref(_, x), TyKind::Ref(_, y)) => {
+                            matches!(tcx.kind(self.infer.shallow(x)), TyKind::Ref(..)) && matches!(tcx.kind(self.infer.shallow(y)), TyKind::Slice(_))
+                        }
+                        _ => false,
+                    };
+                    if prim && matches!(kt, TyKind::Adt(..) | TyKind::Tuple(_)) || double {
+                        self.err(n, ErrorKind::NonPrimitiveCast);
+                        return tcx.error();
+                    }
+                }
                 // A `_` in the target: a pointer cast keeps the pointee
                 // (`r as *const _`); otherwise the context says (`n as _`).
                 if tcx.has_infer(self.infer.resolve(target)) {
@@ -4544,7 +4573,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
                 // (A number, whichever it comes to, has no fields.)
                 TyKind::Infer(_) if matches!(self.infer.var_kind(steps[k].0), Some(VarKind::Int | VarKind::Float)) => return self.err(n, ErrorKind::FieldOfPrimitive),
-                TyKind::Infer(_) => return self.err(n, ErrorKind::FieldOfUnknown),
+                TyKind::Infer(_) => {
+                    let at = self.local_of(base_node).unwrap_or(n);
+                    return self.err(at, ErrorKind::FieldOfUnknown);
+                }
                 _ => {}
             }
         }
@@ -4655,7 +4687,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     self.adjust(base_node, Self::step_adjustments(&steps, k, None), steps[k].0);
                     return e;
                 }
-                TyKind::Infer(_) => return self.err(n, ErrorKind::IndexOfUnknown),
+                TyKind::Infer(_) => {
+                    let at = self.local_of(base_node).unwrap_or(n);
+                    return self.err(at, ErrorKind::IndexOfUnknown);
+                }
                 _ => {}
             }
             if let Some(tr) = self.lang("index")

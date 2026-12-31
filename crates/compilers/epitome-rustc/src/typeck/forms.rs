@@ -769,6 +769,31 @@ impl<'s> Walk<'_, 's> {
         }
     }
 
+    /// Whether lifetime `lt` is written in the fields of `n` somewhere other than as an argument
+    /// of a path (a reference, a `dyn` bound, a function pointer).
+    fn lifetime_used_directly(&self, n: NodeId, lt: &str) -> bool {
+        let ast = self.ast;
+        let mut stack: Vec<NodeId> = ast.children(n).iter().copied().filter(|&c| matches!(ast.kind(c), Kind::NamedFields | Kind::TupleFields | Kind::Variant)).collect();
+        while let Some(c) = stack.pop() {
+            if !matches!(ast.kind(c), Kind::Path | Kind::GenericArgs) && ast.children(c).iter().any(|&x| ast.kind(x) == Kind::Lifetime && ast.token(x).0 == lt) {
+                return true;
+            }
+            stack.extend_from_slice(ast.children(c));
+        }
+        false
+    }
+
+    /// Whether the computed variance of lifetime `lt` of item `n` is "unused".
+    fn bivariant_by_computation(&self, n: NodeId, lt: &str) -> bool {
+        let Some(i) = self.r.defs.iter().position(|d| d.krate == self.k && d.file == self.f && d.node == n) else { return false };
+        // A path that is not there in this file may be what leaves the argument of another item unused.
+        if (0..self.ast.nodes.len() as u32).any(|i| self.ast.kind(NodeId(i)) == Kind::Path && self.r.res_of(self.k as usize, self.f as usize, NodeId(i)).is_none()) {
+            return false;
+        }
+        let v = self.session.variances(self.crates, self.r, self.tcx);
+        v.of(DefId(i as u32)).is_some_and(|ps| ps.iter().any(|p| p.name == lt && p.variance == crate::regions::variance::Variance::Bi))
+    }
+
     fn unused_parameters(&mut self, n: NodeId) {
         let ast = self.ast;
         let Some(g) = ast.child(n, Kind::Generics) else { return };
@@ -823,6 +848,13 @@ impl<'s> Walk<'_, 's> {
             if let Some(name) = name
                 && !used.contains(ast.token(name).0)
             {
+                self.report(name, ErrorKind::UnusedParameter);
+            } else if let Some(name) = name
+                && ast.kind(p) == Kind::LifetimeParam
+                && !self.lifetime_used_directly(n, ast.token(name).0)
+                && self.bivariant_by_computation(n, ast.token(name).0)
+            {
+                // Used only as an argument of a type that does not use it in turn.
                 self.report(name, ErrorKind::UnusedParameter);
             }
         }

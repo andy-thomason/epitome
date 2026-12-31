@@ -1429,9 +1429,6 @@ pub fn quiet_ambiguity(session: &Session, crates: &[ParsedCrate<'_>], only: &[u3
     diags.retain(|d| d.kind != ErrorKind::MismatchedTypes || !no_lifetime.contains(&(d.krate, d.file.clone(), d.line)));
     let shadows: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.code == E0530).map(|d| (d.krate, d.file.clone(), d.line)).collect();
     diags.retain(|d| d.kind != ErrorKind::MismatchedTypes || !shadows.contains(&(d.krate, d.file.clone(), d.line)));
-    // A type of infinite size has no parameters left unused to say.
-    let infinite: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.kind == ErrorKind::InfiniteSize).map(|d| (d.krate, d.file.clone(), d.line)).collect();
-    diags.retain(|d| d.code != Code::E0392 || !infinite.contains(&(d.krate, d.file.clone(), d.line)));
     // The `Clone` a `Copy` needs is not said of one that cannot be `Copy` for a `Drop`.
     let copy_drop: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.code == E0184).flat_map(|d| [(d.krate, d.file.clone(), d.line), (d.krate, d.file.clone(), d.line.saturating_sub(1))]).collect();
     diags.retain(|d| d.kind != ErrorKind::TraitNotImplemented || !copy_drop.contains(&(d.krate, d.file.clone(), d.line)));

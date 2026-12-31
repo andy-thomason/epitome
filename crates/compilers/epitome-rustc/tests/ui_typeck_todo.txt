@@ -374,7 +374,6 @@ unsized/issue-71659.rs#current: wrong diagnostics (missing ; extra E0308@15 E030
 unsized/issue-71659.rs#next: wrong diagnostics (missing E0038@33; extra E0308@15 E0308@25)
 unsized/thin-ptr-to-unsized-projection.rs: no diagnostics (missing E0606@4)
 unstable-feature-bound/unstable_feature_bound_staged_api.rs: no diagnostics (missing E0658@8)
-variance/variance-regions-unused-indirect.rs: no diagnostics (missing E0392@3 E0392@8)
 view-types/must-exist.rs: no diagnostics (missing E0609@10 E0609@12)
 wf/closure-wf.rs: no diagnostics (missing E0277@9)
 wf/hir-wf-canonicalized.rs: wrong diagnostics (missing E0277@10 E0277@10 E0277@10; extra E0191@10 E0191@10)

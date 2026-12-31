@@ -104,6 +104,7 @@ impl<'a, 's> LayoutCx<'a, 's> {
                     _ => x.checked_mul(y),
                 }
             }
+            Const::Unev(i, _) => self.eval_const(i, env),
             Const::Infer(_) | Const::Lit(_) | Const::Error => None,
         }
     }

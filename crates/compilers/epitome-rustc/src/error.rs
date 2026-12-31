@@ -75,6 +75,8 @@ impl fmt::Display for Expected {
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum ErrorKind {
     SizeUnknown,
+    /// The size of a field's type not known: judged as a bound until the diagnostics are sifted, but kept when a derive's bounds are not said.
+    FieldSizeUnknown,
     UnknownAttributePath,
     PatternFieldCount,
     BindingShadows,
@@ -134,6 +136,8 @@ pub enum ErrorKind {
     Orphan,
     UncoveredParameter,
     Unconstrained,
+    /// A const parameter of an impl that nothing constrains: the impl's items are still compared with the trait's.
+    UnconstrainedConst,
     CopyAndDrop,
     NotCopy,
     /// `impl Drop for dyn Trait`: only a struct, enum or union has a destructor to write.
@@ -488,7 +492,7 @@ impl ErrorKind {
             Overlap => Code::E0119,
             Orphan => Code::E0117,
             UncoveredParameter => Code::E0210,
-            Unconstrained => Code::E0207,
+            Unconstrained | UnconstrainedConst => Code::E0207,
             CopyAndDrop => Code::E0184,
             NotCopy | NotCopyField | NotConstParamTy | NotConstParamTyField => Code::E0204,
             DropOnNonAdt => Code::E0120,
@@ -550,7 +554,7 @@ impl ErrorKind {
             BindingShadows => Code::E0530,
             PatternFieldCount => Code::E0023,
             UnknownAttributePath => Code::E0433,
-            SizeUnknown => Code::E0277,
+            SizeUnknown | FieldSizeUnknown => Code::E0277,
             UnresolvedImport => Code::E0432,
             UnresolvedPrefix => Code::E0433,
             MissingGenericArg => Code::E0107,
@@ -643,7 +647,7 @@ impl fmt::Display for ErrorKind {
             Overlap => "conflicting implementations",
             Orphan => "only traits of this crate may be implemented for types outside it",
             UncoveredParameter => "a type parameter must be covered by a local type",
-            Unconstrained => "an unconstrained parameter of an impl",
+            Unconstrained | UnconstrainedConst => "an unconstrained parameter of an impl",
             CopyAndDrop => "`Copy` on a type with a destructor",
             NotCopy | NotCopyField => "`Copy` cannot be implemented for this type",
             NotConstParamTy | NotConstParamTyField => "the trait `ConstParamTy_` cannot be implemented for this type",
@@ -706,7 +710,7 @@ impl fmt::Display for ErrorKind {
             BindingShadows => "a binding cannot shadow this",
             PatternFieldCount => "a pattern with the wrong number of fields",
             UnknownAttributePath => "cannot find the module an attribute is in",
-            SizeUnknown => "the size for values of this type cannot be known",
+            SizeUnknown | FieldSizeUnknown => "the size for values of this type cannot be known",
             UnresolvedImport => "unresolved import",
             UnresolvedPrefix => "cannot find a module or type of the path",
             UnterminatedBlockComment => "unterminated block comment",

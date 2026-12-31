@@ -397,6 +397,41 @@ impl FnCtxt<'_, '_> {
                 }
             }
         }
+        // An impl for a type with an anonymous constant (`A<{ 6 + 1 }>` of `generic_const_exprs`) carries its
+        // own arguments: a variable among them cannot be what holds it, so `A<_>: Bar<_>` of an impl
+        // `impl<N> Bar<N> for A<{ 6 + 1 }>` is not so (the occurs check), not left open.
+        {
+            let rt = self.infer.resolve(t);
+            let tcx = self.tcx;
+            let unev = |x: Ty| matches!(tcx.kind(x), TyKind::Adt(_, l) if tcx.tys(l).into_iter().any(|a| matches!(tcx.kind(a), TyKind::ConstArg(c) if matches!(tcx.const_of(c), Const::Unev(..)))));
+            if tcx.has_infer(rt)
+                && !tcx.has_error(rt)
+                && !auto
+                && self.located.is_empty()
+                && matches!(tcx.kind(rt), TyKind::Adt(..))
+                && self.r.defs[tr.0 as usize].krate == self.k
+                && self.r.defs[tr.0 as usize].kind == DefKind::Trait
+                && !self.assumed(rt, tr, args)
+            {
+                let cands: Vec<usize> = (0..tcx.impls.len()).filter(|&i| tcx.impls[i].trait_ref.as_ref().is_some_and(|x| x.def == tr) && !tcx.impls[i].negative).collect();
+                if cands.iter().any(|&i| unev(tcx.impls[i].self_ty)) {
+                    let args_now: Vec<Ty> = args.iter().map(|&a| self.infer.resolve(a)).collect();
+                    let mut any = false;
+                    for i in cands {
+                        let snap = self.probe();
+                        let m = self.impl_matches(i, rt, &args_now, 1).is_some();
+                        self.rollback(snap);
+                        if m {
+                            any = true;
+                            break;
+                        }
+                    }
+                    if !any {
+                        return Some((rt, args.to_vec()));
+                    }
+                }
+            }
+        }
         // An opaque type has what its bounds say (and what blanket impls give): `impl Debug: FromIterator<_>` is not so.
         {
             let rt = self.infer.resolve(t);

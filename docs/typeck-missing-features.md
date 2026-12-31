@@ -446,3 +446,32 @@ interpreter's memory (`image.rs` has no types); pointer provenance needs
 byte-level pointer fragments; `static` mutation rules need to know which
 allocation is a static; `size too big` needs the layout error surfaced as
 E0080 from `[0u8; !0usize]` inside a const.
+
+## Notes from the const-generics leftovers round (night9-q)
+
+Fixed (const-generics todo 45 -> 28 entries): `occurs-check/unused-substs-1..5`,
+`adt_const_params/unsizing-wfcheck-issue-126272`, `anon-const-type-of-issue-158818` and
+`-defaulted-param-`, `generic_const_exprs/{from-sig-fail, simple_fail, issue-80742,
+size_of-dyn-trait-3, post-analysis-user-facing-param-env}`, `invariant`,
+`mgca/{type_as_const_in_array_len, resolution-with-inherent-associated-types,
+unbraced_const_block_const_arg_gated}`, plus E0207 for const parameters in `ice-unexpected-inference-var-122549`.
+
+- `Const::Unev(value, args)`: with `generic_const_exprs`, arithmetic (`6 + 1`, `N + 1`) in an item
+  with generics carries the item's identity arguments. `resolve_const` makes it its value once no
+  argument is a variable; before that it agrees only with the value of the other side, and a
+  variable among the arguments cannot be what holds it (`occurs` now looks into array lengths and
+  const arguments). Only crates with the feature get one, so std is untouched.
+- `unmet_bound`: an obligation `A<_>: Tr<_>` where every impl of a local trait fails to match (and one
+  has an `Unev` self type) is unmet (E0277), not ambiguous.
+- E0207 now also covers const parameters (`UnconstrainedConst`: it does not hide E0046 as a type
+  parameter's does).
+- E0080 for a function used with arguments for which a constant in its signature overflows
+  (`check_const_overflow`).
+- `Type::<unsized>::item` on an impl whose parameter is implicitly `Sized`: E0599 and E0277.
+- A fn pointer impl pair differing only in regions (`for<'a> fn(&'a ())` / `fn(&'static ())`) is a
+  leak-check warning, not E0119.
+- A field of unknown size keeps its E0277 beside a derive's E0369/E0204 (`FieldSizeUnknown`).
+- A bare generic struct or trait path as a constant (`C`, `Struct::N`, `Tr::N`): E0107 / E0223.
+- Not done: `size_of-dyn-trait-2`, `gca/non-type-equality-fail` and `wrong_type_const_arr_diag_trait`
+  (unevaluated projection/aggregate consts agree with anything), `issue-73260`/`79674`/`obligation-cause`
+  (comparison consts in bounds), `issue-100313` (read-only allocation), the `mgca` E0658 gates.

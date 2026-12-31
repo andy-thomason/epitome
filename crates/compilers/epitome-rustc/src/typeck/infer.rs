@@ -128,7 +128,7 @@ impl<'t, 's> Infer<'t, 's> {
                     u if matches!(tcx.kind(u), TyKind::Infer(_)) => t,
                     u => self.resolve(u),
                 },
-                Const::SizeOf(_) | Const::Bin(..) => tcx.mk(TyKind::ConstArg(self.resolve_const(c))),
+                Const::SizeOf(_) | Const::Bin(..) | Const::Unev(..) => tcx.mk(TyKind::ConstArg(self.resolve_const(c))),
                 _ => t,
             },
             TyKind::FnPtr(s) => {
@@ -157,7 +157,33 @@ impl<'t, 's> Infer<'t, 's> {
                 let (x, y) = (self.resolve_const(a), self.resolve_const(b));
                 crate::ty::collect::mk_bin(tcx, op, x, y)
             }
+            Const::Unev(i, l) => {
+                let args: Vec<Ty> = tcx.tys(l).into_iter().map(|x| self.resolve(x)).collect();
+                let i = self.resolve_const(i);
+                // Its arguments all known, it is its value.
+                if args.iter().all(|&a| !self.has_infer_ty(a)) {
+                    return i;
+                }
+                tcx.konst(Const::Unev(i, tcx.list(args)))
+            }
             _ => c,
+        }
+    }
+
+    /// Whether a variable is among `t` (as far as `occurs` looks).
+    fn has_infer_ty(&self, t: Ty) -> bool {
+        (0..self.vars.len() as u32).any(|v| matches!(self.vars[v as usize], Var::Unknown(_)) && self.occurs(v, t))
+    }
+
+    /// Whether the variable `n` is part of the constant `c`.
+    fn occurs_const(&self, n: u32, c: crate::ty::ConstId) -> bool {
+        let tcx = self.tcx;
+        match tcx.const_of(c) {
+            Const::Infer(w) => self.occurs(n, tcx.mk(TyKind::Infer(w))),
+            Const::Bin(_, a, b) => self.occurs_const(n, a) || self.occurs_const(n, b),
+            Const::SizeOf(t) => self.occurs(n, t),
+            Const::Unev(i, l) => self.occurs_const(n, i) || tcx.tys(l).into_iter().any(|x| self.occurs(n, x)),
+            _ => false,
         }
     }
 
@@ -202,7 +228,9 @@ impl<'t, 's> Infer<'t, 's> {
             TyKind::Closure(_, s, l) => sig(s) || any(l),
             TyKind::FnPtr(s) => sig(s),
             TyKind::AsyncBlock(_, o, l) | TyKind::Coroutine(_, o, l) | TyKind::GenBlock(_, o, l, _) => self.occurs(n, o) || any(l),
-            TyKind::Ref(_, x) | TyKind::Ptr(_, x) | TyKind::Slice(x) | TyKind::Pat(x, ..) | TyKind::Array(x, _) => self.occurs(n, x),
+            TyKind::Ref(_, x) | TyKind::Ptr(_, x) | TyKind::Slice(x) | TyKind::Pat(x, ..) => self.occurs(n, x),
+            TyKind::Array(x, c) => self.occurs(n, x) || self.occurs_const(n, c),
+            TyKind::ConstArg(c) => self.occurs_const(n, c),
             TyKind::Dyn(d) => tcx.dyn_of(d).traits.iter().any(|tr| any(tr.args) || tr.bindings.iter().any(|b| self.occurs(n, b.1))),
             _ => false,
         }
@@ -327,6 +355,16 @@ impl<'t, 's> Infer<'t, 's> {
         if let Const::Infer(w) = tcx.const_of(d) && matches!(tcx.const_of(c), Const::Bin(..)) && mentions(self, c, w) {
             return false;
         }
+        // An anonymous constant whose arguments are not all known: the
+        // other one's value must agree (only), and a variable cannot be
+        // part of what holds it.
+        match (tcx.const_of(c), tcx.const_of(d)) {
+            (Const::Unev(i, _), Const::Unev(j, _)) => return self.unify_consts(i, j),
+            (Const::Unev(..), Const::Infer(_)) | (Const::Infer(_), Const::Unev(..)) => {}
+            (Const::Unev(i, _), _) => return self.unify_consts(i, d),
+            (_, Const::Unev(j, _)) => return self.unify_consts(c, j),
+            _ => {}
+        }
         if let (Const::Bin(o, a, b), Const::Bin(p, x, y)) = (tcx.const_of(c), tcx.const_of(d)) {
             return o == p && self.unify_consts(a, x) && self.unify_consts(b, y);
         }
@@ -367,6 +405,7 @@ impl<'t, 's> Infer<'t, 's> {
         match self.tcx.const_of(self.resolve_const(c)) {
             Const::Infer(_) => true,
             Const::Bin(_, a, b) => self.has_infer(a) || self.has_infer(b),
+            Const::Unev(i, l) => self.has_infer(i) || self.tcx.tys(l).into_iter().any(|x| self.has_infer_ty(x)),
             _ => false,
         }
     }

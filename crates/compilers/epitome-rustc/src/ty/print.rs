@@ -221,6 +221,7 @@ impl TyCtxt<'_> {
                 let _ = write!(out, " {} ", op as char);
                 self.write_const(b, out);
             }
+            Const::Unev(i, _) => self.write_const(i, out),
             Const::Lit(_) => out.push_str("{value}"),
             Const::Error => out.push_str("{error}"),
         }

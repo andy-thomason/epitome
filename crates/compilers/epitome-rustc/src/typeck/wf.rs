@@ -880,7 +880,9 @@ pub(super) fn check_items<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index
             }
             let count = violations(tcx, env, d, t) + usize::from(must && (is_unsized(tcx, env, d, t, 0) || open_self(tcx, d, t)));
             if count > 0 {
-                out.push((k, f, n, ErrorKind::TraitNotImplemented));
+                // (A field's: said as the size not being known, which a derive's errors do not hide.)
+                let fields = matches!(def.kind, DefKind::Struct | DefKind::Enum | DefKind::Union);
+                out.push((k, f, n, if fields { ErrorKind::FieldSizeUnknown } else { ErrorKind::TraitNotImplemented }));
             }
         };
         match def.kind {

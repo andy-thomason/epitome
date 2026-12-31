@@ -3026,8 +3026,73 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         work.extend(td.supertraits.iter().map(|x| x.def));
                     }
                 }
-                let _ = &is_auto;
-                db.traits.iter().all(|x| closure.contains(&x.def))
+                if !db.traits.iter().all(|x| closure.contains(&x.def)) {
+                    return false;
+                }
+                // The supertrait as the source has it, with its arguments and
+                // bindings (`dyn Foo: Bar<i32> + Bar<u32>` is `dyn Bar<i32>`
+                // or `dyn Bar<u32>`, not `dyn Bar<usize>`; where the target
+                // leaves the argument open and several fit, it is ambiguous).
+                let bounds = self.type_bounds(t);
+                let has_proj = |cx: &Self, x: Ty| has_projection(cx.tcx, cx.infer.resolve(x));
+                for x in db.traits.iter().filter(|x| !is_auto(x.def)) {
+                    let xargs = tcx.tys(x.args);
+                    if xargs.iter().any(|&a| has_proj(self, a)) {
+                        continue;
+                    }
+                    let mut found: Vec<TraitRef> = Vec::new();
+                    for b in &bounds {
+                        let Pred::Trait(bt, r) = b else { continue };
+                        if *bt != t || r.def != x.def || found.iter().any(|f| f.args == r.args) {
+                            continue;
+                        }
+                        let rargs = tcx.tys(r.args);
+                        if rargs.len() != xargs.len() || rargs.iter().any(|&a| has_proj(self, a)) {
+                            found.clear();
+                            found.push(r.clone());
+                            found.push(r.clone());
+                            break;
+                        }
+                        let s = self.probe();
+                        let fits = rargs.iter().zip(&xargs).all(|(&a, &b)| self.infer.unify(a, b));
+                        self.rollback(s);
+                        if fits {
+                            found.push(r.clone());
+                        }
+                    }
+                    match found.len() {
+                        0 => return false,
+                        1 => {
+                            let r = &found[0];
+                            for (&a, &b) in tcx.tys(r.args).iter().zip(&xargs) {
+                                self.infer.unify(a, b);
+                            }
+                            for &(assoc, want_b) in &x.bindings {
+                                for b in &bounds {
+                                    if let Pred::Projection(bt, a2, _, got) = b
+                                        && *bt == t
+                                        && *a2 == assoc
+                                        && !has_proj(self, got.clone())
+                                        && !has_proj(self, want_b)
+                                    {
+                                        let s = self.probe();
+                                        if !self.infer.unify(*got, want_b) {
+                                            self.rollback(s);
+                                            return false;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        _ => {
+                            // Several fit: ambiguous where the target is not settled.
+                            if xargs.iter().any(|&a| tcx.has_infer(self.infer.resolve(a))) && found.len() == 2 && found[0].args != found[1].args {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                true
             }
             // A struct whose last field unsizes: `S<[T; N]>` to `S<[T]>`,
             // the other arguments the same.

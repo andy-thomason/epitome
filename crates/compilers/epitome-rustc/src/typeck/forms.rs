@@ -10,7 +10,7 @@ use crate::hash::{FastMap, FastSet};
 use crate::lexer::Edition;
 use crate::resolve::Vis;
 use crate::resolve::{DefId, DefKind, ImportKind, Ns, Res, Resolver};
-use crate::session::{ParsedCrate, Session};
+use crate::session::{ParsedCrate, Session, has_attribute};
 use crate::ty::{AdtKind, Ty, TyCtxt, TyKind};
 
 struct Walk<'a, 's> {
@@ -684,6 +684,11 @@ impl<'s> Walk<'_, 's> {
                     _ => false,
                 })
         });
+        // (A range of constants on a type nothing fixes: it cannot be said to be ordered.)
+        if !numbers && !lost && !ordered_end && matches!(self.tcx.kind(t), TyKind::Infer(_)) && ast.children(n).iter().filter(|&&c| ast.kind(c) == Kind::PathPat).count() == 2 {
+            self.report(n, ErrorKind::TypeLeftUnknown);
+            return;
+        }
         if !numbers && !lost && !ordered_end && !matches!(self.tcx.kind(t), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Char | TyKind::Float(_) | TyKind::Error | TyKind::Infer(_) | TyKind::Param(_)) {
             self.report(n, ErrorKind::RangeNotOrdered);
             return;
@@ -1563,6 +1568,28 @@ impl Session {
                 w.walk(file.ast.root);
                 w.imports();
                 out.append(&mut w.out);
+            }
+        }
+        // A `#[test]` function gives what `Termination` is implemented for: `()`, `Result<(), E>`, not `f32`.
+        for (i, def) in r.defs.iter().enumerate() {
+            if def.kind != DefKind::Fn || !only.contains(&def.krate) {
+                continue;
+            }
+            let ast = &crates[def.krate as usize].files[def.file as usize].ast;
+            if ast.kind(def.node) != Kind::Fn || !has_attribute(ast, def.node, "test") {
+                continue;
+            }
+            let Some(sig) = tcx.fn_sig[i] else { continue };
+            let mut ret = tcx.sig_of(sig).output;
+            if let TyKind::Adt(a, args) = tcx.kind(ret)
+                && r.defs[a.0 as usize].name == "Result"
+                && let Some(&ok) = tcx.tys(args).first()
+            {
+                ret = ok;
+            }
+            if matches!(tcx.kind(ret), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char | TyKind::Str) {
+                let at = ast.child(def.node, Kind::Name).unwrap_or(def.node);
+                out.push(self.diagnostic_at(ast, at, def.krate, ErrorKind::TraitNotImplemented));
             }
         }
         self.method_signatures(crates, r, tcx, only, &mut out);

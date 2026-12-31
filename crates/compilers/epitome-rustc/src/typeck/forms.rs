@@ -833,7 +833,7 @@ impl<'s> Walk<'_, 's> {
         let (ast, r, k) = (self.ast, self.r, self.k);
         for imp in mine {
             let ImportKind::Single(_) = imp.kind else { continue };
-            if !ast.is_original(imp.node) || imp.vis == Vis::Restricted(imp.module) {
+            if imp.vis == Vis::Restricted(imp.module) {
                 continue;
             }
             // `pub use super;`, `pub use self::super as up;`: a module.

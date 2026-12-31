@@ -5141,8 +5141,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 if !self.assignable(kids[0]) {
                     self.expr(kids[2], None);
                     // (What is wrong in the left side is said, not also that.)
+                    // (The assignment is `()` all the same: a `bool` wanted of it is still a mismatch.)
                     if tcx.has_error(self.infer.resolve(a)) {
-                        return tcx.error();
+                        return self.unit();
                     }
                     // (Where a `bool` is wanted, that is what is said: the assignment is `()`.)
                     // (A call on the left is a pattern for a destructuring assignment: that is what is said.)
@@ -6757,7 +6758,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
             "type_ascribe" if kids.len() == 3 => {
                 let t = self.written_ty(kids[2]);
                 let e = self.expr(kids[1], Some(t));
-                self.infer.unify(e, t);
+                // (An ascription is exact: nothing is coerced to the type.)
+                if !self.infer.unify(e, t) {
+                    self.err(kids[1], ErrorKind::MismatchedTypes);
+                }
                 t
             }
             "wrap_binder" | "unwrap_binder" if kids.len() >= 2 => {

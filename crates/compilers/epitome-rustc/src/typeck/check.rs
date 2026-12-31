@@ -5135,11 +5135,17 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // One impl of the operator for the left side: it says what the right side should be.
         if let Some(tr) = self.lang(lang)
             && !self.tcx.has_infer(self.infer.resolve(sa))
-            && !matches!(self.tcx.kind(sa), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Param(_))
+            && !matches!(self.tcx.kind(sa), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_))
         {
             let p = self.probe();
             let v = self.infer.fresh();
-            let one = matches!(self.select(sa, tr, &[v], 0), super::traits::Select::Yes(super::traits::Source::Impl(..)));
+            // (A parameter's one bound says as much as an impl: `Self: Add<Self>`.)
+            let param = matches!(self.tcx.kind(sa), TyKind::Param(_));
+            let one = match self.select(sa, tr, &[v], 0) {
+                super::traits::Select::Yes(super::traits::Source::Impl(..)) => !param,
+                super::traits::Select::Yes(super::traits::Source::Bound) => param,
+                _ => false,
+            };
             self.rollback(p);
             if one && !self.several_impls(sa, tr) {
                 return self.err(kids[2], ErrorKind::MismatchedTypes);

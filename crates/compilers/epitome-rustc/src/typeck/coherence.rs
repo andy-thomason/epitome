@@ -1032,7 +1032,8 @@ impl Session {
                     f.ast.children(f.ast.root).iter().any(|&a| f.ast.kind(a) == Kind::InnerAttribute && f.ast.tokens_of(a).iter().any(|t| names.contains(&t.0)))
                 })
             };
-            let loose = has_feature(&["marker_trait_attr", "with_negative_coherence"]);
+            let loose = has_feature(&["marker_trait_attr"]);
+            let negative_coherence = has_feature(&["with_negative_coherence"]);
             let specializing = has_feature(&["specialization", "min_specialization"]);
             let mine: Vec<usize> = (0..tcx.impls.len()).filter(|&i| r.defs[tcx.impls[i].def.0 as usize].krate == k).collect();
             for &i in &mine {
@@ -1087,7 +1088,7 @@ impl Session {
                     if others.into_iter().any(|i| {
                         earlier(i)
                             && tcx.impls[i].negative == imp.negative
-                            && solver.overlaps(i, j, k)
+                            && solver.overlaps(i, j, k, negative_coherence)
                             // (Two fn pointer types that differ only in their regions, `for<'a> fn(&'a ())` and `fn(&'static ())`, overlap
                             // only under the leak check: a warning, not an error.)
                             && !(matches!(tcx.kind(tcx.impls[i].self_ty), TyKind::FnPtr(_))

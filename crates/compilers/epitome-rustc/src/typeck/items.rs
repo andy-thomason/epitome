@@ -27,6 +27,8 @@ struct Check<'a, 's> {
     deleg: u32,
     /// The lifetimes of the items around that the one being walked does not see.
     around: Vec<&'s str>,
+    /// Inside `<T as Trait>`: the lifetimes a trait path leaves out are inferred.
+    qself: u32,
 }
 
 /// A name as hygiene compares it.
@@ -295,7 +297,8 @@ impl<'s> Check<'_, 's> {
                 if enabled {
                     let tast = &self.crates[def.krate as usize].files[def.file as usize].ast;
                     let output = tast.children(def.node).iter().any(|&c| tast.kind(c) == Kind::TypeAlias && name_of(tast, c).is_some_and(|x| tast.token(x).ident_name() == "Output"));
-                    if c.total < 1 || c.required > 1 {
+                    // (The sugar has no lifetime to give: `Foo(isize)` of `Foo<'a, T>`.)
+                    if c.total < 1 || c.required > 1 || c.lifetimes > 0 && self.qself == 0 {
                         self.report(path, ErrorKind::GenericCount);
                     }
                     if !output {
@@ -515,10 +518,12 @@ impl<'s> Check<'_, 's> {
             self.twice = self.fn_twice;
         }
         self.deleg += (kind == Kind::Delegation) as u32;
+        self.qself += (kind == Kind::QSelf) as u32;
         for &c in ast.children(n) {
             self.walk(c, kind, lifetimes, &inner);
         }
         self.deleg -= (kind == Kind::Delegation) as u32;
+        self.qself -= (kind == Kind::QSelf) as u32;
         (self.twice, self.fn_twice) = saved;
         self.around.truncate(around);
         if item && !member {
@@ -667,7 +672,7 @@ impl<'s> Check<'_, 's> {
     }
 
     /// What an impl of a trait defines against what the trait has.
-    fn implementation(&mut self, imp: NodeId, trait_: DefId, partial: bool, provided: &FastSet<(DefId, String)>) {
+    fn implementation(&mut self, imp: NodeId, trait_: DefId, partial: bool, provided: &FastSet<(DefId, String)>, unsized_self: bool) {
         let ast = self.ast;
         let def = &self.r.defs[trait_.0 as usize];
         if def.kind != DefKind::Trait {
@@ -687,6 +692,10 @@ impl<'s> Check<'_, 's> {
                     Kind::Const => !other.children(m).iter().any(|&c| crate::lower::is_expr(other.kind(c))),
                     _ => !other.children(m).iter().any(|&c| crate::lower::is_type(other.kind(c))),
                 };
+                // An item with `where Self: Sized` is none of an impl for a type that is not (it can never be used).
+                let toks: Vec<&str> = other.tokens_of(m).iter().map(|t| t.0).take_while(|&t| t != "{" && t != "=" && t != ";").collect();
+                let needs_sized = toks.windows(3).any(|w| w == ["Self", ":", "Sized"]);
+                let required = required && !(unsized_self && needs_sized);
                 Some((name, other.kind(m), required))
             })
             .collect();
@@ -696,6 +705,8 @@ impl<'s> Check<'_, 's> {
         // to others.)
         // (What a `default impl` of the trait defines is not missing from the others.)
         let theirs: Vec<_> = theirs.into_iter().map(|t| (t.0, t.1, t.2 && !partial && !provided.contains(&(trait_, t.0.to_string())))).collect();
+        // (A trait that has two items of one name: an impl's items are matched with the first, so the second is missing.)
+        let repeated = theirs.iter().enumerate().any(|(i, t)| t.2 && theirs[..i].iter().any(|u| u.0 == t.0 && u.1 == t.1));
         if opaque(ast, imp) || opaque(other, def.node) || other_opaque {
             return;
         }
@@ -819,7 +830,7 @@ impl<'s> Check<'_, 's> {
                 mine_names.push((last, Kind::Fn));
             }
         }
-        let missing_one = !one_of.is_empty() && !one_of.iter().any(|n| mine.iter().any(|m| m.0 == n.as_str()));
+        let missing_one = repeated || !one_of.is_empty() && !one_of.iter().any(|n| mine.iter().any(|m| m.0 == n.as_str()));
         if missing_one || theirs.iter().any(|t| t.2 && !mine_names.iter().chain(mine.iter()).any(|m| same(t.0, m.0) && m.1 == t.1)) {
             let at = ast.children(imp).iter().copied().find(|&c| !matches!(ast.kind(c), Kind::Attribute | Kind::DocComment)).unwrap_or(imp);
             self.report(at, ErrorKind::MissingMembers);
@@ -829,6 +840,24 @@ impl<'s> Check<'_, 's> {
 
 /// Whether a value of `t` holds one of `of` with no pointer between: the
 /// ADTs on the way there.
+/// Whether `t` is a type without a size: `str`, a slice, a `dyn`, or a struct or tuple ending in one.
+fn unsized_tail(tcx: &TyCtxt, t: Ty, depth: u32) -> bool {
+    if depth > 8 {
+        return false;
+    }
+    match tcx.kind(t) {
+        TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(_) => true,
+        TyKind::Tuple(l) => tcx.tys(l).last().is_some_and(|&x| unsized_tail(tcx, x, depth + 1)),
+        TyKind::Adt(d, l) => {
+            let Some(adt) = tcx.adts.get(&d).filter(|a| a.kind == crate::ty::AdtKind::Struct) else { return false };
+            let Some(f) = adt.variants.first().and_then(|v| v.fields.last()) else { return false };
+            let ft = crate::ty::collect::subst(tcx, f.ty, &tcx.all_params(d), &tcx.tys(l));
+            unsized_tail(tcx, ft, depth + 1)
+        }
+        _ => false,
+    }
+}
+
 fn holds(tcx: &TyCtxt, t: Ty, args: &[Ty], params: &[crate::ty::ParamId], of: DefId, path: &mut Vec<DefId>, seen: &mut FastSet<(DefId, Vec<Ty>)>) -> bool {
     match tcx.kind(t) {
         TyKind::Tuple(l) => tcx.tys(l).iter().any(|&e| holds(tcx, e, args, params, of, path, seen)),
@@ -869,7 +898,7 @@ impl Session {
         let mut out = Vec::new();
         for &k in only {
             for (f, file) in crates[k as usize].files.iter().enumerate() {
-                let mut c = Check { session: self, r, crates, ast: &file.ast, k, f: f as u32, out: Vec::new(), twice: false, fn_twice: false, deleg: 0, around: Vec::new() };
+                let mut c = Check { session: self, r, crates, ast: &file.ast, k, f: f as u32, out: Vec::new(), twice: false, fn_twice: false, deleg: 0, around: Vec::new(), qself: 0 };
                 c.walk(file.ast.root, Kind::Mod, &mut Vec::new(), &[]);
                 out.append(&mut c.out);
             }
@@ -983,7 +1012,7 @@ impl Session {
                 }
             }
         }
-        let check = |k: u32, f: u32| Check { session: self, r, crates, ast: &crates[k as usize].files[f as usize].ast, k, f, out: Vec::new(), twice: false, fn_twice: false, deleg: 0, around: Vec::new() };
+        let check = |k: u32, f: u32| Check { session: self, r, crates, ast: &crates[k as usize].files[f as usize].ast, k, f, out: Vec::new(), twice: false, fn_twice: false, deleg: 0, around: Vec::new(), qself: 0 };
         for i in &tcx.impls {
             let def = &r.defs[i.def.0 as usize];
             if let Some(t) = &i.trait_ref
@@ -993,7 +1022,7 @@ impl Session {
             {
                 let mut c = check(def.krate, def.file);
                 if matches!(c.ast.kind(def.node), Kind::Impl | Kind::Delegation) {
-                    c.implementation(def.node, t.def, is_default(i.def) && partial.contains(&t.def), &provided);
+                    c.implementation(def.node, t.def, is_default(i.def) && partial.contains(&t.def), &provided, unsized_tail(tcx, i.self_ty, 0));
                     out.append(&mut c.out);
                 }
             }

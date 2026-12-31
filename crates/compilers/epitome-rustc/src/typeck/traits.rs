@@ -629,8 +629,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     let params = tcx.all_params(def);
                     tcx.predicates[def.0 as usize].iter().all(|p| {
                         let Pred::Trait(pt, ptr) = p else { return true };
-                        !tcx.traits.get(&ptr.def).is_some_and(|x| x.is_auto)
-                            || !self.auto_fails(subst(tcx, *pt, &params, &args), ptr.def, &mut seen.clone())
+                        let (pt, pa) = (subst(tcx, *pt, &params, &args), tcx.tys(ptr.args).into_iter().map(|x| subst(tcx, x, &params, &args)).collect::<Vec<Ty>>());
+                        if !tcx.traits.get(&ptr.def).is_some_and(|x| x.is_auto) {
+                            // (Another trait: it does not hold where nothing implements it for the type.)
+                            let pt = self.infer.resolve(pt);
+                            return self.infer.var_kind(pt).is_some() || tcx.has_infer(pt) || !matches!(self.select(pt, ptr.def, &pa, 1), Select::No);
+                        }
+                        !self.auto_fails(pt, ptr.def, &mut seen.clone())
                     })
                 });
                 self.rollback(s);
@@ -1109,9 +1114,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// and impl `j` of a trait, in a program whose crate is `k`: their
     /// headers can be made the same, and no `where` clause of either is
     /// certain never to hold.
-    pub(super) fn overlaps(&mut self, i: usize, j: usize, k: u32) -> bool {
+    pub(super) fn overlaps(&mut self, i: usize, j: usize, k: u32, negative: bool) -> bool {
         let tcx = self.tcx;
         let s = self.probe();
+        let limit = [i, j].iter().map(|&x| self.region_limits(tcx.impls[x].def)).max().unwrap_or(0);
         let mut headers = Vec::new();
         let mut preds = Vec::new();
         for x in [i, j] {
@@ -1157,7 +1163,27 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         continue;
                     }
                     let pa: Vec<Ty> = tcx.tys(ptr.args).into_iter().map(|x| subst(tcx, x, params, args)).collect();
-                    if !self.select(pt, ptr.def, &pa, 1).holds() && (self.settled_here(pt, &pa, ptr.def, k) || pa.iter().any(|&a| self.names_local(a, k, 0))) {
+                    // (An auto trait is taken to hold by selection; whether it does is judged by what impls say.)
+                    let alias = self.r.defs[ptr.def.0 as usize].kind == DefKind::TraitAlias;
+                    let holds = if alias {
+                        // (`trait AB = A + B`: all of what it says.)
+                        let aparams = tcx.all_params(ptr.def);
+                        let mut aargs = vec![pt];
+                        aargs.extend(pa.iter().copied());
+                        tcx.predicates[ptr.def.0 as usize].iter().all(|q| match q {
+                            Pred::Trait(qt, qtr) if aparams.len() == aargs.len() => {
+                                let qt = subst(tcx, *qt, &aparams, &aargs);
+                                let qa: Vec<Ty> = tcx.tys(qtr.args).into_iter().map(|x| subst(tcx, x, &aparams, &aargs)).collect();
+                                self.select(qt, qtr.def, &qa, 1).holds()
+                            }
+                            _ => true,
+                        })
+                    } else if tcx.traits.get(&ptr.def).is_some_and(|x| x.is_auto) { !self.auto_fails(pt, ptr.def, &mut Vec::new()) } else { self.select(pt, ptr.def, &pa, 1).holds() };
+                    if !holds && (self.settled_here(pt, &pa, ptr.def, k) || pa.iter().any(|&a| self.names_local(a, k, 0))) {
+                        both = false;
+                    }
+                    // (With `with_negative_coherence`, a negative impl says it does not hold.)
+                    if both && negative && self.negated(pt, &pa, ptr.def, limit) {
                         both = false;
                     }
                 }
@@ -1165,6 +1191,80 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
         self.rollback(s);
         both
+    }
+
+    /// How many region requirements an impl's header and bounds write:
+    /// `'static` and `T: 'a`. Regions are not kept in types, so a negative
+    /// impl that asks more of its regions than an impl it is weighed
+    /// against does is taken not to apply to what that one covers
+    /// (`impl<T> !Foo for &'static T` says nothing of `&'a T`).
+    fn region_limits(&self, def: DefId) -> usize {
+        let d = &self.r.defs[def.0 as usize];
+        let ast = &self.env.crates[d.krate as usize].files[d.file as usize].ast;
+        let text = ast.text(d.node);
+        let head: Vec<char> = text.split('{').next().unwrap_or("").chars().collect();
+        let mut count = 0;
+        for i in 0..head.len() {
+            if head[i] != '\'' || !head.get(i + 1).is_some_and(|c| c.is_alphabetic() || *c == '_') {
+                continue;
+            }
+            let name: String = head[i + 1..].iter().take_while(|c| c.is_alphanumeric() || **c == '_').collect();
+            let before = head[..i].iter().rev().find(|c| !c.is_whitespace());
+            if name == "static" || matches!(before, Some(':' | '+')) {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// Whether some negative impl of `tr` covers `t: tr<args>`, its own
+    /// bounds not certain to fail and asking no more of regions than `limit`.
+    fn negated(&mut self, t: Ty, args: &[Ty], tr: DefId, limit: usize) -> bool {
+        let tcx = self.tcx;
+        let negative = self.index.negative_impls.get(&tr).cloned().unwrap_or_default();
+        for n in negative {
+            let imp = &tcx.impls[n];
+            let Some(ntr) = imp.trait_ref.as_ref() else { continue };
+            if self.region_limits(imp.def) > limit {
+                continue;
+            }
+            let s = self.probe();
+            let params = tcx.all_params(imp.def);
+            let made = self.infer.instantiate(&params);
+            let st = subst(tcx, imp.self_ty, &params, &made);
+            let targs: Vec<Ty> = tcx.tys(ntr.args).into_iter().map(|a| subst(tcx, a, &params, &made)).collect();
+            let header = self.full_trait_args(ntr.def, st, targs);
+            let mut ok = self.infer.unify(st, t);
+            for (x, &y) in header.into_iter().zip(args) {
+                ok = ok && self.infer.unify(x, y);
+            }
+            if ok {
+                for p in &expand_assoc_bounds(tcx, &tcx.predicates[imp.def.0 as usize]) {
+                    if let Pred::Trait(pt, ptr) = p {
+                        let pt = self.infer.resolve(subst(tcx, *pt, &params, &made));
+                        if self.infer.var_kind(pt).is_some() {
+                            continue;
+                        }
+                        let pa: Vec<Ty> = tcx.tys(ptr.args).into_iter().map(|x| subst(tcx, x, &params, &made)).collect();
+                        if matches!(self.select(pt, ptr.def, &pa, 1), Select::No) {
+                            ok = false;
+                        }
+                    }
+                }
+            }
+            self.rollback(s);
+            if ok {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The type written for a constant parameter.
+    fn const_param_type(&self, p: crate::ty::ParamId) -> Option<String> {
+        let (k, f, node) = self.tcx.params[p.0 as usize].at;
+        let ast = &self.env.crates[k as usize].files[f as usize].ast;
+        ast.children(node).iter().copied().find(|&t| crate::lower::is_type(ast.kind(t))).map(|t| ast.text(t).to_string())
     }
 
     /// Whether impl `a` specializes impl `b`: `b`'s header can be made `a`'s
@@ -1197,6 +1297,30 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 if !self.infer.unify(x, y) {
                     ok = false;
                     break;
+                }
+            }
+        }
+        // A constant parameter takes a constant parameter of the same type only
+        // (`impl<const N: i32> Copy for S<N>` is no specialization of one for `S<M>`, `M: usize`).
+        if ok {
+            for (&q, &v) in params.iter().zip(&args) {
+                if !tcx.params[q.0 as usize].is_const {
+                    continue;
+                }
+                let r = self.infer.resolve(v);
+                let pa = match tcx.kind(r) {
+                    TyKind::Param(p) => Some(p),
+                    TyKind::ConstArg(c) => match tcx.const_of(c) {
+                        crate::ty::Const::Param(p) => Some(p),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(pa) = pa
+                    && tcx.params[pa.0 as usize].is_const
+                    && self.const_param_type(pa) != self.const_param_type(q)
+                {
+                    ok = false;
                 }
             }
         }

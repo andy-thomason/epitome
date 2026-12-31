@@ -281,6 +281,26 @@ pub(super) fn projections(tcx: &TyCtxt, env: &Env, t: Ty, out: &mut Vec<(Ty, Def
     }
 }
 
+/// The self types of the associated types in `t` that say `where Self: Sized`: they are for
+/// types with a size only.
+fn sized_projections(tcx: &TyCtxt, env: &Env, t: Ty, out: &mut Vec<Ty>) {
+    let mut each = |l: crate::ty::List| tcx.tys(l).into_iter().for_each(|x| sized_projections(tcx, env, x, out));
+    match tcx.kind(t) {
+        TyKind::Adt(_, l) | TyKind::Tuple(l) => each(l),
+        TyKind::Ref(_, x) | TyKind::Ptr(_, x) | TyKind::Slice(x) | TyKind::Array(x, _) => sized_projections(tcx, env, x, out),
+        TyKind::Projection(a, l) => {
+            each(l);
+            let Some(&first) = tcx.tys(l).first() else { return };
+            let (k, f, node) = env.at_of(a);
+            let toks: Vec<&str> = env.ast(k, f).tokens_of(node).iter().map(|t| t.0).take_while(|&t| t != "=" && t != ";").collect();
+            if env.r.defs[a.0 as usize].kind == DefKind::AssocType && toks.windows(3).any(|w| w == ["Self", ":", "Sized"]) && !unfollowed(tcx, first) {
+                out.push(first);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// A bound an item must satisfy: where it is written, in which item, and
 /// `ty: Trait<args>`.
 struct Bound {
@@ -396,6 +416,10 @@ fn impl_bounds(tcx: &TyCtxt, env: &Env, out: &mut Vec<Bound>) {
         let mut here = 0u32;
         for p in &tcx.predicates[tr.def.0 as usize] {
             let Pred::Trait(t, b) = p else { continue };
+            // (A bound written with the wrong count of arguments, E0107, is no bound to meet.)
+            if tcx.all_params(b.def).len() != 1 + tcx.tys(b.args).len() && tcx.generics[b.def.0 as usize].defaults.iter().all(Option::is_none) {
+                continue;
+            }
             let found = anchor(*t);
             let at = found.unwrap_or(sup_at);
             let targs = tcx.tys(b.args).into_iter().map(s).collect();
@@ -406,6 +430,10 @@ fn impl_bounds(tcx: &TyCtxt, env: &Env, out: &mut Vec<Bound>) {
         }
         for (si, sup) in tcx.traits.get(&tr.def).into_iter().flat_map(|t| &t.supertraits).enumerate() {
             let targs: Vec<Ty> = tcx.tys(sup.args).into_iter().map(s).collect();
+            // (A supertrait written with the wrong count of arguments, E0107, is no bound to meet.)
+            if tcx.all_params(sup.def).len() != 1 + targs.len() && tcx.generics[sup.def.0 as usize].defaults.iter().all(Option::is_none) {
+                continue;
+            }
             if !tcx.predicates[tr.def.0 as usize].iter().any(|p| matches!(p, Pred::Trait(_, b) if b.def == sup.def)) {
                 // (Each supertrait it lacks is an error of its own, at the one place.)
                 let why = if si == 0 { ErrorKind::TraitNotImplemented } else { ErrorKind::TraitAlsoNotImplemented(si as u32) };
@@ -878,7 +906,10 @@ pub(super) fn check_items<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index
                 }
                 bounds.push(Bound { at: (k, f, n), owner: d, ty, tr, args, why: ErrorKind::TraitNotImplemented });
             }
-            let count = violations(tcx, env, d, t) + usize::from(must && (is_unsized(tcx, env, d, t, 0) || open_self(tcx, d, t)));
+            let mut sized_only = Vec::new();
+            sized_projections(tcx, env, t, &mut sized_only);
+            let unsized_given = sized_only.into_iter().filter(|&x| is_unsized(tcx, env, d, x, 0)).count();
+            let count = unsized_given + violations(tcx, env, d, t) + usize::from(must && (is_unsized(tcx, env, d, t, 0) || open_self(tcx, d, t)));
             if count > 0 {
                 // (A field's: said as the size not being known, which a derive's errors do not hide.)
                 let fields = matches!(def.kind, DefKind::Struct | DefKind::Enum | DefKind::Union);

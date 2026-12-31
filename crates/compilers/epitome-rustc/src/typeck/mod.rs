@@ -278,8 +278,8 @@ impl<'a, 's> Solver<'a, 's> {
     /// Whether values of `t` may be copied: unless it is known that they
     /// cannot be. (For deciding what is a move, where a wrong "move" is an
     /// error that is not there, and a wrong "copy" an error missed.)
-    pub(super) fn overlaps(&mut self, i: usize, j: usize, k: u32) -> bool {
-        self.cx.overlaps(i, j, k)
+    pub(super) fn overlaps(&mut self, i: usize, j: usize, k: u32, negative: bool) -> bool {
+        self.cx.overlaps(i, j, k, negative)
     }
 
     pub(super) fn specializes(&mut self, a: usize, b: usize) -> bool {
@@ -1395,12 +1395,23 @@ pub fn quiet_ambiguity(session: &Session, crates: &[ParsedCrate<'_>], only: &[u3
     // written is said once.
     let not_dyn: FastSet<(u32, String, usize)> = diags.iter().filter(|d| matches!(d.code, E0572 | E0616 | E0435)).map(|d| (d.krate, d.file.clone(), d.line)).collect();
     diags.retain(|d| !matches!(d.kind, ErrorKind::TraitNotImplemented | ErrorKind::MismatchedTypes) || !not_dyn.contains(&(d.krate, d.file.clone(), d.line)));
+    // An impl whose trait is named with arguments it cannot have (E0107, E0229) is no impl to
+    // compare with others (E0119), and a trait of the wrong count of arguments has no items to leave out.
+    let wrong_header: Vec<(u32, String, usize, bool)> = diags.iter().filter(|d| matches!(d.code, E0107 | E0229)).map(|d| (d.krate, d.file.clone(), d.line, d.code == E0107)).collect();
+    diags.retain(|d| {
+        !(d.code == E0119 && wrong_header.iter().any(|b| b.0 == d.krate && b.1 == d.file && b.2 == d.line)
+            || d.code == E0046 && wrong_header.iter().any(|b| b.3 && b.0 == d.krate && b.1 == d.file && b.2 == d.line))
+    });
     // Impls that overlap or are not allowed are found before what they leave out is.
     let incoherent: FastSet<u32> = diags.iter().filter(|d| matches!(d.code, E0117 | E0210 | E0119)).map(|d| d.krate).collect();
     diags.retain(|d| d.code != E0046 || !incoherent.contains(&d.krate));
     // (An impl that overlaps is not compared with its trait.)
     let overlapping: FastSet<u32> = diags.iter().filter(|d| d.code == E0119).map(|d| d.krate).collect();
     diags.retain(|d| d.code != E0053 || !overlapping.contains(&d.krate));
+    // (Nor is the type of a constant argument in the header of one of the impls that overlap:
+    // `[(); N]` of `N: u8` is no length, but the impls that conflict are what is said.)
+    let overlap_lines: Vec<(u32, String, usize)> = diags.iter().filter(|d| d.code == E0119).map(|d| (d.krate, d.file.clone(), d.line)).collect();
+    diags.retain(|d| d.kind != ErrorKind::MismatchedTypes || !overlap_lines.iter().any(|b| b.0 == d.krate && b.1 == d.file && b.2.abs_diff(d.line) <= 1));
     // A `_` written in a signature has no size to say is not known.
     let holes: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.code == E0121).map(|d| (d.krate, d.file.clone(), d.line)).collect();
     diags.retain(|d| d.kind != ErrorKind::TraitNotImplemented || !holes.contains(&(d.krate, d.file.clone(), d.line)));
@@ -1471,6 +1482,18 @@ pub fn quiet_ambiguity(session: &Session, crates: &[ParsedCrate<'_>], only: &[u3
     // said instead of its bounds.
     let counted: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.code == E0107).map(|d| (d.krate, d.file.clone(), d.line)).collect();
     diags.retain(|d| d.code != E0747 || !counted.contains(&(d.krate, d.file.clone(), d.line)));
+    // (An opaque type or a bound of the wrong count of arguments has nothing to be implemented for: `-> impl Trait<(), i32>`.)
+    // (Of an item's header only: a call's own arguments are still judged.)
+    diags.retain(|d| {
+        d.kind != ErrorKind::TraitNotImplemented
+            || !counted.contains(&(d.krate, d.file.clone(), d.line))
+            || !std::fs::read_to_string(&d.file).is_ok_and(|t| {
+                t.lines().nth(d.line.saturating_sub(1)).is_some_and(|l| {
+                    let l = l.trim_start().trim_start_matches("pub ").trim_start_matches("const ").trim_start_matches("unsafe ");
+                    l.starts_with("fn ") || l.starts_with("impl") || l.starts_with("struct ") || l.starts_with("trait ")
+                })
+            })
+    });
     // (A path with the wrong number of arguments is an error type: what is passed to it is not mismatched.)
     diags.retain(|d| d.kind != ErrorKind::MismatchedTypes || !counted.contains(&(d.krate, d.file.clone(), d.line)));
     // (A parameter said twice is not unconstrained, and a bare trait is no function.)

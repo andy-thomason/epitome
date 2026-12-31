@@ -16,7 +16,7 @@ pub fn wanted(args: &[String]) -> bool {
 }
 
 pub fn main(args: Vec<String>) -> ExitCode {
-    let (mut typeck, mut borrowck, mut verbose, mut expect) = (false, false, false, false);
+    let (mut typeck, mut borrowck, mut verbose, mut expect, mut check_pass) = (false, false, false, false, false);
     // (rustc's tests are 2015 unless they say otherwise.)
     let mut edition = Edition::E2015;
     let mut jobs: Option<usize> = None;
@@ -29,6 +29,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
             "--batch" | "--std" => {}
             "--typeck" => typeck = true,
             "--borrowck" => borrowck = true,
+            "--check-pass" => check_pass = true,
             "--verbose" | "-v" => verbose = true,
             "--expect" => expect = true,
             "--edition" => edition = it.next().and_then(|e| Edition::parse(&e)).unwrap_or(edition),
@@ -46,7 +47,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
             _ => inputs.push(a),
         }
     }
-    let want = if borrowck && !typeck { Want::Borrowck } else { Want::Typeck };
+    let want = if check_pass { Want::Pass } else if borrowck && !typeck { Want::Borrowck } else { Want::Typeck };
     let o = BatchOptions { want, borrowck: borrowck && typeck, edition, expect, verbose };
     let library = std::env::var_os("EPITOME_RUST_LIBRARY")
         .map(PathBuf::from)
@@ -125,7 +126,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
 /// The flags a child gets.
 fn child_flags(o: &BatchOptions, want: Want) -> Vec<String> {
     let mut f = Vec::new();
-    f.push(if want == Want::Borrowck { "--borrowck" } else { "--typeck" }.into());
+    f.push(match want { Want::Pass => "--check-pass", Want::Borrowck => "--borrowck", _ => "--typeck" }.into());
     if o.borrowck {
         f.push("--borrowck".into());
     }

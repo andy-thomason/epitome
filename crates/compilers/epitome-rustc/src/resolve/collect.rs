@@ -48,6 +48,7 @@ pub(super) fn collect<'s>(session: &Session, crates: &[ParsedCrate<'s>]) -> Reso
         macro_bodies: Vec::new(),
         dup_names: Default::default(),
         opaque_bodies: Vec::new(),
+        macro_externs: Vec::new(),
         crate_namespaces: Vec::new(),
         builtin_texts,
         proc_hygiene,
@@ -425,6 +426,11 @@ impl<'c, 'r, 's> Collector<'c, 'r, 's> {
                     let root = self.r.roots[t];
                     let def = self.r.modules[root.0 as usize].def.unwrap();
                     self.r.bind(m, bound, Ns::Type, Res::Def(def), vis);
+                    // (Written in the body of a macro 2.0: not in the extern prelude.)
+                    if let Some(t) = self.ast.tokens_of(item).iter().find(|t| t.0 == "crate") {
+                        let p = t.0.as_ptr() as usize;
+                        self.r.macro_externs.push((self.krate, bound.to_string(), p));
+                    }
                 } else if bound != name {
                     // A proc-macro library renamed.
                     let libs = &mut self.r.crate_proc_macros[self.krate as usize];

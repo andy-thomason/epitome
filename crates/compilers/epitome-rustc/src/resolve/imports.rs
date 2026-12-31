@@ -65,6 +65,10 @@ impl<'s> Resolver<'s> {
         if let Some(b) = self.modules[root.0 as usize].names.get(&(name, Ns::Type))
             && let Res::Def(d) = b.res
             && self.defs[d.0 as usize].parent.is_none()
+            && !self.macro_externs.iter().any(|(k, n, p)| *k == krate && n == name && {
+                let i = self.opaque_bodies.partition_point(|r| r.0 <= *p);
+                i.checked_sub(1).is_some_and(|j| *p < self.opaque_bodies[j].1)
+            })
         {
             return self.defs[d.0 as usize].module;
         }

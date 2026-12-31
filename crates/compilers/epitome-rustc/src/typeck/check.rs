@@ -4321,6 +4321,17 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 return bool_;
             }
             "=" => {
+                // `a * b = c` (a missing `;`): the operands are checked, not the operator.
+                if self.ast.kind(kids[0]) == Kind::Binary && self.ast.children(kids[0]).len() == 3 && self.ast.kind(self.ast.children(kids[0])[0]) == Kind::Call {
+                    let l = self.ast.children(kids[0]).to_vec();
+                    let lt = self.expr(l[0], None);
+                    if self.infer.shallow(lt) == self.unit() {
+                        self.expr(l[2], None);
+                        self.expr(kids[2], None);
+                        self.err(kids[1], ErrorKind::NotAssignable);
+                        return self.unit();
+                    }
+                }
                 let a = self.expr(kids[0], None);
                 if !self.assignable(kids[0]) {
                     self.expr(kids[2], None);

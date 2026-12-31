@@ -32,7 +32,7 @@ pub(crate) struct Target {
 /// None of these can panic. `None` for any other, which is run.
 fn direct(r: &Resolver, tcx: &TyCtxt, crates: &[ParsedCrate], lcx: &crate::layout::LayoutCx, t: &Target) -> Option<image::Image> {
     let ptr = lcx.target.ptr_size as usize;
-    let image = |bytes: Vec<u8>| Some(image::Image { allocs: vec![image::Alloc { bytes, ptrs: Vec::new() }] });
+    let image = |bytes: Vec<u8>| Some(image::Image { allocs: vec![image::Alloc { bytes, init: Vec::new(), align: 0, ptrs: Vec::new() }] });
     let word = |v: u64| v.to_le_bytes()[..ptr].to_vec();
     if let Some((d, l)) = t.of
         && r.def_path(d).starts_with("core::mem::SizedTypeProperties::")
@@ -251,8 +251,129 @@ impl Session {
             got.unwrap_or(MonoItems { items: Vec::new(), uses: 0, unresolved: Vec::new() })
         };
         let mut diags = self.evaluate_constants(crates, r, tcx, &index, res, &mono, super::Target::host(), &only);
-        diags.extend(self.length_mismatches(crates, r, tcx, &index, res, &only));
+        let mismatches = self.length_mismatches(crates, r, tcx, &index, res, &only);
+        // (A value of the wrong length is told by its type, not its contents.)
+        diags.extend(self.static_self_access(crates, r, tcx, &index, &only));
+        diags.retain(|d| !(d.code == Code::E0080 && mismatches.iter().any(|m| m.file == d.file && m.line == d.line)));
+        diags.extend(mismatches);
         diags
+    }
+
+    /// A static whose initialiser reads (or writes through) itself, or
+    /// assigns to a static: errors in evaluation whatever it computes.
+    fn static_self_access(&self, crates: &[ParsedCrate], r: &Resolver, tcx: &TyCtxt, index: &Index, only: &[u32]) -> Vec<Diagnostic> {
+        let mut out = Vec::new();
+        let lcx = crate::layout::LayoutCx::new(tcx, r, crates, index, crate::layout::TargetData { ptr_size: 8 });
+        for (i, def) in r.defs.iter().enumerate() {
+            if !matches!(def.kind, DefKind::Static | DefKind::Const) || !only.contains(&def.krate) {
+                continue;
+            }
+            let ast = &crates[def.krate as usize].files[def.file as usize].ast;
+            let Some(init) = ast.children(def.node).iter().rev().copied().find(|&x| super::pat::is_expr(ast.kind(x))) else { continue };
+            // (Its type being too big is said once, at the item.)
+            let huge_type = tcx.type_of(DefId(i as u32)).and_then(|t| lcx.layout_of(t).ok()).is_some_and(|l| l.size >= 1 << 47);
+            // A dereference of an integer written as an address.
+            {
+                let mut st = vec![(init, Kind::Block)];
+                while let Some((n, parent)) = st.pop() {
+                    let kind = ast.kind(n);
+                    if matches!(kind, Kind::Fn | Kind::Closure) {
+                        continue;
+                    }
+                    let kids: Vec<NodeId> = ast.children(n).iter().copied().collect();
+                    // An array of bytes too big to make.
+                    if kind == Kind::ArrayRepeat
+                        && !huge_type
+                        && kids.len() == 2
+                        && ast.kind(kids[0]) == Kind::Literal
+                        && lcx.eval(def.krate, def.file, kids[1], &Default::default()).and_then(|v| v.int()).is_some_and(|n| n >= (1 << 47) - 1 || n < 0)
+                    {
+                        out.push(self.diagnostic_at(ast, n, def.krate, ErrorKind::ConstPanic("tried to allocate more memory than available to compiler".into())));
+                    }
+                    if kind == Kind::Unary && parent != Kind::Borrow && kids.len() == 2 && ast.text(kids[0]).trim() == "*" {
+                        let mut o = kids[1];
+                        while ast.kind(o) == Kind::Paren && ast.children(o).len() == 1 {
+                            o = ast.children(o)[0];
+                        }
+                        let ok = ast.kind(o) == Kind::Cast && {
+                            let c: Vec<NodeId> = ast.children(o).iter().copied().collect();
+                            c.len() == 2 && ast.kind(c[0]) == Kind::Literal && ast.text(c[1]).trim_start().starts_with('*') && crate::consteval::literal(ast.token(c[0]).0).is_some()
+                        };
+                        if ok {
+                            out.push(self.diagnostic_at(ast, n, def.krate, ErrorKind::ConstPanic("memory access failed: dangling pointer".into())));
+                        }
+                    }
+                    st.extend(kids.into_iter().map(|c| (c, kind)));
+                }
+            }
+            if def.kind != DefKind::Static {
+                continue;
+            }
+            let mut stack = vec![(init, Kind::Block, false)];
+            while let Some((n, parent, lhs)) = stack.pop() {
+                let kind = ast.kind(n);
+                if matches!(kind, Kind::Fn | Kind::Closure) {
+                    continue;
+                }
+                let kids: Vec<NodeId> = ast.children(n).iter().copied().collect();
+                if kind == Kind::PathExpr
+                    && let Some(&p) = kids.first()
+                    && let Some(crate::resolve::Res::Def(d)) = r.res_of(def.krate as usize, def.file as usize, p)
+                    && r.defs[d.0 as usize].kind == DefKind::Static
+                {
+                    let own = d.0 as usize == i;
+                    let why = if lhs && !own {
+                        Some("modifying a static's initial value from another static's initializer")
+                    } else if own && parent != Kind::Borrow {
+                        Some("encountered static that tried to access itself during initialization")
+                    } else {
+                        None
+                    };
+                    if let Some(why) = why {
+                        out.push(self.diagnostic_at(ast, n, def.krate, ErrorKind::ConstPanic(why.to_string())));
+                    }
+                }
+                let assign = kind == Kind::Binary && kids.len() == 3 && ast.text(kids[1]).trim() == "=";
+                for (j, &c) in kids.iter().enumerate() {
+                    stack.push((c, kind, assign && j == 0));
+                }
+            }
+        }
+        // Arrays too big to make in an array length or a `const { }` block.
+        for &k in only {
+            for (f, file) in crates[k as usize].files.iter().enumerate() {
+                let ast = &file.ast;
+                let mut roots = Vec::new();
+                for i in 0..ast.nodes.len() as u32 {
+                    let n = NodeId(i);
+                    match ast.kind(n) {
+                        Kind::ConstBlock => roots.push(n),
+                        Kind::ArrayType if ast.children(n).len() == 2 => roots.push(ast.children(n)[1]),
+                        _ => {}
+                    }
+                }
+                for root in roots {
+                    let mut st = vec![root];
+                    while let Some(n) = st.pop() {
+                        if ast.kind(n) == Kind::Fn {
+                            continue;
+                        }
+                        let kids: Vec<NodeId> = ast.children(n).iter().copied().collect();
+                        if ast.kind(n) == Kind::ArrayRepeat
+                            && kids.len() == 2
+                            && ast.kind(kids[0]) == Kind::Literal
+                            && lcx.eval(k, f as u32, kids[1], &Default::default()).and_then(|v| v.int()).is_some_and(|n| n >= (1 << 47) - 1 || n < 0)
+                        {
+                            out.push(self.diagnostic_at(ast, n, k, ErrorKind::ConstPanic("values of the type are too big for the target architecture".into())));
+                        }
+                        st.extend(kids);
+                    }
+                }
+            }
+        }
+        out.sort_by(|a, b| (a.krate, &a.file, a.line, a.col).cmp(&(b.krate, &b.file, b.line, b.col)));
+        out.dedup();
+        out
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -269,6 +390,7 @@ impl Session {
     ) -> Vec<Diagnostic> {
         let usize_ty = tcx.mk(TyKind::Uint(UintTy::Usize));
         let mut diags = Vec::new();
+        let mut per_instance = Vec::new();
         // A constant may depend on the size of a future (`size_of`), which is
         // known once the bodies of the futures are lowered: do that first.
         if Session::has_futures(tcx, crates, mono) {
@@ -302,6 +424,8 @@ impl Session {
                         let v = img.allocs[0].bytes.iter().rev().fold(0u128, |v, &b| v << 8 | b as u128);
                         tcx.evaluated.lock().unwrap().insert((t.k, t.f, t.init), v);
                     }
+                    // (A length that is a constant, which says its own error.)
+                    Err(image::Stop::Panic(..)) if crates[t.k as usize].files[t.f as usize].ast.kind(t.init) == Kind::PathExpr => {}
                     Err(image::Stop::Panic(why, at)) if !res.errors.iter().any(|e| e.0 == t.k && e.3.code().is_some()) => diags.push(self.const_error(crates, &t, why, at)),
                     Err(image::Stop::Panic(..)) => {}
                     Err(image::Stop::Unsupported) => rest.push(t),
@@ -338,6 +462,24 @@ impl Session {
             self.typeck_owners(crates, r, tcx, index, &items.iter().map(|c| c.1).collect::<Vec<_>>(), res);
             // Not those with something wrong in them.
             items.retain(|(_, d, t)| !spoilt(crates, res, t.k, t.f, r.defs[d.0 as usize].node));
+            // A value too big to be made at compile time.
+            items.retain(|(_, d, t)| {
+                if !only.contains(&r.defs[d.0 as usize].krate) {
+                    return true;
+                }
+                // (Or the type of what it refers to.)
+                let mut pointee = t.ty;
+                while let TyKind::Ref(_, x) | TyKind::Slice(x) = tcx.kind(pointee) {
+                    pointee = x;
+                }
+                match lcx.layout_of(pointee) {
+                    Ok(l) if l.size >= 1 << 47 => {
+                        diags.push(self.const_error(crates, t, "values of the type are too big for the target architecture".into(), None));
+                        false
+                    }
+                    _ => true,
+                }
+            });
             // Those plain enough to read off need no lowering.
             items.retain(|(item, _, t)| {
                 let Some(img) = direct(r, tcx, crates, &lcx, t) else { return true };
@@ -389,13 +531,34 @@ impl Session {
             let secondaries: Vec<bool> = (0..items.len()).map(secondary).collect();
             for (i, ((item, d, t), o)) in items.into_iter().zip(outcomes).enumerate() {
                 match o {
+                    Ok(img) if only.contains(&r.defs[d.0 as usize].krate) && !crates[t.k as usize].files[t.f as usize].ast.tokens_of(t.init).iter().any(|x| x.0 == "return") && let Some(why) = super::validity::validate(&lcx, &img, t.ty) => {
+                        let mut e = self.const_error(crates, &t, why.clone(), None);
+                        // A reference made by `&*p` of a null or dangling `p`
+                        // is told where it is made.
+                        let ast = &crates[t.k as usize].files[t.f as usize].ast;
+                        let mut tail = t.init;
+                        while matches!(ast.kind(tail), Kind::Block | Kind::Paren) {
+                            match ast.children(tail).iter().rev().copied().find(|&c| !matches!(ast.kind(c), Kind::Keyword | Kind::Attribute)) {
+                                Some(c) => tail = c,
+                                None => break,
+                            }
+                        }
+                        if ast.kind(tail) == Kind::Borrow && (why.contains("null reference") || why.contains("dangling reference")) && ast.children(tail).iter().any(|&c| ast.kind(c) == Kind::Unary && ast.text(ast.children(c)[0]).trim() == "*") {
+                            e = self.diagnostic_at(ast, tail, t.k, ErrorKind::ConstPanic(why));
+                        }
+                        diags.push(e);
+                    }
                     Ok(img) => {
                         if let Item::Const(d, l) = item {
                             tcx.const_images.lock().unwrap().insert((d, l), std::sync::Arc::new(img));
                         }
                     }
                     Err(image::Stop::Panic(..)) if secondaries[i] => {}
-                    Err(image::Stop::Panic(why, at)) if only.contains(&r.defs[d.0 as usize].krate) => diags.push(self.const_error(crates, &t, why, at)),
+                    Err(image::Stop::Panic(why, at)) if only.contains(&r.defs[d.0 as usize].krate) => {
+                        // (One for each instance of a generic constant.)
+                        let e = self.const_error(crates, &t, why, at);
+                        if tcx.all_params(d).is_empty() { diags.push(e) } else { per_instance.push(e) }
+                    }
                     Err(_) => {}
                 }
             }
@@ -444,6 +607,8 @@ impl Session {
         }
         diags.sort_by(|a, b| (a.krate, &a.file, a.line, a.col).cmp(&(b.krate, &b.file, b.line, b.col)));
         diags.dedup();
+        diags.extend(per_instance);
+        diags.sort_by(|a, b| (a.krate, &a.file, a.line, a.col).cmp(&(b.krate, &b.file, b.line, b.col)));
         diags
     }
 

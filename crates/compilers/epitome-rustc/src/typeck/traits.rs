@@ -203,7 +203,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
     }
 
     /// The predicates a `dyn` or `impl Trait` type `t` brings.
-    fn type_bounds(&self, t: Ty) -> Vec<Pred> {
+    pub(super) fn type_bounds(&self, t: Ty) -> Vec<Pred> {
         let tcx = self.tcx;
         let mut out = Vec::new();
         match tcx.kind(t) {
@@ -302,6 +302,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
         if let Pred::Projection(_, a, l, t) = &pred {
             self.pending.push((*a, *l, *t));
+            if let Some(c) = self.cur_expr { self.pending_at.entry(*t).or_insert(c); }
         }
         self.obligations.push(pred);
     }
@@ -530,6 +531,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// as far as type checking cares): `Sized` and its kin, `Tuple` for
     /// tuples, auto traits, and `Copy`/`Clone` for closures and function
     /// items and pointers.
+    pub(super) fn is_builtin_marker_pub(&self, tr: DefId, t: Ty) -> bool {
+        self.is_builtin_marker(tr, t)
+    }
+
     fn is_builtin_marker(&self, tr: DefId, t: Ty) -> bool {
         let tcx = self.tcx;
         let is = |name: &str| tcx.lang.get(name) == Some(&tr);
@@ -657,6 +662,26 @@ impl<'a, 's> FnCtxt<'a, 's> {
             TyKind::Closure(c, _, _) | TyKind::AsyncBlock(c, _, _) if self.closures.contains(&c) => self.captured_types(c),
             // One of another body: what it was found to hold.
             TyKind::Closure(c, _, _) | TyKind::AsyncBlock(c, _, _) if self.foreign_captured.contains_key(&c) => self.foreign_captured[&c].clone(),
+            // The `impl Trait` an `async fn` or `-> impl Trait` of a trait gives, for a type that is a parameter: only its bounds are known.
+            TyKind::Opaque(o, l)
+                if self.r.defs[tcx.opaque(o).owner.0 as usize].kind == crate::resolve::DefKind::AssocFn
+                    && self.trait_of(tcx.opaque(o).owner).is_some()
+                    && tcx.tys(l).first().is_some_and(|&x| matches!(tcx.kind(self.infer.shallow(x)), TyKind::Param(_))) =>
+            {
+                return !self.assumed(t, tr, &[]) && !self.type_bounds(t).iter().any(|p| matches!(p, Pred::Trait(_, b) if b.def == tr));
+            }
+            // The future of a trait's `async fn`, for a type that is a parameter: nothing says what it holds.
+            TyKind::AsyncBlock(c, _, l)
+                if !self.closures.contains(&c)
+                    && !self.foreign_captured.contains_key(&c)
+                    && tcx.tys(l).first().is_some_and(|&x| matches!(tcx.kind(self.infer.shallow(x)), TyKind::Param(_)))
+                    && {
+                        let (k, f, node) = tcx.closure_at(c);
+                        self.r.defs.iter().enumerate().any(|(i, d)| d.krate == k && d.file == f && d.node == node && d.kind == crate::resolve::DefKind::AssocFn && self.trait_of(DefId(i as u32)).is_some())
+                    } =>
+            {
+                return !self.assumed(t, tr, &[]);
+            }
             // An associated type of a parameter, that nothing says has it.
             TyKind::Projection(_, l) if tcx.tys(l).first().is_some_and(|&x| matches!(tcx.kind(self.infer.shallow(x)), TyKind::Param(_))) => return !self.assumed(t, tr, &[]),
             _ => return false,
@@ -666,7 +691,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
 
     /// What the closure `c`, written in this body, holds: of each variable
     /// it uses whole, the value, or a reference to it.
-    fn captured_types(&mut self, c: crate::ty::ClosureId) -> Vec<Ty> {
+    pub(super) fn captured_types(&mut self, c: crate::ty::ClosureId) -> Vec<Ty> {
         let captures = self.captures(c);
         captures
             .into_iter()
@@ -828,6 +853,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // implement the `AsyncFn` traits, with that future as what a call
         // gives (`async || {}`).
         if ["async_fn", "async_fn_mut", "async_fn_once"].iter().any(|l| tcx.lang.get(l) == Some(&tr)) {
+            if self.not_plainly_callable(t) {
+                return Select::No;
+            }
             let sig = match tcx.kind(t) {
                 TyKind::FnDef(d, l) => self.callable_sig(d, l),
                 TyKind::FnPtr(s) | TyKind::Closure(_, s, _) => {
@@ -1776,6 +1804,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
         let v = self.infer.fresh();
         self.pending.push((assoc, tcx.list(args.to_vec()), v));
+        if let Some(c) = self.cur_expr { self.pending_at.entry(v).or_insert(c); }
         self.obligations.push(Pred::Projection(args[0], assoc, tcx.list(args.to_vec()), v));
         v
     }
@@ -2075,6 +2104,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let mut i = 0;
         while i < self.pending.len() {
             let (a, l, v) = self.pending[i];
+            let origin = self.pending_at.get(&v).copied();
             let args: Vec<Ty> = tcx.tys(l).into_iter().map(|x| self.infer.shallow(x)).collect();
             // A variable is known only by its obligations (an `impl
             // FnMut` result's, say): not from this one itself.
@@ -2116,7 +2146,21 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     let ntr = self.trait_of(a).map_or(usize::MAX, |tr| tcx.all_params(tr).len());
                     let own_only = ntr < args.len() && !args[..ntr].iter().any(|&x| tcx.has_infer(self.infer.resolve(x)));
                     if rigid && (!tcx.has_infer(p) || own_only) && !tcx.has_error(p) {
-                        self.infer.unify(p, v);
+                        if !self.infer.unify(p, v)
+                            && let Some(at) = origin.or(self.cur_expr)
+                        {
+                            let rv = self.infer.resolve(v);
+                            if !tcx.has_infer(rv) && !tcx.has_error(rv) && !tcx.has_infer(p) && !matches!(tcx.kind(rv), TyKind::Projection(..))
+                                && matches!(tcx.kind(self.infer.shallow(args[0])), TyKind::Param(_))
+                                && self.trait_of(a).is_some_and(|tr| {
+                                    let n = tcx.all_params(tr).len();
+                                    let rest: Vec<Ty> = args[1..n.min(args.len())].to_vec();
+                                    self.select(args[0], tr, &rest, 1).holds()
+                                })
+                            {
+                                self.err(at, crate::error::ErrorKind::MismatchedTypes);
+                            }
+                        }
                         self.pending.swap_remove(i);
                     } else {
                         i += 1;
@@ -2378,6 +2422,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
             let picked = self.select(self_ty, tr, &targs, 0);
                 self.where_depth = saved_depth;
             match picked {
+                // A closure is `Clone` by a builtin impl whatever it holds: the method is
+                // found and the bound on what it captured is what fails.
+                Select::No
+                    if tcx.lang.get("clone") == Some(&tr)
+                        && matches!(tcx.kind(self.infer.shallow(self_ty)), TyKind::Closure(..)) =>
+                {
+                    self.pending_traits.push((self_ty, tr, tcx.list(targs.clone())));
+                }
                 Select::No => {
                     self.rollback(s);
                     continue;
@@ -2430,6 +2482,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
     pub(super) fn has_self(&self, item: DefId) -> bool {
         let def = &self.r.defs[item.0 as usize];
         let ast = &self.env.crates[def.krate as usize].files[def.file as usize].ast;
+        // A `reuse` with a block takes the block's value for the target's first argument: a method of the impl.
+        if ast.kind(def.node) == crate::ast::Kind::Delegation {
+            return ast.child(def.node, crate::ast::Kind::Block).is_some() && self.tcx.fn_sig[item.0 as usize].is_some_and(|s| !self.tcx.tys(self.tcx.sig_of(s).inputs).is_empty());
+        }
         ast.child(def.node, crate::ast::Kind::Params).is_some_and(|p| ast.child(p, crate::ast::Kind::SelfParam).is_some())
     }
 
@@ -2457,7 +2513,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 continue;
             }
             match self.r.defs[item.0 as usize].kind {
-                DefKind::AssocFn => return Some(self.mk(TyKind::FnDef(item, tcx.list(args)))),
+                DefKind::AssocFn => {
+                    self.const_uses.push((n, item, args.clone()));
+                    return Some(self.mk(TyKind::FnDef(item, tcx.list(args))));
+                }
                 DefKind::AssocConst => {
                     if let Some(ct) = tcx.type_of(item) {
                         self.consts.push((n, item, args.clone()));

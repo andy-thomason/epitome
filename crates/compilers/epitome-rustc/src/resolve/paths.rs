@@ -639,7 +639,9 @@ impl<'w, 's> Walker<'w, 's> {
             for p in params {
                 if let Some(name) = self.ast.child(p, Kind::Name) {
                     let name = self.ast.token(name).ident_name();
-                    if self.ast.kind(p) == Kind::ConstParam {
+                    // (`for<const C: usize>` is parsed as a type parameter with `const` before it.)
+                    let constant = self.ast.children(p).iter().any(|&x| self.ast.kind(x) == Kind::Keyword && self.ast.token(x).0 == "const");
+                    if self.ast.kind(p) == Kind::ConstParam || constant {
                         self.rib().values.push((name, ANY_CTX, Res::Generic(p)));
                     } else {
                         self.rib().types.push((name, Res::Generic(p)));

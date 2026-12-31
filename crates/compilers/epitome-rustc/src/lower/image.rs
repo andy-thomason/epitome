@@ -44,6 +44,10 @@ struct Mem {
     /// The global it is the copy of, if any.
     global: Option<GlobalId>,
     writable: bool,
+    /// Which bytes have been written.
+    init: Vec<bool>,
+    /// Its alignment, if known (0 if not).
+    align: u64,
 }
 
 /// What a run leaves: the value, and the memory it points to that is not
@@ -57,6 +61,10 @@ pub(crate) struct Image {
 /// address, what it is the address of and an addend.
 pub(crate) struct Alloc {
     pub bytes: Vec<u8>,
+    /// Which bytes were written (empty: all).
+    pub init: Vec<bool>,
+    /// Its alignment, if known (0 if not).
+    pub align: u64,
     pub ptrs: Vec<(u64, Ref, i64)>,
 }
 
@@ -82,6 +90,8 @@ struct Run<'m> {
     /// What the run panicked with, if it did.
     panic: Option<String>,
     at: Option<(u64, u32, u32)>,
+    /// Where the calls in progress are, by depth.
+    sites: Vec<(usize, (u64, u32, u32))>,
 }
 
 /// Why a run gave no value.
@@ -116,12 +126,18 @@ pub(crate) fn run(m: &Module, job: Job) -> Result<Image, Stop> {
         return Err(Stop::Unsupported);
     }
     let dl = DataLayout::parse(&String::from_utf8_lossy(m.data_layout.as_deref().unwrap_or_default())).map_err(|_| Stop::Unsupported)?;
-    let mut r = Run { m, dl, mems: Vec::new(), globals: BTreeMap::new(), target: job.target, pending: job.pending, steps: 0, depth: 0, panic: None, at: None };
+    let mut r = Run { m, dl, mems: Vec::new(), globals: BTreeMap::new(), target: job.target, pending: job.pending, steps: 0, depth: 0, panic: None, at: None, sites: Vec::new() };
     let t = r.mems.len();
-    r.mems.push(Mem { bytes: vec![0; job.size as usize], ptrs: BTreeMap::new(), global: Some(job.target), writable: true });
+    r.mems.push(Mem { bytes: vec![0; job.size as usize], ptrs: BTreeMap::new(), global: Some(job.target), writable: true, init: vec![false; job.size as usize], align: 0 });
     r.globals.insert(job.target, t);
     if r.call(job.init, Vec::new()).is_none() {
-        let at = r.at;
+        // An error in what the program's own code calls is where its
+        // outermost call is, unless it says where itself, in that file.
+        let at = match (r.at, r.sites.first()) {
+            (Some(a), Some(s)) if a.0 == s.1.0 => Some(a),
+            (_, Some(s)) => Some(s.1),
+            (a, None) => a,
+        };
         return Err(r.panic.take().map_or(Stop::Unsupported, |why| Stop::Panic(why, at)));
     }
     r.export(t, job.portable).ok_or(Stop::Unsupported)
@@ -154,7 +170,7 @@ impl Run<'_> {
                 };
                 ptrs.push((off, to, add));
             }
-            allocs.push(Alloc { bytes: mem.bytes.clone(), ptrs });
+            allocs.push(Alloc { bytes: mem.bytes.clone(), init: mem.init.clone(), align: mem.align, ptrs });
         }
         Some(Image { allocs })
     }
@@ -305,7 +321,7 @@ impl<'m> Run<'m> {
         }
         let GlobalKind::Variable(v) = &self.m.global(g).kind else { return Some(Base::Global(g)) };
         let size = self.size(v.ty).filter(|&s| s <= LARGEST)? as usize;
-        let mut mem = Mem { bytes: vec![0; size], ptrs: BTreeMap::new(), global: Some(g), writable: false };
+        let mut mem = Mem { bytes: vec![0; size], ptrs: BTreeMap::new(), global: Some(g), writable: false, init: vec![true; size], align: v.align.unwrap_or(0) };
         if let Some(c) = v.init {
             self.serialize(c, &mut mem, 0)?;
         } else {
@@ -321,7 +337,14 @@ impl<'m> Run<'m> {
     fn serialize(&mut self, c: ConstId, mem: &mut Mem, off: u64) -> Option<()> {
         let k = self.m.consts.get(c).clone();
         match &k.kind {
-            ConstKind::Zero | ConstKind::Undef | ConstKind::Poison | ConstKind::Null => Some(()),
+            ConstKind::Undef | ConstKind::Poison => {
+                let n = self.size(k.ty).unwrap_or(0) as usize;
+                for i in off as usize..(off as usize + n).min(mem.init.len()) {
+                    mem.init[i] = false;
+                }
+                Some(())
+            }
+            ConstKind::Zero | ConstKind::Null => Some(()),
             ConstKind::Int(a) => {
                 let n = self.store_size(k.ty)? as usize;
                 let mut v: u128 = 0;
@@ -428,24 +451,141 @@ impl<'m> Run<'m> {
             _ => None,
         };
         let first = int(idx.first()?)?;
-        off += first.checked_mul(self.size(source_ty)? as i64)?;
+        off = off.wrapping_add(first.wrapping_mul(self.size(source_ty)? as i64));
         let mut t = source_ty;
         for i in &idx[1..] {
             let i = int(i)?;
             match self.ty(t).clone() {
                 Type::Array { elem, .. } | Type::Vector { elem, .. } => {
-                    off += i * self.size(elem)? as i64;
+                    off = off.wrapping_add(i.wrapping_mul(self.size(elem)? as i64));
                     t = elem;
                 }
                 Type::Struct { packed, fields } => {
                     let sl = self.dl.struct_layout(&self.m.types, &fields, packed)?;
-                    off += *sl.offsets.get(i as usize)? as i64;
+                    off = off.wrapping_add(*sl.offsets.get(i as usize)? as i64);
                     t = fields[i as usize];
                 }
                 _ => return None,
             }
         }
         Some(V::Ptr(b, off))
+    }
+
+    /// Why a pointer intrinsic (`offset`, `offset_from`) on `args` is
+    /// undefined behaviour, if it is.
+    fn ptr_check(&self, op: &str, args: &[V]) -> Option<String> {
+        let len = |b: Base| match b {
+            Base::Mem(i) => Some(self.mems[i].bytes.len() as i128),
+            Base::Global(_) => None,
+        };
+        if op == "site" {
+            return None;
+        }
+        // Whether `n` bytes at `p` can be accessed (and, `init`, read as integers).
+        let access = |p: &V, n: u128, init: bool| -> Option<String> {
+            if n == 0 {
+                return None;
+            }
+            match *p {
+                V::Ptr(None, a) => Some(if a == 0 {
+                    format!("memory access failed: attempting to access {n} bytes, but got null pointer")
+                } else {
+                    format!("memory access failed: attempting to access {n} bytes, but got {a:#x}[noalloc] which is a dangling pointer (it has no provenance)")
+                }),
+                V::Ptr(Some(Base::Mem(i)), off) => {
+                    let mem = &self.mems[i];
+                    if off < 0 || off as u128 + n > mem.bytes.len() as u128 {
+                        return Some(format!("memory access failed: attempting to access {n} bytes, but got a pointer which is beyond the end of the allocation of size {} bytes", mem.bytes.len()));
+                    }
+                    let (a, b) = (off as usize, off as usize + n as usize);
+                    if init {
+                        if mem.init[a..b].iter().any(|&x| !x) {
+                            return Some(format!("reading memory at ALLOC[{a:#x}..{b:#x}], but memory is uninitialized at [{a:#x}..{b:#x}], and this operation requires initialized memory"));
+                        }
+                        if mem.ptrs.range(a.saturating_sub(7) as u64..b as u64).next().is_some() {
+                            return Some("unable to turn pointer into integer".into());
+                        }
+                    }
+                    None
+                }
+                _ => None,
+            }
+        };
+        if let Some(name) = op.strip_prefix("copy.").or_else(|| op.strip_prefix("write.")) {
+            let (dst, src, V::Int(count), V::Int(size)) = (args.first()?, args.get(1)?, args.get(2)?, args.get(3)?) else { return None };
+            let total = count.checked_mul(*size).filter(|&t| t <= i64::MAX as u128);
+            let Some(total) = total else {
+                return Some(format!("overflow computing total size of `{name}`"));
+            };
+            let write = op.starts_with("write.");
+            return access(dst, total, false).or_else(|| if write { None } else { access(src, total, false) });
+        }
+        if op == "compare" {
+            let (a, b, V::Int(n)) = (args.first()?, args.get(1)?, args.get(2)?) else { return None };
+            return access(a, *n, true).or_else(|| access(b, *n, true));
+        }
+        if let Some(msg) = op.strip_prefix("fail.") {
+            return Some(format!("evaluation panicked: {}", msg.replace('_', " ")));
+        }
+        match (op, args) {
+            ("assume", [V::Int(0)]) => Some("`assume` called with `false`".into()),
+            ("offset", [V::Ptr(b, off), V::Int(n), V::Int(size), ..]) => {
+                let n = *n as i64 as i128;
+                let total = n * *size as i128;
+                if total > i64::MAX as i128 || total < i64::MIN as i128 {
+                    return Some("overflowing pointer arithmetic: the total offset in bytes does not fit in an `isize`".into());
+                }
+                if total == 0 {
+                    return None;
+                }
+                let Some(b) = b else {
+                    return Some(format!("in-bounds pointer arithmetic failed: attempting to offset pointer by {total} bytes, but got {off:#x}[noalloc] which is a dangling pointer (it has no provenance)"));
+                };
+                let len = len(*b)?;
+                let new = *off as i128 + total;
+                if new < 0 {
+                    Some("in-bounds pointer arithmetic failed: pointer points to before the beginning of the allocation".into())
+                } else if new > len {
+                    Some(format!("in-bounds pointer arithmetic failed: pointer is beyond the end of the allocation of size {len} bytes"))
+                } else {
+                    None
+                }
+            }
+            (_, [V::Ptr(ab, ao), V::Ptr(bb, bo), V::Int(size), ..]) => {
+                if ab == bb && ao == bo {
+                    return None;
+                }
+                let same = ab == bb && ab.is_some();
+                if !same {
+                    return Some(format!("`{op}` called on two different pointers that are not both derived from the same allocation"));
+                }
+                if let Some(b) = ab {
+                    let len = len(*b)?;
+                    if !(0..=len).contains(&(*ao as i128)) || !(0..=len).contains(&(*bo as i128)) {
+                        return Some(format!("`{op}` called on two different pointers where the memory range between them is not in-bounds of an allocation"));
+                    }
+                }
+                let d = *ao as i128 - *bo as i128;
+                if op.ends_with("unsigned") && d < 0 {
+                    return Some(format!("`{op}` called when first pointer has smaller offset than second: {ao} < {bo}"));
+                }
+                (*size != 0 && d % *size as i128 != 0).then(|| format!("exact_div: {d}_isize cannot be divided by {size}_isize without remainder"))
+            }
+            _ => None,
+        }
+    }
+
+    /// Why reading a `t` at `p` reads memory that was never written, if
+    /// it does (of an integer: a pointer or a float may be copied about).
+    fn uninit_read(&self, p: V, t: TypeId) -> Option<String> {
+        let (i, off) = self.mem_at(p)?;
+        if !matches!(self.ty(t), Type::Int(n) if *n <= 128) {
+            return None;
+        }
+        let n = self.store_size(t)? as usize;
+        let mem = &self.mems[i];
+        let flags = mem.init.get(off as usize..off as usize + n)?;
+        flags.iter().any(|&b| !b).then(|| format!("reading memory at ALLOC[{off:#x}..{:#x}], but memory is uninitialized at [{off:#x}..{:#x}], and this operation requires initialized memory", off as usize + n, off as usize + n))
     }
 
     fn mem_at(&self, p: V) -> Option<(usize, u64)> {
@@ -463,6 +603,12 @@ impl<'m> Run<'m> {
             return None;
         }
         if matches!(self.ty(t), Type::Ptr(_)) {
+            if let Some(&(b, a)) = mem.ptrs.get(&off) {
+                return Some(V::Ptr(Some(b), a));
+            }
+        }
+        // A pointer read as an integer of its size stays a pointer.
+        if n == 8 && matches!(self.ty(t), Type::Int(64)) {
             if let Some(&(b, a)) = mem.ptrs.get(&off) {
                 return Some(V::Ptr(Some(b), a));
             }
@@ -491,6 +637,7 @@ impl<'m> Run<'m> {
         for s in stale {
             mem.ptrs.remove(&s);
         }
+        mem.init[off as usize..(off + n) as usize].fill(true);
         match v {
             V::Checked(..) => return None,
             V::Ptr(Some(b), a) => {
@@ -524,6 +671,7 @@ impl<'m> Run<'m> {
             mem.ptrs.remove(&s);
         }
         mem.bytes[off as usize..(off + n) as usize].fill(b);
+        mem.init[off as usize..(off + n) as usize].fill(true);
         Some(())
     }
 
@@ -534,6 +682,7 @@ impl<'m> Run<'m> {
             return None;
         }
         let bytes = self.mems[si].bytes[soff as usize..(soff + n) as usize].to_vec();
+        let flags = self.mems[si].init[soff as usize..(soff + n) as usize].to_vec();
         let ptrs: Vec<(u64, (Base, i64))> = self.mems[si].ptrs.range(soff..soff + n).map(|(&o, &p)| (o - soff, p)).collect();
         let mem = &mut self.mems[di];
         let stale: Vec<u64> = mem.ptrs.range(doff.saturating_sub(7)..doff + n).map(|x| *x.0).collect();
@@ -541,6 +690,7 @@ impl<'m> Run<'m> {
             mem.ptrs.remove(&s);
         }
         mem.bytes[doff as usize..(doff + n) as usize].copy_from_slice(&bytes);
+        mem.init[doff as usize..(doff + n) as usize].copy_from_slice(&flags);
         for (o, p) in ptrs {
             mem.ptrs.insert(doff + o, p);
         }
@@ -774,7 +924,7 @@ impl<'m> Run<'m> {
                         next = Some(to);
                         None
                     }
-                    Op::Alloca { ty, count, .. } => {
+                    Op::Alloca { ty, count, align, .. } => {
                         let n = match count {
                             Some(c) => match val(self, &locals, *c)? {
                                 V::Int(n) => n as u64,
@@ -784,11 +934,15 @@ impl<'m> Run<'m> {
                         };
                         let size = self.size(*ty)?.checked_mul(n).filter(|&s| s <= LARGEST)?;
                         let i = self.mems.len();
-                        self.mems.push(Mem { bytes: vec![0; size as usize], ptrs: BTreeMap::new(), global: None, writable: true });
+                        self.mems.push(Mem { bytes: vec![0; size as usize], ptrs: BTreeMap::new(), global: None, writable: true, init: vec![false; size as usize], align: align.map_or(0, |a| a.bytes()) });
                         Some(V::Ptr(Some(Base::Mem(i)), 0))
                     }
                     Op::Load { ptr, atomic: None, .. } => {
                         let p = val(self, &locals, *ptr)?;
+                        if let Some(why) = self.uninit_read(p, rty?) {
+                            self.panic = Some(why);
+                            return None;
+                        }
                         Some(self.load(p, rty?)?)
                     }
                     Op::Store { value, ptr, atomic: None, .. } => {
@@ -971,6 +1125,7 @@ impl<'m> Run<'m> {
                             (CastOp::FPToSI | CastOp::FPToUI, V::Int(x)) => V::Int(saturate(self.float(from, x)?, matches!(op, CastOp::FPToSI), self.bits(to)?)),
                             (CastOp::PtrToInt | CastOp::PtrToAddr, V::Ptr(None, a)) => V::Int(mask(a as u128, self.bits(to)?)),
                             (CastOp::IntToPtr, V::Int(x)) => V::Ptr(None, x as i64),
+                            (CastOp::PtrToInt | CastOp::PtrToAddr | CastOp::IntToPtr, p @ V::Ptr(Some(_), _)) if self.bits(to) == Some(64) => p,
                             _ => return None,
                         })
                     }
@@ -992,17 +1147,34 @@ impl<'m> Run<'m> {
                                 return None;
                             }
                             None
+                        } else if let Some(op) = name.strip_prefix(super::body::PTRCHECK) {
+                            if op == "site" {
+                                if let Some(loc) = args.first().and_then(|&a| self.location(a)) {
+                                    let d = self.depth;
+                                    self.sites.retain(|s| s.0 < d);
+                                    self.sites.push((d, loc));
+                                }
+                            } else if let Some(why) = self.ptr_check(op, &args) {
+                                self.at = args.last().and_then(|&a| self.location(a));
+                                self.panic = Some(why);
+                                return None;
+                            }
+                            None
                         } else if is_panic(name.as_ref()) {
                             self.at = args.iter().find_map(|&a| self.location(a));
                             self.panic = Some(self.panic_message(&name, &args));
                             return None;
                         } else if name.starts_with("llvm.memcpy") || name.starts_with("llvm.memmove") {
                             let V::Int(n) = *args.get(2)? else { return None };
-                            self.copy(args[0], args[1], n as u64)?;
+                            if n != 0 {
+                                self.copy(args[0], args[1], n as u64)?;
+                            }
                             None
                         } else if name.starts_with("llvm.memset") {
                             let (V::Int(b), V::Int(n)) = (*args.get(1)?, *args.get(2)?) else { return None };
-                            self.fill(args[0], b as u8, n as u64)?;
+                            if n != 0 {
+                                self.fill(args[0], b as u8, n as u64)?;
+                            }
                             None
                         } else if name.starts_with("llvm.threadlocal.address") {
                             Some(args[0])

@@ -51,6 +51,7 @@ mod drop;
 mod eval;
 mod frame;
 mod image;
+mod validity;
 pub(crate) use image::Image;
 pub(crate) use body::parse_str;
 mod intrinsic;

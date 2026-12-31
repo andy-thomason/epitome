@@ -4355,6 +4355,19 @@ impl<'a, 's> FnCtxt<'a, 's> {
         {
             return o;
         }
+        // One impl of the operator for the left side: it says what the right side should be.
+        if let Some(tr) = self.lang(lang)
+            && !self.tcx.has_infer(self.infer.resolve(sa))
+            && !matches!(self.tcx.kind(sa), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Param(_))
+        {
+            let p = self.probe();
+            let v = self.infer.fresh();
+            let one = matches!(self.select(sa, tr, &[v], 0), super::traits::Select::Yes(super::traits::Source::Impl(..)));
+            self.rollback(p);
+            if one && !self.several_impls(sa, tr) {
+                return self.err(kids[2], ErrorKind::MismatchedTypes);
+            }
+        }
         let why = self.no_operator(sa, lang);
         self.err(n, why)
     }

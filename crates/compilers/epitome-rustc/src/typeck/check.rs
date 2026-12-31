@@ -325,6 +325,17 @@ pub(super) fn check_item_consts<'s>(tcx: &TyCtxt<'s>, r: &Resolver<'s>, crates: 
                         wanted.push((len, Some(tcx.mk(TyKind::Uint(UintTy::Usize)))));
                     }
                 }
+                // A struct's field defaults are of the fields' types.
+                Kind::NamedFields if def.kind == DefKind::Struct => {
+                    if let Some(adt) = tcx.adts.get(&owner) {
+                        let fs = ast.children(n).iter().copied().filter(|&c| ast.kind(c) == Kind::FieldDef);
+                        for (i, f) in fs.enumerate() {
+                            if let (Some(&v), Some(fd)) = (ast.children(f).iter().find(|&&c| is_expr(ast.kind(c))), adt.variants.first().and_then(|v| v.fields.get(i))) {
+                                wanted.push((v, Some(fd.ty)));
+                            }
+                        }
+                    }
+                }
                 Kind::Variant if def.kind == DefKind::Enum => {
                     if let Some(&v) = ast.children(n).iter().find(|&&c| is_expr(ast.kind(c))) {
                         wanted.push((v, Some(repr_int.unwrap_or_else(|| tcx.mk(TyKind::Int(IntTy::Isize))))));
@@ -1848,10 +1859,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let mut stack = vec![n];
         while let Some(x) = stack.pop() {
             if self.ast.kind(x) == Kind::ArrayType
-                && let Some(&len) = self.ast.children(x).iter().rev().find(|&&c| matches!(self.ast.kind(c), Kind::Field | Kind::Call))
+                && let Some(&len) = self.ast.children(x).iter().rev().find(|&&c| matches!(self.ast.kind(c), Kind::Field | Kind::Call | Kind::Literal | Kind::Block | Kind::For | Kind::Loop | Kind::While | Kind::If | Kind::Match | Kind::Return | Kind::Tuple | Kind::Array | Kind::Borrow | Kind::Closure))
             {
                 let usize_ = self.mk(TyKind::Uint(UintTy::Usize));
-                self.expr(len, Some(usize_));
+                let got = self.expr(len, Some(usize_));
+                self.coerce(len, got, usize_);
             }
             stack.extend(self.ast.children(x).iter().copied());
         }
@@ -2292,6 +2304,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         && inputs.iter().zip(&want_in).all(|(&a, &b)| self.unify_alias(a, b))
                         && self.unify_alias(output, s.output);
                     if ok {
+                        // An intrinsic has no address to point at.
+                        let def = &self.r.defs[d.0 as usize];
+                        let dast = &self.env.crates[def.krate as usize].files[def.file as usize].ast;
+                        if dast.children(def.node).iter().any(|&c| dast.kind(c) == Kind::Attribute && dast.text(c).trim_start_matches("#[").trim_end_matches(']').trim() == "rustc_intrinsic") {
+                            self.err(n, ErrorKind::MismatchedTypes);
+                            return true;
+                        }
                         self.adjust(n, vec![Adjust::ReifyFnPointer], w);
                         return true;
                     }
@@ -3556,6 +3575,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
         None
     }
 
+    /// Whether a trait method `name` of `recv` is there by a `use` in a block of the body (not seen as in scope).
+    fn block_trait_method(&mut self, recv: Ty, name: &str) -> bool {
+        let Some((item, ..)) = self.trait_method(recv, name, false) else { return false };
+        let tr = self.r.defs[item.0 as usize].parent.and_then(|m| self.r.modules[m.0 as usize].def);
+        tr.is_some_and(|t| self.in_some_block(t))
+    }
+
     /// Whether an inherent method is private to a module this body is not in.
     fn private_here(&self, item: DefId) -> bool {
         let Some(imp) = self.inherent_impl_of(item) else { return false };
@@ -3613,7 +3639,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         && self.r.defs[item.0 as usize].kind == DefKind::AssocFn
                         && self.has_self(item)
                         // (A private method is passed over for a trait's, found first.)
-                        && !(scoped && self.private_here(item))
+                        && !(self.private_here(item) && (scoped || self.block_trait_method(recv, name)))
                     {
                         let own = tcx.generics[item.0 as usize].own.len();
                         let mut args = impl_args;
@@ -4178,7 +4204,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let then = self.expr(kids[1], expect);
                 match kids.get(2) {
                     Some(&e) => {
-                        let et = self.expr(e, expect.or(Some(then)));
+                        // (A tuple written in the `else` does not take its elements' types from the `then`: they are not coerced to it.)
+                        let else_tail = if ast.kind(e) == Kind::Block { self.kids(e).last().copied().unwrap_or(e) } else { e };
+                        let hint = if expect.is_none() && ast.kind(else_tail) == Kind::Tuple && matches!(tcx.kind(self.infer.shallow(then)), TyKind::Tuple(_)) { None } else { expect.or(Some(then)) };
+                        let et = self.expr(e, hint);
                         // Two closures (or functions) where a function
                         // pointer is wanted: each made one.
                         let callable = |t: Ty| matches!(tcx.kind(t), TyKind::Closure(..) | TyKind::FnDef(..));
@@ -4840,7 +4869,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 };
                 // `i32 * f32`, `f64 - 1`: only that no `Mul<f32>` is implemented for
                 // `i32` is said, not also that the types differ.
-                if !(numeric_a && numeric_b && float_a != float_b) {
+                // (A number and what is no number, `1 + true`: no `Add<bool>`, and no more.)
+                let not_a_number = numeric_a && !numeric_b && self.infer.var_kind(rb).is_none();
+                if not_a_number {
+                    self.err(n, ErrorKind::OperandNotImplemented);
+                } else if !(numeric_a && numeric_b && float_a != float_b) {
                     self.coerce(kids[2], b, a);
                 }
                 // `usize + u16`: besides the right side's type being wrong,
@@ -5699,8 +5732,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
             for k in 0..steps.len() {
                 let s = self.probe();
                 let any = self.infer.fresh();
-                let indexed = !matches!(self.select(steps[k].0, tr, &[any], 0), super::traits::Select::No);
+                let sel = self.select(steps[k].0, tr, &[any], 0);
+                let indexed = !matches!(sel, super::traits::Select::No);
+                // (One impl, of a plain index type: that is what the index is to be.)
+                let only = matches!(sel, super::traits::Select::Yes(_)) && !self.tcx.has_infer(self.infer.resolve(any));
                 self.rollback(s);
+                if indexed && only {
+                    return self.err(idx_node, ErrorKind::MismatchedTypes);
+                }
                 if indexed {
                     return self.err(n, ErrorKind::TraitNotImplemented);
                 }
@@ -6675,7 +6714,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 for &k in &kids[1..] {
                     for (name, bt) in self.binding_types(k) {
                         if let Some(&(_, ft)) = first.iter().find(|f| f.0 == name) {
-                            self.infer.unify(ft, bt);
+                            let probe = self.probe();
+                            if !self.infer.unify(ft, bt) {
+                                self.rollback(probe);
+                                self.err(k, ErrorKind::MismatchedTypes);
+                            }
                         }
                     }
                 }
@@ -6760,6 +6803,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let st = self.infer.shallow(t);
                 let elems: Vec<Ty> = match tcx.kind(st) {
                     TyKind::Tuple(l) => tcx.tys(l).to_vec(),
+                    // (What an error is matched against binds errors.)
+                    TyKind::Error if rest.is_none() => vec![tcx.error(); kids.len()],
                     _ if rest.is_none() => {
                         let v: Vec<Ty> = kids.iter().map(|_| self.infer.fresh()).collect();
                         let tt = self.mk(TyKind::Tuple(tcx.list(v.clone())));

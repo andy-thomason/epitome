@@ -1385,6 +1385,8 @@ pub fn quiet_ambiguity(session: &Session, crates: &[ParsedCrate<'_>], only: &[u3
     // said instead of its bounds.
     let counted: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.code == E0107).map(|d| (d.krate, d.file.clone(), d.line)).collect();
     diags.retain(|d| d.code != E0747 || !counted.contains(&(d.krate, d.file.clone(), d.line)));
+    // (A path with the wrong number of arguments is an error type: what is passed to it is not mismatched.)
+    diags.retain(|d| d.kind != ErrorKind::MismatchedTypes || !counted.contains(&(d.krate, d.file.clone(), d.line)));
     // (A parameter said twice is not unconstrained, and a bare trait is no function.)
     let twice: FastSet<(u32, String)> = diags.iter().filter(|d| d.code == E0403).map(|d| (d.krate, d.file.clone())).collect();
     diags.retain(|d| d.code != E0207 || !twice.contains(&(d.krate, d.file.clone())));

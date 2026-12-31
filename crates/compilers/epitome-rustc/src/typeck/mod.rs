@@ -778,22 +778,25 @@ impl Session {
         // The `impl Trait`s a body with errors defines have an error type
         // for hidden type, as rustc has it: the bodies that found errors
         // are checked again with that known (what they make of it is silent).
-        let mut fresh = false;
-        for b in out.iter().filter(|b| !b.errors.is_empty() || !b.located.is_empty()) {
+        let mut fresh = out.iter().any(|b| !b.located.is_empty()) && self.taint_dyn(crates, r, tcx, index);
+        // (A name that does not resolve is an error for certain; other errors found may yet be dropped.)
+        for b in out.iter().filter(|b| b.located.iter().any(|l| l.1 == ErrorKind::UnresolvedPath)) {
             for &(o, _) in &b.hidden {
                 fresh |= tcx.taint_opaque(o);
             }
         }
         if fresh {
-            let again: Vec<Body> = out.iter().filter(|b| !b.errors.is_empty() || !b.located.is_empty()).filter_map(|b| body_of(r, b.owner)).collect();
+            let again: Vec<Body> = out.iter().filter(|b| !b.located.is_empty() && !b.located.iter().any(|l| l.1 == ErrorKind::UnresolvedPath && !b.hidden.is_empty())).filter_map(|b| body_of(r, b.owner)).collect();
             let owners: FastSet<DefId> = again.iter().map(|b| b.owner).collect();
             out.retain(|b| !owners.contains(&b.owner));
             let redo: Mutex<Vec<BodyResult>> = Mutex::new(Vec::new());
+            tcx.dyn_taint_active.store(true, std::sync::atomic::Ordering::Relaxed);
             pool::run(self.threads(), again, |b, _| {
                 if let Some(res) = check::check_body(tcx, r, crates, index, b.owner, b.k, b.file, b.item) {
                     redo.lock().unwrap().push(res);
                 }
             });
+            tcx.dyn_taint_active.store(false, std::sync::atomic::Ordering::Relaxed);
             out.extend(redo.into_inner().unwrap());
         }
         // The same order whatever the threads did.

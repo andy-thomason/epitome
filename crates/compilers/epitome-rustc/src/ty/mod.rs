@@ -384,6 +384,10 @@ pub struct TyCtxt<'s> {
     opaques: std::sync::Mutex<Vec<OpaqueDef>>,
     /// `impl Trait`s whose defining body has errors: their hidden type is an error type.
     tainted_opaques: std::sync::Mutex<crate::hash::FastSet<u32>>,
+    /// Traits that are not dyn compatible: `dyn` of one is an error type (E0038 is said where it is written).
+    tainted_traits: std::sync::Mutex<Option<crate::hash::FastSet<u32>>>,
+    /// Whether `dyn` of those is an error type now (while bodies are checked again).
+    pub dyn_taint_active: std::sync::atomic::AtomicBool,
     /// Why types came out as errors, with counts.
     errors: std::sync::Mutex<FastMap<ErrorKind, usize>>,
     /// Associated types named that no trait has, where they are written.
@@ -434,6 +438,8 @@ impl<'s> TyCtxt<'s> {
             sig_count: 0,
             sig_errors: 0,
             tainted_opaques: Default::default(),
+            tainted_traits: Default::default(),
+            dyn_taint_active: Default::default(),
         }
     }
 
@@ -453,6 +459,20 @@ impl<'s> TyCtxt<'s> {
     /// Says the hidden type of `o` is an error type (its defining body has errors); true if that is new.
     pub fn taint_opaque(&self, o: OpaqueId) -> bool {
         self.tainted_opaques.lock().unwrap().insert(o.0)
+    }
+
+    /// Whether the dyn-incompatible traits are known yet; says they are, true if they were not.
+    pub fn begin_dyn_taint(&self, found: impl FnOnce() -> Vec<DefId>) -> bool {
+        let mut g = self.tainted_traits.lock().unwrap();
+        if g.is_some() {
+            return false;
+        }
+        *g = Some(found().into_iter().map(|d| d.0).collect());
+        true
+    }
+
+    pub fn trait_tainted(&self, d: DefId) -> bool {
+        self.dyn_taint_active.load(std::sync::atomic::Ordering::Relaxed) && self.tainted_traits.lock().unwrap().as_ref().is_some_and(|s| s.contains(&d.0))
     }
 
     pub fn opaque_tainted(&self, o: OpaqueId) -> bool {

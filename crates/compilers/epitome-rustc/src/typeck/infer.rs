@@ -260,6 +260,7 @@ impl<'t, 's> Infer<'t, 's> {
             (TyKind::Error, _) | (_, TyKind::Error) => true,
             // An `impl Trait` whose defining body has errors stands for an error type.
             (TyKind::Opaque(o, _), _) | (_, TyKind::Opaque(o, _)) if tcx.opaque_tainted(o) => true,
+            (TyKind::Dyn(d), _) | (_, TyKind::Dyn(d)) if tcx.dyn_of(d).traits.iter().any(|t| tcx.trait_tainted(t.def)) => true,
             (TyKind::Infer(n), _) => self.bind(n, b),
             (_, TyKind::Infer(n)) => self.bind(n, a),
             (TyKind::Tuple(x), TyKind::Tuple(y)) => self.unify_lists(x, y),

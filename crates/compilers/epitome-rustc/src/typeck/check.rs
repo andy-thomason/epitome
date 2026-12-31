@@ -2333,7 +2333,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
             let p = self.probe();
             if !self.infer.unify(sa, sb) {
                 self.rollback(p);
-                if let Some(ptr) = self.fn_pointer_of(sa)
+                // (An unsafe function among them makes the pointer unsafe.)
+                let first = self.fn_pointer_of(sa);
+                let second = self.fn_pointer_of(sb);
+                let unsafe_one = |me: &Self, t: Option<Ty>| t.is_some_and(|t| matches!(me.tcx.kind(t), TyKind::FnPtr(s) if me.tcx.sig_of(s).unsafety));
+                let pick = if !unsafe_one(self, first) && unsafe_one(self, second) { second } else { first };
+                if let Some(ptr) = pick
                     && self.coerce(n, a, ptr)
                     && self.coerce(n, b, ptr)
                 {
@@ -4118,6 +4123,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         }
                         o
                     }
+                    // (Before 2018, `.await` is a field name.)
+                    None if self.env.crates[self.k as usize].edition < crate::lexer::Edition::E2018 => self.err(n, ErrorKind::FieldNotFound),
                     None => self.err(n, ErrorKind::AwaitNotFuture),
                 }
             }

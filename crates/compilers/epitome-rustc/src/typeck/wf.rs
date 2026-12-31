@@ -429,7 +429,7 @@ fn impl_bounds(tcx: &TyCtxt, env: &Env, out: &mut Vec<Bound>) {
 }
 
 /// Whether `of` is a supertrait of `tr`, however far up.
-fn supertrait_of(tcx: &TyCtxt, tr: DefId, of: DefId, depth: u32) -> bool {
+pub(super) fn supertrait_of(tcx: &TyCtxt, tr: DefId, of: DefId, depth: u32) -> bool {
     depth < 8 && tcx.traits.get(&tr).is_some_and(|t| t.supertraits.iter().any(|s| s.def == of || supertrait_of(tcx, s.def, of, depth + 1)))
 }
 

@@ -2066,7 +2066,17 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // A type made of an error (a closure whose body is one) has been
         // reported already.
         let (g, w) = (self.infer.resolve(g), self.infer.resolve(w));
-        if tcx.has_error(g) || tcx.has_error(w) {
+        if (tcx.has_error(g) || tcx.has_error(w))
+            && !match (tcx.kind(g), tcx.kind(w)) {
+                // (`()` for an `Option<_>` whose `_` was said wrong: the heads differ whatever the hole.)
+                (TyKind::Adt(a, _), TyKind::Adt(b, _)) => a != b,
+                (TyKind::Tuple(l), TyKind::Adt(..)) | (TyKind::Adt(..), TyKind::Tuple(l)) => tcx.tys(l).is_empty(),
+                // (A `&_`: not a reference to a trait object with a hole in it.)
+                (TyKind::Ref(_, x), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char)
+                | (TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char, TyKind::Ref(_, x)) => matches!(tcx.kind(x), TyKind::Error),
+                _ => false,
+            }
+        {
             return false;
         }
         let at = self.value_node(n);
@@ -4458,7 +4468,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         if shift && integer && amount {
             return self.err(n, ErrorKind::TraitNotImplemented);
         }
-        if both_prim || self.infer.var_kind(sa).is_some() && self.infer.var_kind(sb).is_some() {
+        if both_prim || self.infer.var_kind(sa).is_some_and(|k| k != VarKind::General) && self.infer.var_kind(sb).is_some() {
             if !shift {
                 let (ra, rb) = (self.infer.resolve(sa), self.infer.resolve(sb));
                 let numeric = |t: Ty| matches!(tcx.kind(t), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_));

@@ -428,6 +428,21 @@ impl<'s> Walk<'_, 's> {
                 let element = matches!(tcx.kind(x), Array(e, _) if e == y);
                 (!element && !matches!(tcx.kind(y), Slice(_) | Dyn(_) | Adt(..) | Param(_))).then_some(ErrorKind::InvalidCast)
             }
+            // Pointer metadata cannot change by a cast: a trait object is
+            // no wrapper of one, and another trait or arguments is no upcast.
+            (Ptr(_, x), Ptr(_, y)) if !tcx.has_infer(x) && !tcx.has_infer(y) => match (tcx.kind(x), tcx.kind(y)) {
+                (Dyn(a), Dyn(b)) => {
+                    let (a, b) = (tcx.dyn_of(a), tcx.dyn_of(b));
+                    let principal = |d: &crate::ty::DynData| d.traits.iter().find(|t| !tcx.traits.get(&t.def).is_some_and(|t| t.is_auto)).cloned();
+                    match (principal(&a), principal(&b)) {
+                        (Some(p), Some(q)) if p.def == q.def => (p.args != q.args || p.bindings != q.bindings).then_some(ErrorKind::InvalidCast),
+                        (Some(p), Some(q)) => (!super::wf::supertrait_of(tcx, p.def, q.def, 0)).then_some(ErrorKind::InvalidCast),
+                        _ => None,
+                    }
+                }
+                (Dyn(_), Adt(..)) if self.shapeless(y, 0) => Some(ErrorKind::InvalidCast),
+                _ => None,
+            },
             _ => None,
         };
         if let Some(why) = why {

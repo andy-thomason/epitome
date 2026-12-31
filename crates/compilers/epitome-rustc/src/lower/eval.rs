@@ -107,7 +107,7 @@ pub(super) fn run(cx: &Cx, m: &mut Module, i: usize, e: &Target, pending: &FastS
                 return None;
             }
         };
-        Some(image::run(m, image::Job { init: f, target: g, size, pending, mutable: Some(mutable), portable: Some(statics) }))
+        Some(image::run(m, image::Job { init: f, target: g, size, pending, mutable: (!e.of.is_some_and(|(d, _)| cx.r.defs[d.0 as usize].kind == DefKind::Static)).then_some(mutable), portable: Some(statics) }))
     }));
     got.ok().flatten().unwrap_or(Err(image::Stop::Unsupported))
 }

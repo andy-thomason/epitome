@@ -175,7 +175,7 @@ impl Run<'_> {
         }
         seen.iter().find_map(|&i| {
             let m = &self.mems[i];
-            ((m.heap != 0 || m.stack) && m.dead)
+            (m.heap != 0 && m.dead)
                 .then(|| "encountered a dangling reference (use-after-free)".to_string())
                 .or_else(|| (m.heap == 1).then(|| "encountered `const_allocate` pointer in final value that was not made global".to_string()))
         })
@@ -719,6 +719,7 @@ impl<'m> Run<'m> {
                 _ => None,
             },
             V::Ptr(Some(Base::Mem(i)), _) if !write && self.mems[i].global.is_some_and(|g| g != self.target && self.mutable.is_some_and(|s| s.contains(&g))) => Some("constant accesses mutable global memory".to_string()),
+            V::Ptr(Some(Base::Mem(i)), _) if write && self.mems[i].heap == 2 => Some("writing to ALLOC which is read-only".to_string()),
             V::Ptr(Some(Base::Mem(i)), _) if write => {
                 let mem = &self.mems[i];
                 match mem.global {

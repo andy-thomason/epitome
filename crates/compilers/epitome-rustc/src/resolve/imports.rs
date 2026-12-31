@@ -168,19 +168,34 @@ impl<'s> Resolver<'s> {
 }
 
 fn try_import(r: &mut Resolver, i: usize) -> Outcome {
+    // A path written in a macro 2.0's body names things where the macro is
+    // defined; failing that, where it was called (what its own expansion defines).
+    let m = r.imports[i].module;
+    if let Some(from) = r.imports[i].path.first().and_then(|&p| r.def_site_module(p))
+        && from != m
+        && matches!(try_import_in(r, i, from), Outcome::Done)
+    {
+        return Outcome::Done;
+    }
+    try_import_in(r, i, m)
+}
+
+fn try_import_in(r: &mut Resolver, i: usize, look: ModId) -> Outcome {
     let imp = &r.imports[i];
     let (m, krate, edition, rooted, vis) = (imp.module, imp.krate, imp.edition, imp.rooted, imp.vis);
+    let home = m;
+    let m = look;
     let path = imp.path.clone();
     match imp.kind {
         ImportKind::Glob => {
             let Some((start, used)) = r.path_start(&path, rooted, m, krate, edition) else { return Outcome::Wait };
             let Some(target) = r.follow(start, &path[used..], m) else { return Outcome::Wait };
-            let module = &mut r.modules[m.0 as usize];
+            let module = &mut r.modules[home.0 as usize];
             if module.parent.is_none() && !module.block {
                 r.root_globs.insert(module.krate);
             }
             let globs = &mut module.globs;
-            if target != m {
+            if target != home {
                 match globs.iter_mut().find(|g| g.0 == target) {
                     // `use inner::*; pub use inner::*;`: the wider one.
                     Some(g) => {
@@ -300,7 +315,7 @@ fn try_import(r: &mut Resolver, i: usize) -> Outcome {
             }
             for (ns, res) in found {
                 let vis = narrower.filter(|_| ns == Ns::Type).unwrap_or(vis);
-                r.bind(m, name, ns, res, vis);
+                r.bind(home, name, ns, res, vis);
             }
             Outcome::Done
         }

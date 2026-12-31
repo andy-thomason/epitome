@@ -347,6 +347,14 @@ impl Session {
                         at = up;
                     }
                 }
+                // `let self = ..`: `self` is a keyword and cannot be bound.
+                for (&n, _) in parents.iter() {
+                    if ast.kind(n) == Kind::PathPat
+                        && ast.child(n, Kind::Path).is_some_and(|p| matches!(ast.children(p), [s] if ast.token(*s).ident_name() == "self"))
+                    {
+                        out.push(self.diagnostic_at(ast, n, k, ErrorKind::SelfOutside));
+                    }
+                }
                 // `#[existent::nonexistent]`: a module in scope shadows a tool
                 // (`#[rustfmt::skip]` with a `mod rustfmt`), and has to have it.
                 for (&n, &up) in parents.iter() {

@@ -895,12 +895,15 @@ impl<'s> Walk<'_, 's> {
         let (ast, r, k) = (self.ast, self.r, self.k);
         for imp in mine {
             let ImportKind::Single(_) = imp.kind else { continue };
-            if !ast.is_original(imp.node) || imp.vis == Vis::Restricted(imp.module) {
+            // (One in a macro 2.0's body is checked, where the macro is.)
+            let site = imp.path.first().and_then(|&p| r.def_site_module(p)).filter(|_| !ast.is_original(imp.node));
+            if !(ast.is_original(imp.node) || site.is_some()) || imp.vis == Vis::Restricted(imp.module) {
                 continue;
             }
+            let imp_module = site.unwrap_or(imp.module);
             // `pub use super;`, `pub use self::super as up;`: a module.
             if imp.path.iter().all(|&s| s == "self" || s == "super") {
-                if let Some((m, used)) = r.path_start(&imp.path, imp.rooted, imp.module, k, imp.edition)
+                if let Some((m, used)) = r.path_start(&imp.path, imp.rooted, imp_module, k, imp.edition)
                     && used == imp.path.len()
                     && let Some(d) = r.modules[m.0 as usize].def
                 {
@@ -914,9 +917,9 @@ impl<'s> Walk<'_, 's> {
             }
             let (mut at, last, middle): (_, &str, &[&str]) = if imp.path.len() == 1 && !matches!(imp.path[0], "crate" | "self" | "super") {
                 // (A name in scope here.)
-                (r.modules[imp.module.0 as usize].normal, imp.path[0], &[])
+                (r.modules[imp_module.0 as usize].normal, imp.path[0], &[])
             } else {
-                let Some((at, used)) = r.path_start(&imp.path, imp.rooted, imp.module, k, imp.edition) else { continue };
+                let Some((at, used)) = r.path_start(&imp.path, imp.rooted, imp_module, k, imp.edition) else { continue };
                 let Some((&last, middle)) = imp.path.get(used..).and_then(<[_]>::split_last) else { continue };
                 (at, last, middle)
             };
@@ -925,7 +928,7 @@ impl<'s> Walk<'_, 's> {
             }
             let mut found = true;
             for &s in middle {
-                match r.lookup(at, s, Ns::Type, imp.module).and_then(|x| r.module_of_res(&x)) {
+                match r.lookup(at, s, Ns::Type, imp_module).and_then(|x| r.module_of_res(&x)) {
                     Some(m) => at = m,
                     None => found = false,
                 }
@@ -975,7 +978,7 @@ impl<'s> Walk<'_, 's> {
                     all_narrow = false;
                 }
                 // (One that cannot be reached is said so by `E0603`.)
-                if !r.visible(b.vis, imp.module) {
+                if !r.visible(b.vis, imp_module) {
                     all_narrow = false;
                 }
                 // (A type or a module is `E0365`; a function, a variant or a macro `E0364`.)

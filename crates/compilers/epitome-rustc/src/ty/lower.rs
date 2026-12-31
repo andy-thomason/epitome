@@ -252,6 +252,7 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
             Kind::Literal if ast.token(e).0.len() >= 3 && ast.token(e).0.starts_with('\'') && ast.token(e).0.ends_with('\'') && ast.token(e).0.chars().count() == 3 => {
                 Const::Value(ast.token(e).0.chars().nth(1).map_or(0, |c| c as u128))
             }
+            Kind::Literal if ast.token(e).0.starts_with(['"', 'b']) && ast.token(e).0.contains('"') && let Some(h) = literal_hash(ast.token(e).0) => Const::Lit(h),
             Kind::Literal => {
                 let t = ast.token(e).0;
                 let digits: String = t
@@ -1209,36 +1210,69 @@ fn match_ty(tcx: &TyCtxt, pattern: Ty, actual: Ty, params: &[ParamId], args: &mu
     }
 }
 
-/// A hash of an aggregate of literals (`[3]`, `(1, true)`, `Foo { x: 1 }`),
-/// its text without spaces, where it names no constant.
+/// A hash of an aggregate of literals (`[3]`, `(1, true)`, `Foo { x: 1 }`,
+/// `"str"`, `b"AB"`), its text without spaces (numbers in decimal, a byte
+/// string as the array of its bytes), where it names no constant.
 fn literal_hash(text: &str) -> Option<u64> {
     let t = text.trim();
-    if !(t.starts_with('[') || t.starts_with('(') || t.starts_with(|c: char| c.is_ascii_uppercase()) || t.starts_with('&')) {
-        return None;
-    }
-    let b: Vec<char> = t.chars().filter(|c| !c.is_whitespace()).collect();
-    let mut i = 0;
-    while i < b.len() {
-        let c = b[i];
-        if c.is_ascii_alphabetic() || c == '_' {
-            let st = i;
-            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == '_') {
-                i += 1;
-            }
-            let w: String = b[st..i].iter().collect();
-            let digits_suffix = st > 0 && b[st - 1].is_ascii_digit();
-            if !(digits_suffix || w == "true" || w == "false" || i < b.len() && matches!(b[i], '{' | '(' | ':') && b[i..].get(1) != Some(&':')) {
-                return None;
-            }
-            continue;
-        }
-        if !(c.is_ascii_digit() || "[](){},;:&-".contains(c)) {
+    let canon: String = if let Some(body) = t.strip_prefix("b\"").and_then(|r| r.strip_suffix('"')) {
+        if body.contains('\\') {
             return None;
         }
-        i += 1;
-    }
+        format!("&[{}]", body.bytes().map(|b| b.to_string()).collect::<Vec<_>>().join(","))
+    } else if t.starts_with('"') && t.ends_with('"') && t.len() >= 2 {
+        return Some(hash_of(t));
+    } else {
+        if !(t.starts_with('[') || t.starts_with('(') || t.starts_with(|c: char| c.is_ascii_uppercase()) || t.starts_with('&')) {
+            return None;
+        }
+        let b: Vec<char> = t.chars().filter(|c| !c.is_whitespace()).collect();
+        let mut out = String::new();
+        let mut i = 0;
+        while i < b.len() {
+            let c = b[i];
+            if c.is_ascii_digit() {
+                let st = i;
+                while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == '_') {
+                    i += 1;
+                }
+                let w: String = b[st..i].iter().filter(|&&c| c != '_').collect();
+                let (digits, radix) = match w.strip_prefix("0x") {
+                    Some(h) => (h.to_string(), 16),
+                    None => (w.clone(), 10),
+                };
+                let digits: String = digits.chars().take_while(|c| c.is_digit(radix)).collect();
+                // (A suffix `u8` leaves `8` in hex: only decimal and plain hex are read.)
+                let v = u128::from_str_radix(&digits, radix).ok()?;
+                out.push_str(&v.to_string());
+                continue;
+            }
+            if c.is_ascii_alphabetic() || c == '_' {
+                let st = i;
+                while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == '_') {
+                    i += 1;
+                }
+                let w: String = b[st..i].iter().collect();
+                if !(w == "true" || w == "false" || i < b.len() && matches!(b[i], '{' | '(' | ':') && b[i..].get(1) != Some(&':')) {
+                    return None;
+                }
+                out.push_str(&w);
+                continue;
+            }
+            if !"[](){},;:&-".contains(c) {
+                return None;
+            }
+            out.push(c);
+            i += 1;
+        }
+        out
+    };
+    Some(hash_of(&canon))
+}
+
+fn hash_of(s: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    b.hash(&mut h);
-    Some(h.finish())
+    s.hash(&mut h);
+    h.finish()
 }

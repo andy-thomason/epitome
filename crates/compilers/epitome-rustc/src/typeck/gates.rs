@@ -626,6 +626,8 @@ impl Walk<'_, '_> {
             Kind::ForLifetimes if kids.iter().any(|&c| ast.kind(c) != Kind::LifetimeParam) => want("non_lifetime_binders"),
             Kind::TypeAlias if parent == Kind::ExternBlock => want("extern_types"),
             Kind::TypeAlias if parent == Kind::Trait && kids.iter().any(|&c| crate::lower::is_type(ast.kind(c))) => want("associated_type_defaults"),
+            // `type const N: usize = 10;` in a trait: a default, as a type has.
+            Kind::Const if parent == Kind::Trait && keyword(ast, n, "type") && kids.iter().any(|&c| !crate::lower::is_type(ast.kind(c)) && !matches!(ast.kind(c), Kind::Name | Kind::Keyword | Kind::Attribute | Kind::Visibility | Kind::Generics | Kind::WhereClause)) => want("associated_type_defaults"),
             Kind::TypeAlias if parent == Kind::Impl => {}
             Kind::AssocConstraint if !self.enabled.contains("min_generic_const_args") && kids.iter().any(|&c| matches!(ast.kind(c), Kind::Literal | Kind::Block)) => want("associated_const_equality"),
             Kind::Literal => {

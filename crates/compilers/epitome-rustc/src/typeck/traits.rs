@@ -717,9 +717,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
     pub(super) fn select(&mut self, t: Ty, tr: DefId, targs: &[Ty], depth: u32) -> Select {
         // Selecting that normalizes that selects (a projection in a bound
         // restarts the depth): no answer, not a stack overflow.
-        if self.select_nesting > 48 {
+        if self.select_nesting == 0 {
+            self.select_fuel = 200_000;
+        }
+        if self.select_nesting > 48 || self.select_fuel == 0 {
             return Select::Ambiguous;
         }
+        self.select_fuel -= 1;
         self.select_nesting += 1;
         let key = (self.infer.resolve(t), tr);
         if targs.is_empty() && depth > 0 && self.select_stack.contains(&key) && !self.assumed(t, tr, targs) {
@@ -739,6 +743,22 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // (Only for this call, not the `where` clauses it checks.)
         let skip_assumed = std::mem::take(&mut self.skip_assumed);
         let mut t = self.infer.shallow(t);
+        // A projection of a projection of ... (a blanket impl that gives no
+        // type): nothing is known of it.
+        {
+            let mut chain = 0;
+            let mut u = t;
+            while let TyKind::Projection(_, l) = tcx.kind(u) {
+                chain += 1;
+                match tcx.tys(l).first() {
+                    Some(&f) => u = self.infer.shallow(f),
+                    None => break,
+                }
+            }
+            if chain > 6 {
+                return Select::Ambiguous;
+            }
+        }
         // `<Map<I, F> as Iterator>::Item: Tr`: what the projection is.
         if let TyKind::Projection(..) = tcx.kind(t)
             && depth < MAX_DEPTH
@@ -2223,7 +2243,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
             match self.deref_once(last) {
                 Some((n, how)) => {
                     let n = self.norm(n);
-                    if steps.iter().any(|s| s.0 == n) {
+                    // (A blanket `Deref` impl that gives no `Target`: a
+                    // projection of a projection, without end.)
+                    if steps.iter().any(|s| s.0 == n) || (matches!(tcx.kind(n), TyKind::Projection(..)) && matches!(tcx.kind(last), TyKind::Projection(..))) {
                         break;
                     }
                     steps.push((n, Some(how)));

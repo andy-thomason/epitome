@@ -872,6 +872,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
         false
     }
 
+    /// A reference to something unsized, or to a type with unsized arguments (it may coerce).
+    fn unsizable_pointee(&self, t: Ty) -> bool {
+        let tcx = self.tcx;
+        let TyKind::Ref(_, x) = tcx.kind(t) else { return false };
+        let unsized_ = |y: Ty| matches!(tcx.kind(y), TyKind::Slice(_) | TyKind::Str | TyKind::Dyn(_) | TyKind::Array(..));
+        unsized_(x) || matches!(tcx.kind(x), TyKind::Adt(_, l) if tcx.tys(l).into_iter().any(unsized_))
+    }
+
     /// `where for<T> T: Trait`: holds of every `T` only through a blanket impl
     /// of the trait that asks nothing of `T`.
     fn binder_bounds(&mut self, n: NodeId, d: DefId) {
@@ -949,6 +957,18 @@ impl<'a, 's> FnCtxt<'a, 's> {
         for (n, d, args) in std::mem::take(&mut self.const_uses) {
             if tcx.all_params(d).len() == args.len() && !skip.contains(&n) && self.called_paths.contains(&n) {
                 self.check_const(n, d, &args);
+                // (`A::from(x)` of a concrete type: `A: From<?T>`, once `x` settled `?T`; not through references, which coerce.)
+                let plain = args.iter().all(|&a| {
+                    let r = self.infer.resolve(a);
+                    !tcx.has_infer(r) && !self.unsizable_pointee(r) && !matches!(tcx.kind(r), TyKind::Ptr(..) | TyKind::Param(_) | TyKind::Projection(..) | TyKind::Opaque(..) | TyKind::Error)
+                });
+                if plain && self.trait_of(d).is_some() {
+                    self.require_item(n, d, &args);
+                    if let Some(tr) = self.trait_of(d) {
+                        let targs = args[1..tcx.all_params(tr).len()].to_vec();
+                        self.require(n, args[0], tr, targs);
+                    }
+                }
             }
         }
         for (i, (n, d, args)) in wanted.into_iter().enumerate() {

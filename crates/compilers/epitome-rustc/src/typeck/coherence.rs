@@ -970,6 +970,15 @@ impl<'a, 's> Cx<'a, 's> {
 }
 
 impl Session {
+    /// Says which traits are not dyn compatible, to type checking (once): `dyn` of one is an error type.
+    pub(super) fn taint_dyn<'s>(&self, crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt<'s>, index: &Index<'s>) -> bool {
+        tcx.begin_dyn_taint(|| {
+            let mut cx = Cx { session: self, tcx, r, crates, index, out: Vec::new(), compatible: FastMap::default() };
+            let traits: Vec<DefId> = (0..r.defs.len() as u32).map(DefId).filter(|&d| r.defs[d.0 as usize].kind == DefKind::Trait).collect();
+            traits.into_iter().filter(|&d| !cx.dyn_compatible(d, 0)).collect()
+        })
+    }
+
     /// The broken rules of impls and trait objects in the crates `only`.
     pub fn coherence_diagnostics<'s>(&self, crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt<'s>, only: &[u32]) -> Vec<Diagnostic> {
         let index = Index::new(tcx, r);

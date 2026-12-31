@@ -42,14 +42,38 @@ impl JitHost {
     /// Compiles and loads the proc-macro crate whose root is `src`, named
     /// `name`, of edition `edition` (a year).
     pub fn build(src: &Path, name: &str, edition: &str) -> Result<JitHost, String> {
+        Self::build_with(src, name, edition, &[])
+    }
+
+    /// `build`, for a crate that uses the library crates `libs` (name,
+    /// root file, edition year), as a macro crate may `extern crate` the
+    /// auxiliary crates of its test.
+    pub fn build_with(src: &Path, name: &str, edition: &str, libs: &[(String, std::path::PathBuf, String)]) -> Result<JitHost, String> {
         let text = std::fs::read_to_string(src).map_err(|e| format!("cannot read `{}`: {e}", src.display()))?;
-        let macros = scan_macros(&text);
+        let mut macros = scan_macros(&text);
+        if libs.iter().any(|l| text.contains(&l.0)) {
+            // Macros that other crates' macros write (`make_it!(name)`).
+            match discover_macros(src, name, edition, libs) {
+                Ok(found) => {
+                    for m in found {
+                        if !macros.iter().any(|x| x.func == m.func && x.name == m.name) {
+                            macros.push(m);
+                        }
+                    }
+                }
+                Err(e) if macros.is_empty() => return Err(e),
+                Err(_) => {}
+            }
+        }
         if macros.is_empty() {
             return Err(format!("`{}` defines no procedural macros", src.display()));
         }
         // The compiled host is kept (by what it is made of, as an
         // executable host is) and loaded from there next time.
-        let dir = crate::proc_macro::host_dir(src, name, edition)?;
+        let key_name = libs.iter().fold(name.to_string(), |k, l| format!("{k}+{}={}@{}", l.0, l.1.display(), l.2));
+        let key_files: Vec<u8> = libs.iter().flat_map(|l| std::fs::read(&l.1).unwrap_or_default()).collect();
+        let key_name = format!("{key_name}#{:x}", crate::hash::fnv(&key_files));
+        let dir = crate::proc_macro::host_dir(src, &key_name, edition)?;
         let cached = dir.join("host.obj");
         let t = machine();
         let syntax = if cfg!(target_os = "macos") { epitome_codegen::abi::Syntax::MachO } else { epitome_codegen::abi::Syntax::Elf };
@@ -61,7 +85,7 @@ impl JitHost {
                 let main = work.join("host_main.rs");
                 let pm = crate::proc_macro::write_proc_macro_crate(&work)?;
                 std::fs::write(&main, host_source_with(name, &macros, false)).map_err(|e| e.to_string())?;
-                let result = compile(&pm, src, &main, name, edition);
+                let result = compile(&pm, src, &main, name, edition, libs);
                 let _ = std::fs::remove_dir_all(&work);
                 let object = result?;
                 let tmp = dir.join(format!("host.obj.{}.tmp", std::process::id()));
@@ -138,7 +162,7 @@ fn load_object(t: &Target, object: &epitome_codegen::object::Object, syntax: epi
 }
 
 /// Compiles a host's crates, for this machine.
-fn compile(pm: &Path, src: &Path, main: &Path, name: &str, edition: &str) -> Result<epitome_codegen::object::Object, String> {
+fn compile(pm: &Path, src: &Path, main: &Path, name: &str, edition: &str, libs: &[(String, std::path::PathBuf, String)]) -> Result<epitome_codegen::object::Object, String> {
     let clock = std::time::Instant::now();
     let lap = |what: &str| {
         if std::env::var_os("EPITOME_JIT_DEBUG").is_some() {
@@ -166,6 +190,9 @@ fn compile(pm: &Path, src: &Path, main: &Path, name: &str, edition: &str) -> Res
         .into_iter()
         .chain([
             CrateRoot::new("proc_macro", pm).edition(Edition::E2024),
+        ])
+        .chain(libs.iter().map(|l| CrateRoot::new(l.0.clone(), l.1.clone()).edition(Edition::parse(&l.2).unwrap_or_default())))
+        .chain([
             CrateRoot::new(name, src).edition(year),
             CrateRoot::new("host_main", main).edition(Edition::E2024),
         ])
@@ -513,4 +540,66 @@ mod fiber {
         unsafe { syscall(SYS_EXIT, 0i64) };
         unreachable!("a thread's exit returns")
     }
+}
+
+/// The procedural macros a macro crate defines once its macros are
+/// expanded (`#[proc_macro]` functions that another crate's macro wrote),
+/// found in a session of the crate, the library crates it uses and
+/// `proc_macro`; errors in the crate's own code (it is not checked here)
+/// do not matter.
+fn discover_macros(src: &Path, name: &str, edition: &str, libs: &[(String, std::path::PathBuf, String)]) -> Result<Vec<HostMacro>, String> {
+    use crate::ast::Kind;
+    use crate::lexer::Edition;
+    let pm = std::env::temp_dir().join(format!("epitome-discover-{}", std::process::id()));
+    std::fs::create_dir_all(&pm).map_err(|e| e.to_string())?;
+    let pm_crate = crate::proc_macro::write_proc_macro_crate(&pm);
+    let pm_crate = match pm_crate {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&pm);
+            return Err(e);
+        }
+    };
+    let roots: Vec<CrateRoot> = [CrateRoot::new("proc_macro", pm_crate).edition(Edition::E2024)]
+        .into_iter()
+        .chain(libs.iter().map(|l| CrateRoot::new(l.0.clone(), l.1.clone()).edition(Edition::parse(&l.2).unwrap_or_default())))
+        .chain([CrateRoot::new(name, src).edition(Edition::parse(edition).unwrap_or_default())])
+        .collect();
+    let session = Session::new(Options { threads: 1, ..Options::default() });
+    let mut crates = session.parse_crates(roots);
+    session.expand(&mut crates);
+    let mut out = Vec::new();
+    if let Some(f) = crates.last().and_then(|c| c.files.first()) {
+        let ast = &f.ast;
+        for &item in ast.children(ast.root) {
+            if ast.kind(item) != Kind::Fn {
+                continue;
+            }
+            let Some(func) = ast.child(item, Kind::Name).map(|n| ast.token(n).ident_name().to_string()) else { continue };
+            for &a in ast.children(item) {
+                if ast.kind(a) != Kind::Attribute {
+                    continue;
+                }
+                let text = ast.text(a).split_whitespace().collect::<String>();
+                let kind_name = if text.starts_with("#[proc_macro_derive(") {
+                    let n: String = text["#[proc_macro_derive(".len()..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                    Some((n, crate::proc_macro::ProcMacroKind::Derive))
+                } else if text == "#[proc_macro_attribute]" {
+                    Some((func.clone(), crate::proc_macro::ProcMacroKind::Attr))
+                } else if text == "#[proc_macro]" {
+                    Some((func.clone(), crate::proc_macro::ProcMacroKind::FuncLike))
+                } else {
+                    None
+                };
+                if let Some((n, kind)) = kind_name {
+                    out.push(HostMacro { name: n, func: func.clone(), kind });
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&pm);
+    if out.is_empty() {
+        return Err(format!("`{}` defines no procedural macros", src.display()));
+    }
+    Ok(out)
 }

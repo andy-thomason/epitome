@@ -135,6 +135,13 @@ pub(super) fn collect<'s>(session: &Session, crates: &[ParsedCrate<'s>]) -> Reso
             r.bind(root, name, Ns::Type, Res::Def(def), Vis::Restricted(root));
         }
     }
+    // Names a proc macro wrote with `Span::def_site()` resolve from the root
+    // of the crate it was called in (where `extern crate` it wrote is).
+    for (&p, &(len, k)) in session.proc_def_site.lock().unwrap().iter() {
+        if let Some(&root) = r.roots.get(k) {
+            r.def_site.push((p, p + len, root));
+        }
+    }
     r.def_site.sort_by_key(|x| x.0);
     r.macro_bodies.sort();
     r.opaque_bodies.sort();

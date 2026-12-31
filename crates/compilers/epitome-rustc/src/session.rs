@@ -241,6 +241,11 @@ pub struct Session {
     /// their start and end addresses, and the number of the expansion that
     /// made them, the syntax context they share for local variables.
     pub proc_hygiene: Mutex<Vec<(usize, usize, u32)>>,
+    /// Tokens a procedural macro gave `Span::def_site()`, by start address: their
+    /// length and the crate the macro was called in. (Paths and
+    /// macro names among them resolve from that crate's root, not where
+    /// the call is.)
+    pub proc_def_site: Mutex<std::collections::HashMap<usize, (usize, usize)>>,
     proc_ctxs: std::sync::atomic::AtomicU32,
     /// Each crate's configuration where it has its own
     /// (`CrateRoot::cfg`), by index in `parse_crates`.
@@ -292,6 +297,7 @@ impl Session {
             format_texts: Mutex::new(Vec::new()),
             builtin_texts: Mutex::new(Vec::new()),
             proc_hygiene: Mutex::new(Vec::new()),
+            proc_def_site: Mutex::new(Default::default()),
             proc_ctxs: std::sync::atomic::AtomicU32::new(0),
             crate_cfgs: Mutex::new(Vec::new()),
             session_cfg,

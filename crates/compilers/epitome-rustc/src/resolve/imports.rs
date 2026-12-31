@@ -35,7 +35,11 @@ pub(super) fn resolve_imports(r: &mut Resolver) {
         // (Nor in a built-in attribute re-exported (`pub use cfg_attr as
         // attr;`): it is no definition.)
         let builtin = imp.path.len() == 1 && imp.edition >= Edition::E2018 && matches!(imp.path[0], "cfg_attr" | "cfg" | "derive" | "inline" | "must_use" | "allow" | "warn" | "deny" | "forbid");
-        !builtin && !first.is_some_and(|first| r.crate_proc_macros[imp.krate as usize].iter().any(|p| p == first))
+        // (Nor `use lib::mac;` of a crate that has proc-macro libraries of its
+        // own, which it may re-export.)
+        let via_crate = imp.path.len() == 2
+            && first.is_some_and(|first| r.crate_index.get(*first).is_some_and(|&k| !r.crate_proc_macros[k].is_empty()));
+        !builtin && !via_crate && !first.is_some_and(|first| r.crate_proc_macros[imp.krate as usize].iter().any(|p| p == first))
     });
     r.failed_imports = pending;
     find_preludes(r);

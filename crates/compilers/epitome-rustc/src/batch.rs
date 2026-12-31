@@ -17,7 +17,9 @@ use std::process::Command;
 
 /// Builds a proc-macro crate (path, name, edition) and gives the library to
 /// load it from.
-pub type PmBuilder<'a> = &'a dyn Fn(&Path, &str, Edition) -> Result<PathBuf, &'static str>;
+/// Builds a proc-macro crate (path, name, edition) that may use the
+/// library crates given (name, path, edition).
+pub type PmBuilder<'a> = &'a dyn Fn(&Path, &str, Edition, &[(String, PathBuf, Edition)]) -> Result<PathBuf, &'static str>;
 
 /// A test to run: its path under `tests/ui` (with `#revision` for one
 /// revision of a test with several), the edition it asks for, the
@@ -563,7 +565,8 @@ pub fn aux_crates(
             if !nested.is_empty() {
                 return Err("proc-macro crates with auxiliary crates");
             }
-            pm.push((name.clone(), build(&path, name, edition)?));
+            let libs: Vec<(String, PathBuf, Edition)> = out.iter().filter(|a| !a.lang).map(|a| (a.name.clone(), a.path.clone(), a.edition)).collect();
+            pm.push((name.clone(), build(&path, name, edition, &libs)?));
             continue;
         }
         let nested_pm = aux_crates(dir, &nested, base, out, depth + 1, build)?;
@@ -761,8 +764,9 @@ pub fn session_for(tests: &[&Test]) -> Session {
             if !jits.contains_key(&key) {
                 // In a child: the host the parent built, loaded from its cache.
                 let text = key.to_string_lossy().into_owned();
+                let (text, libs) = decode_libs(&text);
                 let Some((path, year)) = text.rsplit_once('#') else { continue };
-                if let Ok(h) = crate::jit::JitHost::build(Path::new(path), &name, year) {
+                if let Ok(h) = crate::jit::JitHost::build_with(Path::new(path), &name, year, &libs) {
                     jits.insert(key.clone(), std::sync::Arc::new(h));
                 }
             }
@@ -877,15 +881,20 @@ pub fn check<'s>(session: &'s Session, library: &Path, tests: &[&Test], want: Wa
 
 /// Builds the proc-macro crate at `path` with Epitome, compiled and loaded
 /// into this process (in `JITS`), and gives the key it is known by.
-pub fn jit_host(path: &Path, name: &str, edition: Edition) -> Option<PathBuf> {
-    let host = match crate::jit::JitHost::build(path, name, year(edition)) {
+pub fn jit_host(path: &Path, name: &str, edition: Edition, libs: &[(String, PathBuf, Edition)]) -> Option<PathBuf> {
+    let libs: Vec<(String, PathBuf, String)> = libs.iter().map(|l| (l.0.clone(), l.1.clone(), year(l.2).to_string())).collect();
+    let host = match crate::jit::JitHost::build_with(path, name, year(edition), &libs) {
         Ok(h) => h,
         Err(e) => {
             eprintln!("cannot build the proc-macro crate {}: {e}", path.display());
             return None;
         }
     };
-    let key = PathBuf::from(format!("{}#{}", path.display(), year(edition)));
+    let mut key = format!("{}#{}", path.display(), year(edition));
+    for l in &libs {
+        key.push_str(&format!("\u{1}{}\u{2}{}\u{2}{}", l.0, l.1.display(), l.2));
+    }
+    let key = PathBuf::from(key);
     JITS.lock().unwrap().insert(key.clone(), std::sync::Arc::new(host));
     Some(key)
 }
@@ -932,7 +941,7 @@ pub struct BatchOptions {
 /// test with revisions has a line for each): `path: ok`, or the codes with
 /// their lines, or what `--expect` makes of them.
 pub fn run_files(library: &Path, specs: &[String], o: &BatchOptions) -> Vec<String> {
-    let build = |p: &Path, n: &str, e: Edition| jit_host(p, n, e).ok_or("proc-macro crates Epitome cannot build");
+    let build = |p: &Path, n: &str, e: Edition, l: &[(String, PathBuf, Edition)]| jit_host(p, n, e, l).ok_or("proc-macro crates Epitome cannot build");
     // Per spec: its lines, filled in as the tests run.
     let mut lines: Vec<Vec<Option<String>>> = Vec::new();
     let mut tests: Vec<Test> = Vec::new();
@@ -1062,4 +1071,18 @@ pub fn run_files(library: &Path, specs: &[String], o: &BatchOptions) -> Vec<Stri
         }
     }
     lines.into_iter().flatten().map(|l| l.unwrap_or_default()).collect()
+}
+
+/// A host's key (see `jit_host`): its `path#year` and the library crates
+/// it was built with.
+fn decode_libs(key: &str) -> (String, Vec<(String, PathBuf, String)>) {
+    let mut parts = key.split('\u{1}');
+    let head = parts.next().unwrap_or("").to_string();
+    let libs = parts
+        .filter_map(|p| {
+            let mut f = p.split('\u{2}');
+            Some((f.next()?.to_string(), PathBuf::from(f.next()?), f.next()?.to_string()))
+        })
+        .collect();
+    (head, libs)
 }

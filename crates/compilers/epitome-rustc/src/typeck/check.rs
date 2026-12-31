@@ -3047,6 +3047,15 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 bad_count = true;
             }
         }
+        // `Trait::f::<A, B>(..)`: no more types than the function declares (not counting what `impl Trait` stands for).
+        if in_trait && self.r.defs[d.0 as usize].kind == DefKind::AssocFn && !last.is_empty() {
+            let declared = tcx.generics[d.0 as usize].own.iter().filter(|&&p| tcx.params[p.0 as usize].name != "impl").count();
+            let types = last.iter().filter(|&&a| ast.kind(a) != Kind::Lifetime).count();
+            if types > declared {
+                self.err(path, ErrorKind::GenericCount);
+                bad_count = true;
+            }
+        }
         put(self, if variant { 0 } else { own_start }, last);
         put(self, if in_trait { 1 } else { 0 }, parent);
         self.const_param_types(&all, &args, &marks);

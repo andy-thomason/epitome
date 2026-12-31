@@ -37,6 +37,8 @@ pub struct Diagnostic {
     /// rustc's error code: `E0382`.
     pub code: Code,
     pub kind: ErrorKind,
+    /// The trait (item) it is about, when it is of a trait: E0046 and E0119 are judged per trait.
+    pub subject: Option<u32>,
 }
 
 impl std::fmt::Display for Diagnostic {
@@ -255,7 +257,7 @@ impl Session {
         let tok = at_call.or(given).or(own).or_else(|| ast.tokens.get(i).map(|t| t.0)).filter(|t| source.is_some_and(|s| s.contains(t))).unwrap_or(call);
         let at = source.map(|s| s.locate(tok));
         let (file, line, col) = at.map_or((String::new(), 0, 0), |l| (l.name, l.line, l.col));
-        Diagnostic { krate, file, line, col, code, kind }
+        Diagnostic { krate, file, line, col, code, kind, subject: None }
     }
 }
 

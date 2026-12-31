@@ -1103,6 +1103,9 @@ impl Session {
                     }) {
                         let at = ast.child(item, Kind::ImplTrait);
                         cx.report(imp.def, at, ErrorKind::Overlap);
+                        if let Some(d) = cx.out.last_mut() {
+                            d.subject = imp.trait_ref.as_ref().map(|t| t.def.0);
+                        }
                     }
                 }
             }

@@ -237,6 +237,28 @@ impl<'s> Walk<'_, 's> {
                             self.report(c, ErrorKind::ConstraintHere);
                             self.report(a, ErrorKind::ConstraintHere);
                         }
+                        // `Tr<Assoc<A> = T>`: the written arguments of the associated type are counted against its parameters.
+                        if let Some(&Res::Def(td)) = res
+                            && self.r.defs[td.0 as usize].kind == DefKind::Trait
+                            && let Some(inner) = ast.child(a, Kind::GenericArgs)
+                            && let Some(cname) = ast.child(a, Kind::Name).map(|x| ast.token(x).ident_name())
+                        {
+                            let (tast, titem) = self.def_ast(td);
+                            let params: Option<Vec<Kind>> = tast
+                                .children(titem)
+                                .iter()
+                                .find(|&&m| tast.kind(m) == Kind::TypeAlias && tast.child(m, Kind::Name).is_some_and(|x| tast.token(x).ident_name() == cname))
+                                .map(|&m| tast.child(m, Kind::Generics).map(|g| tast.children(g).iter().map(|&p| tast.kind(p)).collect()).unwrap_or_default());
+                            if let Some(params) = params {
+                                let want_l = params.iter().filter(|&&k| k == Kind::LifetimeParam).count();
+                                let want_t = params.len() - want_l;
+                                let got_l = ast.children(inner).iter().filter(|&&x| ast.kind(x) == Kind::Lifetime).count();
+                                let got_t = ast.children(inner).iter().filter(|&&x| !matches!(ast.kind(x), Kind::Lifetime | Kind::AssocConstraint)).count();
+                                if got_l != want_l && (got_l != 0 || want_l != 0) || got_t > want_t {
+                                    self.report(a, ErrorKind::GenericCount);
+                                }
+                            }
+                        }
                         let trait_ = matches!(res, Some(&Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Trait | DefKind::TraitAlias));
                         // `Tr<Assoc = T>` of a generic associated type: its own arguments are missing.
                         if let Some(&Res::Def(td)) = res
@@ -872,6 +894,11 @@ impl<'s> Walk<'_, 's> {
                     self.report(if later { e } else { imp.node }, ErrorKind::ImportedAndExternCrate);
                     break;
                 }
+                // (In the root of a 2015 crate, the `extern crate std;` that is there unwritten.)
+                if !value && name == "std" && imp.path.len() >= 2 && imp.edition == crate::lexer::Edition::E2015 && r.file_modules[k as usize].first() == Some(&imp.module) {
+                    self.report(imp.node, ErrorKind::ImportedAndExternCrate);
+                    break;
+                }
                 if seen.insert((imp.module.0, name, value), true).is_some() {
                     self.report(imp.node, ErrorKind::ImportedTwice);
                     break;
@@ -1068,7 +1095,7 @@ impl<'s> Walk<'_, 's> {
                     for again in 0..times {
                         // (Said twice, as another kind with the same code, so that it is kept.)
                         let kind = if again == 0 { ErrorKind::MacroPathNotFound } else { ErrorKind::UnknownAttributePath };
-                        self.out.push(Diagnostic { krate: self.k, file: l.name.clone(), line: l.line, col: l.col, code: kind.code().expect("a diagnostic has a code"), kind });
+                        self.out.push(Diagnostic { krate: self.k, file: l.name.clone(), line: l.line, col: l.col, code: kind.code().expect("a diagnostic has a code"), kind, subject: None });
                     }
                 }
             }
@@ -1242,7 +1269,7 @@ impl<'s> Walk<'_, 's> {
             }
             // `N @ _`, of a constant parameter `N`.
             Kind::IdentPat
-                if ast.children(n).iter().any(|&c| !matches!(ast.kind(c), Kind::Keyword | Kind::Name))
+                if ast.children(n).iter().any(|&c| !matches!(ast.kind(c), Kind::Keyword | Kind::Name) || ast.kind(c) == Kind::Keyword && ast.token(c).0 == "mut")
                     && ast.child(n, Kind::Name).is_some_and(|nm| {
                         let name = ast.token(nm).ident_name();
                         let owner = self.above.iter().copied().find(|&a| {

@@ -879,7 +879,7 @@ impl Session {
                                     let tok = ast.token_origin(ast.node(ast.root).first as usize + j).0;
                                     if let Some(at) = self.sources.find(tok).map(|s| s.locate(tok)) {
                                         let kind = ErrorKind::Unstable;
-                                        out.push(Diagnostic { krate: k, file: at.name, line: at.line, col: at.col, code: kind.code().expect("a diagnostic has a code"), kind });
+                                        out.push(Diagnostic { krate: k, file: at.name, line: at.line, col: at.col, code: kind.code().expect("a diagnostic has a code"), kind, subject: None });
                                     }
                                 }
                             }
@@ -917,7 +917,7 @@ impl Session {
                         && let Some(at) = self.sources.find(at).map(|s| s.locate(at))
                     {
                         let kind = ErrorKind::Unstable;
-                        out.push(Diagnostic { krate: k, file: at.name, line: at.line, col: at.col, code: kind.code().expect("a diagnostic has a code"), kind });
+                        out.push(Diagnostic { krate: k, file: at.name, line: at.line, col: at.col, code: kind.code().expect("a diagnostic has a code"), kind, subject: None });
                     }
                 }
             }
@@ -948,7 +948,7 @@ impl Session {
                             && let Some(at) = self.sources.find(t.0).map(|s| s.locate(t.0))
                         {
                             let kind = ErrorKind::Unstable;
-                            out.push(Diagnostic { krate: k, file: at.name, line: at.line, col: at.col, code: kind.code().expect("a diagnostic has a code"), kind });
+                            out.push(Diagnostic { krate: k, file: at.name, line: at.line, col: at.col, code: kind.code().expect("a diagnostic has a code"), kind, subject: None });
                         }
                     }
                 }
@@ -960,7 +960,7 @@ impl Session {
                         && let Some(at) = self.sources.find(&file.source.text[a..b]).map(|s| s.locate(&file.source.text[a..b]))
                     {
                         let kind = ErrorKind::Unstable;
-                        out.push(Diagnostic { krate: k, file: at.name, line: at.line, col: at.col, code: kind.code().expect("a diagnostic has a code"), kind });
+                        out.push(Diagnostic { krate: k, file: at.name, line: at.line, col: at.col, code: kind.code().expect("a diagnostic has a code"), kind, subject: None });
                     }
                 }
             }

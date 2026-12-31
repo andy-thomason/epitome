@@ -4233,8 +4233,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         return tcx.error();
                     }
                     // (Where a `bool` is wanted, that is what is said: the assignment is `()`.)
-                    if !expect.is_some_and(|e| tcx.kind(self.infer.shallow(e)) == TyKind::Bool) {
+                    // (A call on the left is a pattern for a destructuring assignment: that is what is said.)
+                    let pattern_like = matches!(self.ast.kind(kids[0]), Kind::Call | Kind::Tuple | Kind::StructExpr | Kind::Array);
+                    if !expect.is_some_and(|e| tcx.kind(self.infer.shallow(e)) == TyKind::Bool) || pattern_like {
                         self.err(kids[1], ErrorKind::NotAssignable);
+                        if pattern_like {
+                            return tcx.error();
+                        }
                     }
                     return self.unit();
                 }

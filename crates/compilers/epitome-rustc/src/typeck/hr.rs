@@ -11,7 +11,7 @@ use std::cell::OnceCell;
 use crate::ast::{Ast, Kind, NodeId};
 use crate::error::ErrorKind;
 use crate::hash::{FastMap, FastSet};
-use crate::regions::sig::{annot_ty, fn_regions, item_ty, RArg, RTy, Region};
+use crate::regions::sig::{annot_ty, fn_regions, impl_self, item_ty, RArg, RTy, Region};
 use crate::regions::variance::{ParamKind, Variance, Variances};
 use crate::resolve::{DefId, DefKind, Res, Resolver};
 use crate::session::{ParsedCrate, Session};
@@ -42,8 +42,19 @@ fn holds(x: Atom, y: Atom) -> bool {
     }
 }
 
+/// The regions a `for<>` binds, on one side of a comparison.
+struct Scope {
+    got: bool,
+    ids: Vec<u32>,
+    exist: bool,
+    tag: u32,
+}
+
 #[derive(Default)]
 struct Solver {
+    tag: u32,
+    /// An invariant argument or object type is in it.
+    doubled: bool,
     lower: FastMap<u32, Vec<Atom>>,
     upper: FastMap<u32, Vec<Atom>>,
     bad: bool,
@@ -100,9 +111,31 @@ fn compose(ctx: Variance, pv: Variance) -> Variance {
     }
 }
 
+/// The regions of two types of one shape, side by side.
+fn region_pairs(a: &RTy, b: &RTy, out: &mut Vec<(Region, Region)>) {
+    match (a, b) {
+        (RTy::Ref(r1, _, t1), RTy::Ref(r2, _, t2)) => {
+            out.push((*r1, *r2));
+            region_pairs(t1, t2, out);
+        }
+        (RTy::Ptr(_, x), RTy::Ptr(_, y)) | (RTy::Slice(x), RTy::Slice(y)) | (RTy::Array(x), RTy::Array(y)) => region_pairs(x, y, out),
+        (RTy::Tuple(x), RTy::Tuple(y)) if x.len() == y.len() => x.iter().zip(y).for_each(|(p, q)| region_pairs(p, q, out)),
+        (RTy::Adt(d1, x), RTy::Adt(d2, y)) if d1 == d2 && x.len() == y.len() => {
+            for (p, q) in x.iter().zip(y) {
+                match (p, q) {
+                    (RArg::Region(r1), RArg::Region(r2)) => out.push((*r1, *r2)),
+                    (RArg::Ty(t1), RArg::Ty(t2)) => region_pairs(t1, t2, out),
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn has_fnptr(t: &RTy) -> bool {
     match t {
-        RTy::FnPtr(..) => true,
+        RTy::FnPtr(..) | RTy::Dyn(..) => true,
         RTy::Ref(_, _, t) | RTy::Ptr(_, t) | RTy::Slice(t) | RTy::Array(t) => has_fnptr(t),
         RTy::Tuple(ts) => ts.iter().any(has_fnptr),
         RTy::Adt(_, a) => a.iter().any(|x| matches!(x, RArg::Ty(t) if has_fnptr(t))),
@@ -185,49 +218,52 @@ impl<'a, 's> Check<'a, 's> {
 
     // ---- the relation ----
 
-    fn atom(&self, r: Region, binder: &[u32], existential: bool) -> Atom {
+    fn atom(&self, r: Region, got: bool, ctx: &[Scope]) -> Atom {
         match r {
             Region::Static => Atom::Static,
-            Region::Bound(i) if binder.contains(&i) => {
-                if existential {
-                    Atom::E(i)
-                } else {
-                    Atom::P(i)
+            Region::Bound(i) => {
+                for sc in ctx.iter().rev() {
+                    if sc.got == got && sc.ids.contains(&i) {
+                        let k = (sc.tag << 16) | i;
+                        return if sc.exist { Atom::E(k) } else { Atom::P(k) };
+                    }
                 }
+                Atom::U
             }
             Region::Param(i) => Atom::F(i),
             _ => Atom::U,
         }
     }
 
-    /// The constraints that a place of variance `var` in `g` (of the subtype's function
-    /// pointer, binding `gb`) and `w` (of the supertype's, binding `wb`) make.
-    fn relate(&self, g: &RTy, w: &RTy, var: Variance, gb: &[u32], wb: &[u32], s: &mut Solver) {
-        if var == Variance::Bi {
+    fn region(&self, a: Region, b: Region, o: Variance, ctx: &[Scope], s: &mut Solver) {
+        let (x, y) = (self.atom(a, true, ctx), self.atom(b, false, ctx));
+        match o {
+            Variance::Co => s.outlives(x, y),
+            Variance::Contra => s.outlives(y, x),
+            Variance::Inv => {
+                s.outlives(x, y);
+                s.outlives(y, x);
+            }
+            Variance::Bi => {}
+        }
+    }
+
+    /// The constraints for `g` used as `w` at a place of orientation `o`: `Co` is `g <: w`,
+    /// `Contra` is `w <: g`, `Inv` both.
+    fn relate(&self, g: &RTy, w: &RTy, o: Variance, ctx: &mut Vec<Scope>, s: &mut Solver) {
+        if o == Variance::Bi {
             return;
         }
-        let region = |a: Region, b: Region, var: Variance, s: &mut Solver| {
-            let (x, y) = (self.atom(a, gb, true), self.atom(b, wb, false));
-            match var {
-                Variance::Co => s.outlives(x, y),
-                Variance::Contra => s.outlives(y, x),
-                Variance::Inv => {
-                    s.outlives(x, y);
-                    s.outlives(y, x);
-                }
-                Variance::Bi => {}
-            }
-        };
         match (g, w) {
             (RTy::Ref(r1, m1, t1), RTy::Ref(r2, _, t2)) => {
-                region(*r1, *r2, var, s);
-                self.relate(t1, t2, if *m1 == Mutbl::Mut { Variance::Inv } else { var }, gb, wb, s);
+                self.region(*r1, *r2, o, ctx, s);
+                self.relate(t1, t2, if *m1 == Mutbl::Mut { Variance::Inv } else { o }, ctx, s);
             }
-            (RTy::Ptr(m1, t1), RTy::Ptr(_, t2)) => self.relate(t1, t2, if *m1 == Mutbl::Mut { Variance::Inv } else { var }, gb, wb, s),
-            (RTy::Slice(a), RTy::Slice(b)) | (RTy::Array(a), RTy::Array(b)) => self.relate(a, b, var, gb, wb, s),
+            (RTy::Ptr(m1, t1), RTy::Ptr(_, t2)) => self.relate(t1, t2, if *m1 == Mutbl::Mut { Variance::Inv } else { o }, ctx, s),
+            (RTy::Slice(a), RTy::Slice(b)) | (RTy::Array(a), RTy::Array(b)) => self.relate(a, b, o, ctx, s),
             (RTy::Tuple(a), RTy::Tuple(b)) if a.len() == b.len() => {
                 for (x, y) in a.iter().zip(b) {
-                    self.relate(x, y, var, gb, wb, s);
+                    self.relate(x, y, o, ctx, s);
                 }
             }
             (RTy::Adt(d1, a1), RTy::Adt(d2, a2)) if d1 == d2 && a1.len() == a2.len() => {
@@ -236,59 +272,84 @@ impl<'a, 's> Check<'a, 's> {
                     return;
                 }
                 for ((x, y), p) in a1.iter().zip(a2).zip(ps) {
-                    let v = compose(var, p.variance);
+                    let v = compose(o, p.variance);
+                    if v == Variance::Inv && matches!(x, RArg::Region(_) | RArg::Ty(RTy::FnPtr(..))) {
+                        s.doubled = true;
+                    }
                     match (x, y) {
-                        (RArg::Region(a), RArg::Region(b)) if p.kind == ParamKind::Lifetime => region(*a, *b, v, s),
-                        (RArg::Ty(a), RArg::Ty(b)) => self.relate(a, b, v, gb, wb, s),
+                        (RArg::Region(a), RArg::Region(b)) if p.kind == ParamKind::Lifetime => self.region(*a, *b, v, ctx, s),
+                        (RArg::Ty(a), RArg::Ty(b)) => self.relate(a, b, v, ctx, s),
                         _ => {}
                     }
                 }
             }
-            // (A function pointer in a function pointer's argument: not looked into.)
+            (RTy::FnPtr(gb, gi, go), RTy::FnPtr(wb, wi, wo)) => {
+                if gi.len() != wi.len() {
+                    return;
+                }
+                // (`g <: w` has `g`'s binder chosen by the caller; `w <: g`, `w`'s.)
+                let passes: &[(bool, Variance, Variance)] = match o {
+                    Variance::Co => &[(true, Variance::Contra, Variance::Co)],
+                    Variance::Contra => &[(false, Variance::Co, Variance::Contra)],
+                    _ => &[(true, Variance::Inv, Variance::Inv), (false, Variance::Inv, Variance::Inv)],
+                };
+                for &(eg, io, oo) in passes {
+                    s.tag += 1;
+                    let tag = s.tag;
+                    ctx.push(Scope { got: true, ids: gb.clone(), exist: eg, tag });
+                    ctx.push(Scope { got: false, ids: wb.clone(), exist: !eg, tag });
+                    for (a, b) in gi.iter().zip(wi) {
+                        self.relate(a, b, io, ctx, s);
+                    }
+                    self.relate(go, wo, oo, ctx, s);
+                    ctx.pop();
+                    ctx.pop();
+                }
+            }
+            (RTy::Dyn(_, b1), RTy::Dyn(_, b2)) if b1.len() == b2.len() => {
+                if o == Variance::Inv {
+                    s.doubled = true;
+                }
+                let passes: &[bool] = match o {
+                    Variance::Co => &[true],
+                    Variance::Contra => &[false],
+                    _ => &[true, false],
+                };
+                for &eg in passes {
+                    for (x, y) in b1.iter().zip(b2) {
+                        if x.trait_def != y.trait_def || x.args.len() != y.args.len() {
+                            continue;
+                        }
+                        s.tag += 1;
+                        let tag = s.tag;
+                        ctx.push(Scope { got: true, ids: x.binder.clone(), exist: eg, tag });
+                        ctx.push(Scope { got: false, ids: y.binder.clone(), exist: !eg, tag });
+                        for (a, b) in x.args.iter().zip(&y.args) {
+                            match (a, b) {
+                                (RArg::Region(a), RArg::Region(b)) => self.region(*a, *b, Variance::Inv, ctx, s),
+                                (RArg::Ty(a), RArg::Ty(b)) => self.relate(a, b, Variance::Inv, ctx, s),
+                                _ => {}
+                            }
+                        }
+                        ctx.pop();
+                        ctx.pop();
+                    }
+                }
+            }
             _ => {}
         }
     }
 
-    /// Whether `g` could be a subtype of `w` (or equal, if `eq`), both function pointers.
-    fn fn_ok(&self, g: &RTy, w: &RTy, eq: bool) -> bool {
-        let (RTy::FnPtr(gb, gi, go), RTy::FnPtr(wb, wi, wo)) = (g, w) else { return true };
-        if gi.len() != wi.len() {
-            return true;
-        }
+    /// How many errors using a `g` as a `w` is (0: it may be fine).
+    fn mismatches(&self, g: &RTy, w: &RTy, o: Variance) -> usize {
         let mut s = Solver::default();
-        let (vi, vo) = if eq { (Variance::Inv, Variance::Inv) } else { (Variance::Contra, Variance::Co) };
-        for (a, b) in gi.iter().zip(wi) {
-            self.relate(a, b, vi, gb, wb, &mut s);
-        }
-        self.relate(go, wo, vo, gb, wb, &mut s);
-        s.ok()
-    }
-
-    /// Whether a value of type `g` could be used as `w`: `var` is `Co` for a coercion, `Inv` for
-    /// equal types.
-    fn sub(&self, g: &RTy, w: &RTy, var: Variance) -> bool {
-        match (g, w) {
-            (RTy::FnPtr(..), RTy::FnPtr(..)) => match var {
-                Variance::Co => self.fn_ok(g, w, false),
-                Variance::Contra => self.fn_ok(w, g, false),
-                Variance::Inv => self.fn_ok(g, w, true) && self.fn_ok(w, g, true),
-                Variance::Bi => true,
-            },
-            (RTy::Ref(_, m, a), RTy::Ref(_, _, b)) => self.sub(a, b, if *m == Mutbl::Mut { Variance::Inv } else { var }),
-            (RTy::Ptr(m, a), RTy::Ptr(_, b)) => self.sub(a, b, if *m == Mutbl::Mut { Variance::Inv } else { var }),
-            (RTy::Slice(a), RTy::Slice(b)) | (RTy::Array(a), RTy::Array(b)) => self.sub(a, b, var),
-            (RTy::Tuple(a), RTy::Tuple(b)) if a.len() == b.len() => a.iter().zip(b).all(|(x, y)| self.sub(x, y, var)),
-            (RTy::Adt(d1, a1), RTy::Adt(d2, a2)) if d1 == d2 && a1.len() == a2.len() => {
-                let Some(ps) = self.variances().of(*d1) else { return true };
-                if ps.len() != a1.len() {
-                    return true;
-                }
-                a1.iter().zip(a2).zip(ps).all(|((x, y), p)| match (x, y) {
-                    (RArg::Ty(a), RArg::Ty(b)) => self.sub(a, b, compose(var, p.variance)),
-                    _ => true,
-                })
-            }
-            _ => true,
+        self.relate(g, w, o, &mut Vec::new(), &mut s);
+        if s.ok() {
+            0
+        } else if s.doubled {
+            2
+        } else {
+            1
         }
     }
 
@@ -306,9 +367,12 @@ impl<'a, 's> Check<'a, 's> {
     fn item_fn(&self, d: DefId, subst_map: &FastMap<ParamId, RTy>) -> Option<(Vec<RTy>, RTy, Vec<u32>)> {
         let fr = fn_regions(self.crates, self.r, self.tcx, d)?;
         let late: Vec<bool> = fr.lifetimes.iter().map(|l| l.late).collect();
+        // (An early bound lifetime of the function itself is chosen at the use.)
+        let free: Vec<bool> = fr.lifetimes.iter().map(|l| !l.late && !l.parent).collect();
         let base = fr.bound;
         let mut ids: Vec<u32> = Vec::new();
         let mut map = |r: Region| match r {
+            Region::Param(i) if free.get(i as usize).copied().unwrap_or(false) => Region::Unknown,
             Region::Param(i) if late.get(i as usize).copied().unwrap_or(false) => {
                 let id = base + i;
                 if !ids.contains(&id) {
@@ -370,7 +434,7 @@ impl<'a, 's> Check<'a, 's> {
                 if ast.children(e).iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 != "unsafe") {
                     return None;
                 }
-                let tail = ast.children(e).iter().copied().filter(|&c| crate::lower::is_expr(ast.kind(c))).last()?;
+                let tail = ast.children(e).last().copied().filter(|&c| crate::lower::is_expr(ast.kind(c)))?;
                 // (Only a block that ends in the expression: not `{ f(); }`.)
                 self.expr_rty(tail)
             }
@@ -444,9 +508,13 @@ impl<'a, 's> Check<'a, 's> {
         self.ast.kind(pat) == Kind::IdentPat && !self.ast.children(pat).iter().any(|&c| crate::lower::is_pattern(self.ast.kind(c)))
     }
 
-    fn check_use(&mut self, at: NodeId, got: &RTy, want: &RTy) {
-        if has_fnptr(got) && has_fnptr(want) && !self.sub(got, want, Variance::Co) {
-            self.report(at);
+    fn check_use(&mut self, at: NodeId, alt: NodeId, got: &RTy, want: &RTy) {
+        if has_fnptr(got) && has_fnptr(want) {
+            let n = self.mismatches(got, want, Variance::Co);
+            for i in 0..n {
+                // (Said twice: at the value, and where it is used, on one line.)
+                self.report(if i == 0 { at } else { alt });
+            }
         }
     }
 
@@ -465,7 +533,7 @@ impl<'a, 's> Check<'a, 's> {
                 let got = init.and_then(|i| self.expr_rty(i));
                 let want = ty.filter(|&t| !self.contains(t, Kind::InferType)).and_then(|t| self.annot(t));
                 if let (Some(g), Some(w), Some(i)) = (&got, &want, init) {
-                    self.check_use(i, g, w);
+                    self.check_use(i, ty.unwrap_or(i), g, w);
                 }
                 if let Some(p) = pat.filter(|&p| self.pat_name(p)) {
                     if let Some(t) = want.or(got) {
@@ -481,7 +549,7 @@ impl<'a, 's> Check<'a, 's> {
                 }
                 if kids.len() == 3 && ast.token(kids[1]).0 == "=" && ast.kind(kids[0]) == Kind::PathExpr {
                     if let (Some(w), Some(g)) = (self.expr_rty(kids[0]), self.expr_rty(kids[2])) {
-                        self.check_use(kids[2], &g, &w);
+                        self.check_use(kids[2], kids[0], &g, &w);
                     }
                 }
                 return;
@@ -505,7 +573,7 @@ impl<'a, 's> Check<'a, 's> {
                                 if has_fnptr(w)
                                     && let Some(g) = self.expr_rty(a)
                                 {
-                                    self.check_use(a, &g, w);
+                                    self.check_use(a, callee, &g, w);
                                 }
                             }
                         }
@@ -521,7 +589,8 @@ impl<'a, 's> Check<'a, 's> {
                 let mut first: Option<RTy> = None;
                 for &arm in kids.iter().skip(1).filter(|&&a| ast.kind(a) == Kind::MatchArm) {
                     let Some(&body) = ast.children(arm).last() else { continue };
-                    let Some(t) = self.expr_rty(body) else { continue };
+                    let t = self.expr_rty(body);
+                    let Some(t) = t else { continue };
                     if !has_fnptr(&t) {
                         continue;
                     }
@@ -529,8 +598,9 @@ impl<'a, 's> Check<'a, 's> {
                         None => first = Some(t),
                         Some(f) => {
                             // (The arms' types must be equal.)
-                            if !self.sub(f, &t, Variance::Inv) {
-                                self.report(body);
+                            let n = self.mismatches(f, &t, Variance::Inv);
+                            for i in 0..n {
+                                self.report(if i == 0 { body } else { arm });
                             }
                         }
                     }
@@ -568,6 +638,18 @@ impl<'a, 's> Check<'a, 's> {
             }
         }
         self.walk(body);
+        // The value of the body is the declared result.
+        if let Some(rt) = ast.child(node, Kind::RetType)
+            && let Some(&rn) = ast.children(rt).first()
+            && !self.contains(rn, Kind::InferType)
+            && let Some(want) = self.annot(rn)
+            && has_fnptr(&want)
+            && !ast.children(body).iter().any(|&c| ast.kind(c) == Kind::Keyword)
+            && let Some(tail) = ast.children(body).last().copied().filter(|&c| crate::lower::is_expr(ast.kind(c)))
+            && let Some(got) = self.expr_rty(tail)
+        {
+            self.check_use(tail, rn, &got, &want);
+        }
     }
 }
 
@@ -577,15 +659,12 @@ pub(super) fn check<'s>(session: &Session, crates: &[ParsedCrate<'s>], r: &Resol
     for (k, c) in crates.iter().enumerate() {
         for (f, file) in c.files.iter().enumerate() {
             let ast = &file.ast;
-            if (0..ast.nodes.len() as u32).any(|i| ast.kind(NodeId(i)) == Kind::FnPtrType) {
+            if (0..ast.nodes.len() as u32).any(|i| matches!(ast.kind(NodeId(i)), Kind::FnPtrType | Kind::ForLifetimes)) {
                 with_fnptr.insert((k, f));
             }
         }
     }
     let mut out = Vec::new();
-    if with_fnptr.is_empty() {
-        return out;
-    }
     let first_ast = &crates[0].files[0].ast;
     let mut c = Check {
         session,
@@ -614,10 +693,16 @@ pub(super) fn check<'s>(session: &Session, crates: &[ParsedCrate<'s>], r: &Resol
         c.function(DefId(i as u32));
     }
     out.append(&mut c.out);
+    for (i, def) in r.defs.iter().enumerate() {
+        if def.kind == DefKind::AssocFn {
+            self_types(session, crates, r, tcx, DefId(i as u32), &mut out);
+            against_trait(crates, r, tcx, DefId(i as u32), &mut out);
+        }
+    }
     // `#[eii]`: an implementation's type is a subtype of the declaration's.
     for (name, decl, imp) in eii_pairs(crates, r) {
         let (Some(dt), Some(it)) = (item_ty(crates, r, tcx, decl), item_ty(crates, r, tcx, imp)) else { continue };
-        if has_fnptr(&dt) && has_fnptr(&it) && !c.sub(&it, &dt, Variance::Co) {
+        if has_fnptr(&dt) && has_fnptr(&it) && c.mismatches(&it, &dt, Variance::Co) > 0 {
             let def = &r.defs[imp.0 as usize];
             let ast = &crates[def.krate as usize].files[def.file as usize].ast;
             let at = ast.child(def.node, Kind::Name).unwrap_or(def.node);
@@ -660,4 +745,64 @@ fn eii_pairs<'s>(crates: &[ParsedCrate<'s>], r: &Resolver<'s>) -> Vec<(String, D
             (decl != imp).then_some((name, decl, imp))
         })
         .collect()
+}
+
+/// `fn f(self: &Foo<'b, 'a>)` in `impl<'a, 'b> Foo<'a, 'b>`: the receiver's regions are not the impl's.
+fn self_types<'s>(_session: &Session, crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt<'s>, d: DefId, out: &mut Vec<(u32, u32, NodeId, ErrorKind)>) {
+    let def = &r.defs[d.0 as usize];
+    let ast = &crates[def.krate as usize].files[def.file as usize].ast;
+    let Some(sp) = ast.child(def.node, Kind::Params).and_then(|p| ast.child(p, Kind::SelfParam)) else { return };
+    let Some(&written) = ast.children(sp).iter().find(|&&c| crate::ty::lower::is_type(ast.kind(c))) else { return };
+    // (`Self` is the impl's type, whatever is around it.)
+    fn mentions_self(ast: &Ast, n: NodeId) -> bool {
+        (ast.kind(n) == Kind::Name && ast.token(n).0 == "Self") || ast.children(n).iter().any(|&c| mentions_self(ast, c))
+    }
+    if mentions_self(ast, written) {
+        return;
+    }
+    let Some(imp) = def.parent.and_then(|m| r.modules[m.0 as usize].def).filter(|&p| r.defs[p.0 as usize].kind == DefKind::Impl) else { return };
+    let Some(fr) = fn_regions(crates, r, tcx, d) else { return };
+    let Some(first) = fr.inputs.first() else { return };
+    let Some(me) = impl_self(crates, r, tcx, imp) else { return };
+    let mut t = first;
+    while let RTy::Ref(_, _, inner) = t {
+        t = inner;
+    }
+    let mut pairs = Vec::new();
+    region_pairs(t, &me, &mut pairs);
+    let different = |a: Region, b: Region| {
+        a != b
+            && matches!(a, Region::Static | Region::Param(_) | Region::Elided(_) | Region::ImplAnon(_))
+            && matches!(b, Region::Static | Region::Param(_) | Region::Elided(_) | Region::ImplAnon(_))
+    };
+    if pairs.iter().any(|&(a, b)| different(a, b)) {
+        out.push((def.krate, def.file, sp, ErrorKind::MismatchedTypes));
+        out.push((def.krate, def.file, written, ErrorKind::MismatchedTypes));
+    }
+}
+
+/// A method of a trait impl that asks for an impl lifetime where the trait's method takes any.
+fn against_trait<'s>(crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt<'s>, d: DefId, out: &mut Vec<(u32, u32, NodeId, ErrorKind)>) {
+    let def = &r.defs[d.0 as usize];
+    let Some(imp) = def.parent.and_then(|m| r.modules[m.0 as usize].def).filter(|&p| r.defs[p.0 as usize].kind == DefKind::Impl) else { return };
+    let Some(tr) = tcx.impl_index.get(&imp).and_then(|&i| tcx.impls[i].trait_ref.as_ref()).map(|t| t.def) else { return };
+    let Some(tm) = r.defs[tr.0 as usize].module else { return };
+    let Some(Res::Def(td)) = r.lookup(tm, def.name, crate::resolve::Ns::Value, tm) else { return };
+    if r.defs[td.0 as usize].kind != DefKind::AssocFn {
+        return;
+    }
+    let (Some(mine), Some(theirs)) = (fn_regions(crates, r, tcx, d), fn_regions(crates, r, tcx, td)) else { return };
+    if mine.inputs.len() != theirs.inputs.len() {
+        return;
+    }
+    let mut pairs = Vec::new();
+    for (a, b) in mine.inputs.iter().zip(&theirs.inputs) {
+        region_pairs(a, b, &mut pairs);
+    }
+    // (The trait's `&self` is any lifetime; the impl's `&'a self` is the impl's.)
+    let asks = pairs.iter().any(|&(a, b)| matches!(a, Region::Param(i) if mine.lifetimes.get(i as usize).is_some_and(|l| l.parent)) && matches!(b, Region::Elided(_)));
+    if asks {
+        let ast = &crates[def.krate as usize].files[def.file as usize].ast;
+        out.push((def.krate, def.file, ast.child(def.node, Kind::Name).unwrap_or(def.node), ErrorKind::MismatchedTypes));
+    }
 }

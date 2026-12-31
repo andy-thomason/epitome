@@ -1095,6 +1095,41 @@ pub fn impl_header<'s>(crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtx
     Some(out)
 }
 
+/// The type an impl is for, with the regions as written in its header (an elided one is
+/// `ImplAnon`, a named one `Param` in the order the impl declares them).
+pub fn impl_self<'s>(crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt<'s>, imp: DefId) -> Option<RTy> {
+    let def = &r.defs[imp.0 as usize];
+    if def.kind != DefKind::Impl {
+        return None;
+    }
+    let (k, f) = (def.krate as usize, def.file as usize);
+    let ast = &crates[k].files[f].ast;
+    let mut b = B {
+        r,
+        crates,
+        tcx,
+        k,
+        file: f,
+        scope: Vec::new(),
+        subst: FastMap::default(),
+        elide_to: None,
+        elided: 0,
+        bound: 0,
+        seen: Vec::new(),
+        inputs: true,
+        under_ref: 0,
+        under_box: 0,
+        self_by_ref: false,
+        tie_output: false,
+        header: Some(0),
+        expanding: Vec::new(),
+    };
+    for (i, (name, _)) in lifetime_params(ast, def.node).into_iter().enumerate() {
+        b.scope.push((name, Region::Param(i as u32)));
+    }
+    Some(b.self_ty_of(k, f, def.node))
+}
+
 impl<'c, 's> B<'c, 's> {
     fn self_ty_of(&mut self, k: usize, f: usize, node: NodeId) -> RTy {
         let saved = std::mem::replace(&mut self.k, k);

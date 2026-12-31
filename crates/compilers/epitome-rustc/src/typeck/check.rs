@@ -5053,6 +5053,20 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 return self.err(kids[2], ErrorKind::MismatchedTypes);
             }
         }
+        // A parameter with one bound of the operator's trait (`Self: Add<Output = Self>`):
+        // that says what the right side should be.
+        if let Some(tr) = self.lang(lang)
+            && matches!(self.tcx.kind(sa), TyKind::Param(_))
+        {
+            let p = self.probe();
+            let v = self.infer.fresh();
+            let one = matches!(self.select(sa, tr, &[v], 0), super::traits::Select::Yes(super::traits::Source::Bound));
+            let want = self.infer.resolve(v);
+            self.rollback(p);
+            if one && !self.tcx.has_infer(want) && !self.several_impls(sa, tr) {
+                return self.err(kids[2], ErrorKind::MismatchedTypes);
+            }
+        }
         let why = self.no_operator(sa, lang);
         self.err(n, why)
     }
@@ -5276,8 +5290,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // Closures last, so that the other arguments settle what they take.
         let mut order: Vec<usize> = (0..args.len()).filter(|&i| self.ast.kind(args[i]) != Kind::Closure).collect();
         order.extend((0..args.len()).filter(|&i| self.ast.kind(args[i]) == Kind::Closure));
-        for i in order {
+        for (nth, i) in order.into_iter().enumerate() {
             let a = args[i];
+            // What the bounds on earlier arguments settle (`T: Convert<?U>` with one impl)
+            // is known to the later ones.
+            if nth > 0 && !self.pending_traits.is_empty() && inputs.get(i).is_some_and(|&w| self.tcx.has_infer(self.infer.resolve(w))) {
+                self.process_pending();
+            }
             match inputs.get(i) {
                 Some(&want) => {
                     // A hint that is only a variable (an `impl Trait` of
@@ -6956,8 +6975,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     self.err(p, ErrorKind::NotAPatternCtor);
                 } else if constructor && !tuple {
                     self.err(p, ErrorKind::NotAPatternCtor);
-                } else if constructor && wrong && !fields.iter().any(|&x| tcx.has_error(x)) {
-                    self.err(p, ErrorKind::PatternFieldCount);
+                } else if constructor && wrong {
+                    // (Besides the mismatch already said of the pattern, `P()` for a `U`.)
+                    let at = if self.reported.contains(&p) { kids[0] } else { p };
+                    self.err(at, ErrorKind::PatternFieldCount);
                 }
                 self.positional(pats, &fields, rest, bm, by_ref);
             }

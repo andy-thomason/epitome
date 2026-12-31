@@ -65,6 +65,7 @@ pub(super) fn is_unsized(tcx: &TyCtxt, env: &Env, context: DefId, t: Ty, depth: 
     }
     match tcx.kind(t) {
         TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(_) | TyKind::Foreign(_) => true,
+        TyKind::Opaque(o, _) => tcx.opaque(o).maybe_sized,
         TyKind::Tuple(l) => tcx.tys(l).last().is_some_and(|&x| is_unsized(tcx, env, context, x, depth + 1)),
         TyKind::Adt(d, l) => {
             let Some(adt) = tcx.adts.get(&d).filter(|a| a.kind == AdtKind::Struct) else { return false };
@@ -214,6 +215,31 @@ pub(super) fn named(tcx: &TyCtxt, t: Ty, out: &mut Vec<(DefId, Vec<Ty>)>) {
             named(tcx, s.output, out);
         }
         TyKind::Dyn(d) => tcx.dyn_of(d).traits.iter().for_each(|r| tcx.tys(r.args).into_iter().for_each(|x| named(tcx, x, out))),
+        _ => {}
+    }
+}
+
+/// The type aliases an `impl Trait` in `t` stands for, with their arguments.
+fn alias_uses(tcx: &TyCtxt, env: &Env, t: Ty, out: &mut Vec<(DefId, Vec<Ty>)>) {
+    match tcx.kind(t) {
+        TyKind::Opaque(o, l) => {
+            let owner = tcx.opaque(o).owner;
+            if env.r.defs[owner.0 as usize].kind == DefKind::TypeAlias {
+                out.push((owner, tcx.tys(l).to_vec()));
+            }
+        }
+        TyKind::Ref(_, x) | TyKind::Ptr(_, x) | TyKind::Slice(x) | TyKind::Array(x, _) => alias_uses(tcx, env, x, out),
+        TyKind::Adt(_, l) | TyKind::Tuple(l) => tcx.tys(l).into_iter().for_each(|x| alias_uses(tcx, env, x, out)),
+        _ => {}
+    }
+}
+
+/// The `impl Trait` types in `t`.
+fn opaques_in(tcx: &TyCtxt, t: Ty, out: &mut Vec<crate::ty::OpaqueId>) {
+    match tcx.kind(t) {
+        TyKind::Opaque(o, _) => out.push(o),
+        TyKind::Ref(_, x) | TyKind::Ptr(_, x) | TyKind::Slice(x) | TyKind::Array(x, _) => opaques_in(tcx, x, out),
+        TyKind::Adt(_, l) | TyKind::Tuple(l) => tcx.tys(l).into_iter().for_each(|x| opaques_in(tcx, x, out)),
         _ => {}
     }
 }
@@ -776,6 +802,17 @@ pub(super) fn check_items<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index
         let mut judge = |n: NodeId, t: Ty, must: bool| {
             let mut types = Vec::new();
             named(tcx, t, &mut types);
+            // `Alias<T>` of a `type Alias<T: Bound> = impl Trait`: its parameters' bounds hold of what it is given.
+            let mut aliased = Vec::new();
+            alias_uses(tcx, env, t, &mut aliased);
+            for (a, args) in aliased {
+                bounds_of(tcx, (k, f, n), d, a, &args, &mut bounds);
+                if matches!(def.kind, DefKind::Fn | DefKind::AssocFn) && ast.child(node, Kind::Block).is_some() {
+                    for (ty, tr, bargs) in bounds_at(tcx, a, &tcx.all_params(a), &args) {
+                        bounds.push(Bound { at: (k, f, n), owner: d, ty, tr, args: bargs, why: ErrorKind::TraitAlsoNotImplemented(1) });
+                    }
+                }
+            }
             for (a, args) in types {
                 bounds_of(tcx, (k, f, n), d, a, &args, &mut bounds);
             }
@@ -853,6 +890,32 @@ pub(super) fn check_items<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index
                 }
                 if let Some(n) = ast.child(node, Kind::RetType).and_then(|r| kids(ast, r, is_type).pop()) {
                     judge(n, sig.output, ast.child(node, Kind::Block).is_some());
+                    // `-> impl Wf<[u8]>` of a function with no body (a trait's): what its bounds name must be well formed.
+                    if ast.child(node, Kind::Block).is_none() {
+                        let mut opaques = Vec::new();
+                        opaques_in(tcx, sig.output, &mut opaques);
+                        for o in opaques {
+                            for tr in tcx.opaque(o).bounds {
+                                let params = tcx.all_params(tr.def);
+                                let args = tcx.tys(tr.args);
+                                let mut count = 0;
+                                for (j, &a) in args.iter().enumerate() {
+                                    if let Some(&p) = params.get(j + 1) {
+                                        count += usize::from(bad_argument(tcx, env, d, p, a));
+                                    }
+                                    count += violations(tcx, env, d, a);
+                                    let mut types = Vec::new();
+                                    named(tcx, a, &mut types);
+                                    for (x, xargs) in types {
+                                        bounds_of(tcx, (k, f, n), d, x, &xargs, &mut bounds);
+                                    }
+                                }
+                                for _ in 0..count {
+                                    out.push((k, f, n, ErrorKind::TraitNotImplemented));
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

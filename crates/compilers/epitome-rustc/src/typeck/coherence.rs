@@ -104,7 +104,19 @@ impl<'a, 's> Cx<'a, 's> {
                     continue;
                 }
                 let mut all: Vec<&str> = given.to_vec();
-                all.extend(other.tokens_of(p).iter().map(|t| t.0));
+                // (A binding that mentions `Self` is not one for the object, which has no `Self` to say it of.)
+                let mut mentions_self: Vec<&str> = Vec::new();
+                let mut work = vec![p];
+                while let Some(x) = work.pop() {
+                    if other.kind(x) == Kind::AssocConstraint
+                        && let Some(nm) = other.child(x, Kind::Name)
+                        && other.children(x).iter().any(|&c| other.kind(c) != Kind::Name && other.text(c).contains("Self"))
+                    {
+                        mentions_self.push(other.token(nm).0);
+                    }
+                    work.extend(other.children(x).iter().copied());
+                }
+                all.extend(other.tokens_of(p).iter().map(|t| t.0).filter(|t| !mentions_self.contains(t)));
                 if self.unspecified(s, &all, top, depth + 1) {
                     return true;
                 }

@@ -655,7 +655,7 @@ impl<'m> Run<'m> {
                     return Err("unsupported".into());
                 }
                 let i = self.mems.len();
-                self.mems.push(Mem { bytes: vec![0; size as usize], ptrs: BTreeMap::new(), global: None, writable: true, init: vec![false; size as usize], align: align.max(1) as u64, stack: false, dead: false, heap: 1 });
+                self.mems.push(Mem { bytes: vec![0; size as usize], ptrs: BTreeMap::new(), global: None, writable: true, init: vec![false; size as usize], align: align.max(1) as u64, stack: false, dead: false, frags: Vec::new(), heap: 1 });
                 Ok(Some(V::Ptr(Some(Base::Mem(i)), 0)))
             }
             "const_deallocate" => {

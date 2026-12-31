@@ -262,6 +262,8 @@ impl<'s> Walk<'_, 's> {
                     // A type where a constant parameter is: `f::<[u8; 3]>()`.
                     p == Kind::ConstParam && params.len() == written && matches!(ast.kind(a), Kind::ArrayType | Kind::TupleType | Kind::RefType | Kind::SliceType | Kind::PtrType | Kind::FnPtrType | Kind::NeverType)
                         || p == Kind::TypeParam
+                        // (Too few arguments is said alone.)
+                        && written >= params.len()
                         && (matches!(ast.kind(a), Kind::Literal | Kind::Block | Kind::Unary)
                             // A constant parameter, or a function, named as a type.
                             || ast.kind(a) == Kind::PathType

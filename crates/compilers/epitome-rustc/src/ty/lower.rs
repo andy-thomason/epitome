@@ -546,8 +546,13 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                     let prev = segs.len().checked_sub(2).map(|i| segs[i]);
                     let args = self.args(*d, prev);
                     let bt = self.tcx.mk(TyKind::Adt(*d, args));
-                    if let Some(t) = self.inherent_assoc(bt, *d, name) {
+                    if let Some(t) = self.inherent_assoc(bt, *d, name, last, path) {
                         return t;
+                    }
+                    // Some inherent impl of it has such a type, but none for these arguments.
+                    if self.defines_inherent(*d, name) {
+                        self.unfound(ErrorKind::AssocTypeNotFound);
+                        return self.err(ErrorKind::AssocTypeNotFound);
                     }
                 }
                 // (The impl's own has its arguments already: `T::R<'a>`
@@ -730,9 +735,21 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
         Some(super::collect::alias_ty(tcx, self.env, &mut self.expanding, a))
     }
 
+    /// Whether an inherent impl of ADT `d` has an associated type `name`.
+    fn defines_inherent(&mut self, d: DefId, name: &str) -> bool {
+        let tcx = self.tcx;
+        tcx.impls.iter().any(|imp| {
+            imp.trait_ref.is_none()
+                && matches!(tcx.kind(imp.self_ty), TyKind::Adt(e, _) if e == d)
+                && self.env.r.defs[imp.def.0 as usize].module.or_else(|| self.impl_module(imp.def)).is_some_and(|m| {
+                    matches!(self.env.r.lookup(m, name, Ns::Type, m), Some(Res::Def(a)) if self.env.r.defs[a.0 as usize].kind == DefKind::AssocType)
+                })
+        })
+    }
+
     /// Associated type `name` of an inherent impl of ADT `d` that fits
     /// `bt`, with the impl's parameters as `bt` makes them.
-    fn inherent_assoc(&mut self, bt: Ty, d: DefId, name: &str) -> Option<Ty> {
+    fn inherent_assoc(&mut self, bt: Ty, d: DefId, name: &str, seg: Option<NodeId>, path: NodeId) -> Option<Ty> {
         let tcx = self.tcx;
         for imp in &tcx.impls {
             if imp.trait_ref.is_some() || !matches!(tcx.kind(imp.self_ty), TyKind::Adt(e, _) if e == d) {
@@ -755,7 +772,25 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                 })
                 .collect();
             let t = super::collect::alias_ty(tcx, self.env, &mut self.expanding, a);
-            return Some(super::collect::subst(tcx, t, &params, &args));
+            let mut t = super::collect::subst(tcx, t, &params, &args);
+            // `Ty::Pr<String>`: its own parameters too.
+            let own = tcx.generics[a.0 as usize].own.clone();
+            let mut all = args;
+            if !own.is_empty() && seg.and_then(|s| self.ast().child(s, Kind::GenericArgs)).is_some() {
+                let oargs = tcx.tys(self.args(a, seg));
+                t = super::collect::subst(tcx, t, &own, &oargs);
+                all.extend(oargs);
+            }
+            // `S<_>::P` of `type P = ()`: the `_` is left unknown.
+            if self.holes && all.iter().any(|&x| tcx.has_infer(x)) && !tcx.has_infer(t) && !tcx.has_error(t) {
+                self.unfound(ErrorKind::TypeLeftUnknown);
+            }
+            // What its impl and it ask of those arguments is judged with the item.
+            if !all.iter().any(|&x| tcx.has_infer(x) || tcx.has_error(x)) {
+                let key = (self.k, self.file, path);
+                tcx.iat_uses.lock().unwrap().insert(key, (self.owner, a, imp.def, all));
+            }
+            return Some(t);
         }
         None
     }

@@ -779,6 +779,18 @@ pub(super) fn check_items<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index
     handler_signatures(env, &mut out);
     clauses(tcx, env, &mut out);
     written_bounds(tcx, env, &mut bounds);
+    // `S::<String>::X`, `Ty::Pr<Vec<()>>`: the bounds of an inherent associated type's impl and of the type.
+    for (&at, (owner, a, imp, args)) in tcx.iat_uses.lock().unwrap().iter() {
+        let ip = tcx.all_params(*imp);
+        let n = ip.len().min(args.len());
+        if n == ip.len() {
+            bounds_of(tcx, at, *owner, *imp, &args[..n], &mut bounds);
+        }
+        let ap = tcx.all_params(*a);
+        if ap.len() == args.len() {
+            bounds_of(tcx, at, *owner, *a, args, &mut bounds);
+        }
+    }
     default_bounds(tcx, env, &mut bounds);
     alias_opaque_bounds(tcx, env, &mut bounds);
     let allowed: Vec<bool> = (0..env.crates.len() as u32).map(|k| unsized_locals_allowed(env, k)).collect();

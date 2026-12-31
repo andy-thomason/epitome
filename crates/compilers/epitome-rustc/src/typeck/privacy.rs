@@ -146,6 +146,32 @@ impl Walk<'_, '_> {
                     }
                 }
             }
+            // `m::T::P`: a type of an inherent impl of `T`, private to where the impl is.
+            Kind::PathType => {
+                if let Some(&path) = kids.first()
+                    && let Some(crate::resolve::Res::Partial(base, 1)) = self.r.res_of(k, f, path)
+                    && let crate::resolve::Res::Def(adt) = &**base
+                    && matches!(self.r.defs[adt.0 as usize].kind, DefKind::Struct | DefKind::Enum | DefKind::Union)
+                    && let Some(last) = ast.children(path).iter().copied().rfind(|&s| ast.kind(s) == Kind::Segment)
+                {
+                    let name = ast.token(last).0;
+                    for imp in &self.tcx.impls {
+                        if imp.trait_ref.is_some() || !matches!(self.tcx.kind(imp.self_ty), TyKind::Adt(e, _) if e == *adt) {
+                            continue;
+                        }
+                        let idef = &self.r.defs[imp.def.0 as usize];
+                        let Some(m) = idef.module.or_else(|| self.r.module_of.get(&(idef.krate, idef.file, idef.node)).copied()) else { continue };
+                        if let Some(crate::resolve::Res::Def(a)) = self.r.lookup(m, name, Ns::Type, m)
+                            && self.r.defs[a.0 as usize].kind == DefKind::AssocType
+                        {
+                            if !self.r.visible(self.r.defs[a.0 as usize].vis, module) {
+                                found.push((n, ErrorKind::PrivateItem));
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
             Kind::MethodCall => {
                 if let Some(&(d, _)) = tables.methods.get(&n)
                     && self.hidden_item(d, module)

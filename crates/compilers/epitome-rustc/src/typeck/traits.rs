@@ -2081,6 +2081,23 @@ impl<'a, 's> FnCtxt<'a, 's> {
         Some(more)
     }
 
+    /// The variables in `t` (through the shapes a residual or an argument
+    /// list is made of).
+    fn vars_of(&self, t: Ty, out: &mut Vec<Ty>) {
+        let tcx = self.tcx;
+        let t = self.infer.shallow(t);
+        match tcx.kind(t) {
+            TyKind::Infer(_) => out.push(t),
+            TyKind::Tuple(l) | TyKind::Adt(_, l) => {
+                for x in tcx.tys(l) {
+                    self.vars_of(x, out);
+                }
+            }
+            TyKind::Ref(_, x) | TyKind::Slice(x) | TyKind::Array(x, _) => self.vars_of(x, out),
+            _ => {}
+        }
+    }
+
     /// Whether the only unknowns in `t` are integer or float variables.
     pub(super) fn only_numeric_infer(&self, t: Ty) -> bool {
         let tcx = self.tcx;
@@ -2108,6 +2125,21 @@ impl<'a, 's> FnCtxt<'a, 's> {
             let rt = self.infer.resolve(t);
             if !args.iter().any(|&a| tcx.has_infer(a)) && !tcx.has_infer(rt) {
                 self.pending_traits.swap_remove(i);
+                continue;
+            }
+            // An argument that a projection still waiting gives (`E` of
+            // `FromResidual<Result<Infallible, E>>`, from `<R as
+            // Try>::Residual`) is that projection's to settle, not an
+            // impl's to guess from the one that fits.
+            if !self.pending.is_empty() && self.trait_item(tr, "from_residual", Ns::Value).is_some() && {
+                let waiting: Vec<Ty> = self.pending.iter().map(|p| self.infer.shallow(p.2)).collect();
+                let mut vars = Vec::new();
+                for &a in &args {
+                    self.vars_of(a, &mut vars);
+                }
+                vars.iter().any(|v| waiting.contains(v))
+            } {
+                i += 1;
                 continue;
             }
             // Its type not known yet (not even what type it is): later.

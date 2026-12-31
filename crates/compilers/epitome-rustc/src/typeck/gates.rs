@@ -764,6 +764,30 @@ impl Walk<'_, '_> {
             {
                 need.push(feature);
             }
+            // `Owner::Data`: a type of an inherent impl the library marks `#[unstable]`.
+            if kind == Kind::Path
+                && let Some(Res::Partial(base, 1)) = self.r.res_of(k, f, n)
+                && let Res::Def(adt) = &**base
+                && matches!(self.r.defs[adt.0 as usize].kind, DefKind::Struct | DefKind::Enum | DefKind::Union)
+                && self.r.defs[adt.0 as usize].krate != self.k
+                && let Some(last) = ast.children(n).iter().copied().rfind(|&s| ast.kind(s) == Kind::Segment)
+            {
+                let name = ast.token(last).0;
+                let tcx = self.tcx;
+                let found = tcx.impls.iter().filter(|i| i.trait_ref.is_none() && matches!(tcx.kind(i.self_ty), TyKind::Adt(e, _) if e == *adt)).find_map(|i| {
+                    let idef = &self.r.defs[i.def.0 as usize];
+                    let m = idef.module.or_else(|| self.r.module_of.get(&(idef.krate, idef.file, idef.node)).copied())?;
+                    match self.r.lookup(m, name, Ns::Type, m) {
+                        Some(Res::Def(a)) if self.r.defs[a.0 as usize].kind == DefKind::AssocType => Some(a),
+                        _ => None,
+                    }
+                });
+                if let Some(a) = found
+                    && let Some(feature) = self.waits(a)
+                {
+                    need.push(feature);
+                }
+            }
             // `Vec<u8, A>`: an argument for a parameter the library marks `#[unstable]`.
             if kind == Kind::Path
                 && let Some(d) = used

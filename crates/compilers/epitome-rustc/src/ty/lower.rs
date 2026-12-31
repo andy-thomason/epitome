@@ -126,6 +126,16 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
             Kind::PatternType => {
                 let t = self.ty(kids[0]);
                 let pat: String = ast.text(kids[1]).chars().filter(|c| !c.is_whitespace()).collect();
+                // (Bounds of the other kind than the base type are said by `item_diagnostics`.)
+                let bounds: Vec<&str> = pat.split("..").map(|b| b.trim_start_matches('=')).filter(|b| !b.is_empty()).collect();
+                let wrong = match self.tcx.kind(t) {
+                    TyKind::Int(_) | TyKind::Uint(_) => bounds.iter().any(|b| b.starts_with('\'')),
+                    TyKind::Char => bounds.iter().any(|b| b.starts_with(|c: char| c.is_ascii_digit())),
+                    _ => false,
+                };
+                if wrong {
+                    return self.tcx.error();
+                }
                 match pattern_range(self.tcx.kind(t), &pat) {
                     Some((start, end)) => {
                         let (s, e) = (self.tcx.konst(Const::Value(start)), self.tcx.konst(Const::Value(end)));

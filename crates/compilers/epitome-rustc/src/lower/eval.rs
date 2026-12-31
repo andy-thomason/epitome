@@ -252,20 +252,23 @@ impl Session {
         };
         let mut diags = self.evaluate_constants(crates, r, tcx, &index, res, &mono, super::Target::host(), &only);
         diags.extend(self.length_mismatches(crates, r, tcx, &index, res, &only));
-        diags.extend(self.static_self_access(crates, r, &only));
+        diags.extend(self.static_self_access(crates, r, tcx, &index, &only));
         diags
     }
 
     /// A static whose initialiser reads (or writes through) itself, or
     /// assigns to a static: errors in evaluation whatever it computes.
-    fn static_self_access(&self, crates: &[ParsedCrate], r: &Resolver, only: &[u32]) -> Vec<Diagnostic> {
+    fn static_self_access(&self, crates: &[ParsedCrate], r: &Resolver, tcx: &TyCtxt, index: &Index, only: &[u32]) -> Vec<Diagnostic> {
         let mut out = Vec::new();
+        let lcx = crate::layout::LayoutCx::new(tcx, r, crates, index, crate::layout::TargetData { ptr_size: 8 });
         for (i, def) in r.defs.iter().enumerate() {
             if !matches!(def.kind, DefKind::Static | DefKind::Const) || !only.contains(&def.krate) {
                 continue;
             }
             let ast = &crates[def.krate as usize].files[def.file as usize].ast;
             let Some(init) = ast.children(def.node).iter().rev().copied().find(|&x| super::pat::is_expr(ast.kind(x))) else { continue };
+            // (Its type being too big is said once, at the item.)
+            let huge_type = tcx.type_of(DefId(i as u32)).and_then(|t| lcx.layout_of(t).ok()).is_some_and(|l| l.size >= 1 << 47);
             // A dereference of an integer written as an address.
             {
                 let mut st = vec![init];
@@ -275,6 +278,15 @@ impl Session {
                         continue;
                     }
                     let kids: Vec<NodeId> = ast.children(n).iter().copied().collect();
+                    // An array of bytes too big to make.
+                    if kind == Kind::ArrayRepeat
+                        && !huge_type
+                        && kids.len() == 2
+                        && ast.kind(kids[0]) == Kind::Literal
+                        && lcx.eval(def.krate, def.file, kids[1], &Default::default()).and_then(|v| v.int()).is_some_and(|n| n >= (1 << 47) - 1)
+                    {
+                        out.push(self.diagnostic_at(ast, n, def.krate, ErrorKind::ConstPanic("tried to allocate more memory than available to compiler".into())));
+                    }
                     if kind == Kind::Unary && kids.len() == 2 && ast.text(kids[0]).trim() == "*" {
                         let mut o = kids[1];
                         while ast.kind(o) == Kind::Paren && ast.children(o).len() == 1 {
@@ -375,6 +387,8 @@ impl Session {
                         let v = img.allocs[0].bytes.iter().rev().fold(0u128, |v, &b| v << 8 | b as u128);
                         tcx.evaluated.lock().unwrap().insert((t.k, t.f, t.init), v);
                     }
+                    // (A length that is a constant, which says its own error.)
+                    Err(image::Stop::Panic(..)) if crates[t.k as usize].files[t.f as usize].ast.kind(t.init) == Kind::PathExpr => {}
                     Err(image::Stop::Panic(why, at)) if !res.errors.iter().any(|e| e.0 == t.k && e.3.code().is_some()) => diags.push(self.const_error(crates, &t, why, at)),
                     Err(image::Stop::Panic(..)) => {}
                     Err(image::Stop::Unsupported) => rest.push(t),
@@ -475,6 +489,9 @@ impl Session {
             let secondaries: Vec<bool> = (0..items.len()).map(secondary).collect();
             for (i, ((item, d, t), o)) in items.into_iter().zip(outcomes).enumerate() {
                 match o {
+                    Ok(img) if only.contains(&r.defs[d.0 as usize].krate) && let Some(why) = super::validity::validate(&lcx, &img, t.ty) => {
+                        diags.push(self.const_error(crates, &t, why, None));
+                    }
                     Ok(img) => {
                         if let Item::Const(d, l) = item {
                             tcx.const_images.lock().unwrap().insert((d, l), std::sync::Arc::new(img));

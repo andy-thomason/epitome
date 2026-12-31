@@ -720,6 +720,35 @@ impl Session {
                 out.append(&mut c.out);
             }
         }
+        // A pattern type whose range bounds are of the other kind than its
+        // base type: an integer bound on a `char`, a `char` on an integer.
+        for &k in only {
+            for file in &crates[k as usize].files {
+                let ast = &file.ast;
+                for i in 0..ast.nodes.len() as u32 {
+                    let n = NodeId(i);
+                    if ast.kind(n) != Kind::PatternType || ast.children(n).len() < 2 {
+                        continue;
+                    }
+                    let (base, pat) = (ast.text(ast.children(n)[0]), ast.text(ast.children(n)[1]));
+                    let pat: String = pat.chars().filter(|c| !c.is_whitespace()).collect();
+                    let bounds: Vec<&str> = pat.split("..").map(|b| b.trim_start_matches('=')).filter(|b| !b.is_empty()).collect();
+                    let is_int = matches!(base.trim(), "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "i8" | "i16" | "i32" | "i64" | "i128" | "isize");
+                    let wrong = if is_int {
+                        bounds.iter().filter(|b| b.starts_with('\'')).count()
+                    } else if base.trim() == "char" {
+                        bounds.iter().filter(|b| b.starts_with(|c: char| c.is_ascii_digit())).count()
+                    } else {
+                        0
+                    };
+                    for j in 0..wrong {
+                        let mut d = self.diagnostic_at(ast, n, k, ErrorKind::MismatchedTypes);
+                        d.col += j;
+                        out.push(d);
+                    }
+                }
+            }
+        }
         // Two `#[macro_export]` macros of one name are at one place, the crate's root.
         for &k in only {
             let mut seen: FastSet<&str> = FastSet::default();

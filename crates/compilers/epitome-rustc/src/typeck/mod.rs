@@ -1435,6 +1435,7 @@ pub fn quiet_ambiguity(session: &Session, crates: &[ParsedCrate<'_>], only: &[u3
     // for the rest of the item it is written in: the bounds and mismatches
     // of what is made of it are not said.
     let mut tainted: Vec<(u32, String, usize, usize)> = Vec::new();
+    let mut tainted_lets: Vec<(u32, String, usize, usize)> = Vec::new();
     for d in diags.iter().filter(|d| d.code == E0038) {
         let Ok(text) = std::fs::read_to_string(&d.file) else { continue };
         let lines: Vec<&str> = text.lines().collect();
@@ -1444,9 +1445,22 @@ pub fn quiet_ambiguity(session: &Session, crates: &[ParsedCrate<'_>], only: &[u3
         }
         let end = (d.line..lines.len()).find(|&i| lines[i].starts_with('}')).map_or(lines.len(), |i| i + 1);
         tainted.push((d.krate, d.file.clone(), d.line, end));
+        // A binding `let x: &dyn Bad = ..;` is an error type: what it is passed to is not mismatched.
+        if lines.get(d.line.saturating_sub(1)).is_some_and(|l| l.trim_start().starts_with("let ")) {
+            tainted_lets.push((d.krate, d.file.clone(), d.line, end));
+        }
     }
+    diags.retain(|d| d.kind != ErrorKind::MismatchedTypes || !tainted_lets.iter().any(|t| t.0 == d.krate && t.1 == d.file && d.line > t.2 && d.line <= t.3));
+    // (A `let` or `static` that writes the `dyn` itself: what is unsized to it has no bounds to meet.)
+    let same_line_dyn = |_k: u32, file: &String, line: usize| {
+        std::fs::read_to_string(file).is_ok_and(|t| t.lines().nth(line.saturating_sub(1)).is_some_and(|l| {
+            let l = l.trim_start();
+            (l.starts_with("let ") || l.starts_with("static ")) && l.contains("dyn ")
+        }))
+    };
     diags.retain(|d| {
-        d.kind != ErrorKind::TraitNotImplemented || !tainted.iter().any(|t| t.0 == d.krate && t.1 == d.file && d.line > t.2 && d.line <= t.3)
+        // (On the line of the `dyn` itself too: the unsizing to it, which has no bounds to meet.)
+        d.kind != ErrorKind::TraitNotImplemented || !tainted.iter().any(|t| t.0 == d.krate && t.1 == d.file && (d.line > t.2 || same_line_dyn(t.0, &t.1, d.line)) && d.line <= t.3)
     });
     // An import that is not found is no path whose feature gate is checked.
     let lost_import: FastSet<(u32, String, usize)> = diags.iter().filter(|d| matches!(d.code, E0432 | E0433)).map(|d| (d.krate, d.file.clone(), d.line)).collect();

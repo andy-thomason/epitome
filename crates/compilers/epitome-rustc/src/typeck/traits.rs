@@ -1527,7 +1527,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let tcx = self.tcx;
         let Some(p) = tcx.generics[self.owner.0 as usize].parent else { return false };
         self.r.defs[p.0 as usize].kind == DefKind::Impl
-            && tcx.impls.iter().any(|i| i.def == p && i.self_ty == t && i.trait_ref.as_ref().is_some_and(|x| x.def == tr))
+            && tcx.impl_index.get(&p).is_some_and(|&n| {
+                let i = &tcx.impls[n];
+                i.self_ty == t && i.trait_ref.as_ref().is_some_and(|x| x.def == tr)
+            })
     }
 
     /// Whether the body assumes `X: tr` for an `X` that is written with a

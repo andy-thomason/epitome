@@ -350,6 +350,9 @@ pub struct TyCtxt<'s> {
     /// Per `DefId`: generics, predicates, and (where it has one) its type.
     pub generics: Vec<Generics>,
     pub predicates: Vec<Vec<Pred>>,
+    /// A function a `reuse` defines out of a trait's: the arguments of the
+    /// target (the trait's parameters, then its own) in terms of its own.
+    pub reuse_args: FastMap<DefId, Vec<Ty>>,
     /// Negative bounds (`T: !Copy`): per item, the type and trait.
     pub neg_predicates: FastMap<DefId, Vec<(Ty, DefId)>>,
     /// Aliases (their target), constants, statics, and an impl's
@@ -398,6 +401,7 @@ impl<'s> TyCtxt<'s> {
             params: Vec::new(),
             generics: vec![Generics::default(); defs],
             predicates: vec![Vec::new(); defs],
+            reuse_args: FastMap::default(),
             neg_predicates: FastMap::default(),
             type_of: (0..defs).map(|_| std::sync::OnceLock::new()).collect(),
             fn_sig: vec![None; defs],

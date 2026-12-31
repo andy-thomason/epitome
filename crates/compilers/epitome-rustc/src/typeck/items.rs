@@ -261,9 +261,16 @@ impl<'s> Check<'_, 's> {
             _ => return,
         };
         // (A function a `reuse` defines has the generics of its target.)
-        if matches!(self.ast_of(d).kind(self.r.defs[d.0 as usize].node), Kind::Delegation | Kind::UseTree) {
-            return;
-        }
+        let deleg = matches!(self.ast_of(d).kind(self.r.defs[d.0 as usize].node), Kind::Delegation | Kind::UseTree);
+        // (The lifetimes of a trait's function are generics of the one it defines.)
+        let deleg_trait = deleg && {
+            let def = &self.r.defs[d.0 as usize];
+            let a = self.ast_of(d);
+            a.child(def.node, Kind::Path).is_some_and(|p| {
+                a.child(p, Kind::QSelf).is_some()
+                    || matches!(self.r.res_of(def.krate as usize, def.file as usize, p), Some(&Res::Def(t)) if self.r.defs[t.0 as usize].kind == DefKind::AssocFn)
+            })
+        };
         let Some(c) = self.counts(d) else { return };
         let assoc = self.r.defs[d.0 as usize].kind == DefKind::AssocType;
         let Some(&last) = segments.len().checked_sub(left + 1).and_then(|i| segments.get(i)) else { return };
@@ -280,12 +287,12 @@ impl<'s> Check<'_, 's> {
         // (The lifetimes and the types and constants are counted, and said, apart.)
         let (lifetimes_wrong, types_wrong) = match ast.child(last, Kind::GenericArgs) {
             // (An associated type's lifetimes are not elided.)
-            None => (in_type && assoc && c.lifetimes > 0, in_type && c.required > 0 && self.deleg == 0),
+            None => (in_type && assoc && c.lifetimes > 0, in_type && c.required > 0 && self.deleg == 0 && !deleg),
             Some(g) => {
                 let args = ast.children(g);
                 let lifetimes = args.iter().filter(|&&a| ast.kind(a) == Kind::Lifetime).count();
                 let others = args.iter().filter(|&&a| !matches!(ast.kind(a), Kind::Lifetime | Kind::AssocConstraint)).count();
-                ((lifetimes != 0 || assoc) && lifetimes != c.lifetimes, others > c.total || others < c.required && (in_type || others > 0))
+                ((lifetimes != 0 || assoc) && lifetimes != c.lifetimes && !deleg_trait, !deleg && (others > c.total || others < c.required && (in_type || others > 0)))
             }
         };
         for wrong in [lifetimes_wrong, types_wrong] {
@@ -664,7 +671,23 @@ impl<'s> Check<'_, 's> {
                 let parameters = |a: &Ast, n: NodeId| a.child(n, Kind::Params).map(|p| a.children(p).iter().filter(|&&c| matches!(a.kind(c), Kind::Param | Kind::SelfParam)).count());
                 let types = |a: &Ast, n: NodeId| a.child(n, Kind::Generics).map_or(0, |g| a.children(g).iter().filter(|&&c| a.kind(c) != Kind::LifetimeParam).count());
                 let receiver = |a: &Ast, n: NodeId| a.child(n, Kind::Params).is_some_and(|p| a.child(p, Kind::SelfParam).is_some());
-                if kind == Kind::Fn && receiver(ast, m) == receiver(other, t) && parameters(ast, m) != parameters(other, t) {
+                // `#[rustc_splat]` on the same parameter as the trait's.
+                let splatted = |a: &Ast, n: NodeId| -> Vec<usize> {
+                    a.child(n, Kind::Params)
+                        .map(|p| {
+                            a.children(p)
+                                .iter()
+                                .filter(|&&c| matches!(a.kind(c), Kind::Param | Kind::SelfParam))
+                                .enumerate()
+                                .filter(|&(_, &c)| a.children(c).iter().any(|&x| a.kind(x) == Kind::Attribute && a.text(x).contains("rustc_splat")))
+                                .map(|(i, _)| i)
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
+                if kind == Kind::Fn && splatted(ast, m) != splatted(other, t) {
+                    self.report(m, ErrorKind::MethodTypeDiffers);
+                } else if kind == Kind::Fn && receiver(ast, m) == receiver(other, t) && parameters(ast, m) != parameters(other, t) {
                     // (At the parameters, the first of them.)
                     let at = ast.child(m, Kind::Params).and_then(|p| ast.children(p).iter().copied().find(|&c| matches!(ast.kind(c), Kind::Param | Kind::SelfParam))).unwrap_or(m);
                     self.report(at, ErrorKind::ParamCountDiffers);

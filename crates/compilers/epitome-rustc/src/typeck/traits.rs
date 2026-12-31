@@ -2430,6 +2430,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
     pub(super) fn has_self(&self, item: DefId) -> bool {
         let def = &self.r.defs[item.0 as usize];
         let ast = &self.env.crates[def.krate as usize].files[def.file as usize].ast;
+        // A `reuse` with a block takes the block's value for the target's first argument: a method of the impl.
+        if ast.kind(def.node) == crate::ast::Kind::Delegation {
+            return ast.child(def.node, crate::ast::Kind::Block).is_some() && self.tcx.fn_sig[item.0 as usize].is_some_and(|s| !self.tcx.tys(self.tcx.sig_of(s).inputs).is_empty());
+        }
         ast.child(def.node, crate::ast::Kind::Params).is_some_and(|p| ast.child(p, crate::ast::Kind::SelfParam).is_some())
     }
 

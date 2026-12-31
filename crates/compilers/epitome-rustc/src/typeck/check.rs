@@ -1969,7 +1969,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     // safe pointer.)
                     let own = tcx.fn_sig.get(d.0 as usize).copied().flatten().map(|x| tcx.sig_of(x));
                     let same_abi = own.as_ref().is_none_or(|o| o.abi == s.abi && (!o.unsafety || s.unsafety));
+                    // (A splatted parameter makes a different pointer.)
+                    let same_splat = own.as_ref().is_none_or(|o| o.splat == s.splat);
                     let ok = same_abi
+                        && same_splat
                         && inputs.len() == want_in.len()
                         && inputs.iter().zip(&want_in).all(|(&a, &b)| self.unify_alias(a, b))
                         && self.unify_alias(output, s.output);
@@ -2584,7 +2587,20 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let d = *d;
                 match self.r.defs[d.0 as usize].kind {
                     DefKind::Fn | DefKind::AssocFn | DefKind::ForeignFn => {
-                        let args = self.item_args(d, path);
+                        let mut args = self.item_args(d, path);
+                        // A function a `reuse` defines: all its generics are written or none.
+                        if matches!(self.env.ast(self.r.defs[d.0 as usize].krate, self.r.defs[d.0 as usize].file).kind(self.r.defs[d.0 as usize].node), Kind::Delegation | Kind::UseTree)
+                            && let Some(&seg) = self.ast.children(path).iter().rev().find(|&&s| self.ast.kind(s) == Kind::Segment)
+                            && let Some(g) = self.ast.child(seg, Kind::GenericArgs)
+                        {
+                            let types = self.ast.children(g).iter().filter(|&&a| is_generic_arg(self.ast.kind(a)) && self.ast.kind(a) != Kind::Lifetime).count();
+                            let own = &tcx.generics[d.0 as usize];
+                            let required = own.defaults.iter().filter(|x| x.is_none()).count();
+                            if types != 0 && (types > own.own.len() || types < required) {
+                                self.err(path, ErrorKind::GenericCount);
+                                args = args.iter().map(|_| tcx.error()).collect();
+                            }
+                        }
                         self.wanted.push((n, d, args.clone()));
                         // Not called (`f::<T, fn(_)>;`): its `where` clauses
                         // still say what unknowns in its arguments are.
@@ -3524,6 +3540,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     if !self.infer.unify(ptr, target) {
                         self.rollback(p);
                     }
+                }
+                // A splatted function is no pointer to one that is not.
+                if let (TyKind::FnDef(d, _), TyKind::FnPtr(sig)) = (tcx.kind(src_norm), tcx.kind(self.infer.shallow(target)))
+                    && tcx.fn_sig.get(d.0 as usize).copied().flatten().is_some_and(|x| tcx.sig_of(x).splat != tcx.sig_of(sig).splat)
+                {
+                    self.err(n, ErrorKind::NonPrimitiveCast);
                 }
                 // (A `fn` pointer's parameters are values: they have a size.)
                 if let TyKind::FnPtr(sig) = tcx.kind(self.infer.shallow(target)) {
@@ -4737,6 +4759,43 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let callee = self.path_value(item, path);
         let TyKind::FnDef(d, l) = tcx.kind(callee) else { return };
         let args = tcx.tys(l);
+        // The parameters of the function a `reuse` defines are the target's.
+        if let Some(m) = tcx.reuse_args.get(&owner)
+            && m.len() == args.len()
+        {
+            // (With a block, `Self` of the target is what the block is, not the impl's type.)
+            let skip = usize::from(block.is_some() && self.r.defs[owner.0 as usize].parent.is_some_and(|mo| self.r.modules[mo.0 as usize].def.is_some_and(|p| self.r.defs[p.0 as usize].kind == DefKind::Impl)));
+            for (&a, &b) in args.iter().zip(m.iter()).skip(skip) {
+                self.infer.unify(a, b);
+            }
+            // What the trait's `where` clauses on `Self` ask of the arguments.
+            if let Some(trd) = tcx.generics[d.0 as usize].parent
+                && let Some(def) = tcx.traits.get(&trd)
+            {
+                let tparams = tcx.all_params(trd);
+                let n = tparams.len().min(args.len());
+                let self_param = tparams.first().map(|&p| tcx.mk(TyKind::Param(p)));
+                let from_where: Vec<crate::ty::TraitRef> = tcx.predicates[trd.0 as usize]
+                    .iter()
+                    .filter_map(|p| match p {
+                        Pred::Trait(t, r) if Some(*t) == self_param && r.def != trd => Some(r.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                // (Only where the type has the trait: else that is what is said.)
+                let has_trait = {
+                    let st = self.infer.shallow(args[0]);
+                    match tcx.kind(st) {
+                        TyKind::Adt(a, _) => tcx.impls.iter().any(|i| i.trait_ref.as_ref().is_some_and(|t| t.def == trd) && matches!(tcx.kind(i.self_ty), TyKind::Adt(b, _) if b == a)),
+                        _ => true,
+                    }
+                };
+                for sup in def.supertraits.iter().cloned().chain(from_where).filter(|_| has_trait) {
+                    let targs: Vec<Ty> = tcx.tys(sup.args).into_iter().map(|x| subst(tcx, x, &tparams[..n], &args[..n])).collect();
+                    self.require(path, args[0], sup.def, targs);
+                }
+            }
+        }
         let in_trait = tcx.generics[d.0 as usize].parent.is_some_and(|p| self.r.defs[p.0 as usize].kind == DefKind::Trait);
         if let Some(q) = qself
             && in_trait
@@ -4872,6 +4931,21 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         let fresh: Vec<Ty> = (0..args.len().saturating_sub(inputs.len() - 1)).map(|_| self.infer.fresh()).collect();
                         let tup = self.mk(TyKind::Tuple(tcx.list(fresh)));
                         self.infer.unify(t, tup);
+                    }
+                    // A generic function's `T` made a type that is no tuple: said where it is declared.
+                    if let Some(i) = splat
+                        && let Some(&t) = inputs.get(i as usize)
+                        && matches!(tcx.kind(self.infer.shallow(t)), TyKind::Adt(..) | TyKind::Bool | TyKind::Char | TyKind::Str | TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Ref(..) | TyKind::Array(..) | TyKind::Slice(_))
+                        && let TyKind::FnDef(d, _) = tcx.kind(s)
+                    {
+                        let def = &self.r.defs[d.0 as usize];
+                        let a = self.env.ast(def.krate, def.file);
+                        if let Some(p) = a.child(def.node, Kind::Params).and_then(|ps| a.children(ps).iter().copied().filter(|&c| matches!(a.kind(c), Kind::Param | Kind::SelfParam)).nth(i as usize)) {
+                            let already = tcx.unfound.lock().unwrap().iter().any(|u| u.0 == def.krate && u.1 == def.file && u.2 == p);
+                            if !already {
+                                tcx.unfound.lock().unwrap().push((def.krate, def.file, p, ErrorKind::TraitNotImplemented));
+                            }
+                        }
                     }
                     if let Some(i) = splat
                         && let Some(&t) = inputs.get(i as usize)

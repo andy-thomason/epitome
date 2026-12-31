@@ -231,6 +231,8 @@ struct Reader<'a, 's> {
     ast: &'a Ast<'s>,
     k: u32,
     f: u32,
+    /// The module of the code being read.
+    at: &'a std::cell::Cell<Option<crate::resolve::ModId>>,
 }
 
 impl Reader<'_, '_> {
@@ -270,10 +272,20 @@ impl Reader<'_, '_> {
     /// in another crate's struct).
     fn hidden_field(&self, d: DefId, i: usize) -> bool {
         let def = &self.r.defs[d.0 as usize];
-        if def.krate == self.k {
-            return false;
-        }
         let ast = &self.crates[def.krate as usize].files[def.file as usize].ast;
+        if def.krate == self.k {
+            // (A private field, seen from outside the module of its struct.)
+            let (from, Some(at)) = (self.at.get().unwrap_or(self.r.roots[self.k as usize]), def.parent) else { return false };
+            let normal = self.r.modules[at.0 as usize].normal;
+            let private = ast
+                .children(def.node)
+                .iter()
+                .filter(|&&c| matches!(ast.kind(c), Kind::NamedFields | Kind::TupleFields))
+                .flat_map(|&l| ast.children(l).iter().copied().filter(|&c| matches!(ast.kind(c), Kind::FieldDef | Kind::TupleField)).collect::<Vec<_>>())
+                .nth(i)
+                .is_some_and(|f| ast.child(f, Kind::Visibility).is_none());
+            return private && !self.r.visible(crate::resolve::Vis::Restricted(normal), from);
+        }
         let fields: Vec<NodeId> = ast
             .children(def.node)
             .iter()
@@ -751,19 +763,22 @@ impl Session {
         for &k in only {
             for (f, file) in crates[k as usize].files.iter().enumerate() {
                 let ast = &file.ast;
-                let reader = Reader { tcx, r, crates, res, ast, k, f: f as u32 };
+                let at = std::cell::Cell::new(None);
+                let reader = Reader { tcx, r, crates, res, ast, k, f: f as u32, at: &at };
                 let none = FastSet::default();
                 let here = wrong.get(&(k, f as u32)).unwrap_or(&none);
                 let sound = |n: NodeId| !super::unsafety::spoilt(ast, n, here);
-                let mut stack = vec![ast.root];
-                while let Some(n) = stack.pop() {
+                let mut stack = vec![(ast.root, None)];
+                while let Some((n, inherited)) = stack.pop() {
+                    let here_mod = r.module_of.get(&(k, f as u32, n)).copied().or(inherited);
+                    at.set(here_mod);
                     let kids = ast.children(n);
                     if matches!(ast.kind(n), Kind::MacroRules | Kind::MacroDef | Kind::TokenTree | Kind::Attribute)
                         || ast.kind(n) == Kind::Fn && !sound(n)
                     {
                         continue;
                     }
-                    stack.extend_from_slice(kids);
+                    stack.extend(kids.iter().map(|&c| (c, here_mod)));
                     match ast.kind(n) {
                         Kind::Match => {
                             let Some(&scrut) = kids.first() else { continue };

@@ -340,7 +340,7 @@ impl<'s> Walk<'_, 's> {
                     ast.children(q).len() == 1
                         && ast.children(path).len() == 2
                         && match ast.kind(ast.children(q)[0]) {
-                            Kind::DynTraitType => true,
+                            Kind::DynTraitType | Kind::RefType | Kind::SliceType | Kind::TupleType | Kind::ArrayType => true,
                             Kind::PathType => ast.child(ast.children(q)[0], Kind::Path).is_some_and(|inner| ast.child(inner, Kind::QSelf).is_some_and(|iq| ast.children(iq).len() == 2)),
                             _ => false,
                         }

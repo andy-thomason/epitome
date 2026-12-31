@@ -2496,8 +2496,18 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // (Of a type that is no parameter, only the traits in scope are looked in.)
         let by_scope = !matches!(tcx.kind(self.infer.shallow(t)), TyKind::Dyn(_) | TyKind::Param(_) | TyKind::Opaque(..) | TyKind::Projection(..) | TyKind::Infer(_) | TyKind::Error)
             && self.ast.is_original(n);
+        let is_param = matches!(tcx.kind(self.infer.shallow(t)), TyKind::Param(_));
         for (tr, item) in self.trait_candidates(name) {
             if by_scope && !self.in_scope(tr) && !self.in_some_block(tr) {
+                continue;
+            }
+            // (Of a parameter: the traits it is bound by, and those in scope.)
+            if is_param
+                && self.ast.is_original(n)
+                && !self.env_preds.iter().any(|p| matches!(p, Pred::Trait(_, r) if r.def == tr))
+                && !self.in_scope(tr)
+                && !self.in_some_block(tr)
+            {
                 continue;
             }
             let s = self.probe();

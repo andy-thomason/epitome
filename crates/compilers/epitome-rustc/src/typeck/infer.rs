@@ -424,12 +424,21 @@ impl<'t, 's> Infer<'t, 's> {
         if let (Const::Lit(a), Const::Lit(b)) = (self.tcx.const_of(c), self.tcx.const_of(d)) {
             return a == b;
         }
-        if matches!((self.tcx.const_of(c), self.tcx.const_of(d)), (Const::Lit(_), Const::Value(_)) | (Const::Value(_), Const::Lit(_))) {
-            return false;
+        // (A projection, marked by its top bit, may be what a value is, as the bounds of the item say.)
+        if let (Const::Lit(h), Const::Value(_)) | (Const::Value(_), Const::Lit(h)) = (self.tcx.const_of(c), self.tcx.const_of(d)) {
+            return h >> 63 == 1;
         }
         // `N + 1` is no literal, and no parameter (unless a variable is in it).
         if let (Const::Bin(..), Const::Value(_) | Const::Param(_)) | (Const::Value(_) | Const::Param(_), Const::Bin(..)) = (self.tcx.const_of(c), self.tcx.const_of(d)) {
-            return self.has_infer(c) || self.has_infer(d);
+            // (`size_of::<T>() == 0` of a `T` without a size known here is not known either.)
+            fn sized(tcx: &crate::ty::TyCtxt, c: crate::ty::ConstId) -> bool {
+                match tcx.const_of(c) {
+                    Const::SizeOf(_) => true,
+                    Const::Bin(_, a, b) => sized(tcx, a) || sized(tcx, b),
+                    _ => false,
+                }
+            }
+            return self.has_infer(c) || self.has_infer(d) || sized(self.tcx, c) || sized(self.tcx, d);
         }
         // Two const parameters of the body (`N` and `M`) are not the same.
         if let (Const::Param(p), Const::Param(q)) = (self.tcx.const_of(c), self.tcx.const_of(d))

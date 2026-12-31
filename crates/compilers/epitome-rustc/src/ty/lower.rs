@@ -290,11 +290,32 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
         };
         let Res::Def(d) = base else { return None };
         let def = &self.env.r.defs[d.0 as usize];
+        // A variant of a generic enum (`None`), its arguments not said.
+        if def.kind == DefKind::Variant
+            && partial == 0
+            && let Some(en) = def.parent.and_then(|m| self.env.r.modules[m.0 as usize].def)
+        {
+            let ed = &self.env.r.defs[en.0 as usize];
+            let da = self.env.ast(ed.krate, ed.file);
+            let generic = da.child(ed.node, Kind::Generics).is_some_and(|g| da.children(g).iter().any(|&c| matches!(da.kind(c), Kind::TypeParam | Kind::ConstParam)));
+            return generic.then_some(ErrorKind::MissingGenericArg);
+        }
+        // `Tr::N`, resolved at once to the trait's constant: whose `Self`?
+        if def.kind == DefKind::AssocConst
+            && partial == 0
+            && !ast.text(p).starts_with("Self")
+            && def.parent.and_then(|m| self.env.r.modules[m.0 as usize].def).is_some_and(|t| self.env.r.defs[t.0 as usize].kind == DefKind::Trait)
+        {
+            return Some(ErrorKind::AmbiguousAssoc);
+        }
         match def.kind {
             DefKind::Struct | DefKind::Enum | DefKind::Union => {
                 let da = self.env.ast(def.krate, def.file);
                 let generic = da.child(def.node, Kind::Generics).is_some_and(|g| da.children(g).iter().any(|&c| matches!(da.kind(c), Kind::TypeParam | Kind::ConstParam) || partial == 0 && da.kind(c) == Kind::LifetimeParam));
-                generic.then_some(ErrorKind::MissingGenericArg)
+                // `S::N` of an inherent impl, with `min_generic_const_args`, is an inherent
+                // associated item: gated.
+                let inherent = partial == 1 && ast.text(p).matches("::").count() == 1 && self.has_feature("min_generic_const_args") && !self.has_feature("inherent_associated_types");
+                generic.then_some(ErrorKind::MissingGenericArg).or(inherent.then_some(ErrorKind::Unstable))
             }
             DefKind::Trait if partial == 1 || ast.text(p).contains("::") => Some(ErrorKind::AmbiguousAssoc),
             _ => None,
@@ -303,9 +324,32 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
 
     /// Whether the crate has `#![feature(generic_const_exprs)]`.
     fn gce(&self) -> bool {
+        self.has_feature("generic_const_exprs")
+    }
+
+    fn has_feature(&self, name: &str) -> bool {
         self.env.crates[self.k as usize].files.first().is_some_and(|f| {
-            f.ast.children(f.ast.root).iter().any(|&a| f.ast.kind(a) == Kind::InnerAttribute && f.ast.text(a).contains("generic_const_exprs"))
+            f.ast.children(f.ast.root).iter().any(|&a| f.ast.kind(a) == Kind::InnerAttribute && f.ast.text(a).contains(name))
         })
+    }
+
+    /// With `min_generic_const_args`: a constant that is a projection of a
+    /// generic type (`T::N`, `<G<N> as Tr>::N`), or an aggregate of one
+    /// (`[<u8 as Tr>::N]`), is not evaluated here: it is known by its text.
+    fn projection_const(&mut self, e: NodeId, aggregate: bool) -> bool {
+        let ast = self.ast();
+        if !(self.has_feature("min_generic_const_args") || self.has_feature("generic_const_args")) {
+            return false;
+        }
+        match ast.kind(e) {
+            Kind::PathExpr => {
+                let Some(&p) = ast.children(e).first() else { return false };
+                ast.child(p, Kind::QSelf).is_some() && (aggregate || self.deep_generic(e))
+                    || matches!(self.res(p), Some(Res::Partial(b, _)) if matches!(**b, Res::Generic(_)))
+            }
+            Kind::Array | Kind::Tuple => ast.children(e).to_vec().into_iter().any(|c| self.projection_const(c, true)),
+            _ => false,
+        }
     }
 
     fn konst_raw(&mut self, e: NodeId) -> super::ConstId {
@@ -342,6 +386,8 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                 self.tcx.unfound.lock().unwrap().push((self.k, self.file, e, why));
                 Const::Error
             }
+            Kind::PathExpr if let Some(v) = self.fold(e) => Const::Value(v),
+            Kind::PathExpr | Kind::Array | Kind::Tuple if self.projection_const(e, false) => Const::Lit(hash_of(&self.projection_key(e)) | 1 << 63),
             Kind::PathExpr => match ast.children(e).first().and_then(|&p| self.res(p)) {
                 Some(Res::Generic(n)) => match self.tcx.param_at.get(&(self.k, self.file, *n)) {
                     Some(&p) => Const::Param(p),
@@ -356,11 +402,11 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
             Kind::Paren | Kind::Binary if let Some(v) = self.fold(e) => Const::Value(v),
             Kind::Paren if ast.children(e).len() == 1 => return self.konst(ast.children(e)[0]),
             // `N + 1`: arithmetic on a parameter, compared by structure.
-            Kind::Binary if ast.children(e).len() == 3 && matches!(ast.text(ast.children(e)[1]).as_str(), "+" | "-" | "*") => {
+            Kind::Binary if ast.children(e).len() == 3 && bin_op(&ast.text(ast.children(e)[1])).is_some() => {
                 let kids = ast.children(e).to_vec();
-                let op = ast.text(kids[1]).as_bytes()[0];
+                let op = bin_op(&ast.text(kids[1])).unwrap();
                 let (a, b) = (self.konst_raw(kids[0]), self.konst_raw(kids[2]));
-                let ok = |c| matches!(self.tcx.const_of(c), Const::Value(_) | Const::Param(_) | Const::Bin(..));
+                let ok = |c| matches!(self.tcx.const_of(c), Const::Value(_) | Const::Param(_) | Const::Bin(..) | Const::SizeOf(_));
                 if ok(a) && ok(b) { Const::Bin(op, a, b) } else { Const::Expr(self.k, self.file, e) }
             }
             // `size_of::<T>()` (`mem::size_of`, the intrinsic).
@@ -372,6 +418,38 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
             _ => Const::Expr(self.k, self.file, e),
         };
         self.tcx.konst(c)
+    }
+
+    /// What names a projection constant: its self type and name (`T::N` is
+    /// `<T as Tr>::N`), or the text of an aggregate.
+    fn projection_key(&self, e: NodeId) -> String {
+        let ast = self.ast();
+        let squash = |n: NodeId| ast.text(n).split_whitespace().collect::<String>();
+        if ast.kind(e) == Kind::PathExpr
+            && let Some(&p) = ast.children(e).first()
+        {
+            let segs: Vec<NodeId> = ast.children(p).iter().copied().filter(|&c| ast.kind(c) == Kind::Segment).collect();
+            if let Some(&last) = segs.last() {
+                let name = ast.child(last, Kind::Name).map(squash).unwrap_or_default();
+                if let Some(q) = ast.child(p, Kind::QSelf)
+                    && let Some(&t) = ast.children(q).first()
+                {
+                    return format!("{}::{name}", squash(t));
+                }
+                if segs.len() == 2 {
+                    return format!("{}::{name}", ast.child(segs[0], Kind::Name).map(squash).unwrap_or_default());
+                }
+            }
+        }
+        squash(e)
+    }
+
+    /// Whether a generic parameter is named anywhere in an expression.
+    fn deep_generic(&mut self, e: NodeId) -> bool {
+        if matches!(self.res(e), Some(Res::Generic(_))) {
+            return true;
+        }
+        self.ast().children(e).to_vec().into_iter().any(|c| self.deep_generic(c))
     }
 
     /// Whether an expression names a generic parameter.
@@ -399,13 +477,17 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
             Kind::Paren | Kind::Block if kids.len() == 1 => self.fold(kids[0]),
             Kind::Binary if kids.len() == 3 => {
                 let (x, y) = (self.fold(kids[0])?, self.fold(kids[2])?);
-                match ast.text(kids[1]).as_str() {
-                    "+" => x.checked_add(y),
-                    "-" => x.checked_sub(y),
-                    "*" => x.checked_mul(y),
-                    _ => None,
-                }
+                super::collect::bin_value(bin_op(&ast.text(kids[1]))?, x, y)
             }
+            // `usize::MAX`.
+            Kind::PathExpr => match ast.text(e).as_str() {
+                "u8::MAX" => Some(u8::MAX as u128),
+                "u16::MAX" => Some(u16::MAX as u128),
+                "u32::MAX" => Some(u32::MAX as u128),
+                "u64::MAX" | "usize::MAX" => Some(u64::MAX as u128),
+                "u128::MAX" => Some(u128::MAX),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -1426,4 +1508,16 @@ fn hash_of(s: &str) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     s.hash(&mut h);
     h.finish()
+}
+
+/// The code of a binary operator a constant can hold (see `bin_value`).
+fn bin_op(t: &str) -> Option<u8> {
+    Some(match t {
+        "+" | "-" | "*" | "/" | "<" | ">" => t.as_bytes()[0],
+        "<=" => b'l',
+        ">=" => b'g',
+        "==" => b'e',
+        "!=" => b'n',
+        _ => return None,
+    })
 }

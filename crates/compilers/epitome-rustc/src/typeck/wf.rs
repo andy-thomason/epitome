@@ -521,6 +521,7 @@ fn check_bounds<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index<'s>, mut 
             let before = failed.iter().filter(|f| f.0 == b.at && f.1 == t && f.4 == ErrorKind::TraitNotImplemented).count() as u32;
             let why = if b.why == ErrorKind::TraitNotImplemented && before > 0 && env.r.defs[b.owner.0 as usize].kind != DefKind::Impl { ErrorKind::TraitAlsoNotImplemented(before) } else { b.why.clone() };
             failed.push(key);
+            let why = if why == ErrorKind::TraitNotImplemented && super::obligations::only_constants_differ(tcx, t, b.tr) { ErrorKind::MismatchedTypes } else { why };
             out.push((b.at.0, b.at.1, b.at.2, why));
         }
     }

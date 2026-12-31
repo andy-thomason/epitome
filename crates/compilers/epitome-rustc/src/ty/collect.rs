@@ -886,17 +886,51 @@ pub(crate) fn subst_const(tcx: &TyCtxt, c: super::ConstId, params: &[ParamId], a
     }
 }
 
-/// `a op b`, a value where both are.
+/// `x op y` of the constant arithmetic and comparisons (`+ - * /`, and `<`
+/// `>` `<=` `>=` `==` `!=` as `<` `>` `l` `g` `e` `n`, which are 0 or 1);
+/// `None` where it overflows or divides by zero.
+pub(crate) fn bin_value(op: u8, x: u128, y: u128) -> Option<u128> {
+    match op {
+        b'+' => x.checked_add(y),
+        b'-' => x.checked_sub(y),
+        b'*' => x.checked_mul(y),
+        b'/' => x.checked_div(y),
+        b'<' => Some((x < y) as u128),
+        b'>' => Some((x > y) as u128),
+        b'l' => Some((x <= y) as u128),
+        b'g' => Some((x >= y) as u128),
+        b'e' => Some((x == y) as u128),
+        b'n' => Some((x != y) as u128),
+        _ => None,
+    }
+}
+
+/// The size of a primitive, where a layout is not needed to know it.
+pub(crate) fn primitive_size(tcx: &TyCtxt, t: Ty) -> Option<u128> {
+    use super::{FloatTy, IntTy, UintTy};
+    Some(match tcx.kind(t) {
+        TyKind::Bool => 1,
+        TyKind::Char => 4,
+        TyKind::Int(IntTy::I8) | TyKind::Uint(UintTy::U8) => 1,
+        TyKind::Int(IntTy::I16) | TyKind::Uint(UintTy::U16) | TyKind::Float(FloatTy::F16) => 2,
+        TyKind::Int(IntTy::I32) | TyKind::Uint(UintTy::U32) | TyKind::Float(FloatTy::F32) => 4,
+        TyKind::Int(IntTy::I64) | TyKind::Uint(UintTy::U64) | TyKind::Float(FloatTy::F64) | TyKind::Int(IntTy::Isize) | TyKind::Uint(UintTy::Usize) => 8,
+        TyKind::Int(IntTy::I128) | TyKind::Uint(UintTy::U128) | TyKind::Float(FloatTy::F128) => 16,
+        _ => return None,
+    })
+}
+
+/// `a op b`, a value where both are (`size_of` of a primitive is one).
 pub(crate) fn mk_bin(tcx: &TyCtxt, op: u8, a: super::ConstId, b: super::ConstId) -> super::ConstId {
-    if let (super::Const::Value(x), super::Const::Value(y)) = (tcx.const_of(a), tcx.const_of(b)) {
-        let v = match op {
-            b'+' => x.checked_add(y),
-            b'-' => x.checked_sub(y),
-            _ => x.checked_mul(y),
-        };
-        if let Some(v) = v {
-            return tcx.konst(super::Const::Value(v));
-        }
+    let value = |c| match tcx.const_of(c) {
+        super::Const::Value(v) => Some(v),
+        super::Const::SizeOf(t) => primitive_size(tcx, t),
+        _ => None,
+    };
+    if let (Some(x), Some(y)) = (value(a), value(b))
+        && let Some(v) = bin_value(op, x, y)
+    {
+        return tcx.konst(super::Const::Value(v));
     }
     tcx.konst(super::Const::Bin(op, a, b))
 }

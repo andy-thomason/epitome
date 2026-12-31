@@ -218,7 +218,14 @@ impl TyCtxt<'_> {
             }
             Const::Bin(op, a, b) => {
                 self.write_const(a, out);
-                let _ = write!(out, " {} ", op as char);
+                let op = match op {
+                    b'l' => "<=",
+                    b'g' => ">=",
+                    b'e' => "==",
+                    b'n' => "!=",
+                    _ => &(op as char).to_string(),
+                };
+                let _ = write!(out, " {op} ");
                 self.write_const(b, out);
             }
             Const::Unev(i, _) => self.write_const(i, out),

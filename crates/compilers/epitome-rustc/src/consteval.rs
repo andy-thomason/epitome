@@ -98,11 +98,7 @@ impl<'a, 's> LayoutCx<'a, 's> {
             Const::SizeOf(t) => self.layout_of(t).ok().map(|l| l.size as i128),
             Const::Bin(op, a, b) => {
                 let (x, y) = (self.eval_const(a, env)?, self.eval_const(b, env)?);
-                match op {
-                    b'+' => x.checked_add(y),
-                    b'-' => x.checked_sub(y),
-                    _ => x.checked_mul(y),
-                }
+                crate::ty::collect::bin_value(op, u128::try_from(x).ok()?, u128::try_from(y).ok()?).and_then(|v| i128::try_from(v).ok())
             }
             Const::Unev(i, _) => self.eval_const(i, env),
             Const::Infer(_) | Const::Lit(_) | Const::Error => None,

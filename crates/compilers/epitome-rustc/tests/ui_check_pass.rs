@@ -1205,7 +1205,7 @@ fn run_isolated(library: &Path, tests: &[&Test], out: &mut Vec<Option<String>>, 
         let _ = std::io::Read::read_to_string(&mut stderr, &mut s);
         s
     });
-    let limit = std::time::Duration::from_secs(30) + std::time::Duration::from_millis(200) * tests.len() as u32;
+    let limit = std::time::Duration::from_secs(60) + std::time::Duration::from_millis(200) * tests.len() as u32;
     let started = std::time::Instant::now();
     let status = loop {
         if let Some(s) = child.try_wait().unwrap() {

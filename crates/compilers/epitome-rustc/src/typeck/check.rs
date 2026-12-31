@@ -435,6 +435,8 @@ pub(super) struct FnCtxt<'a, 's> {
     pub(super) foreign_captured: crate::hash::FastMap<crate::ty::ClosureId, Vec<Ty>>,
     /// How many `select`s are open, one in another.
     pub(super) select_nesting: u32,
+    /// Selections left for the outermost one running (a blow-up is ambiguous).
+    pub(super) select_fuel: u32,
     /// The `(type, trait)` selections in progress, and whether one came back to itself.
     pub(super) select_stack: Vec<(Ty, DefId)>,
     pub(super) select_cycle: bool,
@@ -644,6 +646,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             deferred_auto: Vec::new(),
             foreign_captured: Default::default(),
             select_nesting: 0,
+            select_fuel: 0,
             select_stack: Vec::new(),
             select_cycle: false,
             projecting: false,

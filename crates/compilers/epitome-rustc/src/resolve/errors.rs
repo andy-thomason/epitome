@@ -736,7 +736,7 @@ fn outer(ast: &Ast, parents: &FastMap<NodeId, NodeId>, n: NodeId, name: &str) ->
             return Some(ErrorKind::TypeAsValue);
         }
         let member = parents.get(&up).is_some_and(|&g| matches!(ast.kind(g), Kind::Impl | Kind::Trait));
-        item |= matches!(kind, Kind::Struct | Kind::Enum | Kind::Union | Kind::Impl | Kind::Trait) || matches!(kind, Kind::Fn | Kind::Const | Kind::Static | Kind::TypeAlias) && !member;
+        item |= matches!(kind, Kind::Struct | Kind::Enum | Kind::Union | Kind::Impl | Kind::Trait) || matches!(kind, Kind::Fn | Kind::Const | Kind::Static | Kind::TypeAlias | Kind::Delegation) && !member;
         if let Some(why) = crossed.clone() {
             // A `let` earlier in a block, or a parameter.
             let binds = |p: NodeId| {
@@ -760,6 +760,8 @@ fn outer(ast: &Ast, parents: &FastMap<NodeId, NodeId>, n: NodeId, name: &str) ->
         }
         match kind {
             Kind::Fn => crossed = crossed.or(Some(ErrorKind::OuterLocal)),
+            // The block of a `reuse` is the body of an item.
+            Kind::Delegation if ast.kind(at) == Kind::Block => crossed = crossed.or(Some(ErrorKind::OuterLocal)),
             Kind::Const | Kind::Static | Kind::ConstBlock => crossed = crossed.or(Some(ErrorKind::LocalInConstant)),
             // `Bar = foo`: a discriminant is a constant.
             Kind::Variant if crate::lower::is_expr(ast.kind(at)) => crossed = crossed.or(Some(ErrorKind::LocalInConstant)),

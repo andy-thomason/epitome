@@ -317,10 +317,13 @@ fn flatten_reuse<'s>(tcx: &mut TyCtxt<'s>, env: &Env<'_, 's>, d: DefId, at: At, 
             }
         })
         .collect();
+    // (`Self: Trait<..>` of a `Self` the function has fresh is not assumed: the call
+    // asks it, and it is not so. Of a target that is a `reuse` itself, whose signature may be
+    // an error, it is.)
     let mut preds = preds;
-    // (The call takes `Self: Trait<..>` as it is.)
-    let own_trait = TraitRef { def: tr, args: tcx.list(args[1..n_trait].to_vec()), bindings: Vec::new(), assoc_bounds: Vec::new() };
-    if container.is_none() && matches!(tcx.kind(args[0]), TyKind::Param(_)) {
+    let tdef = &env.r.defs[target.0 as usize];
+    if container.is_none() && matches!(tcx.kind(args[0]), TyKind::Param(_)) && env.ast(tdef.krate, tdef.file).kind(tdef.node) == Kind::Delegation {
+        let own_trait = TraitRef { def: tr, args: tcx.list(args[1..n_trait].to_vec()), bindings: Vec::new(), assoc_bounds: Vec::new() };
         preds.push(Pred::Trait(args[0], own_trait));
     }
     tcx.predicates[d.0 as usize] = preds;

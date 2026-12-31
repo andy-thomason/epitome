@@ -117,12 +117,21 @@ fn close_of(open: &str) -> &'static str {
     }
 }
 
+/// Invisible delimiters around a forwarded non-expression fragment
+/// (`item`, `ty`, ...) passed on to another macro: one token tree there.
+const INVIS_OPEN: &str = "\u{2}";
+const INVIS_CLOSE: &str = "\u{3}";
+
+pub(crate) fn strip_invis<'a>(toks: &[Token<'a>]) -> Vec<Token<'a>> {
+    toks.iter().copied().filter(|t| t.0 != INVIS_OPEN && t.0 != INVIS_CLOSE).collect()
+}
+
 fn is_open(s: &str) -> bool {
-    matches!(s, "(" | "[" | "{")
+    matches!(s, "(" | "[" | "{" | INVIS_OPEN)
 }
 
 fn is_close(s: &str) -> bool {
-    matches!(s, ")" | "]" | "}")
+    matches!(s, ")" | "]" | "}" | INVIS_CLOSE)
 }
 
 /// For each opening delimiter in `toks`, the index of its closing one.
@@ -203,15 +212,24 @@ impl<'a> Rules<'a> {
         eof: Token<'a>,
         cx: &mut Transcribe<'_, 'a>,
     ) -> Result<Vec<Token<'a>>, ErrorKind> {
+        let plain = strip_invis(input);
+        let has_invis = plain.len() != input.len();
         let close = match_delims(input);
+        let plain_close = match_delims(&plain);
         let mut parsers: FastMap<usize, FragmentParser<'a>> = FastMap::default();
+        let mut plain_parsers: FastMap<usize, FragmentParser<'a>> = FastMap::default();
         for (matcher, transcriber) in &self.rules {
-            let mut st = MatchState { input, close: &close, eof, edition: self.edition, parsers: &mut parsers };
-            let mut b = Bindings::default();
-            if st.go(matcher, 0, 0, input.len(), (0, input.len()), true, &mut b).is_some() {
-                let mut out = Vec::new();
-                transcribe(transcriber, &b, input, &mut Vec::new(), &mut Vec::new(), cx, &mut out)?;
-                return Ok(out);
+            // First with the forwarded fragments as single token trees, then
+            // with the delimiters removed (for the parsed fragments).
+            for pass in 0..(1 + has_invis as usize) {
+                let (inp, cl, ps) = if pass == 0 { (input, &close, &mut parsers) } else { (&plain[..], &plain_close, &mut plain_parsers) };
+                let mut st = MatchState { input: inp, close: cl, eof, edition: self.edition, parsers: ps };
+                let mut b = Bindings::default();
+                if st.go(matcher, 0, 0, inp.len(), (0, inp.len()), true, &mut b).is_some() {
+                    let mut out = Vec::new();
+                    transcribe(transcriber, &b, inp, &mut Vec::new(), &mut Vec::new(), cx, &mut out)?;
+                    return Ok(out);
+                }
             }
         }
         Err(ErrorKind::NoRuleMatches)
@@ -772,7 +790,24 @@ fn transcribe<'a>(
                     if wrap {
                         out.push(cx.parens.0);
                     }
-                    out.extend_from_slice(&input[*s..*e]);
+                    let invis = !wrap
+                        && *e - *s > 1
+                        && matches!(
+                            frag,
+                            Frag::Parsed(FragKind::Item | FragKind::Stmt)
+                        )
+                        && in_macro_args(out);
+                    if invis {
+                        out.push(Token(INVIS_OPEN));
+                    }
+                    if in_macro_args(out) {
+                        out.extend_from_slice(&input[*s..*e]);
+                    } else {
+                        out.extend(strip_invis(&input[*s..*e]));
+                    }
+                    if invis {
+                        out.push(Token(INVIS_CLOSE));
+                    }
                     if wrap {
                         out.push(cx.parens.1);
                     }

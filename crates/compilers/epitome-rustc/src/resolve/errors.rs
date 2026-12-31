@@ -58,7 +58,7 @@ impl Session {
         // wrong: a name that does not resolve (found before any body is
         // checked), or an error earlier in the file.
         let others: Vec<(u32, String, usize, u32)> =
-            found.iter().filter(|d| d.code != crate::error::Code::E0282).map(|d| (d.krate, d.file.clone(), d.line, d.col as u32)).collect();
+            found.iter().filter(|d| !matches!(d.code, crate::error::Code::E0282 | crate::error::Code::E0061)).map(|d| (d.krate, d.file.clone(), d.line, d.col as u32)).collect();
         let spans = self.fn_spans(crates, only);
         let all = found.clone();
         found.retain(|d| {

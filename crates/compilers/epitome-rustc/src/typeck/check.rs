@@ -1108,6 +1108,29 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     self.err(n, ErrorKind::TraitNotImplemented);
                 }
             }
+            // The impl a trait's item is reached through takes its parameters sized: `<str as Tr>::f` of `impl<T> Tr for T`.
+            if i < by_path
+                && let Some(tr) = self.trait_of(d)
+            {
+                let np = tcx.all_params(tr).len();
+                let targs: Vec<Ty> = args.iter().take(np).map(|&a| self.infer.resolve(a)).collect();
+                if targs.len() == np && !targs.iter().any(|&a| tcx.has_infer(a) || tcx.has_error(a)) {
+                    let sp = self.probe();
+                    let sel = self.select(targs[0], tr, &targs[1..], 0);
+                    let sel = match sel {
+                        super::traits::Select::Yes(super::traits::Source::Impl(ii, iargs)) => Some((ii, iargs.into_iter().map(|a| self.infer.resolve(a)).collect::<Vec<Ty>>())),
+                        _ => None,
+                    };
+                    self.rollback(sp);
+                    if let Some((ii, iargs)) = sel {
+                        let imp = tcx.impls[ii].def;
+                        let ip = tcx.all_params(imp);
+                        if ip.len() == iargs.len() && ip.iter().zip(&iargs).any(|(&p, &a)| !tcx.has_infer(a) && matches!(tcx.kind(a), TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(_)) && super::wf::bad_argument(tcx, &self.env, imp, p, a)) {
+                            self.err(n, ErrorKind::TraitNotImplemented);
+                        }
+                    }
+                }
+            }
             for (t, tr, targs) in preds {
                 let s = |t: Ty| subst(tcx, t, &params, &args);
                 self.require(n, s(t), tr, targs.into_iter().map(s).collect());

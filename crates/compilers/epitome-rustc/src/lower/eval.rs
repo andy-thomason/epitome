@@ -713,11 +713,66 @@ impl Session {
                 }
             }
         }
+        diags.extend(self.impossible_bounds(crates, r, tcx, index, only, usize_ty));
         diags.sort_by(|a, b| (a.krate, &a.file, a.line, a.col).cmp(&(b.krate, &b.file, b.line, b.col)));
         diags.dedup();
         diags.extend(per_instance);
         diags.sort_by(|a, b| (a.krate, &a.file, a.line, a.col).cmp(&(b.krate, &b.file, b.line, b.col)));
         diags
+    }
+
+    /// Constants (and the lengths and `const { }` blocks of functions) that
+    /// are under a where clause that cannot hold, with no parameters:
+    /// rustc replaces what has one by `unreachable`, so evaluating it is
+    /// an error.
+    fn impossible_bounds<'s>(&'s self, crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt<'s>, index: &Index<'s>, only: &[u32], usize_ty: Ty) -> Vec<Diagnostic> {
+        let mut out = Vec::new();
+        let mut solver = crate::typeck::Solver::new(tcx, r, crates, index);
+        for (i, def) in r.defs.iter().enumerate() {
+            let d = DefId(i as u32);
+            if !only.contains(&def.krate) || !matches!(def.kind, DefKind::Fn | DefKind::AssocFn | DefKind::Const | DefKind::AssocConst) || !tcx.all_params(d).is_empty() {
+                continue;
+            }
+            let mut bad = false;
+            let mut at = Some(d);
+            while let Some(x) = at {
+                if tcx.predicates[x.0 as usize].iter().any(|p| solver.pred_fails(p)) {
+                    bad = true;
+                    break;
+                }
+                at = tcx.generics[x.0 as usize].parent;
+            }
+            if !bad {
+                continue;
+            }
+            let why = || "entering unreachable code".to_string();
+            let ast = &crates[def.krate as usize].files[def.file as usize].ast;
+            if matches!(def.kind, DefKind::Const | DefKind::AssocConst) {
+                if let Some(ty) = tcx.type_of(d)
+                    && !tcx.has_error(ty)
+                    && let Some(init) = ast.children(def.node).iter().rev().copied().find(|&x| super::pat::is_expr(ast.kind(x)))
+                    // (A bare path to another constant says that one's error.)
+                    && ast.kind(init) != Kind::PathExpr
+                {
+                    let t = Target { k: def.krate, f: def.file, init, ty, of: Some((d, tcx.list(Vec::new()))) };
+                    out.push(self.const_error(crates, &t, why(), None));
+                }
+                continue;
+            }
+            let mut nodes = Vec::new();
+            crate::typeck::collect_nodes(ast, def.node, &mut nodes);
+            for n in nodes {
+                let root = match ast.kind(n) {
+                    Kind::ConstBlock => Some(n),
+                    Kind::ArrayType | Kind::ArrayRepeat if ast.children(n).len() == 2 => Some(ast.children(n)[1]),
+                    _ => None,
+                };
+                if let Some(init) = root {
+                    out.push(self.const_error(crates, &Target { k: def.krate, f: def.file, init, ty: usize_ty, of: None }, why(), None));
+                }
+            }
+        }
+        out
     }
 
     /// Leaves in `tcx` the values of the constant expressions of the crates

@@ -46,7 +46,7 @@ use crate::hash::{FastMap, FastSet};
 use crate::pool;
 use crate::resolve::{DefId, DefKind, Resolver};
 use crate::session::{ParsedCrate, Session};
-use crate::ty::{List, Mutbl, Ty, TyCtxt, TyKind};
+use crate::ty::{List, Mutbl, Pred, Ty, TyCtxt, TyKind};
 use std::sync::Mutex;
 
 /// What type checking found.
@@ -344,6 +344,45 @@ impl<'a, 's> Solver<'a, 's> {
         let sel = self.cx.select(t, tr, &[], 0);
         self.cx.rollback(s);
         matches!(sel, traits::Select::Yes(_))
+    }
+
+    /// Whether the where clause `p`, which names no parameters, is known
+    /// not to hold (a trivially false bound: rustc replaces the body of
+    /// what has one by `unreachable`).
+    pub fn pred_fails(&mut self, p: &Pred) -> bool {
+        let tcx = self.cx.tcx;
+        let plain = |t: Ty| !crate::mono::has_param_or_infer(tcx, t) && !tcx.has_error(t);
+        match p {
+            Pred::Trait(t, tr) => {
+                let args = tcx.tys(tr.args);
+                if !plain(*t) || !args.iter().all(|&a| plain(a)) {
+                    return false;
+                }
+                // (The solver takes `Sized` as holding for all, for type checking.)
+                if tcx.lang.get("sized") == Some(&tr.def) && matches!(tcx.kind(*t), TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(_)) {
+                    return true;
+                }
+                let s = self.cx.probe();
+                let sel = self.cx.select(*t, tr.def, &args, 0);
+                self.cx.rollback(s);
+                matches!(sel, traits::Select::No)
+            }
+            Pred::Projection(t, assoc, l, ty) => {
+                let mut args = vec![*t];
+                args.extend(tcx.tys(*l));
+                if !args.iter().all(|&a| plain(a)) || !plain(*ty) {
+                    return false;
+                }
+                let s = self.cx.probe();
+                let got = self.cx.project(*assoc, &args, 0);
+                let got = got.map(|g| {
+                    let g = self.cx.normalize(g, 1);
+                    self.cx.infer.resolve(g)
+                });
+                self.cx.rollback(s);
+                got.is_some_and(|g| plain(g) && g != *ty)
+            }
+        }
     }
 
     /// Whether `t` has an impl of `Drop` of its own.

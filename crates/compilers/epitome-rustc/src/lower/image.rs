@@ -115,6 +115,9 @@ pub(crate) enum Stop {
     Unsupported,
 }
 
+/// The hashes of the types a program names with `TypeId::of`.
+pub(crate) static TYPE_IDS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<u128>>> = std::sync::LazyLock::new(Default::default);
+
 const BUDGET: usize = 20_000_000;
 /// The largest value or block of memory a run makes.
 pub(crate) const LARGEST: u64 = 1 << 26;
@@ -552,6 +555,22 @@ impl<'m> Run<'m> {
                 _ => None,
             }
         };
+        if op == "typeid" {
+            // A `TypeId` compared must hold the hash of some type.
+            for p in &args[..2.min(args.len())] {
+                if let Some(why) = access(p, 16, true) {
+                    return Some(if why.contains("turn pointer") { "invalid `TypeId` value: not all bytes carry type id metadata".into() } else { why });
+                }
+                if let V::Ptr(Some(Base::Mem(i)), off) = *p {
+                    let b = &self.mems[i].bytes[off as usize..off as usize + 16];
+                    let h = u128::from_le_bytes(b.try_into().ok()?);
+                    if !TYPE_IDS.lock().unwrap().contains(&h) {
+                        return Some("invalid `TypeId` value: pointer must point to some allocation".into());
+                    }
+                }
+            }
+            return None;
+        }
         if let Some(name) = op.strip_prefix("copy.").or_else(|| op.strip_prefix("write.")) {
             let (dst, src, V::Int(count), V::Int(size)) = (args.first()?, args.get(1)?, args.get(2)?, args.get(3)?) else { return None };
             let total = count.checked_mul(*size).filter(|&t| t <= i64::MAX as u128);
@@ -1371,18 +1390,47 @@ impl<'m> Run<'m> {
                                 }
                             }
                         } else if let Some(op) = name.strip_prefix(super::body::PTRCHECK) {
+                            let mut cmp_ret = None;
                             if op == "site" {
                                 if let Some(loc) = args.first().and_then(|&a| self.location(a)) {
                                     let d = self.depth;
                                     self.sites.retain(|s| s.0 < d);
                                     self.sites.push((d, loc));
                                 }
+                            } else if op == "bool" {
+                                if let Some((i, off)) = args.first().and_then(|&p| self.mem_at(p))
+                                    && let mem = &self.mems[i]
+                                    && let Some(&b) = mem.bytes.get(off as usize)
+                                    && mem.init.get(off as usize).copied().unwrap_or(true)
+                                    && !mem.ptrs.contains_key(&off)
+                                    && b > 1
+                                {
+                                    self.at = args.last().and_then(|&a| self.location(a));
+                                    self.panic = Some(format!("interpreting an invalid 8-bit value as a bool: {b:#04x}"));
+                                    return None;
+                                }
+                            } else if op == "cmp" {
+                                // `ptr_guaranteed_cmp`: an address in an allocation against null.
+                                let null = |v: V| matches!(v, V::Ptr(None, 0) | V::Int(0));
+                                let unknown = match (args.first().copied(), args.get(1).copied()) {
+                                    (Some(V::Ptr(Some(Base::Mem(i)), off)), Some(n)) | (Some(n), Some(V::Ptr(Some(Base::Mem(i)), off))) if null(n) => {
+                                        let mem = &self.mems[i];
+                                        let align = mem.align.max(1) as i64;
+                                        Some(!(0..=mem.bytes.len() as i64).contains(&off) && off % align == 0)
+                                    }
+                                    (Some(V::Ptr(None, _) | V::Int(_)), Some(V::Ptr(None, _) | V::Int(_))) => Some(false),
+                                    _ => None,
+                                };
+                                match unknown {
+                                    None => return None,
+                                    Some(u) => cmp_ret = Some(V::Int(u as u128)),
+                                }
                             } else if let Some(why) = self.ptr_check(op, &args) {
                                 self.at = args.last().and_then(|&a| self.location(a));
                                 self.panic = Some(why);
                                 return None;
                             }
-                            None
+                            cmp_ret
                         } else if is_panic(name.as_ref()) {
                             self.at = args.iter().find_map(|&a| self.location(a));
                             self.panic = Some(self.panic_message(&name, &args));

@@ -1607,6 +1607,14 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             return Ok(Place { addr, meta: Some(meta), ty: target });
         }
         let addr = self.imm(o)?;
+        // A `bool` behind a raw pointer, at compile time, must be 0 or 1.
+        if self.cx.const_eval && matches!(self.cx.tcx.kind(o.ty), TyKind::Ptr(..)) && matches!(self.cx.tcx.kind(target), TyKind::Bool) && let Ok(loc) = self.caller_location() {
+            let ptr = self.ptr_t();
+            let lt = self.b.type_of(loc);
+            let void = self.b.module().types.void();
+            let f = self.b.module().declare(&format!("{PTRCHECK}bool"), void, &[ptr, lt], false);
+            self.b.call(f, &[addr, loc]);
+        }
         Ok(Place { addr, meta: None, ty: target })
     }
 

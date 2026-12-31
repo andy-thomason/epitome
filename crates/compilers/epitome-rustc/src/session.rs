@@ -199,6 +199,7 @@ pub(crate) struct RootFeatures {
     pub pin_ergonomics: bool,
     pub ref_pat_eat: bool,
     pub ref_pat_structural: bool,
+    pub mut_ref: bool,
 }
 
 impl ParsedCrate<'_> {
@@ -215,6 +216,7 @@ impl ParsedCrate<'_> {
                 pin_ergonomics: has("pin_ergonomics"),
                 ref_pat_eat: inner.iter().any(|t| t.contains("ref_pat_eat_one_layer_2024") && !t.contains("_structural")),
                 ref_pat_structural: has("ref_pat_eat_one_layer_2024_structural"),
+                mut_ref: has("mut_ref"),
             }
         })
     }

@@ -65,6 +65,10 @@ impl Session {
             if d.code != crate::error::Code::E0282 {
                 return true;
             }
+            // (A type found unknown where it must be known is said when met.)
+            if matches!(d.kind, ErrorKind::FieldOfUnknown | ErrorKind::IndexOfUnknown | ErrorKind::TupleRestOfUnknown | ErrorKind::DerefOfUnknown) {
+                return !named.contains(&d.krate);
+            }
             let line = d.line as usize;
             let inner = spans.get(&(d.krate, d.file.clone())).and_then(|v| v.iter().filter(|s| s.0 <= line && line <= s.1).min_by_key(|s| s.1 - s.0));
             match inner {

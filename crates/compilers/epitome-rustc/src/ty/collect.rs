@@ -433,6 +433,19 @@ fn defaults<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, d: DefId) -> Vec<Option<Ty>
             Kind::TypeParam => ast.children(at.2).iter().copied().find(|&c| is_type(ast.kind(c))).map(|t| l.ty(t)),
             // `const N: usize = 4`: the value after the type.
             Kind::ConstParam => ast.children(at.2).get(2).map(|&v| {
+                // (A primitive type is no value: the default is an error.)
+                let prim = ast.kind(v) == Kind::PathType
+                    && ast.child(v, Kind::Path).is_some_and(|p| {
+                        let segs: Vec<NodeId> = ast.children(p).iter().copied().filter(|&c| ast.kind(c) == Kind::Segment).collect();
+                        segs.len() == 1
+                            && ast.child(segs[0], Kind::GenericArgs).is_none()
+                            && ast.child(segs[0], Kind::Name).is_some_and(|x| {
+                                matches!(ast.token(x).ident_name(), "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "f16" | "f32" | "f64" | "f128" | "bool" | "char" | "str")
+                            })
+                    });
+                if prim {
+                    return tcx.error();
+                }
                 let c = l.konst(v);
                 tcx.mk(TyKind::ConstArg(c))
             }),

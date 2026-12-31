@@ -1240,7 +1240,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
     fn no_operator(&self, lhs: Ty, lang: &str) -> ErrorKind {
         let number = matches!(self.tcx.kind(lhs), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_))
             || matches!(self.infer.var_kind(lhs), Some(VarKind::Int | VarKind::Float));
-        if number && !matches!(lang, "eq" | "partial_ord") {
+        // (A value that diverges is `!` there: `!: Add<A>` is the bound unmet.)
+        let diverging = matches!(self.tcx.kind(lhs), TyKind::Never) || self.infer.var_kind(lhs) == Some(VarKind::General) && self.diverging.iter().any(|&d| self.infer.shallow(d) == lhs);
+        if (number || diverging) && !matches!(lang, "eq" | "partial_ord") {
             ErrorKind::TraitNotImplemented
         } else {
             ErrorKind::BinaryOpNotImplemented
@@ -3759,7 +3761,22 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 && (self.ast.is_original(n) || self.r.defs[tr.0 as usize].krate == self.k || matches!(self.env.crates[self.r.defs[tr.0 as usize].krate as usize].name.as_str(), "core" | "alloc" | "std"))
                 && !self.in_scope(tr)
                 && !self.in_some_block(tr)
-                && !steps.iter().any(|&(t, _)| matches!(self.tcx.kind(self.infer.shallow(t)), TyKind::Dyn(_) | TyKind::Param(_) | TyKind::Projection(..)))
+                && !steps.iter().any(|&(t, _)| {
+                    let t = self.infer.shallow(t);
+                    match self.tcx.kind(t) {
+                        TyKind::Dyn(_) => true,
+                        // A parameter's `where` bounds are inherent to it; what a rigid
+                        // projection's bounds say (an item bound, `impl Deref<Target: Trait>`) is not.
+                        TyKind::Param(_) => {
+                            let p = self.probe();
+                            let args = self.full_trait_args(tr, t, Vec::new());
+                            let held = matches!(self.select(t, tr, &args, 0), super::traits::Select::Yes(super::traits::Source::Bound));
+                            self.rollback(p);
+                            held
+                        }
+                        _ => false,
+                    }
+                })
             {
                 self.err(n, ErrorKind::MethodNotFound);
             }
@@ -5162,7 +5179,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             // (A parameter's one bound says as much as an impl: `Self: Add<Self>`.)
             let param = matches!(self.tcx.kind(sa), TyKind::Param(_));
             let one = match self.select(sa, tr, &[v], 0) {
-                super::traits::Select::Yes(super::traits::Source::Impl(..)) => !param,
+                sel @ super::traits::Select::Yes(super::traits::Source::Impl(..)) => !param && !self.sized_unmet(&sel),
                 super::traits::Select::Yes(super::traits::Source::Bound) => param,
                 _ => false,
             };
@@ -5479,6 +5496,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                             continue;
                         }
                         self.rollback(p);
+                    }
+                    // (An argument that is already an error leaves a parameter still a
+                    // variable alone: the call's result is not an error too.)
+                    if self.tcx.kind(self.infer.shallow(t)) == TyKind::Error && self.infer.var_kind(self.infer.shallow(want)).is_some() {
+                        continue;
                     }
                     self.coerce(a, t, want);
                 }
@@ -6276,6 +6298,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
     fn try_output(&mut self, n: NodeId, t: Ty) -> Ty {
         let tcx = self.tcx;
         let s = self.norm(t);
+        // (`?` of what is already an error is one.)
+        if tcx.kind(self.infer.shallow(s)) == TyKind::Error {
+            return s;
+        }
         if let Some(o) = self.try_output_trait(s) {
             return o;
         }
@@ -6868,7 +6894,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let kids = self.kids(p);
         match kind {
             Kind::IdentPat => {
-                if let Some(res) = self.r.res_of(self.k as usize, self.file as usize, p) {
+                // (A const parameter's name is no pattern: E0530, and a binding it is.)
+                if let Some(res) = self.r.res_of(self.k as usize, self.file as usize, p).filter(|r| !matches!(r, Res::Generic(_))) {
                     // A constant or unit struct or variant.
                     let res = res.clone();
                     let vt = match res {

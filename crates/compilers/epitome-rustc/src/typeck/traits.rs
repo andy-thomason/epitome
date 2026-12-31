@@ -1163,6 +1163,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         continue;
                     }
                     let pa: Vec<Ty> = tcx.tys(ptr.args).into_iter().map(|x| subst(tcx, x, params, args)).collect();
+                    // (`Q: PartialOrd` is `Q: PartialOrd<Q>`: the defaults of what is left out.)
+                    let pa = self.full_trait_args(ptr.def, pt, pa);
                     // (An auto trait is taken to hold by selection; whether it does is judged by what impls say.)
                     let alias = self.r.defs[ptr.def.0 as usize].kind == DefKind::TraitAlias;
                     let holds = if alias {
@@ -2499,12 +2501,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let mut c = c.clone();
         c.retain(|&(tr, _)| self.can_use(tr));
         if c.len() > 1 || scoped {
+            let tcx = self.tcx;
+            // (A bound on a rigid projection is no inherent candidate: the trait is to be in scope.)
             let bound: Vec<DefId> = self
                 .env_preds
                 .iter()
                 .chain(&self.obligations)
                 .filter_map(|p| match p {
-                    Pred::Trait(_, tr) => Some(tr.def),
+                    Pred::Trait(t, tr) if !matches!(tcx.kind(*t), TyKind::Projection(..)) => Some(tr.def),
                     _ => None,
                 })
                 .collect();
@@ -2800,13 +2804,31 @@ impl<'a, 's> FnCtxt<'a, 's> {
         None
     }
 
+    /// Whether the impl a selection found has a `where` clause `X: Sized` of
+    /// a type that is not (`(dyn Trait): Sized`), so that it is no impl for this.
+    pub(super) fn sized_unmet(&self, sel: &Select) -> bool {
+        let tcx = self.tcx;
+        let Select::Yes(Source::Impl(i, args)) = sel else { return false };
+        let Some(&sized) = tcx.lang.get("sized") else { return false };
+        let imp = &tcx.impls[*i];
+        let params = tcx.all_params(imp.def);
+        tcx.predicates[imp.def.0 as usize].iter().any(|p| match p {
+            Pred::Trait(t, b) if b.def == sized => {
+                let t = self.infer.resolve(subst(tcx, *t, &params, args));
+                matches!(tcx.kind(t), TyKind::Dyn(_) | TyKind::Str | TyKind::Slice(_))
+            }
+            _ => false,
+        })
+    }
+
     /// An operator through its trait (lang item `lang`): `Output` of
     /// `a: Trait<b>` (or of `a: Trait` for a unary operator). Records that
     /// `n` calls the trait's method `method`.
     pub(super) fn op_trait(&mut self, n: crate::ast::NodeId, lang: &str, method: &str, a: Ty, b: Option<Ty>) -> Option<Ty> {
         let tr = self.lang(lang)?;
         let targs: Vec<Ty> = b.into_iter().collect();
-        if !self.select(a, tr, &targs, 0).holds() {
+        let sel = self.select(a, tr, &targs, 0);
+        if !sel.holds() || self.sized_unmet(&sel) {
             return None;
         }
         self.record_trait_method(n, tr, method, a, &targs);

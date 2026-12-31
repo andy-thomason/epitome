@@ -849,8 +849,27 @@ pub(crate) fn subst_const(tcx: &TyCtxt, c: super::ConstId, params: &[ParamId], a
             None => c,
         },
         super::Const::SizeOf(t) => tcx.konst(super::Const::SizeOf(subst(tcx, t, params, args))),
+        super::Const::Bin(op, a, b) => {
+            let (x, y) = (subst_const(tcx, a, params, args), subst_const(tcx, b, params, args));
+            mk_bin(tcx, op, x, y)
+        }
         _ => c,
     }
+}
+
+/// `a op b`, a value where both are.
+pub(crate) fn mk_bin(tcx: &TyCtxt, op: u8, a: super::ConstId, b: super::ConstId) -> super::ConstId {
+    if let (super::Const::Value(x), super::Const::Value(y)) = (tcx.const_of(a), tcx.const_of(b)) {
+        let v = match op {
+            b'+' => x.checked_add(y),
+            b'-' => x.checked_sub(y),
+            _ => x.checked_mul(y),
+        };
+        if let Some(v) = v {
+            return tcx.konst(super::Const::Value(v));
+        }
+    }
+    tcx.konst(super::Const::Bin(op, a, b))
 }
 
 pub(crate) fn subst(tcx: &TyCtxt, t: Ty, params: &[ParamId], args: &[Ty]) -> Ty {
@@ -883,7 +902,7 @@ pub(crate) fn subst(tcx: &TyCtxt, t: Ty, params: &[ParamId], args: &[Ty]) -> Ty 
                 Some(i) if i < args.len() => args[i],
                 _ => t,
             },
-            super::Const::SizeOf(_) => tcx.mk(TyKind::ConstArg(subst_const(tcx, c, params, args))),
+            super::Const::SizeOf(_) | super::Const::Bin(..) => tcx.mk(TyKind::ConstArg(subst_const(tcx, c, params, args))),
             _ => t,
         },
         TyKind::FnPtr(s) => {

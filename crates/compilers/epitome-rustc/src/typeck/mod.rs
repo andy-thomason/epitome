@@ -1323,6 +1323,10 @@ pub fn quiet_ambiguity(session: &Session, crates: &[ParsedCrate<'_>], only: &[u3
     // A method called on a name that is no value (`Struct.new()`) is not missed.
     let not_value_here: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.code == E0423).map(|d| (d.krate, d.file.clone(), d.line)).collect();
     diags.retain(|d| d.kind != ErrorKind::MethodNotFound || !not_value_here.contains(&(d.krate, d.file.clone(), d.line)));
+    // A constant where a type is wanted (or the reverse), said once: the count of arguments and an
+    // ambiguous associated type at that place follow from it; so do mismatches where a name is not found.
+    let wrong_sort: FastSet<(u32, String, usize, usize)> = diags.iter().filter(|d| d.kind == ErrorKind::ArgumentOrder).map(|d| (d.krate, d.file.clone(), d.line, d.col as usize)).collect();
+    diags.retain(|d| !matches!(d.code, E0107 | E0223) || !wrong_sort.contains(&(d.krate, d.file.clone(), d.line, d.col as usize)));
     let bad_copy: FastSet<(u32, String, usize)> = diags.iter().filter(|d| matches!(d.kind, ErrorKind::NotCopy | ErrorKind::NotConstParamTy | ErrorKind::NotConstParamTyField)).map(|d| (d.krate, d.file.clone(), d.line)).collect();
     // The supertraits of a `ConstParamTy_` that cannot be implemented are not said, where the derive is.
     let bad_cpt: FastSet<(u32, String, usize)> = diags.iter().filter(|d| matches!(d.kind, ErrorKind::NotConstParamTy | ErrorKind::NotConstParamTyField)).flat_map(|d| [(d.krate, d.file.clone(), d.line), (d.krate, d.file.clone(), d.line.saturating_sub(1))]).collect();

@@ -128,7 +128,7 @@ impl<'t, 's> Infer<'t, 's> {
                     u if matches!(tcx.kind(u), TyKind::Infer(_)) => t,
                     u => self.resolve(u),
                 },
-                Const::SizeOf(_) => tcx.mk(TyKind::ConstArg(self.resolve_const(c))),
+                Const::SizeOf(_) | Const::Bin(..) => tcx.mk(TyKind::ConstArg(self.resolve_const(c))),
                 _ => t,
             },
             TyKind::FnPtr(s) => {
@@ -153,6 +153,10 @@ impl<'t, 's> Infer<'t, 's> {
                 _ => c,
             },
             Const::SizeOf(t) => tcx.konst(Const::SizeOf(self.resolve(t))),
+            Const::Bin(op, a, b) => {
+                let (x, y) = (self.resolve_const(a), self.resolve_const(b));
+                crate::ty::collect::mk_bin(tcx, op, x, y)
+            }
             _ => c,
         }
     }
@@ -303,6 +307,26 @@ impl<'t, 's> Infer<'t, 's> {
         let tcx = self.tcx;
         let c = self.resolve_const(c);
         let d = self.resolve_const(d);
+        // (A variable is no part of what it is made equal to.)
+        let mentions = |this: &Self, k: crate::ty::ConstId, v: u32| {
+            fn go(this: &Infer<'_, '_>, k: crate::ty::ConstId, v: u32) -> bool {
+                match this.tcx.const_of(this.resolve_const(k)) {
+                    Const::Infer(w) => w == v,
+                    Const::Bin(_, a, b) => go(this, a, v) || go(this, b, v),
+                    _ => false,
+                }
+            }
+            go(this, k, v)
+        };
+        if let Const::Infer(v) = tcx.const_of(c) && matches!(tcx.const_of(d), Const::Bin(..)) && mentions(self, d, v) {
+            return false;
+        }
+        if let Const::Infer(w) = tcx.const_of(d) && matches!(tcx.const_of(c), Const::Bin(..)) && mentions(self, c, w) {
+            return false;
+        }
+        if let (Const::Bin(o, a, b), Const::Bin(p, x, y)) = (tcx.const_of(c), tcx.const_of(d)) {
+            return o == p && self.unify_consts(a, x) && self.unify_consts(b, y);
+        }
         match (tcx.const_of(c), tcx.const_of(d)) {
             (Const::Infer(v), Const::Infer(w)) => self.unify(tcx.mk(TyKind::Infer(v)), tcx.mk(TyKind::Infer(w))),
             (Const::Infer(v), _) => self.unify(tcx.mk(TyKind::Infer(v)), tcx.mk(TyKind::ConstArg(d))),
@@ -336,6 +360,14 @@ impl<'t, 's> Infer<'t, 's> {
         })
     }
 
+    fn has_infer(&self, c: crate::ty::ConstId) -> bool {
+        match self.tcx.const_of(self.resolve_const(c)) {
+            Const::Infer(_) => true,
+            Const::Bin(_, a, b) => self.has_infer(a) || self.has_infer(b),
+            _ => false,
+        }
+    }
+
     /// Two constants that are not known to differ (an expression not yet
     /// evaluated agrees with anything).
     fn consts_agree(&self, c: crate::ty::ConstId, d: crate::ty::ConstId) -> bool {
@@ -347,6 +379,16 @@ impl<'t, 's> Infer<'t, 's> {
             Const::SizeOf(t) => self.simple_size(t),
             _ => None,
         };
+        if let (Const::Lit(a), Const::Lit(b)) = (self.tcx.const_of(c), self.tcx.const_of(d)) {
+            return a == b;
+        }
+        if matches!((self.tcx.const_of(c), self.tcx.const_of(d)), (Const::Lit(_), Const::Value(_)) | (Const::Value(_), Const::Lit(_))) {
+            return false;
+        }
+        // `N + 1` is no literal, and no parameter (unless a variable is in it).
+        if let (Const::Bin(..), Const::Value(_) | Const::Param(_)) | (Const::Value(_) | Const::Param(_), Const::Bin(..)) = (self.tcx.const_of(c), self.tcx.const_of(d)) {
+            return self.has_infer(c) || self.has_infer(d);
+        }
         // Two const parameters of the body (`N` and `M`) are not the same.
         if let (Const::Param(p), Const::Param(q)) = (self.tcx.const_of(c), self.tcx.const_of(d))
             && p != q

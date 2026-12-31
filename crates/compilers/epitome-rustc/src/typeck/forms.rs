@@ -205,6 +205,31 @@ impl<'s> Walk<'_, 's> {
                     Kind::Lifetime if other && counted => self.report(a, ErrorKind::ArgumentOrder),
                     Kind::Lifetime => {}
                     Kind::AssocConstraint => {
+                        // `B<U<1i32> = ()>` of `type U<T>`: a constant where a type is wanted.
+                        if let Some(&Res::Def(td)) = res
+                            && self.r.defs[td.0 as usize].kind == DefKind::Trait
+                            && let Some(inner) = ast.child(a, Kind::GenericArgs)
+                            && let Some(cname) = ast.child(a, Kind::Name).map(|x| ast.token(x).ident_name())
+                        {
+                            let (tast, titem) = self.def_ast(td);
+                            let gparams: Vec<Kind> = tast
+                                .children(titem)
+                                .iter()
+                                .find(|&&m| tast.kind(m) == Kind::TypeAlias && tast.child(m, Kind::Name).is_some_and(|x| tast.token(x).ident_name() == cname))
+                                .and_then(|&m| tast.child(m, Kind::Generics))
+                                .map(|g| tast.children(g).iter().map(|&p| tast.kind(p)).filter(|&k| k != Kind::LifetimeParam).collect())
+                                .unwrap_or_default();
+                            let bad = ast
+                                .children(inner)
+                                .iter()
+                                .copied()
+                                .filter(|&x| !matches!(ast.kind(x), Kind::Lifetime | Kind::AssocConstraint))
+                                .zip(&gparams)
+                                .find(|&(x, &p)| p == Kind::TypeParam && matches!(ast.kind(x), Kind::Literal | Kind::Block | Kind::Unary));
+                            if let Some((x, _)) = bad {
+                                self.report(x, ErrorKind::ArgumentOrder);
+                            }
+                        }
                         // `C<X = u32> = ()`: the constraint's own arguments take none (said twice).
                         if let Some(inner) = ast.child(a, Kind::GenericArgs)
                             && let Some(&c) = ast.children(inner).iter().find(|&&c| ast.kind(c) == Kind::AssocConstraint)
@@ -261,7 +286,15 @@ impl<'s> Walk<'_, 's> {
                 .zip(&params)
                 .filter(|&(a, &p)| {
                     // A type where a constant parameter is: `f::<[u8; 3]>()`.
-                    p == Kind::ConstParam && params.len() == written && matches!(ast.kind(a), Kind::ArrayType | Kind::TupleType | Kind::RefType | Kind::SliceType | Kind::PtrType | Kind::FnPtrType | Kind::NeverType)
+                    p == Kind::ConstParam && params.len() == written
+                        // A struct, a variant or the like named where a constant is.
+                        && ast.kind(a) == Kind::PathType
+                        && ast.child(a, Kind::Path).is_some_and(|q| match self.r.res_of(self.k as usize, self.f as usize, q) {
+                            Some(&Res::Def(d)) => matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Variant),
+                            Some(Res::Partial(base, _)) => matches!(**base, Res::Def(d) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Enum | DefKind::Union)),
+                            _ => false,
+                        })
+                        || p == Kind::ConstParam && params.len() == written && matches!(ast.kind(a), Kind::ArrayType | Kind::TupleType | Kind::RefType | Kind::SliceType | Kind::PtrType | Kind::FnPtrType | Kind::NeverType)
                         || p == Kind::TypeParam
                         // (Too few arguments is said alone.)
                         && written >= required

@@ -1828,6 +1828,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
             self.arg_written.insert(n);
             return self.written_ty(n);
         }
+        // `{ Foo { field: 1 } }`: a struct built in a const argument is checked as one.
+        if self.ast.kind(n) == Kind::Block && self.ast.children(n).len() == 1 && self.ast.kind(self.ast.children(n)[0]) == Kind::StructExpr {
+            let inner = self.ast.children(n)[0];
+            self.expr(inner, None);
+        }
         let mut l = Lower {
             tcx: self.tcx,
             env: &self.env,
@@ -2286,7 +2291,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let mut marks: Vec<(usize, NodeId)> = Vec::new();
         for (i, a) in written.into_iter().enumerate() {
             if let Some(&v) = args.get(start + i) {
-                let t = self.written_arg(a);
+                let mut t = self.written_arg(a);
+                if matches!(self.tcx.kind(t), TyKind::ConstArg(_)) && self.tcx.generics[item.0 as usize].own.get(i).is_some_and(|&p| !self.tcx.params[p.0 as usize].is_const) {
+                    t = self.mk(TyKind::Error);
+                }
                 self.infer.unify(v, t);
                 marks.push((start + i, a));
             }
@@ -3040,7 +3048,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
         let start = args.len().saturating_sub(own);
         for (i, a) in written.into_iter().enumerate().take(own) {
-            let w = self.written_arg(a);
+            let mut w = self.written_arg(a);
+            // A constant where a type is wanted (said once, E0747): no more from it.
+            if matches!(self.tcx.kind(w), TyKind::ConstArg(_)) && self.tcx.generics[item.0 as usize].own.get(i).is_some_and(|&p| !self.tcx.params[p.0 as usize].is_const) {
+                w = self.mk(TyKind::Error);
+            }
             self.infer.unify(args[start + i], w);
         }
     }

@@ -446,6 +446,10 @@ impl<'a, 's> Cx<'a, 's> {
         if self.crates[k as usize].files.first().is_some_and(|f| f.ast.children(f.ast.root).iter().any(|&a| f.ast.kind(a) == Kind::InnerAttribute && f.ast.text(a).contains("staged_api"))) {
             return;
         }
+        // (`const_param_ty_unchecked`: no check of the fields.)
+        if self.has_feature(k, "const_param_ty_unchecked") {
+            return;
+        }
         let unsized_ok = self.has_feature(k, "unsized_const_params");
         match tcx.kind(imp.self_ty) {
             TyKind::Ref(_, x) => {

@@ -230,6 +230,10 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
         let Some(&tr) = qk.get(1) else { return false };
         let Some(&tp) = ast.children(tr).first() else { return false };
         let self_ty = self.ty(qk[0]);
+        // (A self type that was not found: said, and no constant to be mismatched.)
+        if self.tcx.has_error(self_ty) {
+            return true;
+        }
         if !matches!(self.tcx.kind(self_ty), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Bool | TyKind::Char | TyKind::Float(_) | TyKind::Str) {
             return false;
         }

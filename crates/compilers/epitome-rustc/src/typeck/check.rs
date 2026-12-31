@@ -1937,6 +1937,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let mut node = self.ast.text(n).replace('\n', " ");
                 node.truncate((0..=80.min(node.len())).rev().find(|&i| node.is_char_boundary(i)).unwrap_or(0));
                 eprintln!("{text}: {} in {}", node, self.r.def_path(self.owner));
+                // `EPITOME_TYPECK_BT=1`: and where in the checker it was said.
+                if std::env::var_os("EPITOME_TYPECK_BT").is_some() {
+                    eprintln!("{}", std::backtrace::Backtrace::force_capture());
+                }
 
             }
         }

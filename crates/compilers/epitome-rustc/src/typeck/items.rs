@@ -911,12 +911,48 @@ impl Session {
                 let _ = f;
                 for i in 0..ast.nodes.len() as u32 {
                     let n = NodeId(i);
-                    if ast.kind(n) != Kind::MacroRules || !ast.is_original(n) || !has_attribute(ast, n, "macro_export") {
+                    if ast.kind(n) != Kind::MacroRules || !has_attribute(ast, n, "macro_export") {
                         continue;
                     }
                     let Some(at) = ast.child(n, Kind::Name) else { continue };
                     if !seen.insert(ast.token(at).ident_name()) {
                         out.push(self.diagnostic_at(ast, at, k, ErrorKind::DefinedTwice));
+                    }
+                }
+                // Procedural macros share the macro namespace of the root.
+                let mut procs: FastSet<String> = FastSet::default();
+                for i in 0..ast.nodes.len() as u32 {
+                    let n = NodeId(i);
+                    if ast.kind(n) != Kind::Fn || !ast.is_original(n) {
+                        continue;
+                    }
+                    let Some(nm) = ast.child(n, Kind::Name) else { continue };
+                    for &a in ast.children(n) {
+                        if ast.kind(a) != Kind::Attribute {
+                            continue;
+                        }
+                        let t = ast.text(a).to_string();
+                        let t = t.trim();
+                        let name = if let Some(r) = t.strip_prefix("#[proc_macro_derive(") {
+                            r.split(|ch: char| ch == ')' || ch == ',').next().unwrap_or("").trim().to_string()
+                        } else if t == "#[proc_macro]" || t == "#[proc_macro_attribute]" {
+                            ast.token(nm).ident_name().to_string()
+                        } else {
+                            continue;
+                        };
+                        if !name.is_empty() && !procs.insert(name) {
+                            out.push(self.diagnostic_at(ast, a, k, ErrorKind::DefinedTwice));
+                        }
+                    }
+                }
+                if !procs.is_empty() {
+                    for &c in ast.children(ast.root) {
+                        if ast.kind(c) == Kind::MacroDef
+                            && let Some(nm) = ast.child(c, Kind::Name)
+                            && procs.contains(ast.token(nm).ident_name())
+                        {
+                            out.push(self.diagnostic_at(ast, nm, k, ErrorKind::DefinedTwice));
+                        }
                     }
                 }
             }

@@ -2348,12 +2348,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// Whether trait `tr` is in scope in the body: by name in its module
     /// (or the blocks and impls around it), or in the prelude.
     pub(super) fn in_scope(&mut self, tr: DefId) -> bool {
-        if let Some(&b) = self.scope_cache.get(&tr) {
-            return b;
-        }
         let r = self.r;
         let name = r.defs[tr.0 as usize].name;
         let mut found = false;
+        if let Some(&b) = self.scope_cache.get(&tr) {
+            found = b;
+        }
+        if !found && !self.scope_cache.contains_key(&tr) {
         let mut cur = r.defs[self.owner.0 as usize].parent;
         while let Some(m) = cur {
             let module = &r.modules[m.0 as usize];
@@ -2379,11 +2380,21 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
             cur = module.parent;
         }
-        if !found && let Some(p) = r.preludes[self.k as usize] {
-            found = r.lookup(p, name, Ns::Type, p) == Some(Res::Def(tr));
-        }
         self.scope_cache.insert(tr, found);
-        found
+        }
+        if found {
+            return true;
+        }
+        // The prelude: unless the module the code is written in (a macro's
+        // body is of where the macro is defined) has no implicit prelude.
+        let site = self.cur_expr.and_then(|n| self.ast.tokens_of(n).first().and_then(|t| r.def_site_module(t.0)));
+        let here = site.or(r.defs[self.owner.0 as usize].parent);
+        if let Some(p) = r.preludes[self.k as usize]
+            && !here.is_some_and(|m| r.without_prelude(m))
+        {
+            return r.lookup(p, name, Ns::Type, p) == Some(Res::Def(tr));
+        }
+        false
     }
 
     /// Whether a `use` of trait `tr` in a block inside the body's container

@@ -65,7 +65,9 @@ impl FnCtxt<'_, '_> {
             // (Only a literal, or nothing: no generics to be in scope.)
             let inner = self.ast.text(n).trim_start_matches('{').trim_end_matches('}').trim().to_string();
             let literal = matches!(inner.as_str(), "" | "true" | "false") || inner.starts_with(|c: char| c.is_ascii_digit()) && inner.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-            if !literal {
+            // (A closure is no constant of a primitive type either.)
+            let closure = inner.starts_with(['|']) || inner.starts_with("async |") || inner.starts_with("async ||") || inner.starts_with("move |");
+            if !literal && !closure {
                 continue;
             }
             let written = self.env.ast(pk, pf);

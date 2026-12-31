@@ -110,6 +110,8 @@ pub fn expected_variances(path: &Path, rev: Option<&str>) -> Option<Vec<(usize, 
         Some(r) => path.with_file_name(format!("{stem}.{r}.stderr")),
         None => path.with_extension("stderr"),
     };
+    // (A test with a `.stderr` for each pointer width has this one's.)
+    let stderr = if stderr.exists() { stderr } else { path.with_file_name(format!("{stem}.64bit.stderr")) };
     let text = std::fs::read_to_string(stderr).ok()?;
     let mut out = Vec::new();
     let mut pending: Option<String> = None;
@@ -1047,6 +1049,7 @@ pub fn run_files(library: &Path, specs: &[String], o: &BatchOptions) -> Vec<Stri
                         None => t.path.with_extension("stderr"),
                     }
                     .exists()
+                        || t.path.with_file_name(format!("{stem}.64bit.stderr")).exists()
                 };
                 let expected = match expected_errors(&t.path, rev, &codes) {
                     Some(e) => Some(e),

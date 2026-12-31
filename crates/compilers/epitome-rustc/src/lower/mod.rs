@@ -1439,7 +1439,7 @@ impl Session {
             let mut rest = Vec::new();
             for (g, f, size, name) in inits {
                 let img = size.and_then(|n| {
-                    let job = image::Job { init: f, target: g, size: n, pending: &pending, portable: None };
+                    let job = image::Job { init: f, target: g, size: n, pending: &pending, mutable: None, portable: None };
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| image::run(&m, job))).ok().and_then(Result::ok)
                 });
                 match img.and_then(|img| image::constant(&mut m, &img, &name)) {
@@ -1461,7 +1461,16 @@ impl Session {
         }
         ctors.extend(inits.into_iter().map(|x| x.1));
         let statics: FastSet<GlobalId> = cx.statics.values().copied().collect();
-        let outcomes = evals.iter().enumerate().map(|(i, e)| eval::run(&cx, &mut m, i, e, &pending, &statics)).collect();
+        let mutable: FastSet<GlobalId> = cx
+            .statics
+            .iter()
+            .filter(|(d, _)| {
+                let (_, _, ast, node) = cx.def_ast(**d);
+                ast.children(node).iter().any(|&c| ast.kind(c) == crate::ast::Kind::Keyword && ast.token(c).0 == "mut")
+            })
+            .map(|(_, &g)| g)
+            .collect();
+        let outcomes = evals.iter().enumerate().map(|(i, e)| eval::run(&cx, &mut m, i, e, &pending, &statics, &mutable)).collect();
         if !ctors.is_empty() {
             global_ctors(&mut m, &ctors);
         }

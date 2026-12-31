@@ -83,7 +83,7 @@ fn direct(r: &Resolver, tcx: &TyCtxt, crates: &[ParsedCrate], lcx: &crate::layou
 }
 
 /// Lowers target `e` (the `i`th) and runs it.
-pub(super) fn run(cx: &Cx, m: &mut Module, i: usize, e: &Target, pending: &FastSet<GlobalId>, statics: &FastSet<GlobalId>) -> Result<image::Image, image::Stop> {
+pub(super) fn run(cx: &Cx, m: &mut Module, i: usize, e: &Target, pending: &FastSet<GlobalId>, statics: &FastSet<GlobalId>, mutable: &FastSet<GlobalId>) -> Result<image::Image, image::Stop> {
     let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let size = cx.layout(e.ty).ok()?.size;
         if size > image::LARGEST {
@@ -107,7 +107,7 @@ pub(super) fn run(cx: &Cx, m: &mut Module, i: usize, e: &Target, pending: &FastS
                 return None;
             }
         };
-        Some(image::run(m, image::Job { init: f, target: g, size, pending, portable: Some(statics) }))
+        Some(image::run(m, image::Job { init: f, target: g, size, pending, mutable: (!e.of.is_some_and(|(d, _)| cx.r.defs[d.0 as usize].kind == DefKind::Static)).then_some(mutable), portable: Some(statics) }))
     }));
     got.ok().flatten().unwrap_or(Err(image::Stop::Unsupported))
 }
@@ -242,6 +242,16 @@ impl Session {
         // depend on how they are used.
         let generic = |k: u32| {
             r.defs.iter().enumerate().any(|(i, d)| d.krate == k && matches!(d.kind, DefKind::Const | DefKind::AssocConst) && !tcx.all_params(DefId(i as u32)).is_empty())
+                // Or a `const { }` block in a generic function, which is
+                // evaluated at each instance.
+                || r.defs.iter().enumerate().any(|(i, d)| {
+                    d.krate == k && matches!(d.kind, DefKind::Fn | DefKind::AssocFn) && d.parent.is_some() && !tcx.all_params(DefId(i as u32)).is_empty() && {
+                        let ast = &crates[k as usize].files[d.file as usize].ast;
+                        let mut nodes = Vec::new();
+                        crate::typeck::collect_nodes(ast, d.node, &mut nodes);
+                        nodes.iter().any(|&n| ast.kind(n) == Kind::ConstBlock)
+                    }
+                })
         };
         let roots: Vec<Item> = only.iter().copied().filter(|&k| generic(k)).flat_map(|k| crate::mono::roots(r, tcx, crates, k, false)).collect();
         let mono = if roots.is_empty() {
@@ -654,14 +664,43 @@ impl Session {
             }
         }
         exprs.retain(|t| !spoilt(crates, res, t.k, t.f, t.init));
+        // The `const { }` blocks of generic functions, at each instance.
+        {
+            let mut solver = crate::typeck::Solver::new(tcx, r, crates, index);
+            for &it in &mono.items {
+                let Item::Fn(d, l) = it else { continue };
+                let def = &r.defs[d.0 as usize];
+                let params = tcx.all_params(d);
+                if params.is_empty() || !only.contains(&def.krate) || !matches!(def.kind, DefKind::Fn | DefKind::AssocFn) {
+                    continue;
+                }
+                let ast = &crates[def.krate as usize].files[def.file as usize].ast;
+                let mut nodes = Vec::new();
+                crate::typeck::collect_nodes(ast, def.node, &mut nodes);
+                if spoilt(crates, res, def.krate, def.file, def.node) {
+                    continue;
+                }
+                for n in nodes {
+                    if ast.kind(n) != Kind::ConstBlock {
+                        continue;
+                    }
+                    let Some(Some(ty)) = res.types[def.krate as usize][def.file as usize].get(n.0 as usize).copied() else { continue };
+                    if tcx.has_error(ty) {
+                        continue;
+                    }
+                    let ty = crate::mono::sub(tcx, &res.hidden, &mut solver, ty, &params, &tcx.tys(l));
+                    exprs.push(Target { k: def.krate, f: def.file, init: n, ty, of: Some((d, l)) });
+                }
+            }
+        }
         if !exprs.is_empty() {
-            let roots = exprs.iter().map(|t| Item::ConstExpr(t.k, t.f, t.init)).collect();
+            let roots = exprs.iter().map(|t| t.of.map_or(Item::ConstExpr(t.k, t.f, t.init), |(d, l)| Item::Fn(d, l))).collect();
             let outcomes = self.evaluate(crates, r, tcx, index, res, target, roots, &exprs);
             for (t, o) in exprs.iter().zip(outcomes) {
                 match o {
                     // A discriminant (or the like) that calls a `const fn`:
                     // its value, for the layout of the enum to read.
-                    Ok(img) if matches!(tcx.kind(t.ty), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Bool | TyKind::Char) => {
+                    Ok(img) if t.of.is_none() && matches!(tcx.kind(t.ty), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Bool | TyKind::Char) => {
                         let bytes = &img.allocs[0].bytes;
                         let mut v = bytes.iter().rev().fold(0u128, |v, &b| v << 8 | b as u128);
                         if matches!(tcx.kind(t.ty), TyKind::Int(_)) && !bytes.is_empty() && bytes.len() < 16 && bytes[bytes.len() - 1] & 0x80 != 0 {

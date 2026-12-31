@@ -154,6 +154,8 @@ struct Macros<'s> {
     crate_path: Vec<Vec<Token<'s>>>,
     /// Definitions by crate, file and item, to match name resolution's.
     by_node: FastMap<(usize, u32, NodeId), usize>,
+    /// The crates with proc-macro libraries of their own.
+    proc_crates: Vec<usize>,
 }
 
 /// The macros each file defines, and the revision of its tree they were
@@ -303,6 +305,7 @@ impl Session {
             prelude: crates.iter().map(|c| macro_prelude(c, crate_index)).collect(),
             crate_path: crate_path.to_vec(),
             by_node: FastMap::default(),
+            proc_crates: Vec::new(),
         };
         let mut errs = Vec::new();
         let mut all: Vec<MacroDef<'s>> = Vec::new();
@@ -335,6 +338,9 @@ impl<'s> Macros<'s> {
     /// brought in by `use`.
     fn add_proc_macros(&mut self, procs: &[Vec<(&'s str, std::path::PathBuf, crate::proc_macro::ProcMacroKind)>]) {
         for (k, list) in procs.iter().enumerate() {
+            if !list.is_empty() {
+                self.proc_crates.push(k);
+            }
             for (name, lib, kind) in list {
                 let i = self.defs.len();
                 self.defs.push(MacroDef {
@@ -964,6 +970,9 @@ impl<'x, 's> Expander<'x, 's> {
                         for (tok, span) in t.iter_mut().zip(spans) {
                             if span >> 30 != 0 {
                                 self.session.add_proc_hygiene(tok.0, ctx);
+                                if span >> 30 == 2 {
+                                    self.session.proc_def_site.lock().unwrap().insert(tok.0.as_ptr() as usize, (tok.0.len(), self.krate));
+                                }
                             } else if let Some(from) = (span as usize).checked_sub(1).and_then(|i| input.get(i))
                                 && from.0 == tok.0
                             {
@@ -1481,7 +1490,8 @@ impl<'x, 's> Expander<'x, 's> {
         let rooted = root.is_some();
         let m = self.macros;
         let name = *segs.last()?;
-        if segs.len() == 1 && !rooted {
+        let def_site_name = segs.len() == 1 && self.session.proc_def_site.lock().unwrap().contains_key(&(name.as_ptr() as usize));
+        if segs.len() == 1 && !rooted && !def_site_name {
             // Text order: the last definition before the call in this
             // module or an enclosing one.
             if let Some(v) = m.by_name[self.krate].get(name) {
@@ -1506,6 +1516,9 @@ impl<'x, 's> Expander<'x, 's> {
         // call written in a macro 2.0's body, where that macro is.
         let call_site = *self.mods.last()?;
         let def_site = self.resolver.def_site_module(segs[0]);
+        // (A name a proc macro wrote with `Span::def_site()` is not seen
+        // from the call's block: it resolves from the crate root.)
+        let call_site = if def_site_name { self.resolver.roots[self.krate] } else { call_site };
         for here in def_site.into_iter().chain([call_site]) {
             if let Some(d) = self.resolve_in(here, segs, root) {
                 let def = &self.resolver.defs[d.0 as usize];
@@ -1521,7 +1534,14 @@ impl<'x, 's> Expander<'x, 's> {
         };
         // Anything else is left for the next round, whose module tree has
         // the imports this round's expansions made.
-        let found = proc_in(self.krate);
+        let found = proc_in(self.krate).or_else(|| {
+            // Those of a crate this one depends on, that crate's own
+            // (`pub use macros_lib::hello;`) or re-exported.
+            m.proc_crates.iter().copied().filter(|&k| k != self.krate).find(|&k| {
+                self.resolver.extern_prelude(self.krate as u32, &self.resolver.crate_names[k]).is_some()
+                    && (segs.len() == 1 || segs[0] == self.resolver.crate_names[k] || segs[0] == "$crate")
+            }).and_then(proc_in)
+        });
         if found.is_some() {
             self.found_by_name.borrow_mut().push(name);
         }

@@ -103,7 +103,7 @@ fn batch_size(total: usize) -> usize {
 /// Builds the proc-macro crate at `path` with Epitome: into a host executable
 /// (its cache keeps one built before), or compiled and loaded here, where it
 /// is known by its source's path.
-fn build_host(path: &Path, name: &str, edition: Edition) -> Option<PathBuf> {
+fn build_host(path: &Path, name: &str, edition: Edition, libs: &[(String, PathBuf, Edition)]) -> Option<PathBuf> {
     // A few at a time, however many threads (of however many suites) ask: a
     // build is a compile of the macro crate and the library it uses, and
     // all of them at once ran the machine out of memory.
@@ -127,12 +127,12 @@ fn build_host(path: &Path, name: &str, edition: Edition) -> Option<PathBuf> {
         let compiler = Path::new(env!("CARGO_BIN_EXE_epitome-rustc"));
         return epitome_rustc::proc_macro::build_host(compiler, path, name, year(edition), Some(Path::new(env!("CARGO_MANIFEST_DIR")))).ok();
     }
-    jit_host(path, name, edition)
+    jit_host(path, name, edition, libs)
 }
 
 /// Builds the proc-macro crate at `path` with rustc (once each), for its
 /// server to load; or, with `EPITOME_UI_HOSTS=1`, with Epitome, into a host.
-fn build_proc_macro(path: &Path, name: &str, edition: Edition) -> Result<PathBuf, &'static str> {
+fn build_proc_macro(path: &Path, name: &str, edition: Edition, libs: &[(String, PathBuf, Edition)]) -> Result<PathBuf, &'static str> {
     // Each crate once, however many threads ask for it at the same time
     // (the others wait for its builder), and different crates side by side.
     type Cell = std::sync::Arc<std::sync::OnceLock<Option<PathBuf>>>;
@@ -145,7 +145,7 @@ fn build_proc_macro(path: &Path, name: &str, edition: Edition) -> Result<PathBuf
             let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ui_proc_macros/{n}"));
             std::fs::create_dir_all(&dir).ok()?;
             if use_hosts() {
-                return build_host(path, name, edition);
+                return build_host(path, name, edition, libs);
             }
             let lib = dir.join(format!("lib{name}.{}", std::env::consts::DLL_EXTENSION));
             let ok = Command::new("rustc")

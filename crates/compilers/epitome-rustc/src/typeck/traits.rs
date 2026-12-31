@@ -2521,6 +2521,27 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
                 _ => {}
             }
+            // An impl's parameter is `Sized` unless relaxed: where the receiver names a
+            // trait's `Self` (no size known) for such a parameter, in every impl for its
+            // type, the impl does not apply and the method is not there.
+            if let TyKind::Adt(d, l) = tcx.kind(self.infer.resolve(self_ty))
+                && let Some(h) = head(tcx, self.infer.resolve(self_ty))
+                && let Some(ti) = self.index.trait_impls.get(&tr)
+                && let Some(own) = ti.by_head.get(&h)
+                && !own.is_empty()
+                && own.iter().all(|&i| {
+                    let imp = &tcx.impls[i];
+                    let TyKind::Adt(_, il) = tcx.kind(imp.self_ty) else { return false };
+                    tcx.tys(il).iter().zip(tcx.tys(l)).any(|(&ip, a)| {
+                        matches!(tcx.kind(a), TyKind::Param(sp) if tcx.params[sp.0 as usize].name == "Self") && !super::wf::said_sized(tcx, self.owner, a)
+                            && matches!(tcx.kind(ip), TyKind::Param(p) if !super::wf::relaxed(tcx, &self.env, p))
+                    })
+                })
+            {
+                let _ = d;
+                self.rollback(s);
+                continue;
+            }
             return Some((item, args, inputs[1..].to_vec(), output));
         }
         None

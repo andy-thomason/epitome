@@ -93,7 +93,7 @@ pub(super) fn is_unsized(tcx: &TyCtxt, env: &Env, context: DefId, t: Ty, depth: 
 }
 
 /// Whether item `context`, or one around it, bounds `t` by `Sized`.
-fn said_sized(tcx: &TyCtxt, context: DefId, t: Ty) -> bool {
+pub(super) fn said_sized(tcx: &TyCtxt, context: DefId, t: Ty) -> bool {
     let mut o = Some(context);
     while let Some(x) = o {
         if tcx.predicates[x.0 as usize].iter().any(|q| matches!(q, Pred::Trait(s, tr) if *s == t && implies_sized(tcx, tr.def, 0))) {

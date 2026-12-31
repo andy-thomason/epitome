@@ -102,13 +102,13 @@ impl Session {
                 match tok.and_then(|t| self.sources.find(t).map(|s| s.locate(t))) {
                     Some(at) => {
                         let kind = ErrorKind::MainNotFound;
-                        out.push(Diagnostic { krate: k, file: at.name, line: at.line, col: at.col, code: kind.code().expect("a diagnostic has a code"), kind });
+                        out.push(Diagnostic { krate: k, file: at.name, line: at.line, col: at.col, code: kind.code().expect("a diagnostic has a code"), kind, subject: None });
                     }
                     // (A crate with no tokens: after its last comment.)
                     None => {
                         let at = file.source.locate(&file.source.text[file.source.text.trim_end().len()..]);
                         let kind = ErrorKind::MainNotFound;
-                        out.push(Diagnostic { krate: k, file: at.name, line: at.line, col: at.col, code: kind.code().expect("a diagnostic has a code"), kind });
+                        out.push(Diagnostic { krate: k, file: at.name, line: at.line, col: at.col, code: kind.code().expect("a diagnostic has a code"), kind, subject: None });
                     }
                 }
             }

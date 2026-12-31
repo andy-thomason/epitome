@@ -1403,8 +1403,10 @@ pub fn quiet_ambiguity(session: &Session, crates: &[ParsedCrate<'_>], only: &[u3
             || d.code == E0046 && wrong_header.iter().any(|b| b.3 && b.0 == d.krate && b.1 == d.file && b.2 == d.line))
     });
     // Impls that overlap or are not allowed are found before what they leave out is.
-    let incoherent: FastSet<u32> = diags.iter().filter(|d| matches!(d.code, E0117 | E0210 | E0119)).map(|d| d.krate).collect();
-    diags.retain(|d| d.code != E0046 || !incoherent.contains(&d.krate));
+    // (Per trait: those of the trait of an impl that overlaps; for the others, crate-wide as before.)
+    let incoherent: FastSet<u32> = diags.iter().filter(|d| matches!(d.code, E0117 | E0210) || d.code == E0119 && d.subject.is_none()).map(|d| d.krate).collect();
+    let overlapped: FastSet<(u32, u32)> = diags.iter().filter(|d| d.code == E0119).filter_map(|d| d.subject.map(|s| (d.krate, s))).collect();
+    diags.retain(|d| d.code != E0046 || !incoherent.contains(&d.krate) && !d.subject.is_some_and(|s| overlapped.contains(&(d.krate, s))));
     // (An impl that overlaps is not compared with its trait.)
     let overlapping: FastSet<u32> = diags.iter().filter(|d| d.code == E0119).map(|d| d.krate).collect();
     diags.retain(|d| d.code != E0053 || !overlapping.contains(&d.krate));

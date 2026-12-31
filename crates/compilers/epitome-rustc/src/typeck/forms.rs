@@ -255,7 +255,7 @@ impl<'s> Walk<'_, 's> {
                         }
                         // (Not on a type, a parameter, `Self`, an earlier segment, or the trait of `<T as Trait<..>>`.)
                         let typed = matches!(res, Some(Res::Def(_) | Res::PrimTy(_) | Res::Generic(_) | Res::SelfTy(..) | Res::Partial(..)));
-                        if !bound && !trait_ && typed || self.parent(1) == Some(Kind::ImplTrait) || !last || self.parent(2) == Some(Kind::QSelf) && trait_ {
+                        if !bound && !trait_ && typed || self.parent(1) == Some(Kind::ImplTrait) || self.parent(1) == Some(Kind::PathType) && self.parent(2) == Some(Kind::ImplTrait) || !last || self.parent(2) == Some(Kind::QSelf) && trait_ {
                             self.report(a, ErrorKind::ConstraintHere);
                             // (`<T as Trait<A = X>>::A` is said three times.)
                             if self.parent(2) == Some(Kind::QSelf) && trait_ && last {
@@ -287,8 +287,8 @@ impl<'s> Walk<'_, 's> {
                     // A type where a constant parameter is: `f::<[u8; 3]>()`.
                     p == Kind::ConstParam && params.len() == written && matches!(ast.kind(a), Kind::ArrayType | Kind::TupleType | Kind::RefType | Kind::SliceType | Kind::PtrType | Kind::FnPtrType | Kind::NeverType)
                         || p == Kind::TypeParam
-                        // (A wrong count of a function's arguments is said, and no more.)
-                        && !(self.r.defs[d.0 as usize].kind == DefKind::Fn && written < params.len())
+                        // (Too few arguments is said alone.)
+                        && written >= params.len()
                         && (matches!(ast.kind(a), Kind::Literal | Kind::Block | Kind::Unary)
                             // A constant parameter, or a function, named as a type.
                             || ast.kind(a) == Kind::PathType
@@ -365,7 +365,7 @@ impl<'s> Walk<'_, 's> {
                     ast.children(q).len() == 1
                         && ast.children(path).len() == 2
                         && match ast.kind(ast.children(q)[0]) {
-                            Kind::DynTraitType => true,
+                            Kind::DynTraitType | Kind::RefType | Kind::SliceType | Kind::TupleType | Kind::ArrayType => true,
                             Kind::PathType => ast.child(ast.children(q)[0], Kind::Path).is_some_and(|inner| ast.child(inner, Kind::QSelf).is_some_and(|iq| ast.children(iq).len() == 2)),
                             _ => false,
                         }
@@ -640,6 +640,8 @@ impl<'s> Walk<'_, 's> {
         };
         if let (Some(lo), Some(hi)) = (end(kids[..at].first()), end(kids.get(at + 1)))
             && !matches!(self.tcx.kind(t), TyKind::Float(_))
+            // (A negative end of an unsigned range is said as `Neg` missing.)
+            && !(matches!(self.tcx.kind(t), TyKind::Uint(_)) && (lo < 0 || hi < 0))
             && (lo > hi || lo == hi && ast.text(kids[at]) == "..")
         {
             self.report(n, ErrorKind::EmptyRange);

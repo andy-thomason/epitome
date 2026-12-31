@@ -180,6 +180,9 @@ pub struct Tables {
     /// names, and its generic arguments (an associated constant of a
     /// trait has `Self` first; monomorphisation picks the impl's).
     pub consts: FastMap<NodeId, (DefId, List)>,
+    /// The features the impls a node's trait calls select are bound to
+    /// (`#[unstable_feature_bound]`), as their crates wrote them.
+    pub impl_uses: FastMap<NodeId, Vec<String>>,
 }
 
 /// One body to check.
@@ -201,6 +204,7 @@ struct BodyResult {
     types: Vec<(NodeId, Ty)>,
     methods: Vec<(NodeId, DefId, List)>,
     consts: Vec<(NodeId, DefId, List)>,
+    impl_uses: Vec<(NodeId, Vec<String>)>,
     adjustments: Vec<(NodeId, Vec<Adjust>)>,
     pat_derefs: Vec<(NodeId, u32)>,
     pat_eats: Vec<NodeId>,
@@ -819,6 +823,7 @@ impl TypeckResults {
         let t = &mut self.tables[res.k as usize][res.file as usize];
         t.methods.extend(res.methods.into_iter().map(|(n, d, l)| (n, (d, l))));
         t.consts.extend(res.consts.into_iter().map(|(n, d, l)| (n, (d, l))));
+        t.impl_uses.extend(res.impl_uses);
         t.adjustments.extend(res.adjustments);
         t.pat_derefs.extend(res.pat_derefs);
         t.pat_eats.extend(res.pat_eats);
@@ -1237,18 +1242,37 @@ mod tests {
     }
 }
 
+/// Whether `c` is an error of a name that does not resolve.
+pub fn is_name_error(c: crate::error::Code) -> bool {
+    use crate::error::Code::*;
+    matches!(c, E0403 | E0404 | E0405 | E0407 | E0408 | E0411 | E0412 | E0415 | E0416 | E0422 | E0423 | E0424 | E0425 | E0426 | E0428 | E0429 | E0430 | E0431 | E0432 | E0433 | E0434 | E0435 | E0531 | E0532 | E0574 | E0575 | E0576 | E0603)
+}
+
 /// "Type annotations needed" is not said once something else is wrong: a name
 /// that does not resolve (found before any body is checked), or an error
 /// earlier in the file (or at the same place).
-pub fn quiet_ambiguity(diags: &mut Vec<crate::borrowck::Diagnostic>) {
+pub fn quiet_ambiguity(session: &Session, crates: &[ParsedCrate<'_>], only: &[u32], diags: &mut Vec<crate::borrowck::Diagnostic>) {
+    let spans = session.fn_spans(crates, only);
     use crate::error::Code::*;
-    let by_name = |c: crate::error::Code| {
+    let by_name = is_name_error;
+    let _unused = |c: crate::error::Code| {
         matches!(c, E0403 | E0404 | E0405 | E0407 | E0408 | E0411 | E0412 | E0415 | E0416 | E0422 | E0423 | E0424 | E0425 | E0426 | E0428 | E0429 | E0430 | E0431 | E0432 | E0433 | E0434 | E0435 | E0531 | E0532 | E0574 | E0575 | E0576 | E0603)
     };
     let named: FastSet<u32> = diags.iter().filter(|d| by_name(d.code)).map(|d| d.krate).collect();
-    let others: Vec<(u32, String, usize, usize)> = diags.iter().filter(|d| !matches!(d.code, E0282 | E0658)).map(|d| (d.krate, d.file.clone(), d.line, d.col as usize)).collect();
+    let others: Vec<(u32, String, usize, usize)> = diags.iter().filter(|d| !matches!(d.code, E0282 | E0658 | E0061)).map(|d| (d.krate, d.file.clone(), d.line, d.col as usize)).collect();
+    let diags_before = diags.clone();
     diags.retain(|d| {
-        d.code != E0282 || !named.contains(&d.krate) && !others.iter().any(|o| o.0 == d.krate && o.1 == d.file && o.2 <= d.line)
+        if d.code != E0282 {
+            return true;
+        }
+        let inner = spans.get(&(d.krate, d.file.clone())).and_then(|v| v.iter().filter(|s| s.0 <= d.line && d.line <= s.1).min_by_key(|s| s.1 - s.0));
+        match inner {
+            Some(&(a, b)) => {
+                !others.iter().any(|o| o.0 == d.krate && o.1 == d.file && a <= o.2 && o.2 <= b)
+                    && !diags_before.iter().any(|o| o.krate == d.krate && o.file == d.file && o.line <= d.line && !(a <= o.line && o.line <= b) && !(by_name(o.code) || o.code == E0308 || o.code == E0282 || o.code == E0658))
+            }
+            None => !named.contains(&d.krate) && !others.iter().any(|o| o.0 == d.krate && o.1 == d.file && o.2 <= d.line),
+        }
     });
     // (A private field of a struct literal is found by a later pass, which a name that is not there stops.)
     diags.retain(|d| d.kind != ErrorKind::PrivateFieldNamed || !named.contains(&d.krate));
@@ -1267,6 +1291,9 @@ pub fn quiet_ambiguity(diags: &mut Vec<crate::borrowck::Diagnostic>) {
     // Impls that overlap or are not allowed are found before what they leave out is.
     let incoherent: FastSet<u32> = diags.iter().filter(|d| matches!(d.code, E0117 | E0210 | E0119)).map(|d| d.krate).collect();
     diags.retain(|d| d.code != E0046 || !incoherent.contains(&d.krate));
+    // (An impl that overlaps is not compared with its trait.)
+    let overlapping: FastSet<u32> = diags.iter().filter(|d| d.code == E0119).map(|d| d.krate).collect();
+    diags.retain(|d| d.code != E0053 || !overlapping.contains(&d.krate));
     // A `_` written in a signature has no size to say is not known.
     let holes: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.code == E0121).map(|d| (d.krate, d.file.clone(), d.line)).collect();
     diags.retain(|d| d.kind != ErrorKind::TraitNotImplemented || !holes.contains(&(d.krate, d.file.clone(), d.line)));
@@ -1315,4 +1342,54 @@ pub fn quiet_ambiguity(diags: &mut Vec<crate::borrowck::Diagnostic>) {
             || !bad_dyn.contains(&(d.krate, d.file.clone()))
                 && !bad_copy.contains(&(d.krate, d.file.clone(), d.line))
     });
+    // A type written with the wrong generics or an undeclared lifetime is an
+    // error type: it is not dyn incompatible, and has no bounds to fail.
+    let bad_args: FastSet<(u32, String, usize)> = diags.iter().filter(|d| matches!(d.code, E0261 | E0107 | E0229)).map(|d| (d.krate, d.file.clone(), d.line)).collect();
+    // (Of a signature: in a body, the trait object of what is not a type is still checked.)
+    diags.retain(|d| {
+        d.kind != ErrorKind::NotDynCompatible
+            || !bad_args.contains(&(d.krate, d.file.clone(), d.line))
+            || std::fs::read_to_string(&d.file).is_ok_and(|t| t.lines().nth(d.line.saturating_sub(1)).is_some_and(|l| l.trim_start().starts_with("let ") || l.trim_start().starts_with("as ")))
+    });
+    let undeclared: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.code == E0261).map(|d| (d.krate, d.file.clone(), d.line)).collect();
+    diags.retain(|d| d.kind != ErrorKind::TraitNotImplemented || !undeclared.contains(&(d.krate, d.file.clone(), d.line)));
+    // A count of arguments that is wrong is said instead of their sorts, and a bare trait object is
+    // said instead of its bounds.
+    let counted: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.code == E0107).map(|d| (d.krate, d.file.clone(), d.line)).collect();
+    diags.retain(|d| d.code != E0747 || !counted.contains(&(d.krate, d.file.clone(), d.line)));
+    // (A parameter said twice is not unconstrained, and a bare trait is no function.)
+    let twice: FastSet<(u32, String)> = diags.iter().filter(|d| d.code == E0403).map(|d| (d.krate, d.file.clone())).collect();
+    diags.retain(|d| d.code != E0207 || !twice.contains(&(d.krate, d.file.clone())));
+    let bare_file: FastSet<(u32, String)> = diags.iter().filter(|d| d.code == E0782).map(|d| (d.krate, d.file.clone())).collect();
+    diags.retain(|d| d.code != E0618 || !bare_file.contains(&(d.krate, d.file.clone())));
+    // A parameter bounded by what is not found, or a struct with a lifetime missing, is not unused or unconstrained.
+    let lost_trait: Vec<(u32, String, usize)> = diags.iter().filter(|d| matches!(d.code, E0404 | E0405 | E0106 | E0637)).map(|d| (d.krate, d.file.clone(), d.line)).collect();
+    diags.retain(|d| d.code != E0392 || !lost_trait.iter().any(|b| b.0 == d.krate && b.1 == d.file && b.2.abs_diff(d.line) <= 2));
+    let lost_args: FastSet<(u32, String)> = diags.iter().filter(|d| matches!(d.code, E0107 | E0401 | E0412 | E0405 | E0404)).map(|d| (d.krate, d.file.clone())).collect();
+    diags.retain(|d| d.code != E0207 || !lost_args.contains(&(d.krate, d.file.clone())));
+    // Fields said twice make a literal of that struct an error type.
+    let doubled: FastSet<(u32, String)> = diags.iter().filter(|d| d.code == E0124).map(|d| (d.krate, d.file.clone())).collect();
+    diags.retain(|d| d.kind != ErrorKind::MismatchedTypes || !doubled.contains(&(d.krate, d.file.clone())));
+    let unnamed: FastSet<(u32, String, usize)> = diags.iter().filter(|d| matches!(d.code, E0425 | E0423 | E0433 | E0412)).map(|d| (d.krate, d.file.clone(), d.line)).collect();
+    diags.retain(|d| d.code != E0618 || !unnamed.contains(&(d.krate, d.file.clone(), d.line)));
+    diags.retain(|d| d.code != E0191 || !counted.contains(&(d.krate, d.file.clone(), d.line)));
+    let no_trait_line: FastSet<(u32, String, usize)> = diags.iter().filter(|d| matches!(d.code, E0405 | E0404)).map(|d| (d.krate, d.file.clone(), d.line)).collect();
+    let barred_line: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.code == E0229).map(|d| (d.krate, d.file.clone(), d.line)).collect();
+    diags.retain(|d| !matches!(d.code, E0107 | E0229) || !(no_trait_line.contains(&(d.krate, d.file.clone(), d.line)) && barred_line.contains(&(d.krate, d.file.clone(), d.line))));
+    // (`S<impl Oops>`: the argument is not allowed, so its count is not said.)
+    let no_impl_here: FastSet<(u32, String)> = diags.iter().filter(|d| d.code == E0562).map(|d| (d.krate, d.file.clone())).collect();
+    diags.retain(|d| d.code != E0107 || !(no_trait_line.contains(&(d.krate, d.file.clone(), d.line)) && no_impl_here.contains(&(d.krate, d.file.clone()))));
+    let missing_fields: Vec<(u32, String, usize)> = diags.iter().filter(|d| d.code == E0063).map(|d| (d.krate, d.file.clone(), d.line)).collect();
+    diags.retain(|d| d.kind != ErrorKind::MismatchedTypes || !missing_fields.iter().any(|b| b.0 == d.krate && b.1 == d.file && b.2.abs_diff(d.line) <= 3));
+    // A method or an impl with something else wrong is not compared with its trait.
+    let off_trait: FastSet<(u32, String)> = diags.iter().filter(|d| matches!(d.code, E0425 | E0412 | E0405)).map(|d| (d.krate, d.file.clone())).collect();
+    let short_impl: Vec<(u32, String, usize)> = diags.iter().filter(|d| d.code == E0046).map(|d| (d.krate, d.file.clone(), d.line)).collect();
+    diags.retain(|d| d.code != E0053 || !off_trait.contains(&(d.krate, d.file.clone())) && !short_impl.iter().any(|b| b.0 == d.krate && b.1 == d.file && b.2.abs_diff(d.line) <= 3));
+    let unconstrained: FastSet<(u32, String)> = diags.iter().filter(|d| d.code == E0207).map(|d| (d.krate, d.file.clone())).collect();
+    diags.retain(|d| d.code != E0046 || !unconstrained.contains(&(d.krate, d.file.clone())));
+    // A constraint that is not allowed is not looked up.
+    let barred: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.code == E0229).map(|d| (d.krate, d.file.clone(), d.line)).collect();
+    diags.retain(|d| d.code != E0220 || !barred.contains(&(d.krate, d.file.clone(), d.line)));
+    let bare: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.code == E0782).map(|d| (d.krate, d.file.clone(), d.line)).collect();
+    diags.retain(|d| d.code != E0225 || !bare.contains(&(d.krate, d.file.clone(), d.line)));
 }

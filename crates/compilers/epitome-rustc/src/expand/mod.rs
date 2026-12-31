@@ -812,7 +812,13 @@ impl<'x, 's> Expander<'x, 's> {
                     } else {
                         self.macros.crate_path[self.macros.defs[d].krate].clone()
                     };
-                    let mut cx = Transcribe { dollar_crate, make: &make, parens: (synth(0..1), synth(1..2)) };
+                    let ctx = self.session.next_proc_ctx();
+                    let make_ident = |s: String| {
+                        let t = self.session.add_text("<macro>", s);
+                        self.session.add_proc_hygiene(t, ctx);
+                        Token(t)
+                    };
+                    let mut cx = Transcribe { dollar_crate, make: &make, make_ident: &make_ident, parens: (synth(0..1), synth(1..2)) };
                     match rules.expand(&input, eof, &mut cx) {
                         Ok(t) => keep_dollar_crate(t),
                         Err(msg) => {
@@ -1252,7 +1258,13 @@ impl<'x, 's> Expander<'x, 's> {
                     } else {
                         self.macros.crate_path[self.macros.defs[d].krate].clone()
                     };
-                    let mut cx = Transcribe { dollar_crate, make: &make, parens: (synth(0..1), synth(1..2)) };
+                    let ctx = self.session.next_proc_ctx();
+                    let make_ident = |s: String| {
+                        let t = self.session.add_text("<macro>", s);
+                        self.session.add_proc_hygiene(t, ctx);
+                        Token(t)
+                    };
+                    let mut cx = Transcribe { dollar_crate, make: &make, make_ident: &make_ident, parens: (synth(0..1), synth(1..2)) };
                     rules.expand(inner, eof, &mut cx).ok()?
                 }
                 MacroKind::Builtin(b) => {

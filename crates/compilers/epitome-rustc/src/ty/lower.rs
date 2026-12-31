@@ -883,7 +883,10 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                                 let name = ast.token(kids[0]).0;
                                 let value = kids.iter().rev().copied().find(|&v| is_type(ast.kind(v)));
                                 let found = super::collect::find_assoc(self.env, def, name);
-                                if found.is_none() && super::collect::find_assoc_const(self.env, def, name).is_none() {
+                                // (`method(..): Bound` is return type notation, which names a method.)
+                                let rtn = ast.tokens_of(a).get(1).is_some_and(|t| t.0 == "(")
+                                    && self.env.r.defs[def.0 as usize].module.is_some_and(|m| matches!(self.env.r.lookup(m, name, Ns::Value, m), Some(Res::Def(f)) if self.env.r.defs[f.0 as usize].kind == DefKind::AssocFn));
+                                if found.is_none() && !rtn && super::collect::find_assoc_const(self.env, def, name).is_none() {
                                     LAST.set(Some(a));
                                     self.unfound(ErrorKind::AssocTypeNotInTrait);
                                 }

@@ -671,6 +671,10 @@ pub(crate) fn trap_body(m: &mut Module, decl: &Decl) {
 /// The functions `overflow_check` calls, which only the evaluator knows.
 pub(crate) const OVERFLOW: &str = "epitome.const.overflow.";
 
+/// The functions the pointer intrinsics call (`offset`, `offset_from`) when
+/// evaluating, for the evaluator to check what they do.
+pub(crate) const PTRCHECK: &str = "epitome.const.ptr.";
+
 /// Defines a `static`: a global holding its value. A value the evaluator
 /// can work out (an integer, `bool` or `char`) is the global's
 /// initialiser, as is one that is plainly all zeros (`zero_init`). Any
@@ -1735,6 +1739,16 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
         let saved = self.site;
         if matches!(self.body.ast.kind(n), Kind::Call | Kind::MethodCall | Kind::Index | Kind::Binary | Kind::Unary | Kind::MacroCall) {
             self.site = Some((self.body.k, self.body.f, n));
+        }
+        // When evaluating, tell the evaluator where in this body a call is,
+        // to say where an error in what it calls is.
+        if self.cx.const_eval && self.cx.checked.contains(&self.body.k) && matches!(self.body.ast.kind(n), Kind::Call | Kind::MethodCall) {
+            if let Ok(loc) = self.caller_location() {
+                let void = self.b.module().types.void();
+                let lt = self.b.type_of(loc);
+                let f = self.b.module().declare(&format!("{PTRCHECK}site"), void, &[lt], false);
+                self.b.call(f, &[loc]);
+            }
         }
         let pv = self.expr_raw(n);
         self.site = saved;

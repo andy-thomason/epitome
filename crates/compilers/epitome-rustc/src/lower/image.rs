@@ -86,6 +86,8 @@ struct Run<'m> {
     /// What the run panicked with, if it did.
     panic: Option<String>,
     at: Option<(u64, u32, u32)>,
+    /// Where the calls in progress are, by depth.
+    sites: Vec<(usize, (u64, u32, u32))>,
 }
 
 /// Why a run gave no value.
@@ -120,12 +122,18 @@ pub(crate) fn run(m: &Module, job: Job) -> Result<Image, Stop> {
         return Err(Stop::Unsupported);
     }
     let dl = DataLayout::parse(&String::from_utf8_lossy(m.data_layout.as_deref().unwrap_or_default())).map_err(|_| Stop::Unsupported)?;
-    let mut r = Run { m, dl, mems: Vec::new(), globals: BTreeMap::new(), target: job.target, pending: job.pending, steps: 0, depth: 0, panic: None, at: None };
+    let mut r = Run { m, dl, mems: Vec::new(), globals: BTreeMap::new(), target: job.target, pending: job.pending, steps: 0, depth: 0, panic: None, at: None, sites: Vec::new() };
     let t = r.mems.len();
     r.mems.push(Mem { bytes: vec![0; job.size as usize], ptrs: BTreeMap::new(), global: Some(job.target), writable: true, init: vec![false; job.size as usize] });
     r.globals.insert(job.target, t);
     if r.call(job.init, Vec::new()).is_none() {
-        let at = r.at;
+        // An error in what the program's own code calls is where its
+        // outermost call is, unless it says where itself, in that file.
+        let at = match (r.at, r.sites.first()) {
+            (Some(a), Some(s)) if a.0 == s.1.0 => Some(a),
+            (_, Some(s)) => Some(s.1),
+            (a, None) => a,
+        };
         return Err(r.panic.take().map_or(Stop::Unsupported, |why| Stop::Panic(why, at)));
     }
     r.export(t, job.portable).ok_or(Stop::Unsupported)
@@ -439,24 +447,98 @@ impl<'m> Run<'m> {
             _ => None,
         };
         let first = int(idx.first()?)?;
-        off += first.checked_mul(self.size(source_ty)? as i64)?;
+        off = off.wrapping_add(first.wrapping_mul(self.size(source_ty)? as i64));
         let mut t = source_ty;
         for i in &idx[1..] {
             let i = int(i)?;
             match self.ty(t).clone() {
                 Type::Array { elem, .. } | Type::Vector { elem, .. } => {
-                    off += i * self.size(elem)? as i64;
+                    off = off.wrapping_add(i.wrapping_mul(self.size(elem)? as i64));
                     t = elem;
                 }
                 Type::Struct { packed, fields } => {
                     let sl = self.dl.struct_layout(&self.m.types, &fields, packed)?;
-                    off += *sl.offsets.get(i as usize)? as i64;
+                    off = off.wrapping_add(*sl.offsets.get(i as usize)? as i64);
                     t = fields[i as usize];
                 }
                 _ => return None,
             }
         }
         Some(V::Ptr(b, off))
+    }
+
+    /// Why a pointer intrinsic (`offset`, `offset_from`) on `args` is
+    /// undefined behaviour, if it is.
+    fn ptr_check(&self, op: &str, args: &[V]) -> Option<String> {
+        let len = |b: Base| match b {
+            Base::Mem(i) => Some(self.mems[i].bytes.len() as i128),
+            Base::Global(_) => None,
+        };
+        if op == "site" {
+            return None;
+        }
+        if let Some(msg) = op.strip_prefix("fail.") {
+            return Some(format!("evaluation panicked: {}", msg.replace('_', " ")));
+        }
+        match (op, args) {
+            ("assume", [V::Int(0)]) => Some("`assume` called with `false`".into()),
+            ("offset", [V::Ptr(b, off), V::Int(n), V::Int(size), ..]) => {
+                let n = *n as i64 as i128;
+                let total = n * *size as i128;
+                if total > i64::MAX as i128 || total < i64::MIN as i128 {
+                    return Some("overflowing pointer arithmetic: the total offset in bytes does not fit in an `isize`".into());
+                }
+                if total == 0 {
+                    return None;
+                }
+                let Some(b) = b else {
+                    return Some(format!("in-bounds pointer arithmetic failed: attempting to offset pointer by {total} bytes, but got {off:#x}[noalloc] which is a dangling pointer (it has no provenance)"));
+                };
+                let len = len(*b)?;
+                let new = *off as i128 + total;
+                if new < 0 {
+                    Some("in-bounds pointer arithmetic failed: pointer points to before the beginning of the allocation".into())
+                } else if new > len {
+                    Some(format!("in-bounds pointer arithmetic failed: pointer is beyond the end of the allocation of size {len} bytes"))
+                } else {
+                    None
+                }
+            }
+            (_, [V::Ptr(ab, ao), V::Ptr(bb, bo), V::Int(size), ..]) => {
+                if ab == bb && ao == bo {
+                    return None;
+                }
+                let same = ab == bb && ab.is_some();
+                if !same {
+                    return Some(format!("`{op}` called on two different pointers that are not both derived from the same allocation"));
+                }
+                if let Some(b) = ab {
+                    let len = len(*b)?;
+                    if !(0..=len).contains(&(*ao as i128)) || !(0..=len).contains(&(*bo as i128)) {
+                        return Some(format!("`{op}` called on two different pointers where the memory range between them is not in-bounds of an allocation"));
+                    }
+                }
+                let d = *ao as i128 - *bo as i128;
+                if op.ends_with("unsigned") && d < 0 {
+                    return Some(format!("`{op}` called when first pointer has smaller offset than second: {ao} < {bo}"));
+                }
+                (*size != 0 && d % *size as i128 != 0).then(|| format!("exact_div: {d}_isize cannot be divided by {size}_isize without remainder"))
+            }
+            _ => None,
+        }
+    }
+
+    /// Why reading a `t` at `p` reads memory that was never written, if
+    /// it does (of an integer: a pointer or a float may be copied about).
+    fn uninit_read(&self, p: V, t: TypeId) -> Option<String> {
+        let (i, off) = self.mem_at(p)?;
+        if !matches!(self.ty(t), Type::Int(n) if *n <= 128) {
+            return None;
+        }
+        let n = self.store_size(t)? as usize;
+        let mem = &self.mems[i];
+        let flags = mem.init.get(off as usize..off as usize + n)?;
+        flags.iter().any(|&b| !b).then(|| format!("reading memory at ALLOC[{off:#x}..{:#x}], but memory is uninitialized at [{off:#x}..{:#x}], and this operation requires initialized memory", off as usize + n, off as usize + n))
     }
 
     fn mem_at(&self, p: V) -> Option<(usize, u64)> {
@@ -810,6 +892,10 @@ impl<'m> Run<'m> {
                     }
                     Op::Load { ptr, atomic: None, .. } => {
                         let p = val(self, &locals, *ptr)?;
+                        if let Some(why) = self.uninit_read(p, rty?) {
+                            self.panic = Some(why);
+                            return None;
+                        }
                         Some(self.load(p, rty?)?)
                     }
                     Op::Store { value, ptr, atomic: None, .. } => {
@@ -1010,6 +1096,19 @@ impl<'m> Run<'m> {
                             };
                             let bits = self.bits(t)?;
                             if let Some(why) = overflows(op, bits, a, b) {
+                                self.panic = Some(why);
+                                return None;
+                            }
+                            None
+                        } else if let Some(op) = name.strip_prefix(super::body::PTRCHECK) {
+                            if op == "site" {
+                                if let Some(loc) = args.first().and_then(|&a| self.location(a)) {
+                                    let d = self.depth;
+                                    self.sites.retain(|s| s.0 < d);
+                                    self.sites.push((d, loc));
+                                }
+                            } else if let Some(why) = self.ptr_check(op, &args) {
+                                self.at = args.last().and_then(|&a| self.location(a));
                                 self.panic = Some(why);
                                 return None;
                             }

@@ -187,6 +187,29 @@ impl Fx<'_, '_, '_, '_> {
                 Ok(Pv::Val(Operand { ty: output, v: Val::Zst }))
             }
             "assume" | "cold_path" | "forget" | "assert_inhabited" | "assert_zero_valid" | "assert_mem_uninitialized_valid" => {
+                if self.cx.const_eval {
+                    let void = self.b.module().types.void();
+                    if name == "assume" {
+                        let c = self.imm(args[0])?;
+                        let ct = self.b.type_of(c);
+                        let f = self.b.module().declare(&format!("{}assume", super::body::PTRCHECK), void, &[ct], false);
+                        self.b.call(f, &[c]);
+                    } else if let Some(t) = t0 {
+                        let l = self.layout(t)?;
+                        let niche = l.niche.is_some_and(|n| n.scalar.available(8) > 0);
+                        let zero_ok = l.niche.is_none_or(|n| n.scalar.start == 0 || n.scalar.start > n.scalar.end);
+                        let bad = match name {
+                            "assert_inhabited" => l.is_uninhabited().then_some("attempted to instantiate an uninhabited type"),
+                            "assert_zero_valid" => (l.is_uninhabited() || !zero_ok).then_some("attempted to zero-initialize a type, which is invalid"),
+                            "assert_mem_uninitialized_valid" => (l.is_uninhabited() || niche).then_some("attempted to leave a type uninitialized, which is invalid"),
+                            _ => None,
+                        };
+                        if let Some(msg) = bad {
+                            let f = self.b.module().declare(&format!("{}fail.aborted_execution:_{}", super::body::PTRCHECK, msg.replace(' ', "_")), void, &[], false);
+                            self.b.call(f, &[]);
+                        }
+                    }
+                }
                 Ok(Pv::Val(self.unit()))
             }
             // `llvm.expect.i1` of what is expected: the optimiser turns it
@@ -425,6 +448,14 @@ impl Fx<'_, '_, '_, '_> {
                 let size = self.layout(pointee)?.size;
                 let s = self.b.const_int(isz, size as i64);
                 let n = self.int_to(n, isz, true);
+                if name == "offset" && self.cx.const_eval {
+                    let void = self.b.module().types.void();
+                    let pt = self.b.type_of(p);
+                    let loc = self.caller_location().map_err(|e| e.to_string())?;
+                    let lt = self.b.type_of(loc);
+                    let f = self.b.module().declare(&format!("{}offset", super::body::PTRCHECK), void, &[pt, isz, isz, lt], false);
+                    self.b.call(f, &[p, n, s, loc]);
+                }
                 let bytes = self.b.mul(n, s);
                 let i8t = self.i8t();
                 let r = self.b.gep(i8t, p, &[bytes]);
@@ -435,6 +466,15 @@ impl Fx<'_, '_, '_, '_> {
                 let b = self.imm(args[1])?;
                 let pointee = self.pointee(args[0].ty).ok_or("not a pointer")?;
                 let size = self.layout(pointee)?.size.max(1);
+                if self.cx.const_eval {
+                    let void = self.b.module().types.void();
+                    let (pa, pb) = (self.b.type_of(a), self.b.type_of(b));
+                    let sz = self.b.const_int(isz, size as i64);
+                    let loc = self.caller_location().map_err(|e| e.to_string())?;
+                    let lt = self.b.type_of(loc);
+                    let f = self.b.module().declare(&format!("{}{name}", super::body::PTRCHECK), void, &[pa, pb, isz, lt], false);
+                    self.b.call(f, &[a, b, sz, loc]);
+                }
                 let ai = self.b.cast(epitome_ir::module::CastOp::PtrToInt, a, isz);
                 let bi = self.b.cast(epitome_ir::module::CastOp::PtrToInt, b, isz);
                 let d = self.b.sub(ai, bi);

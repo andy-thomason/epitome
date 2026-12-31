@@ -503,6 +503,9 @@ impl<'s> Walk<'_, 's> {
             (Int(_) | Uint(_) | Ptr(..) | Adt(..), Ref(..)) => Some(ErrorKind::NonPrimitiveCast),
             (f, FnPtr(_)) if plain(f) || compound(f) || matches!(f, Ref(..) | Ptr(..)) => Some(ErrorKind::NonPrimitiveCast),
             (_, Never) => Some(ErrorKind::NonPrimitiveCast),
+            // A cast of pointers cannot change the metadata: the principal
+            // of a trait object, with its arguments, must stay.
+            (Ptr(_, x), Ptr(_, y)) if self.dyn_metadata_differs(x, y) => Some(ErrorKind::InvalidCast),
             // A reference casts to a pointer to what it refers to, or to an
             // array's elements.
             (Ref(_, x), Ptr(_, y)) if x != y && written(tcx, x) && written(tcx, y) => {
@@ -514,6 +517,56 @@ impl<'s> Walk<'_, 's> {
         if let Some(why) = why {
             self.report(n, why);
         }
+    }
+
+    /// The trait object at the tail of `t`, through last struct fields.
+    fn tail_dyn(&self, t: Ty, depth: u32) -> Option<Ty> {
+        match self.tcx.kind(t) {
+            TyKind::Dyn(_) => Some(t),
+            TyKind::Adt(d, l) if depth < 4 => {
+                let f = self.tcx.adts.get(&d).filter(|a| a.kind == AdtKind::Struct).and_then(|a| a.variants.first()?.fields.last())?;
+                self.tail_dyn(crate::ty::collect::subst(self.tcx, f.ty, &self.tcx.all_params(d), &self.tcx.tys(l)), depth + 1)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether casting a pointer to `x` into one to `y` would have to change
+    /// the pointer metadata of a trait object (`dyn A` to `dyn B` where
+    /// `B` is no supertrait of `A`, other arguments, or a wrapped object).
+    fn dyn_metadata_differs(&self, x: Ty, y: Ty) -> bool {
+        let tcx = self.tcx;
+        let (Some(fx), Some(fy)) = (self.tail_dyn(x, 0), self.tail_dyn(y, 0)) else { return false };
+        if fx == fy {
+            return false;
+        }
+        let (TyKind::Dyn(a), TyKind::Dyn(b)) = (tcx.kind(fx), tcx.kind(fy)) else { return false };
+        let (a, b) = (tcx.dyn_of(a), tcx.dyn_of(b));
+        let principal = |d: &crate::ty::DynData| d.traits.iter().find(|t| !tcx.traits.get(&t.def).is_some_and(|x| x.is_auto)).cloned();
+        let (pa, pb) = (principal(&a), principal(&b));
+        if tcx.has_infer(fx) || tcx.has_error(fx) || tcx.has_infer(fy) || tcx.has_error(fy) {
+            return false;
+        }
+        // Not yet normalized: judged no further.
+        let projected = |d: &Option<crate::ty::TraitRef>| {
+            d.as_ref().is_some_and(|t| tcx.tys(t.args).iter().chain(t.bindings.iter().map(|b| &b.1)).any(|&a| matches!(tcx.kind(a), TyKind::Projection(..))))
+        };
+        if projected(&pa) || projected(&pb) {
+            return false;
+        }
+        if x != fx || y != fy {
+            // A wrapper of an object keeps the object's metadata as it is.
+            return true;
+        }
+        match (pa, pb) {
+            (Some(pa), Some(pb)) if pa.def == pb.def => pa.args != pb.args || pa.bindings != pb.bindings,
+            (Some(pa), Some(pb)) => !self.super_of(pa.def, pb.def, 0),
+            _ => false,
+        }
+    }
+
+    fn super_of(&self, tr: DefId, of: DefId, depth: u32) -> bool {
+        depth < 8 && self.tcx.traits.get(&tr).is_some_and(|t| t.supertraits.iter().any(|s| s.def == of || self.super_of(s.def, of, depth + 1)))
     }
 
     /// Whether values of `t` have no one size, as far as its shape says.

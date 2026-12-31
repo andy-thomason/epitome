@@ -32,7 +32,7 @@ pub(crate) struct Target {
 /// None of these can panic. `None` for any other, which is run.
 fn direct(r: &Resolver, tcx: &TyCtxt, crates: &[ParsedCrate], lcx: &crate::layout::LayoutCx, t: &Target) -> Option<image::Image> {
     let ptr = lcx.target.ptr_size as usize;
-    let image = |bytes: Vec<u8>| Some(image::Image { allocs: vec![image::Alloc { bytes, init: Vec::new(), align: 0, ptrs: Vec::new() }] });
+    let image = |bytes: Vec<u8>| Some(image::Image { allocs: vec![image::Alloc { bytes, init: Vec::new(), align: 0, ptrs: Vec::new(), dead: false }] });
     let word = |v: u64| v.to_le_bytes()[..ptr].to_vec();
     if let Some((d, l)) = t.of
         && r.def_path(d).starts_with("core::mem::SizedTypeProperties::")
@@ -600,7 +600,7 @@ impl Session {
             let secondaries: Vec<bool> = (0..items.len()).map(secondary).collect();
             for (i, ((item, d, t), o)) in items.into_iter().zip(outcomes).enumerate() {
                 match o {
-                    Ok(img) if only.contains(&r.defs[d.0 as usize].krate) && !crates[t.k as usize].files[t.f as usize].ast.tokens_of(t.init).iter().any(|x| x.0 == "return") && let Some(why) = super::validity::validate(&lcx, &img, t.ty) => {
+                    Ok(img) if only.contains(&r.defs[d.0 as usize].krate) && !crates[t.k as usize].files[t.f as usize].ast.tokens_of(t.init).iter().any(|x| x.0 == "return") && let Some(why) = super::validity::validate(&lcx, &img, t.ty, { let toks = crates[t.k as usize].files[t.f as usize].ast.tokens_of(t.init); toks.iter().any(|x| x.0 == "let") && (matches!(item, Item::Static(_)) || !toks.windows(2).any(|w| w[0].0 == "&" && w[1].0 == "{")) }) => {
                         let mut e = self.const_error(crates, &t, why.clone(), None);
                         // A reference made by `&*p` of a null or dangling `p`
                         // is told where it is made.

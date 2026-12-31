@@ -51,6 +51,8 @@ struct Mem {
     /// Made by an `alloca`, and whether its frame has returned.
     stack: bool,
     dead: bool,
+    /// Bytes that are part of a pointer cut in two by a copy.
+    frags: Vec<u64>,
 }
 
 /// What a run leaves: the value, and the memory it points to that is not
@@ -69,6 +71,8 @@ pub(crate) struct Alloc {
     /// Its alignment, if known (0 if not).
     pub align: u64,
     pub ptrs: Vec<(u64, Ref, i64)>,
+    /// A block of stack memory whose function has returned.
+    pub dead: bool,
 }
 
 #[derive(Clone)]
@@ -131,7 +135,7 @@ pub(crate) fn run(m: &Module, job: Job) -> Result<Image, Stop> {
     let dl = DataLayout::parse(&String::from_utf8_lossy(m.data_layout.as_deref().unwrap_or_default())).map_err(|_| Stop::Unsupported)?;
     let mut r = Run { m, dl, mems: Vec::new(), globals: BTreeMap::new(), target: job.target, pending: job.pending, steps: 0, depth: 0, panic: None, at: None, sites: Vec::new() };
     let t = r.mems.len();
-    r.mems.push(Mem { bytes: vec![0; job.size as usize], ptrs: BTreeMap::new(), global: Some(job.target), writable: true, init: vec![false; job.size as usize], align: 0, stack: false, dead: false });
+    r.mems.push(Mem { bytes: vec![0; job.size as usize], ptrs: BTreeMap::new(), global: Some(job.target), writable: true, init: vec![false; job.size as usize], align: 0, stack: false, dead: false, frags: Vec::new() });
     r.globals.insert(job.target, t);
     if r.call(job.init, Vec::new()).is_none() {
         // An error in what the program's own code calls is where its
@@ -173,7 +177,7 @@ impl Run<'_> {
                 };
                 ptrs.push((off, to, add));
             }
-            allocs.push(Alloc { bytes: mem.bytes.clone(), init: mem.init.clone(), align: mem.align, ptrs });
+            allocs.push(Alloc { bytes: mem.bytes.clone(), init: mem.init.clone(), align: mem.align, ptrs, dead: mem.dead });
         }
         Some(Image { allocs })
     }
@@ -324,7 +328,7 @@ impl<'m> Run<'m> {
         }
         let GlobalKind::Variable(v) = &self.m.global(g).kind else { return Some(Base::Global(g)) };
         let size = self.size(v.ty).filter(|&s| s <= LARGEST)? as usize;
-        let mut mem = Mem { bytes: vec![0; size], ptrs: BTreeMap::new(), global: Some(g), writable: false, init: vec![true; size], align: v.align.unwrap_or(0), stack: false, dead: false };
+        let mut mem = Mem { bytes: vec![0; size], ptrs: BTreeMap::new(), global: Some(g), writable: false, init: vec![true; size], align: v.align.unwrap_or(0), stack: false, dead: false, frags: Vec::new() };
         if let Some(c) = v.init {
             self.serialize(c, &mut mem, 0)?;
         } else {
@@ -583,6 +587,9 @@ impl<'m> Run<'m> {
     /// Why reading a scalar `t` at `p` takes part of a pointer.
     fn partial_pointer(&self, p: V, t: TypeId) -> Option<String> {
         let (i, off) = self.mem_at(p)?;
+        if matches!(self.ty(t), Type::Ptr(_)) && self.mems.get(i)?.frags.iter().any(|b| (off..off + 8).contains(b)) && !self.mems[i].ptrs.contains_key(&off) {
+            return Some("unable to read parts of a pointer".to_string());
+        }
         let Type::Int(bits) = *self.ty(t) else { return None };
         if bits > 64 {
             return None;
@@ -755,12 +762,26 @@ impl<'m> Run<'m> {
         }
         let bytes = self.mems[si].bytes[soff as usize..(soff + n) as usize].to_vec();
         let flags = self.mems[si].init[soff as usize..(soff + n) as usize].to_vec();
-        let ptrs: Vec<(u64, (Base, i64))> = self.mems[si].ptrs.range(soff..soff + n).map(|(&o, &p)| (o - soff, p)).collect();
+        let whole = |o: u64| o >= soff && o + 8 <= soff + n;
+        let ptrs: Vec<(u64, (Base, i64))> = self.mems[si].ptrs.range(soff..soff + n).filter(|x| whole(*x.0)).map(|(&o, &p)| (o - soff, p)).collect();
+        // Bytes of pointers this copy takes only part of.
+        let mut frags: Vec<u64> = self.mems[si].frags.iter().copied().filter(|b| (soff..soff + n).contains(b)).map(|b| b - soff).collect();
+        for (&o, _) in self.mems[si].ptrs.range(soff.saturating_sub(7)..soff + n) {
+            if !whole(o) {
+                frags.extend((o.max(soff)..(o + 8).min(soff + n)).map(|b| b - soff));
+            }
+        }
         let mem = &mut self.mems[di];
         let stale: Vec<u64> = mem.ptrs.range(doff.saturating_sub(7)..doff + n).map(|x| *x.0).collect();
         for s in stale {
+            // What is left of a pointer written over in part is a fragment.
+            if s < doff || s + 8 > doff + n {
+                mem.frags.extend((s..s + 8).filter(|b| !(doff..doff + n).contains(b)));
+            }
             mem.ptrs.remove(&s);
         }
+        mem.frags.retain(|b| !(doff..doff + n).contains(b));
+        mem.frags.extend(frags.into_iter().map(|b| b + doff));
         mem.bytes[doff as usize..(doff + n) as usize].copy_from_slice(&bytes);
         mem.init[doff as usize..(doff + n) as usize].copy_from_slice(&flags);
         for (o, p) in ptrs {
@@ -1012,7 +1033,7 @@ impl<'m> Run<'m> {
                         };
                         let size = self.size(*ty)?.checked_mul(n).filter(|&s| s <= LARGEST)?;
                         let i = self.mems.len();
-                        self.mems.push(Mem { bytes: vec![0; size as usize], ptrs: BTreeMap::new(), global: None, writable: true, init: vec![false; size as usize], align: align.map_or(0, |a| a.bytes()), stack: true, dead: false });
+                        self.mems.push(Mem { bytes: vec![0; size as usize], ptrs: BTreeMap::new(), global: None, writable: true, init: vec![false; size as usize], align: align.map_or(0, |a| a.bytes()), stack: true, dead: false, frags: Vec::new() });
                         Some(V::Ptr(Some(Base::Mem(i)), 0))
                     }
                     Op::Load { ptr, atomic: None, align, .. } => {

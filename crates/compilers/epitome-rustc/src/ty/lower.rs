@@ -141,6 +141,11 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                         let (s, e) = (self.tcx.konst(Const::Value(start)), self.tcx.konst(Const::Value(end)));
                         self.tcx.mk(TyKind::Pat(t, s, e))
                     }
+                    // (Of a type parameter: a type of its own, which no other type is, as `impl<T> Tr for T` would have it.)
+                    None if matches!(self.tcx.kind(t), TyKind::Param(_)) => {
+                        let e = self.tcx.konst(Const::Error);
+                        self.tcx.mk(TyKind::Pat(t, e, e))
+                    }
                     // A pattern we do not follow: no niche, just the type.
                     None => t,
                 }

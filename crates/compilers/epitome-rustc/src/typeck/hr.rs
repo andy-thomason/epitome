@@ -192,6 +192,49 @@ fn subst(t: &RTy, m: &FastMap<ParamId, RTy>) -> RTy {
     }
 }
 
+/// Whether `imp`, the type an impl is for, cannot be the `want` as far as the binders of function
+/// pointers go: a lifetime bound by one's `for<>` (written or elided in `fn(&T)`) is not the
+/// `'static` or the impl's own lifetime of the other, nor what a type parameter stands for.
+fn binder_mismatch(imp: &RTy, want: &RTy, ib: &mut Vec<u32>, wb: &mut Vec<u32>) -> bool {
+    fn region(a: Region, b: Region, ib: &[u32], wb: &[u32]) -> bool {
+        let fixed = |r: Region| matches!(r, Region::Static | Region::Param(_));
+        let (x, y) = (matches!(a, Region::Bound(i) if ib.contains(&i)), matches!(b, Region::Bound(i) if wb.contains(&i)));
+        x && fixed(b) || y && fixed(a)
+    }
+    fn mentions_bound(t: &RTy, wb: &[u32]) -> bool {
+        let mut rs = Vec::new();
+        t.regions(&mut rs);
+        rs.iter().any(|r| matches!(r, Region::Bound(i) if wb.contains(i)))
+    }
+    match (imp, want) {
+        (RTy::FnPtr(b1, i1, o1), RTy::FnPtr(b2, i2, o2)) if i1.len() == i2.len() => {
+            let (n1, n2) = (ib.len(), wb.len());
+            ib.extend(b1);
+            wb.extend(b2);
+            let bad = i1.iter().zip(i2).chain(std::iter::once((&**o1, &**o2))).any(|(x, y)| binder_mismatch(x, y, ib, wb));
+            ib.truncate(n1);
+            wb.truncate(n2);
+            bad
+        }
+        (RTy::Ref(r1, _, t1), RTy::Ref(r2, _, t2)) => region(*r1, *r2, ib, wb) || binder_mismatch(t1, t2, ib, wb),
+        (RTy::Ptr(_, x), RTy::Ptr(_, y)) | (RTy::Slice(x), RTy::Slice(y)) | (RTy::Array(x), RTy::Array(y)) => binder_mismatch(x, y, ib, wb),
+        (RTy::Tuple(x), RTy::Tuple(y)) if x.len() == y.len() => x.iter().zip(y).any(|(p, q)| binder_mismatch(p, q, ib, wb)),
+        (RTy::Adt(d1, x), RTy::Adt(d2, y)) if d1 == d2 && x.len() == y.len() => x.iter().zip(y).any(|(p, q)| match (p, q) {
+            (RArg::Region(r1), RArg::Region(r2)) => region(*r1, *r2, ib, wb),
+            (RArg::Ty(t1), RArg::Ty(t2)) => binder_mismatch(t1, t2, ib, wb),
+            _ => false,
+        }),
+        // A parameter is one type, which cannot name a lifetime bound inside the other.
+        (RTy::Param(_), w) => mentions_bound(w, wb),
+        _ => false,
+    }
+}
+
+/// Whether two types are of one kind, so that an impl for the one may be for the other.
+fn same_head(a: &RTy, b: &RTy) -> bool {
+    matches!((a, b), (RTy::FnPtr(..), RTy::FnPtr(..))) || matches!((a, b), (RTy::Adt(x, _), RTy::Adt(y, _)) if x == y)
+}
+
 struct Check<'a, 's> {
     session: &'a Session,
     crates: &'a [ParsedCrate<'s>],
@@ -504,6 +547,80 @@ impl<'a, 's> Check<'a, 's> {
         }
     }
 
+    /// `<fn(&())>::make()` and `B::<for<'a> fn(&'a ())>::method(..)`: the function is of an impl
+    /// whose type is that written, as far as the regions of function pointers say; if no impl's is,
+    /// there is no such function (E0599).
+    fn self_shape(&mut self, callee: NodeId) {
+        let ast = self.ast;
+        let Some(path) = ast.child(callee, Kind::Path) else { return };
+        let segs: Vec<NodeId> = ast.children(path).iter().copied().filter(|&c| ast.kind(c) == Kind::Segment).collect();
+        let Some(&last) = segs.last() else { return };
+        let name = ast.token(last).0;
+        let written: Option<RTy> = if let Some(q) = ast.child(path, Kind::QSelf) {
+            if ast.children(q).iter().any(|&c| ast.kind(c) == Kind::Path) {
+                return;
+            }
+            let Some(t) = ast.children(q).iter().copied().find(|&c| crate::ty::lower::is_type(ast.kind(c))) else { return };
+            if self.contains(t, Kind::InferType) {
+                return;
+            }
+            self.annot(t)
+        } else if segs.len() == 2 && ast.child(segs[0], Kind::GenericArgs).is_some() {
+            None
+        } else {
+            return;
+        };
+        let mut impls = Vec::new();
+        for imp in self.tcx.impls.iter().filter(|i| !i.negative) {
+            let def = &self.r.defs[imp.def.0 as usize];
+            if def.kind != DefKind::Impl {
+                continue;
+            }
+            let iast = &self.crates[def.krate as usize].files[def.file as usize].ast;
+            let has = iast.children(def.node).iter().any(|&m| iast.kind(m) == Kind::Fn && iast.child(m, Kind::Name).is_some_and(|x| iast.token(x).ident_name() == name));
+            if has && let Some(t) = impl_self(self.crates, self.r, self.tcx, imp.def) {
+                impls.push(t);
+            }
+        }
+        let want = match written {
+            Some(w) => w,
+            None => {
+                // `B::<T>::f`: B's own arguments, as written.
+                let def = match self.path_res(callee) {
+                    Some(&Res::Def(d)) if self.r.defs[d.0 as usize].kind == DefKind::AssocFn => {
+                        let Some(imp) = self.tcx.generics[d.0 as usize].parent else { return };
+                        let Some(RTy::Adt(a, _)) = impl_self(self.crates, self.r, self.tcx, imp) else { return };
+                        a
+                    }
+                    Some(Res::Partial(base, _)) => match **base {
+                        Res::Def(a) if matches!(self.r.defs[a.0 as usize].kind, DefKind::Struct | DefKind::Enum | DefKind::Union) => a,
+                        _ => return,
+                    },
+                    _ => return,
+                };
+                let g = ast.child(segs[0], Kind::GenericArgs).unwrap();
+                let args: Vec<RArg> = ast
+                    .children(g)
+                    .iter()
+                    .filter_map(|&a| match ast.kind(a) {
+                        Kind::Lifetime => Some(RArg::Region(Region::Unknown)),
+                        k if crate::ty::lower::is_type(k) => Some(RArg::Ty(self.annot(a).unwrap_or(RTy::Plain))),
+                        Kind::AssocConstraint => None,
+                        _ => Some(RArg::Const),
+                    })
+                    .collect();
+                RTy::Adt(def, args)
+            }
+        };
+        if !has_fnptr(&want) {
+            return;
+        }
+        let near: Vec<&RTy> = impls.iter().filter(|t| same_head(t, &want)).collect();
+        if !near.is_empty() && near.iter().all(|t| binder_mismatch(t, &want, &mut Vec::new(), &mut Vec::new())) {
+            self.out.push((self.k as u32, self.f as u32, callee, ErrorKind::MethodNotFound));
+        }
+    }
+
     // ---- the walk ----
 
     fn pat_name(&self, pat: NodeId) -> bool {
@@ -560,6 +677,11 @@ impl<'a, 's> Check<'a, 's> {
                 let kids = ast.children(n).to_vec();
                 for &c in &kids {
                     self.walk(c);
+                }
+                if let Some(&callee) = kids.first()
+                    && ast.kind(callee) == Kind::PathExpr
+                {
+                    self.self_shape(callee);
                 }
                 if let (Some(&callee), Some(&list)) = (kids.first(), kids.get(1))
                     && ast.kind(callee) == Kind::PathExpr

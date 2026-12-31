@@ -1815,6 +1815,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
             self.arg_written.insert(n);
             return self.written_ty(n);
         }
+        // `{ Foo { field: 1 } }`: a struct built in a const argument is checked as one.
+        if self.ast.kind(n) == Kind::Block && self.ast.children(n).len() == 1 && self.ast.kind(self.ast.children(n)[0]) == Kind::StructExpr {
+            let inner = self.ast.children(n)[0];
+            self.expr(inner, None);
+        }
         let mut l = Lower {
             tcx: self.tcx,
             env: &self.env,

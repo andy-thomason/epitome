@@ -717,9 +717,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
     pub(super) fn select(&mut self, t: Ty, tr: DefId, targs: &[Ty], depth: u32) -> Select {
         // Selecting that normalizes that selects (a projection in a bound
         // restarts the depth): no answer, not a stack overflow.
-        if self.select_nesting > 48 {
+        if self.select_nesting == 0 {
+            self.select_fuel = 200_000;
+        }
+        if self.select_nesting > 48 || self.select_fuel == 0 {
             return Select::Ambiguous;
         }
+        self.select_fuel -= 1;
         self.select_nesting += 1;
         let key = (self.infer.resolve(t), tr);
         if targs.is_empty() && depth > 0 && self.select_stack.contains(&key) && !self.assumed(t, tr, targs) {
@@ -739,6 +743,22 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // (Only for this call, not the `where` clauses it checks.)
         let skip_assumed = std::mem::take(&mut self.skip_assumed);
         let mut t = self.infer.shallow(t);
+        // A projection of a projection of ... (a blanket impl that gives no
+        // type): nothing is known of it.
+        {
+            let mut chain = 0;
+            let mut u = t;
+            while let TyKind::Projection(_, l) = tcx.kind(u) {
+                chain += 1;
+                match tcx.tys(l).first() {
+                    Some(&f) => u = self.infer.shallow(f),
+                    None => break,
+                }
+            }
+            if chain > 6 {
+                return Select::Ambiguous;
+            }
+        }
         // `<Map<I, F> as Iterator>::Item: Tr`: what the projection is.
         if let TyKind::Projection(..) = tcx.kind(t)
             && depth < MAX_DEPTH
@@ -1527,7 +1547,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let tcx = self.tcx;
         let Some(p) = tcx.generics[self.owner.0 as usize].parent else { return false };
         self.r.defs[p.0 as usize].kind == DefKind::Impl
-            && tcx.impls.iter().any(|i| i.def == p && i.self_ty == t && i.trait_ref.as_ref().is_some_and(|x| x.def == tr))
+            && tcx.impl_index.get(&p).is_some_and(|&n| {
+                let i = &tcx.impls[n];
+                i.self_ty == t && i.trait_ref.as_ref().is_some_and(|x| x.def == tr)
+            })
     }
 
     /// Whether the body assumes `X: tr` for an `X` that is written with a
@@ -1734,6 +1757,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
                 let Some((item, iargs)) = found else {
                     // The impl leaves it out: the trait's default (`type A = ();`).
+                    // (No default either: the impl is wrong, and is said to be.)
+                    if tcx.type_of(assoc).is_none() && !matches!(self.crates[self.r.defs[tcx.impls[i].def.0 as usize].krate as usize].name.as_str(), "core" | "alloc" | "std") {
+                        return Some(tcx.error());
+                    }
                     let it = tcx.type_of(assoc).filter(|&t| !tcx.has_error(t) && !matches!(tcx.kind(t), TyKind::Projection(a, _) if a == assoc))?;
                     let params = tcx.all_params(assoc);
                     let mut a: Vec<Ty> = args.to_vec();
@@ -1744,6 +1771,20 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     let it = subst(tcx, it, &params, &a);
                     return Some(self.normalize(it, depth + 1));
                 };
+                // A `default type` stays what it is called: a more specific
+                // impl may give another.
+                {
+                    let d = &self.r.defs[item.0 as usize];
+                    if self.impl_specializing(i)
+                        && !matches!(self.crates[d.krate as usize].name.as_str(), "core" | "alloc" | "std")
+                        && {
+                            let a = &self.crates[d.krate as usize].files[d.file as usize].ast;
+                            a.children(d.node).iter().any(|&c| a.kind(c) == Kind::Keyword && a.token(c).0 == "default")
+                        }
+                    {
+                        return None;
+                    }
+                }
                 let it = tcx.type_of(item)?;
                 let params = tcx.all_params(item);
                 let mut a = iargs;
@@ -2223,7 +2264,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
             match self.deref_once(last) {
                 Some((n, how)) => {
                     let n = self.norm(n);
-                    if steps.iter().any(|s| s.0 == n) {
+                    // (A blanket `Deref` impl that gives no `Target`: a
+                    // projection of a projection, without end.)
+                    if steps.iter().any(|s| s.0 == n) || (matches!(tcx.kind(n), TyKind::Projection(..)) && matches!(tcx.kind(last), TyKind::Projection(..))) {
                         break;
                     }
                     steps.push((n, Some(how)));
@@ -2496,8 +2539,18 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // (Of a type that is no parameter, only the traits in scope are looked in.)
         let by_scope = !matches!(tcx.kind(self.infer.shallow(t)), TyKind::Dyn(_) | TyKind::Param(_) | TyKind::Opaque(..) | TyKind::Projection(..) | TyKind::Infer(_) | TyKind::Error)
             && self.ast.is_original(n);
+        let is_param = matches!(tcx.kind(self.infer.shallow(t)), TyKind::Param(_));
         for (tr, item) in self.trait_candidates(name) {
             if by_scope && !self.in_scope(tr) && !self.in_some_block(tr) {
+                continue;
+            }
+            // (Of a parameter: the traits it is bound by, and those in scope.)
+            if is_param
+                && self.ast.is_original(n)
+                && !self.env_preds.iter().any(|p| matches!(p, Pred::Trait(_, r) if r.def == tr))
+                && !self.in_scope(tr)
+                && !self.in_some_block(tr)
+            {
                 continue;
             }
             let s = self.probe();

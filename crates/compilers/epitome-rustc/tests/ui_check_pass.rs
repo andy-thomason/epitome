@@ -982,7 +982,7 @@ fn run(library: &Path, tests: &[&Test], want: Want) -> Vec<Option<String>> {
             v.extend(session.constant_diagnostics(&crates, &r, &tcx, &mut res, &only));
             v.extend(session.main_diagnostics(&crates, &r, &only));
             v.extend(session.early_diagnostics(&crates, &only));
-            epitome_rustc::typeck::quiet_ambiguity(&mut v);
+            epitome_rustc::typeck::quiet_ambiguity(&session, &crates, &only, &mut v);
             // (A binding that may not be one says nothing of coverage.)
             let shadowing: std::collections::HashSet<_> = v.iter().filter(|d| d.code == epitome_rustc::error::Code::E0530).map(|d| (d.file.clone(), d.line)).collect();
             v.retain(|d| d.code != epitome_rustc::error::Code::E0005 || !shadowing.contains(&(d.file.clone(), d.line)));
@@ -1205,7 +1205,7 @@ fn run_isolated(library: &Path, tests: &[&Test], out: &mut Vec<Option<String>>, 
         let _ = std::io::Read::read_to_string(&mut stderr, &mut s);
         s
     });
-    let limit = std::time::Duration::from_secs(30) + std::time::Duration::from_millis(200) * tests.len() as u32;
+    let limit = std::time::Duration::from_secs(60) + std::time::Duration::from_millis(200) * tests.len() as u32;
     let started = std::time::Instant::now();
     let status = loop {
         if let Some(s) = child.try_wait().unwrap() {

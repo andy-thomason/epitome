@@ -589,6 +589,8 @@ pub struct Transcribe<'c, 'a> {
     pub dollar_crate: Vec<Token<'a>>,
     /// Makes a token from new text (a number for `${count(x)}`).
     pub make: &'c dyn Fn(String) -> Token<'a>,
+    /// Makes an identifier of its own syntax context (`${concat(..)}`).
+    pub make_ident: &'c dyn Fn(String) -> Token<'a>,
     /// `(` and `)` tokens to put around an `expr` that is not one operand.
     pub parens: (Token<'a>, Token<'a>),
 }
@@ -825,7 +827,7 @@ fn transcribe<'a>(
                         },
                     }
                 }
-                out.push((cx.make)(name));
+                out.push((cx.make_ident)(name));
             }
         }
     }
@@ -861,7 +863,7 @@ mod tests {
         let rules = Rules::compile(&dt, Edition::E2024).map_err(|e| e.message())?;
         let it = lex(input).unwrap();
         let make = |s: String| Token(Box::leak(s.into_boxed_str()));
-        let mut cx = Transcribe { dollar_crate: vec![Token("crate")], make: &make, parens: (Token("("), Token(")")) };
+        let mut cx = Transcribe { dollar_crate: vec![Token("crate")], make: &make, make_ident: &make, parens: (Token("("), Token(")")) };
         let out = rules.expand(&it, Token(""), &mut cx).map_err(|e| e.to_string())?;
         Ok(out.iter().map(|t| t.0).collect::<Vec<_>>().join(" "))
     }

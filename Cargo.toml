@@ -25,3 +25,7 @@ members = [
 # so even plain `cargo test` and `cargo run` builds of it are.
 [profile.dev.package.epitome-sv]
 opt-level = 3
+
+# The std typeck every UI test pays for is dozens of seconds unoptimised.
+[profile.dev.package.epitome-rustc]
+opt-level = 2

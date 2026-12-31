@@ -749,10 +749,12 @@ impl Session {
             let ast = &crates[def.krate as usize].files[def.file as usize].ast;
             if matches!(def.kind, DefKind::Const | DefKind::AssocConst) {
                 if let Some(ty) = tcx.type_of(d)
-                    && let Some(t) = target_of(r, tcx, crates, d, tcx.list(Vec::new()), Some(ty))
+                    && !tcx.has_error(ty)
+                    && let Some(init) = ast.children(def.node).iter().rev().copied().find(|&x| super::pat::is_expr(ast.kind(x)))
                     // (A bare path to another constant says that one's error.)
-                    && ast.kind(t.init) != Kind::PathExpr
+                    && ast.kind(init) != Kind::PathExpr
                 {
+                    let t = Target { k: def.krate, f: def.file, init, ty, of: Some((d, tcx.list(Vec::new()))) };
                     out.push(self.const_error(crates, &t, why(), None));
                 }
                 continue;

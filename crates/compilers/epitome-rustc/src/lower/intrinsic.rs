@@ -591,7 +591,9 @@ impl Fx<'_, '_, '_, '_> {
             }
             "const_eval_select" => {
                 // The run-time function, with the tuple's fields.
-                let g = targs.get(2).copied().ok_or("no run-time function")?;
+                // (At compile time, the function for that.)
+                let g = if self.cx.const_eval { targs.get(1).or(targs.get(2)) } else { targs.get(2) };
+                let g = g.copied().ok_or("no run-time function")?;
                 let TyKind::FnDef(f, l) = tcx.kind(g) else { return Err("run-time function not a function item".into()) };
                 let tuple = self.place_of(Pv::Val(args[0]))?;
                 let n = match tcx.kind(tuple.ty) {
@@ -703,6 +705,7 @@ impl Fx<'_, '_, '_, '_> {
                 self.cx.type_key(t, &mut key);
                 let h = fnv128(key.as_bytes());
                 super::reflect::note(self.cx, t, h);
+                super::image::TYPE_IDS.lock().unwrap().insert(h);
                 let i128t = self.b.module().types.int(128);
                 let v = self.int_const(i128t, h);
                 let p = self.temp(output)?;
@@ -749,6 +752,14 @@ impl Fx<'_, '_, '_, '_> {
                 let i128t = self.b.module().types.int(128);
                 let a = self.mem(args[0])?;
                 let b = self.mem(args[1])?;
+                if self.cx.const_eval {
+                    let ptr = self.ptr_t();
+                    let loc = self.caller_location().map_err(|e| e.to_string())?;
+                    let lt = self.b.type_of(loc);
+                    let void = self.b.module().types.void();
+                    let f = self.b.module().declare(&format!("{}typeid", super::body::PTRCHECK), void, &[ptr, ptr, lt], false);
+                    self.b.call(f, &[a, b, loc]);
+                }
                 let a = self.load_imm(i128t, a, 8);
                 let b = self.load_imm(i128t, b, 8);
                 let c = self.b.icmp(epitome_ir::module::ICmpPred::Eq, a, b);
@@ -758,11 +769,27 @@ impl Fx<'_, '_, '_, '_> {
             "ptr_guaranteed_cmp" => {
                 // At compile time the answer may be "unknown", which
                 // the evaluator does not work out: it gives up.
+                let mut unknown = None;
                 if self.cx.const_eval {
-                    self.trap();
+                    // The evaluator says when the answer cannot be known.
+                    let ptr = self.ptr_t();
+                    let loc = self.caller_location().map_err(|e| e.to_string())?;
+                    let lt = self.b.type_of(loc);
+                    let i8t = self.i8t();
+                    let (a, b) = (self.imm(args[0])?, self.imm(args[1])?);
+                    let f = self.b.module().declare(&format!("{}cmp", super::body::PTRCHECK), i8t, &[ptr, ptr, lt], false);
+                    unknown = self.b.call(f, &[a, b, loc]);
                 }
                 let c = self.compare("==", args[0], args[1])?;
-                let r = self.bool_of(c);
+                let mut r = self.bool_of(c);
+                if let Some(u) = unknown {
+                    // 2: not known.
+                    let i8t = self.i8t();
+                    let zero = self.int_const(i8t, 0);
+                    let two = self.int_const(i8t, 2);
+                    let q = self.b.icmp(epitome_ir::module::ICmpPred::Ne, u, zero);
+                    r = self.b.select(q, two, r);
+                }
                 imm(r)
             }
             "select_unpredictable" => {

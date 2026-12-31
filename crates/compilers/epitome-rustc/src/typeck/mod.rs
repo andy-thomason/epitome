@@ -358,6 +358,10 @@ impl<'a, 's> Solver<'a, 's> {
                 if !plain(*t) || !args.iter().all(|&a| plain(a)) {
                     return false;
                 }
+                // (The solver takes `Sized` as holding for all, for type checking.)
+                if tcx.lang.get("sized") == Some(&tr.def) && matches!(tcx.kind(*t), TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(_)) {
+                    return true;
+                }
                 let s = self.cx.probe();
                 let sel = self.cx.select(*t, tr.def, &args, 0);
                 self.cx.rollback(s);

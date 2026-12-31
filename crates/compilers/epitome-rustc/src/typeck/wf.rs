@@ -106,16 +106,23 @@ pub(super) fn said_sized(tcx: &TyCtxt, context: DefId, t: Ty) -> bool {
 
 /// Whether argument `t` for parameter `p` lacks the size `p` asks for.
 pub(super) fn bad_argument(tcx: &TyCtxt, env: &Env, context: DefId, p: ParamId, t: Ty) -> bool {
-    !tcx.params[p.0 as usize].is_const && (is_unsized(tcx, env, context, t, 0) || open_self(tcx, context, t)) && !takes_unsized(tcx, env, p)
+    !tcx.params[p.0 as usize].is_const && (is_unsized(tcx, env, context, t, 0) || open_self(tcx, context, t)) && !takes_unsized(tcx, env, p, matches!(tcx.kind(t), TyKind::Foreign(_)))
 }
 
 /// Whether parameter `p` takes a type with no size: also one declared
 /// `PointeeSized` or `MetaSized` (`PhantomData<T>`).
-fn takes_unsized(tcx: &TyCtxt, env: &Env, p: ParamId) -> bool {
+///
+/// `pointee_only`: for an extern type, which has not even a size to be
+/// known at run time, only `PointeeSized` will do (`?Sized` implies
+/// `MetaSized`).
+fn takes_unsized(tcx: &TyCtxt, env: &Env, p: ParamId, pointee_only: bool) -> bool {
     let (k, f, node) = tcx.params[p.0 as usize].at;
     let ast = env.ast(k, f);
-    let weaker = |text: String| ["PointeeSized", "MetaSized"].iter().any(|b| text.contains(b));
-    if relaxed(tcx, env, p) || ast.kind(node) == Kind::TypeParam && weaker(ast.text(node)) {
+    let weaker = |text: String| ["PointeeSized", "MetaSized"].iter().any(|b| text.contains(b) && (!pointee_only || *b == "PointeeSized"));
+    if tcx.params[p.0 as usize].name == "Self" && pointee_only {
+        return true;
+    }
+    if (!pointee_only && relaxed(tcx, env, p)) || ast.kind(node) == Kind::TypeParam && weaker(ast.text(node)) {
         return true;
     }
     // (Or in the `where` clause: `where U: PointeeSized`.)

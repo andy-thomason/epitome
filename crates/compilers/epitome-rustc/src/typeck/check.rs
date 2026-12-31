@@ -6860,11 +6860,20 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // `deref_patterns`: a slice or constructor pattern matches through a
         // smart pointer to the value it describes.
         if self.deref_patterns
-            && matches!(kind, Kind::SlicePat | Kind::TupleStructPat | Kind::StructPat | Kind::TuplePat)
+            && matches!(kind, Kind::SlicePat | Kind::TupleStructPat | Kind::StructPat | Kind::TuplePat | Kind::PathPat | Kind::IdentPat | Kind::LitPat | Kind::RangePat)
             && let TyKind::Adt(a, _) = tcx.kind(self.infer.shallow(t))
             && (Some(a) != self.lang("pin") || !self.pin_ergonomics)
         {
-            let head = if kind != Kind::SlicePat && kind != Kind::TuplePat {
+            let head = if matches!(kind, Kind::IdentPat) {
+                match self.r.res_of(self.k as usize, self.file as usize, p) {
+                    Some(&Res::Def(d)) => match self.r.defs[d.0 as usize].kind {
+                        DefKind::Variant => tcx.generics[d.0 as usize].parent,
+                        DefKind::Struct => Some(d),
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            } else if kind != Kind::SlicePat && kind != Kind::TuplePat && kind != Kind::LitPat && kind != Kind::RangePat {
                 let pk = self.kids(p);
                 match pk.first().and_then(|&c| self.res(c)) {
                     Some(&Res::Def(d)) => match self.r.defs[d.0 as usize].kind {
@@ -6877,7 +6886,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             } else {
                 None
             };
-            if kind == Kind::SlicePat || kind == Kind::TuplePat || head.is_some_and(|h| h != a) {
+            if matches!(kind, Kind::SlicePat | Kind::TuplePat | Kind::LitPat | Kind::RangePat) || head.is_some_and(|h| h != a) {
                 let s = self.norm(t);
                 if let Some((x, how)) = self.deref_once(s) {
                     if how == Adjust::OverloadedDeref

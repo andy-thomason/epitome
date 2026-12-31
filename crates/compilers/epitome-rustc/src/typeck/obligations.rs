@@ -206,7 +206,7 @@ impl FnCtxt<'_, '_> {
                 // once the bodies that define it are done.
                 if self.tcx.traits.get(&r.tr).is_some_and(|x| x.is_auto) && r.why == ErrorKind::TraitNotImplemented {
                     let t = self.infer.resolve(r.ty);
-                    if !self.tcx.has_infer(t) && super::check::has_opaque(self.tcx, t) {
+                    if !self.tcx.has_infer(t) && (super::check::has_opaque(self.tcx, t) || super::check::has_async_block(self.tcx, t)) {
                         self.deferred_auto.push((r.at, t, r.tr));
                     }
                 }

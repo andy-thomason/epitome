@@ -463,6 +463,11 @@ pub(super) struct FnCtxt<'a, 's> {
     deref_patterns: bool,
     /// `#![feature(yeet_expr)]`: without it `do yeet` is only the gate's error.
     yeet_expr: bool,
+    /// The `impl Trait`s written in bindings that must be sized.
+    sized_written: Vec<(NodeId, Ty)>,
+    /// While an `impl Trait` written in a binding is made a variable: where its bounds are required.
+    require_opaque_at: Option<NodeId>,
+    impl_trait_in_bindings: bool,
     /// `#![feature(pin_ergonomics)]`: `Pin<&mut T>` is matched as the `&mut T` it holds.
     pin_ergonomics: bool,
     /// Inside a pattern matched through a `Pin<&mut T>` (`pin_ergonomics`): bindings by reference are `Pin`s.
@@ -625,6 +630,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
             pat_eats: Vec::new(),
             deref_patterns: features.deref_patterns,
             yeet_expr: features.yeet_expr,
+            sized_written: Vec::new(),
+            require_opaque_at: None,
+            impl_trait_in_bindings: features.impl_trait_in_bindings,
             pin_peeled: None,
             pin_ergonomics: features.pin_ergonomics,
             ref_pat_eat: features.ref_pat_eat,
@@ -809,6 +817,73 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     x.whole |= whole;
                 }
                 None => out.push(super::Capture { local: p, by_value, whole }),
+            }
+        }
+        out
+    }
+
+    /// The locals of the async block (or `async fn`) `c` that its future holds across an
+    /// `.await`: declared before one, and used after it or never used before it (still to be
+    /// dropped). The arguments of an `async fn` are always held.
+    pub(super) fn held_locals(&mut self, c: crate::ty::ClosureId) -> Vec<NodeId> {
+        let ast = self.ast;
+        let (_, _, node) = self.tcx.closure_at(c);
+        if ast.kind(node) == Kind::Closure {
+            return Vec::new();
+        }
+        let is_fn = ast.kind(node) == Kind::Fn;
+        let mut awaits: Vec<(u32, u32)> = Vec::new();
+        let mut pats: Vec<(NodeId, NodeId, bool)> = Vec::new();
+        let mut uses: Vec<(NodeId, u32)> = Vec::new();
+        // (node, innermost scope, in a parameter)
+        let mut stack = vec![(node, node, false)];
+        while let Some((n, scope, param)) = stack.pop() {
+            let k = ast.kind(n);
+            if n != node && matches!(k, Kind::Closure | Kind::Fn | Kind::Impl | Kind::Trait | Kind::Mod) {
+                continue;
+            }
+            // (An inner async block holds its own.)
+            if n != node && k == Kind::Block && ast.children(n).is_empty() && false {
+                continue;
+            }
+            match k {
+                Kind::Await => awaits.push((ast.node(n).first, ast.node(n).end)),
+                Kind::IdentPat if self.res(n).is_none() => pats.push((n, scope, param)),
+                Kind::PathExpr => {
+                    if let Some(&p) = ast.children(n).first()
+                        && let Some(&Res::Local(l)) = self.res(p)
+                    {
+                        uses.push((l, ast.node(n).first));
+                    }
+                }
+                _ => {}
+            }
+            let inner_scope = if matches!(k, Kind::Block | Kind::MatchArm) { n } else { scope };
+            let in_param = param || k == Kind::Param && is_fn;
+            for &c in ast.children(n) {
+                stack.push((c, inner_scope, in_param));
+            }
+        }
+        let copy = self.lang("copy");
+        let mut out = Vec::new();
+        for (pat, scope, param) in pats {
+            let decl_end = ast.node(pat).end;
+            let scope_end = ast.node(scope).end;
+            let Some(t) = self.types.get(&pat).copied().map(|t| self.infer.resolve(t)) else { continue };
+            if self.tcx.has_infer(t) || self.tcx.has_error(t) {
+                continue;
+            }
+            let held = param
+                || awaits.iter().any(|&(a0, a1)| {
+                    if decl_end > a0 || a1 > scope_end {
+                        return false;
+                    }
+                    let after = uses.iter().any(|&(l, at)| l == pat && at >= a1);
+                    let before = uses.iter().any(|&(l, at)| l == pat && at >= decl_end && at < a0);
+                    after || !before && copy.is_some_and(|cp| !self.select(t, cp, &[], 0).holds())
+                });
+            if held {
+                out.push(pat);
             }
         }
         out
@@ -1157,7 +1232,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 if matches!(self.r.defs[def.owner.0 as usize].kind, crate::resolve::DefKind::TypeAlias | crate::resolve::DefKind::AssocType) {
                     self.alias_wf.push((tail.unwrap_or(at), v, def.owner, args.to_vec()));
                 }
-                for tr in def.bounds {
+                for tr in def.bounds.clone() {
                     let tr = super::traits::subst_trait_ref(self.tcx, &tr, &params, &args);
                     if alias && self.tcx.tys(tr.args).len() <= 8 {
                         self.alias_needed.push((if !self.tcx.tys(tr.args).is_empty() { at } else { tail.unwrap_or(at) }, v, tr.def, self.tcx.tys(tr.args).to_vec(), def.owner, args.to_vec()));
@@ -1189,7 +1264,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let mut args = vec![imp.self_ty];
                 args.extend(self.tcx.tys(itr.args));
                 if params.len() == args.len() && def.owner == tf {
-                    for tr in def.bounds {
+                    for tr in def.bounds.clone() {
                         let tr = super::traits::subst_trait_ref(self.tcx, &tr, &params, &args);
                         let targs = self.tcx.tys(tr.args).to_vec();
                         if !targs.iter().any(|&a| has_opaque(self.tcx, a) || has_projection_ty(self.tcx, a)) {
@@ -1281,6 +1356,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
 
     /// E0277: a variable bound by value to a type with no size.
     fn check_sized_locals(&mut self) {
+        for (at, v) in std::mem::take(&mut self.sized_written) {
+            let t = self.infer.resolve(v);
+            if !self.tcx.has_infer(t) && super::wf::is_unsized(self.tcx, &self.env, self.owner, t, 0) {
+                self.err(at, ErrorKind::TraitNotImplemented);
+            }
+        }
         let mut bound: Vec<NodeId> = self.bindings.iter().filter(|(_, m)| matches!(m, BindingMode::Value)).map(|(&n, _)| n).collect();
         bound.sort_by_key(|n| n.0);
         for n in bound {
@@ -1439,6 +1520,15 @@ impl<'a, 's> FnCtxt<'a, 's> {
         self.check_sized_locals();
         let captures: Vec<(crate::ty::ClosureId, Vec<super::Capture>)> =
             self.closures.clone().into_iter().map(|c| (c, self.captures(c))).collect();
+        let mut held: Vec<(crate::ty::ClosureId, Vec<NodeId>)> = self.closures.clone().into_iter().map(|c| (c, self.held_locals(c))).collect();
+        {
+            let (_, _, node) = self.env.at_of(self.owner);
+            if self.ast.kind(node) == Kind::Fn && self.ast.children(node).iter().any(|&c| self.ast.kind(c) == Kind::Keyword && self.ast.token(c).0 == "async") {
+                let c = self.tcx.closure_id((self.k, self.file, node));
+                let locals = self.held_locals(c);
+                held.push((c, locals));
+            }
+        }
         // A closure that captures cannot be a function pointer.
         for (n, c) in std::mem::take(&mut self.fn_ptr_closures) {
             if captures.iter().any(|(x, v)| *x == c && !v.is_empty()) {
@@ -1576,6 +1666,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             hidden,
             closures: std::mem::take(&mut self.closures).into_iter().map(|c| (c, self.owner)).collect(),
             captures,
+            held,
             k: self.k,
             file: self.file,
             types,
@@ -2686,7 +2777,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let def = tcx.opaque(o);
                 let (params, args) = (tcx.all_params(def.owner), tcx.tys(l));
                 let mut preds = Vec::new();
-                for tr in def.bounds {
+                for tr in def.bounds.clone() {
                     let mut tr = super::traits::subst_trait_ref(tcx, &tr, &params, &args);
                     // `impl IntoIterator<Item = (u8, impl Into<T>)>`: the
                     // inner one's hidden type too, where it is found.
@@ -2699,6 +2790,15 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
                 for p in preds {
                     self.oblige(p);
+                }
+                if let Some(at) = self.require_opaque_at {
+                    for tr in &def.bounds {
+                        let tr = super::traits::subst_trait_ref(tcx, tr, &params, &args);
+                        self.require(at, v, tr.def, tcx.tys(tr.args).to_vec());
+                    }
+                    if !def.maybe_sized {
+                        self.sized_written.push((at, v));
+                    }
                 }
                 if defining {
                     self.hidden.push((o, v));
@@ -6293,7 +6393,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
                                 opaque |= ast.kind(c) == Kind::ImplTraitType;
                                 stack.extend_from_slice(ast.children(c));
                             }
-                            if opaque {
+                            if opaque && self.impl_trait_in_bindings {
+                                // `let x: impl Trait`: a variable the bounds hold of.
+                                let w = self.written_ty(t);
+                                self.require_opaque_at = Some(t);
+                                let w = self.opaque_vars(w, false);
+                                self.require_opaque_at = None;
+                                Some(w)
+                            } else if opaque {
                                 Some(self.infer.fresh())
                             } else {
                                 let w = self.written_ty(t);
@@ -7071,6 +7178,16 @@ pub(super) fn has_opaque(tcx: &crate::ty::TyCtxt, t: Ty) -> bool {
         TyKind::Ref(_, x) => has_opaque(tcx, x),
         TyKind::Adt(_, l) | TyKind::Tuple(l) => tcx.tys(l).into_iter().any(|x| has_opaque(tcx, x)),
         TyKind::Dyn(d) => tcx.dyn_of(d).traits.iter().any(|tr| tr.bindings.iter().any(|b| has_opaque(tcx, b.1))),
+        _ => false,
+    }
+}
+
+/// Whether a type has an async block in it (an `async fn`'s future).
+pub(super) fn has_async_block(tcx: &crate::ty::TyCtxt, t: Ty) -> bool {
+    match tcx.kind(t) {
+        TyKind::AsyncBlock(..) => true,
+        TyKind::Ref(_, x) => has_async_block(tcx, x),
+        TyKind::Adt(_, l) | TyKind::Tuple(l) => tcx.tys(l).into_iter().any(|x| has_async_block(tcx, x)),
         _ => false,
     }
 }

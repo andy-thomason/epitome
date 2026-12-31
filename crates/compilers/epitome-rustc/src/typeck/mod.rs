@@ -65,6 +65,8 @@ pub struct TypeckResults {
     pub closure_owners: FastMap<crate::ty::ClosureId, DefId>,
     /// What each closure captures, in order.
     pub captures: FastMap<crate::ty::ClosureId, Vec<Capture>>,
+    /// The locals an async block holds across an `.await`.
+    pub held: FastMap<crate::ty::ClosureId, Vec<NodeId>>,
     pub stats: TypeckStats,
     /// The same counts for each crate's bodies.
     pub crate_stats: Vec<TypeckStats>,
@@ -215,6 +217,7 @@ struct BodyResult {
     hidden: Vec<(crate::ty::OpaqueId, Ty)>,
     closures: Vec<(crate::ty::ClosureId, DefId)>,
     captures: Vec<(crate::ty::ClosureId, Vec<Capture>)>,
+    held: Vec<(crate::ty::ClosureId, Vec<NodeId>)>,
     errors: FastMap<ErrorKind, usize>,
     /// Each error, where it was found.
     located: Vec<(NodeId, ErrorKind)>,
@@ -675,6 +678,22 @@ impl Session {
                 }
                 v.push(if x.by_value { *t } else { tcx.mk(crate::ty::TyKind::Ref(Mutbl::Not, *t)) });
             }
+            for &l in res.held.get(&c).map(|v| v.as_slice()).unwrap_or(&[]) {
+                if let Some(Some(t)) = types.get(l.0 as usize)
+                    && !has_param(tcx, *t)
+                {
+                    v.push(*t);
+                }
+            }
+            held.insert(c, v);
+        }
+        for (&c, locals) in &res.held {
+            if res.captures.contains_key(&c) {
+                continue;
+            }
+            let (k, f, _) = tcx.closure_at(c);
+            let types = &res.types[k as usize][f as usize];
+            let v: Vec<Ty> = locals.iter().filter_map(|l| types.get(l.0 as usize).copied().flatten()).filter(|t| !has_param(tcx, *t)).collect();
             held.insert(c, v);
         }
         let mut solver = Solver::new(tcx, r, crates, index);
@@ -682,7 +701,7 @@ impl Session {
         let todo = std::mem::take(&mut res.deferred_auto);
         for (k, f, at, t, tr) in todo {
             let shown = crate::mono::reveal(tcx, &res.hidden, t);
-            if shown == t || has_param(tcx, shown) {
+            if shown == t && !check::has_async_block(tcx, t) || has_param(tcx, shown) {
                 continue;
             }
             if solver.cx.auto_fails(shown, tr, &mut Vec::new()) && !res.errors.iter().any(|e| (e.0, e.1, e.2) == (k, f, at)) {
@@ -788,6 +807,7 @@ impl TypeckResults {
             hidden: FastMap::default(),
             closure_owners: FastMap::default(),
             captures: FastMap::default(),
+            held: FastMap::default(),
             stats: TypeckStats::default(),
             crate_stats: crates.iter().map(|_| TypeckStats::default()).collect(),
             checked: FastSet::default(),
@@ -805,6 +825,7 @@ impl TypeckResults {
         self.deferred_auto.extend(res.deferred.into_iter().map(|(n, t, tr)| (res.k, res.file, n, t, tr)));
         self.closure_owners.extend(res.closures);
         self.captures.extend(res.captures);
+        self.held.extend(res.held);
         for s in [&mut self.stats, &mut self.crate_stats[res.k as usize]] {
             s.bodies += 1;
             if res.error_nodes == 0 && res.unknown_nodes == 0 {

@@ -200,6 +200,7 @@ pub(crate) struct RootFeatures {
     pub ref_pat_eat: bool,
     pub ref_pat_structural: bool,
     pub mut_ref: bool,
+    pub impl_trait_in_bindings: bool,
 }
 
 impl ParsedCrate<'_> {
@@ -217,6 +218,7 @@ impl ParsedCrate<'_> {
                 ref_pat_eat: inner.iter().any(|t| t.contains("ref_pat_eat_one_layer_2024") && !t.contains("_structural")),
                 ref_pat_structural: has("ref_pat_eat_one_layer_2024_structural"),
                 mut_ref: has("mut_ref"),
+                impl_trait_in_bindings: has("impl_trait_in_bindings"),
             }
         })
     }

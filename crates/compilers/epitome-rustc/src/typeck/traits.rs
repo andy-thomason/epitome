@@ -693,14 +693,15 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// it uses whole, the value, or a reference to it.
     pub(super) fn captured_types(&mut self, c: crate::ty::ClosureId) -> Vec<Ty> {
         let captures = self.captures(c);
-        captures
+        let held: Vec<Ty> = self.held_locals(c).into_iter().filter_map(|l| self.types.get(&l).copied()).collect();
+        held.into_iter().chain(captures
             .into_iter()
             // (Of one used by its fields, only those are held.)
             .filter(|x| x.whole)
             .filter_map(|x| {
                 let t = *self.types.get(&x.local)?;
                 Some(if x.by_value { t } else { self.mk(TyKind::Ref(Mutbl::Not, t)) })
-            })
+            }).collect::<Vec<_>>())
             .collect()
     }
 

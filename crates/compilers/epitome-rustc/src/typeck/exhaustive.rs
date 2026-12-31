@@ -9,7 +9,7 @@ use crate::borrowck::Diagnostic;
 use crate::error::ErrorKind;
 use crate::hash::FastSet;
 use crate::lower::{parse_char, parse_int, parse_str};
-use crate::resolve::{DefId, DefKind, Res, Resolver};
+use crate::resolve::{DefId, DefKind, ModId, Res, Resolver, Vis};
 use crate::session::{ParsedCrate, Session, has_attribute};
 use crate::ty::{AdtKind, Const, IntTy, Ty, TyCtxt, TyKind, UintTy};
 
@@ -231,6 +231,8 @@ struct Reader<'a, 's> {
     ast: &'a Ast<'s>,
     k: u32,
     f: u32,
+    /// The module the pattern is in.
+    from: ModId,
 }
 
 impl Reader<'_, '_> {
@@ -270,9 +272,6 @@ impl Reader<'_, '_> {
     /// in another crate's struct).
     fn hidden_field(&self, d: DefId, i: usize) -> bool {
         let def = &self.r.defs[d.0 as usize];
-        if def.krate == self.k {
-            return false;
-        }
         let ast = &self.crates[def.krate as usize].files[def.file as usize].ast;
         let fields: Vec<NodeId> = ast
             .children(def.node)
@@ -280,6 +279,12 @@ impl Reader<'_, '_> {
             .filter(|&&c| matches!(ast.kind(c), Kind::NamedFields | Kind::TupleFields))
             .flat_map(|&l| ast.children(l).iter().copied().filter(|&c| matches!(ast.kind(c), Kind::FieldDef | Kind::TupleField)).collect::<Vec<_>>())
             .collect();
+        if def.krate == self.k {
+            // A field with no `pub` is private to the module of its struct.
+            return def.parent.is_some_and(|at| {
+                fields.get(i).is_some_and(|&f| ast.child(f, Kind::Visibility).is_none()) && !self.r.visible(Vis::Restricted(self.r.modules[at.0 as usize].normal), self.from)
+            });
+        }
         fields.get(i).is_some_and(|&f| !ast.child(f, Kind::Visibility).is_some_and(|v| ast.text(v).trim() == "pub"))
     }
 
@@ -352,7 +357,7 @@ impl Reader<'_, '_> {
         }
         let ast = &self.crates[def.krate as usize].files[def.file as usize].ast;
         let init = *ast.children(def.node).iter().rev().find(|&&c| crate::lower::is_expr(ast.kind(c)))?;
-        Some((Reader { ast, k: def.krate, f: def.file, ..*self }, init))
+        Some((Reader { ast, k: def.krate, f: def.file, from: self.r.file_modules[def.krate as usize][def.file as usize], ..*self }, init))
     }
 
     /// The integer (or `char`) `n` is, a literal or a constant simple
@@ -751,19 +756,21 @@ impl Session {
         for &k in only {
             for (f, file) in crates[k as usize].files.iter().enumerate() {
                 let ast = &file.ast;
-                let reader = Reader { tcx, r, crates, res, ast, k, f: f as u32 };
+                let base = Reader { tcx, r, crates, res, ast, k, f: f as u32, from: r.file_modules[k as usize][f] };
                 let none = FastSet::default();
                 let here = wrong.get(&(k, f as u32)).unwrap_or(&none);
                 let sound = |n: NodeId| !super::unsafety::spoilt(ast, n, here);
-                let mut stack = vec![ast.root];
-                while let Some(n) = stack.pop() {
+                let mut stack = vec![(ast.root, base.from)];
+                while let Some((n, module)) = stack.pop() {
+                    let module = r.module_of.get(&(k, f as u32, n)).copied().unwrap_or(module);
+                    let reader = Reader { from: module, ..base };
                     let kids = ast.children(n);
                     if matches!(ast.kind(n), Kind::MacroRules | Kind::MacroDef | Kind::TokenTree | Kind::Attribute)
                         || ast.kind(n) == Kind::Fn && !sound(n)
                     {
                         continue;
                     }
-                    stack.extend_from_slice(kids);
+                    stack.extend(kids.iter().map(|&c| (c, module)));
                     match ast.kind(n) {
                         Kind::Match => {
                             let Some(&scrut) = kids.first() else { continue };

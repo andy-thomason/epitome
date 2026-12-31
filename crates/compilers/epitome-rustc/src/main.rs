@@ -99,10 +99,11 @@
 //! - `--std`: load `std` and the crates it is built from (from the
 //!   toolchain's rust-src, as `sysroot::std_crates` lists them) before
 //!   the crates given, with the feature and environment they expect.
-//! - `--batch LIST [FILE.rs...] [--std] [--typeck|--borrowck] [--edition N]
+//! - `--batch LIST [FILE.rs...] [--std] [--typeck|--borrowck|--check-pass] [--edition N]
 //!   [--expect] [--verbose] [--jobs N] [--timeout SECS]`: type check (and
 //!   with both `--typeck` and `--borrowck`, borrow check; `--borrowck`
 //!   alone checks only borrows; `--typeck` is the default) many test files
+//!   (`--check-pass`: what `tests/ui_check_pass.rs` runs for `check-pass` tests: names, borrows and constants, no type checking)
 //!   in as few processes as possible, loading `std` once for each, and
 //!   print a line per test, in order: `path: ok`, or `path: E0277@12
 //!   E0308@20` (codes with lines, sorted). `LIST` is a file of paths, one

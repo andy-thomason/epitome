@@ -1003,7 +1003,7 @@ pub fn run_files(library: &Path, specs: &[String], o: &BatchOptions) -> Vec<Stri
             if o.expect {
                 let rev = t.rel.split_once('#').map(|x| x.1);
                 let mut codes: Vec<Code> = Vec::new();
-                if o.want != Want::Borrowck {
+                if !matches!(o.want, Want::Borrowck | Want::Pass) {
                     codes.extend(crate::typeck::CODES);
                 }
                 if o.want == Want::Borrowck || o.borrowck {

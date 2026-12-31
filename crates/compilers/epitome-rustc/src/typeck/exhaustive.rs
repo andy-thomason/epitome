@@ -784,7 +784,7 @@ impl Session {
                             let Some(&scrut) = kids.first() else { continue };
                             let Some(st) = reader.ty(scrut) else { continue };
                             let arms: Vec<NodeId> = kids[1..].iter().copied().filter(|&a| ast.kind(a) == Kind::MatchArm).collect();
-                            if tcx.has_error(st) || !sound(scrut) || !arms.iter().all(|&a| reader.pattern_of(a).is_some_and(|p| sound(p) && reader.ty(p).is_some())) {
+                            if tcx.has_error(st) || tcx.has_infer(st) || !sound(scrut) || !arms.iter().all(|&a| reader.pattern_of(a).is_some_and(|p| sound(p) && reader.ty(p).is_some())) {
                                 continue;
                             }
                             let bad = if arms.is_empty() {
@@ -810,6 +810,33 @@ impl Session {
                             }
                             if reader.ty(p).is_some_and(|t| !tcx.has_error(t)) && sound(n) && reader.uncovered(&[p]) {
                                 out.push(self.diagnostic_at(ast, p, k, ErrorKind::Refutable));
+                            }
+                        }
+                        Kind::Binary if kids.len() == 3 && ast.text(kids[1]) == "=" && sound(n) => {
+                            // A destructuring assignment of a variant that is not the only one.
+                            let lhs = kids[0];
+                            let (path, n_fields) = match ast.kind(lhs) {
+                                Kind::PathExpr => (lhs, Some(0)),
+                                Kind::Call => match ast.children(lhs).first() {
+                                    Some(&c) if ast.kind(c) == Kind::PathExpr => (c, Some(ast.children(lhs).len() - 1)),
+                                    _ => continue,
+                                },
+                                _ => continue,
+                            };
+                            let Some(nf) = n_fields else { continue };
+                            let Some(t) = reader.ty(lhs) else { continue };
+                            if tcx.has_error(t) {
+                                continue;
+                            }
+                            let Some((v, f)) = reader.variant(t, path, ast.children(path).first().copied().unwrap_or(path)) else { continue };
+                            if f.len() != nf || !matches!(tcx.kind(t), TyKind::Adt(d, _) if tcx.adts.get(&d).is_some_and(|a| a.kind == AdtKind::Enum)) {
+                                continue;
+                            }
+                            let Some(p) = reader.ctor(t, v, f.iter().map(|_| Pat::Wild).collect()) else { continue };
+                            let rows = vec![vec![&p]];
+                            let mut budget = 200_000;
+                            if missing(&rows, 1, &mut budget) == Some(true) {
+                                out.push(self.diagnostic_at(ast, lhs, k, ErrorKind::Refutable));
                             }
                         }
                         _ => {}

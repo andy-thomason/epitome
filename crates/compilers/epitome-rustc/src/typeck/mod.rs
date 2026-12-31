@@ -1267,6 +1267,9 @@ pub fn quiet_ambiguity(diags: &mut Vec<crate::borrowck::Diagnostic>) {
     // Impls that overlap or are not allowed are found before what they leave out is.
     let incoherent: FastSet<u32> = diags.iter().filter(|d| matches!(d.code, E0117 | E0210 | E0119)).map(|d| d.krate).collect();
     diags.retain(|d| d.code != E0046 || !incoherent.contains(&d.krate));
+    // (An impl that overlaps is not compared with its trait.)
+    let overlapping: FastSet<u32> = diags.iter().filter(|d| d.code == E0119).map(|d| d.krate).collect();
+    diags.retain(|d| d.code != E0053 || !overlapping.contains(&d.krate));
     // A `_` written in a signature has no size to say is not known.
     let holes: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.code == E0121).map(|d| (d.krate, d.file.clone(), d.line)).collect();
     diags.retain(|d| d.kind != ErrorKind::TraitNotImplemented || !holes.contains(&(d.krate, d.file.clone(), d.line)));

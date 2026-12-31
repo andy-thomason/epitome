@@ -467,6 +467,20 @@ fn impl_bounds(tcx: &TyCtxt, env: &Env, out: &mut Vec<Bound>) {
                 }
             }
         }
+        // `-Zexperimental-default-bounds`: a trait that does not write `?Default` has it as a supertrait.
+        if let Some(name) = super::gates::default_trait_name(tcx, env.r)
+            && let Some(&dt) = tcx.lang.get("default_trait1")
+            && dt != tr.def
+            && !super::has_param(tcx, i.self_ty)
+            && !super::gates::trait_relaxes_default(env.crates, env.r, tr.def, &name)
+            && {
+                let td = &env.r.defs[tr.def.0 as usize];
+                let tast = &env.crates[td.krate as usize].files[td.file as usize].ast;
+                !tast.children(td.node).iter().any(|&c| tast.kind(c) == Kind::Keyword && tast.token(c).0 == "auto")
+            }
+        {
+            out.push(Bound { at: sup_at, owner: i.def, ty: i.self_ty, tr: dt, args: Vec::new(), why: ErrorKind::TraitNotImplemented, bare: false });
+        }
         // `type A: Bound;`, for the types given without parameters of
         // their own.
         for &(a, value, at) in &given {
@@ -894,6 +908,13 @@ pub(super) fn check_items<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index
                     if matches!(tcx.kind(*t), TyKind::Projection(x, _) if x == d) {
                         bounds.push(Bound { at: (k, f, n), owner: d, ty: value, tr: b.def, args: tcx.tys(b.args).to_vec(), why: ErrorKind::TraitNotImplemented, bare: false });
                     }
+                }
+                // A default has the crate's default trait unless the type relaxes it.
+                if let Some(&dt) = tcx.lang.get("default_trait1")
+                    && !relaxed_item
+                    && !super::has_param(tcx, value)
+                {
+                    bounds.push(Bound { at: (k, f, n), owner: d, ty: value, tr: dt, args: Vec::new(), why: ErrorKind::TraitNotImplemented, bare: false });
                 }
                 // The trait's own `where Self::A: Bound` holds of the default too.
                 for p in &tcx.predicates[parent.0 as usize] {

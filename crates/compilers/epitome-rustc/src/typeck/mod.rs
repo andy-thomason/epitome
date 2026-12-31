@@ -1569,7 +1569,7 @@ pub fn quiet_ambiguity(session: &Session, crates: &[ParsedCrate<'_>], only: &[u3
     };
     diags.retain(|d| {
         // (On the line of the `dyn` itself too: the unsizing to it, which has no bounds to meet.)
-        d.kind != ErrorKind::TraitNotImplemented || !tainted.iter().any(|t| t.0 == d.krate && t.1 == d.file && (d.line > t.2 || same_line_dyn(t.0, &t.1, d.line)) && d.line <= t.3)
+        d.kind != ErrorKind::TraitNotImplemented || !tainted.iter().any(|t| t.0 == d.krate && t.1 == d.file && (d.line > t.2 || d.line == t.2 && same_line_dyn(t.0, &t.1, d.line)) && d.line <= t.3)
     });
     // An import that is not found is no path whose feature gate is checked.
     let lost_import: FastSet<(u32, String, usize)> = diags.iter().filter(|d| matches!(d.code, E0432 | E0433)).map(|d| (d.krate, d.file.clone(), d.line)).collect();

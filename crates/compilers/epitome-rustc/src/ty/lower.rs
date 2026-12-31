@@ -878,7 +878,9 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                 })
                 .collect();
             let t = super::collect::alias_ty(tcx, self.env, &mut self.expanding, a);
+            let t0 = t;
             let mut t = super::collect::subst(tcx, t, &params, &args);
+            let mut params_all = params.clone();
             // `Ty::Pr<String>`: its own parameters too.
             let own = tcx.generics[a.0 as usize].own.clone();
             let mut all = args;
@@ -886,10 +888,15 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                 let oargs = tcx.tys(self.args(a, seg));
                 t = super::collect::subst(tcx, t, &own, &oargs);
                 all.extend(oargs);
+                params_all.extend(own.iter().copied());
             }
             // `S<_>::P` of `type P = ()`: the `_` is left unknown.
             if self.holes && all.iter().any(|&x| tcx.has_infer(x)) && !tcx.has_infer(t) && !tcx.has_error(t) {
                 self.unfound(ErrorKind::TypeLeftUnknown);
+            }
+            // `S<_>::T`: the holes' identity is kept for the body's check.
+            if self.holes && all.iter().any(|&x| tcx.has_infer(x)) && !all.iter().any(|&x| tcx.has_error(x)) && params_all.len() == all.len() {
+                tcx.iat_pending.lock().unwrap().push((t, t0, params_all, all.clone(), a, imp.def));
             }
             // What its impl and it ask of those arguments is judged with the item.
             if !all.iter().any(|&x| tcx.has_infer(x) || tcx.has_error(x)) {
@@ -1250,6 +1257,13 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                 continue;
             }
             if ast.children(tb).iter().any(|&c| ast.kind(c) == Kind::Op && matches!(ast.token(c).0, "?" | "!")) {
+                // `?Leak<Undefined = ()>`: its arguments are validated, though it adds no bound.
+                if ast.children(tb).iter().any(|&c| ast.kind(c) == Kind::Op && ast.token(c).0 == "?")
+                    && let Some(path) = ast.child(tb, Kind::Path)
+                    && ast.children(path).iter().any(|&sg| ast.child(sg, Kind::GenericArgs).is_some())
+                {
+                    let _ = self.trait_ref(path);
+                }
                 continue;
             }
             let Some(path) = ast.child(tb, Kind::Path) else { continue };

@@ -201,6 +201,7 @@ pub(crate) struct RootFeatures {
     pub ref_pat_structural: bool,
     pub mut_ref: bool,
     pub impl_trait_in_bindings: bool,
+    pub offset_of_slice: bool,
 }
 
 impl ParsedCrate<'_> {
@@ -219,6 +220,7 @@ impl ParsedCrate<'_> {
                 ref_pat_structural: has("ref_pat_eat_one_layer_2024_structural"),
                 mut_ref: has("mut_ref"),
                 impl_trait_in_bindings: has("impl_trait_in_bindings"),
+                offset_of_slice: has("offset_of_slice"),
             }
         })
     }

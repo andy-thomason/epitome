@@ -411,6 +411,8 @@ pub struct TyCtxt<'s> {
     /// Inherent associated types named in paths (by the path's node): the
     /// item they are written in, the type, its impl and the impl's and
     /// the type's own arguments, where those are all known.
+    /// `S<_>::T` written in a body: (the type with holes, its alias value, all parameters, arguments with holes, alias, impl).
+    pub(crate) iat_pending: std::sync::Mutex<Vec<(Ty, Ty, Vec<ParamId>, Vec<Ty>, DefId, DefId)>>,
     pub(crate) iat_uses: std::sync::Mutex<FastMap<(u32, u32, NodeId), (DefId, DefId, DefId, Vec<Ty>)>>,
     /// How many items have a signature, and how many contain an error.
     pub sig_count: usize,
@@ -447,6 +449,7 @@ impl<'s> TyCtxt<'s> {
             errors: std::sync::Mutex::new(FastMap::default()),
             unfound: Default::default(),
             evaluated: Default::default(),
+            iat_pending: Default::default(),
             iat_uses: Default::default(),
             const_images: Default::default(),
             frame_sizes: Default::default(),

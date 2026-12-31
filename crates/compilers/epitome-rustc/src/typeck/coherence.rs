@@ -875,6 +875,14 @@ impl<'a, 's> Cx<'a, 's> {
                     if written.is_some_and(|t| !self.dispatchable(d, t)) {
                         return false;
                     }
+                    // `&mut self` of a trait that relaxes the default trait: `DispatchFromDyn` for `&mut` does not.
+                    if receiver.is_some_and(|x| ast.tokens_of(x).iter().take(3).map(|t| t.0).eq(["&", "mut", "self"]) || written.is_some_and(|t| ast.tokens_of(t).iter().take(3).map(|t| t.0).eq(["&", "mut", "Self"])))
+                        && let Some(name) = super::gates::default_trait_name(self.tcx, self.r)
+                        && super::gates::trait_relaxes_default(self.crates, self.r, d, &name)
+                        && super::gates::mut_impl_strict(self.tcx, self.r, self.crates, "dispatch_from_dyn")
+                    {
+                        return false;
+                    }
                     // `Self` or `impl Trait` outside the receiver.
                     let typed = |x: &NodeId| matches!(ast.kind(*x), Kind::Param | Kind::SelfParam);
                     let others = params.into_iter().flat_map(|p| ast.children(p).iter().copied().filter(typed).skip(1));

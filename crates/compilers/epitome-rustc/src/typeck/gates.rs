@@ -10,7 +10,7 @@ use crate::error::ErrorKind;
 use crate::hash::{FastMap, FastSet};
 use crate::resolve::{DefId, DefKind, Ns, Res, Resolver};
 use crate::session::{ParsedCrate, Session, attributes};
-use crate::ty::{TyCtxt, TyKind};
+use crate::ty::{Mutbl, TyCtxt, TyKind};
 
 /// Attributes only a feature allows.
 const ATTRIBUTES: &[(&str, &str)] = &[
@@ -301,6 +301,16 @@ fn forms(session: &Session, ast: &Ast, k: u32, n: NodeId, parent: Kind, constant
     }
     let mut need = Vec::new();
     syntax(ast, n, parent, constant, &mut need);
+    // A C-variadic definition on a target where that is experimental.
+    if kind == Kind::Fn
+        && !enabled.contains("c_variadic_experimental_arch")
+        && ast.child(n, Kind::Block).is_some()
+        && let Some(v) = ast.child(n, Kind::Params).and_then(|p| ast.child(p, Kind::Variadic))
+        && let Some(cfg) = session.cfg_of(k as usize)
+        && (["avr", "m68k", "msp430", "sparc"].iter().any(|a| cfg.has_value("target_arch", a)) || cfg.has_value("target_abi", "ilp32e"))
+    {
+        out.push(session.diagnostic_at(ast, v, k, ErrorKind::Unstable));
+    }
     // Inline assembly on an architecture it is not stable for, and a register
     // class that is only a clobber there.
     if kind == Kind::MacroCall
@@ -408,6 +418,32 @@ struct Walk<'a, 's> {
     k: u32,
     f: u32,
     out: Vec<Diagnostic>,
+}
+
+/// `-Zexperimental-default-bounds`: the name of the crate's default trait (`Leak`).
+pub(super) fn default_trait_name<'s>(tcx: &TyCtxt<'s>, r: &Resolver<'s>) -> Option<String> {
+    tcx.lang.get("default_trait1").map(|d| r.defs[d.0 as usize].name.to_string())
+}
+
+/// Whether trait `d` writes `?Default` in its supertrait bounds.
+pub(super) fn trait_relaxes_default<'s>(crates: &[ParsedCrate<'s>], r: &Resolver<'s>, d: DefId, name: &str) -> bool {
+    let def = &r.defs[d.0 as usize];
+    let ast = &crates[def.krate as usize].files[def.file as usize].ast;
+    let relaxed = format!("?{name}");
+    ast.child(def.node, Kind::Bounds).is_some_and(|b| ast.text(b).replace(' ', "").contains(&relaxed))
+}
+
+/// Whether the impl of lang trait `lang` for `&mut T` lacks the `?Default`
+/// the trait's `&T` impl has: a `&mut Self` receiver then needs `Self` to have it.
+pub(super) fn mut_impl_strict<'s>(tcx: &TyCtxt<'s>, r: &Resolver<'s>, crates: &[ParsedCrate<'s>], lang: &str) -> bool {
+    let (Some(name), Some(&tr)) = (default_trait_name(tcx, r), tcx.lang.get(lang)) else { return false };
+    let relaxed = format!("?{name}");
+    tcx.impls.iter().any(|i| {
+        i.trait_ref.as_ref().is_some_and(|t| t.def == tr) && matches!(tcx.kind(i.self_ty), TyKind::Ref(Mutbl::Mut, _)) && {
+            let def = &r.defs[i.def.0 as usize];
+            !crates[def.krate as usize].files[def.file as usize].ast.text(def.node).replace(' ', "").contains(&relaxed)
+        }
+    })
 }
 
 /// The features an impl of another crate is bound to
@@ -838,6 +874,25 @@ impl Walk<'_, '_> {
                 && let Some(t) = attr("target_feature")
             {
                 self.out.push(self.session.diagnostic_at(ast, t, self.k, ErrorKind::Unstable));
+            }
+        }
+        // A `&mut self` method of a trait that relaxes the default trait: `&mut Self` is no receiver.
+        if kind == Kind::Trait
+            && !self.enabled.contains("arbitrary_self_types")
+            && let Some(name) = default_trait_name(self.tcx, self.r)
+            && let Some(&td) = self.tcx.def_at.get(&(self.k, self.f, n))
+            && trait_relaxes_default(self.crates, self.r, td, &name)
+            && mut_impl_strict(self.tcx, self.r, self.crates, "legacy_receiver")
+        {
+            for &m in kids {
+                if ast.kind(m) != Kind::Fn {
+                    continue;
+                }
+                if let Some(sp) = ast.child(m, Kind::Params).and_then(|p| ast.child(p, Kind::SelfParam))
+                    && words(ast, sp).take(3).eq(["&", "mut", "self"])
+                {
+                    self.out.push(self.session.diagnostic_at(ast, sp, self.k, ErrorKind::Unstable));
+                }
             }
         }
         // `[const] Tr`, `const impl Tr for T`: the trait's const stability, `#[rustc_const_unstable]`.

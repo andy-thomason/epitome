@@ -566,6 +566,8 @@ pub(super) struct FnCtxt<'a, 's> {
     pub(super) params_strict: bool,
     /// Predicates on variables, from generic items used in the body.
     pub(super) obligations: Vec<Pred>,
+    /// `S<_>::T` as written (with holes) and as filled.
+    hole_map: Vec<(Ty, Ty)>,
     /// Generic functions used, each where, with its arguments: their
     /// bounds must hold once the body's types are known.
     pub(super) wanted: Vec<(NodeId, DefId, Vec<Ty>)>,
@@ -705,6 +707,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             env_preds: Vec::new(),
             params_strict: false,
             obligations: Vec::new(),
+            hole_map: Vec::new(),
             wanted: Vec::new(),
             late_bounds: FastSet::default(),
             needed: Vec::new(),
@@ -2128,12 +2131,36 @@ impl<'a, 's> FnCtxt<'a, 's> {
             owner: self.owner,
             failed: false,
         };
+        self.tcx.iat_pending.lock().unwrap().clear();
         let t = l.ty(n);
+        let pending = std::mem::take(&mut *self.tcx.iat_pending.lock().unwrap());
+        let mut whole = None;
+        for (t_h, t0, params, all, a, imp) in pending {
+            let all2: Vec<Ty> = all.into_iter().map(|x| self.fill_holes(x)).collect();
+            let t2 = subst(self.tcx, t0, &params, &all2);
+            if t_h == t {
+                whole = Some(t2);
+            } else if !matches!(self.tcx.kind(t_h), TyKind::Infer(_)) {
+                self.hole_map.push((t_h, t2));
+            }
+            let ip = self.tcx.all_params(imp);
+            if ip.len() <= all2.len() {
+                for (ty, tr, args) in super::obligations::bounds_at(self.tcx, imp, &ip, &all2[..ip.len()]) {
+                    self.require(n, ty, tr, args);
+                }
+            }
+            let ap = self.tcx.all_params(a);
+            if ap.len() == all2.len() {
+                for (ty, tr, args) in super::obligations::bounds_at(self.tcx, a, &ap, &all2) {
+                    self.require(n, ty, tr, args);
+                }
+            }
+        }
         // A length that is a field of a constant (`[u8; TUP.1]`) is an expression like any other.
         let mut stack = vec![n];
         while let Some(x) = stack.pop() {
             if self.ast.kind(x) == Kind::ArrayType
-                && let Some(&len) = self.ast.children(x).iter().rev().find(|&&c| matches!(self.ast.kind(c), Kind::Field | Kind::Call | Kind::Literal | Kind::Block | Kind::For | Kind::Loop | Kind::While | Kind::If | Kind::Match | Kind::Return | Kind::Tuple | Kind::Array | Kind::Borrow | Kind::Closure))
+                && let Some(&len) = self.ast.children(x).iter().rev().find(|&&c| matches!(self.ast.kind(c), Kind::Field | Kind::Call | Kind::Literal | Kind::Block | Kind::For | Kind::Loop | Kind::While | Kind::If | Kind::Match | Kind::Return | Kind::Tuple | Kind::Array | Kind::Borrow | Kind::Closure) || self.ast.kind(c) == Kind::Binary && self.ast.children(c).iter().any(|&o| matches!(self.ast.kind(o), Kind::For | Kind::Loop | Kind::While | Kind::If | Kind::Match | Kind::Tuple | Kind::Array | Kind::Borrow | Kind::Closure)))
             {
                 let usize_ = self.mk(TyKind::Uint(UintTy::Usize));
                 let got = self.expr(len, Some(usize_));
@@ -2141,7 +2168,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
             stack.extend(self.ast.children(x).iter().copied());
         }
-        let t = self.fill_holes(t);
+        let t = if let Some(w) = whole { w } else { self.fill_holes(t) };
+        self.hole_map.clear();
         self.wf_projections(t);
         self.written.push((n, t));
         let revealed = self.reveal_defined(t);
@@ -2325,6 +2353,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// `t` with each hole (`Infer(u32::MAX)`) replaced by a fresh variable.
     fn fill_holes(&mut self, t: Ty) -> Ty {
         let tcx = self.tcx;
+        if let Some(&(_, f)) = self.hole_map.iter().find(|(k, _)| *k == t) {
+            return f;
+        }
         match tcx.kind(t) {
             TyKind::Infer(u32::MAX) => self.infer.fresh(),
             TyKind::Tuple(l) => {
@@ -6695,6 +6726,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     };
                     path.drain(..used);
                     cur = self.norm(ft);
+                    // A field with no size needs `offset_of_slice`.
+                    if !self.crates[self.k as usize].root_features().offset_of_slice && !self.tcx.has_infer(cur) && super::wf::is_unsized(self.tcx, &self.env, self.owner, cur, 0) {
+                        self.err(n, ErrorKind::TraitNotImplemented);
+                    }
                 }
                 self.mk(TyKind::Uint(UintTy::Usize))
             }

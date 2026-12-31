@@ -364,7 +364,7 @@ impl<'a, 's> Check<'a, 's> {
     }
 
     /// A function item as a function pointer: the late bound lifetimes and the elided ones are bound.
-    fn item_fn(&self, d: DefId, subst_map: &FastMap<ParamId, RTy>) -> Option<(Vec<RTy>, RTy, Vec<u32>)> {
+    fn item_fn(&self, d: DefId, subst_map: &FastMap<ParamId, RTy>, fresh: bool) -> Option<(Vec<RTy>, RTy, Vec<u32>)> {
         let fr = fn_regions(self.crates, self.r, self.tcx, d)?;
         let late: Vec<bool> = fr.lifetimes.iter().map(|l| l.late).collect();
         // (An early bound lifetime of the function itself is chosen at the use.)
@@ -372,7 +372,9 @@ impl<'a, 's> Check<'a, 's> {
         let base = fr.bound;
         let mut ids: Vec<u32> = Vec::new();
         let mut map = |r: Region| match r {
-            Region::Param(i) if free.get(i as usize).copied().unwrap_or(false) => Region::Unknown,
+            Region::Param(i) if free.get(i as usize).copied().unwrap_or(false) => {
+                if fresh { Region::Param(1_000_000 + i) } else { Region::Unknown }
+            }
             Region::Param(i) if late.get(i as usize).copied().unwrap_or(false) => {
                 let id = base + i;
                 if !ids.contains(&id) {
@@ -452,7 +454,7 @@ impl<'a, 's> Check<'a, 's> {
                     &Res::Def(d) => match self.r.defs[d.0 as usize].kind {
                         DefKind::Fn | DefKind::AssocFn => {
                             let m = self.param_map(d, path);
-                            let (i, o, ids) = self.item_fn(d, &m)?;
+                            let (i, o, ids) = self.item_fn(d, &m, false)?;
                             Some(RTy::FnPtr(ids, i, Box::new(o)))
                         }
                         DefKind::Static | DefKind::Const => item_ty(self.crates, self.r, self.tcx, d),
@@ -492,11 +494,11 @@ impl<'a, 's> Check<'a, 's> {
                 }
                 let path = ast.child(callee, Kind::Path)?;
                 let m = self.param_map(d, path);
-                let (_, o, _) = self.item_fn(d, &m)?;
+                let (_, o, _) = self.item_fn(d, &m, true)?;
                 // (What it returns has no region of the call's.)
                 let mut rs = Vec::new();
                 o.regions(&mut rs);
-                rs.iter().all(|r| matches!(r, Region::Static | Region::Bound(_))).then_some(o)
+                rs.iter().all(|r| matches!(r, Region::Static | Region::Bound(_)) || matches!(r, Region::Param(i) if *i >= 1_000_000)).then_some(o)
             }
             _ => None,
         }
@@ -566,7 +568,7 @@ impl<'a, 's> Check<'a, 's> {
                     && let Some(path) = ast.child(callee, Kind::Path)
                 {
                     let m = self.param_map(d, path);
-                    if let Some((inputs, _, _)) = self.item_fn(d, &m) {
+                    if let Some((inputs, _, _)) = self.item_fn(d, &m, false) {
                         let args: Vec<NodeId> = ast.children(list).iter().copied().filter(|&a| crate::lower::is_expr(ast.kind(a))).collect();
                         if args.len() == inputs.len() {
                             for (a, w) in args.into_iter().zip(&inputs) {

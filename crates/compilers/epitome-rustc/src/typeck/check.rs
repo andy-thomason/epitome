@@ -2619,9 +2619,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         && self.unify_alias(output, s.output);
                     if ok {
                         // An intrinsic has no address to point at.
-                        let def = &self.r.defs[d.0 as usize];
-                        let dast = &self.env.crates[def.krate as usize].files[def.file as usize].ast;
-                        if dast.children(def.node).iter().any(|&c| dast.kind(c) == Kind::Attribute && dast.text(c).trim_start_matches("#[").trim_end_matches(']').trim() == "rustc_intrinsic") {
+                        if self.is_intrinsic(d) {
                             self.err(n, ErrorKind::MismatchedTypes);
                             return true;
                         }
@@ -2817,6 +2815,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
 
     /// Records adjustments of the expression `n`, after any it has, and
     /// the type they give it.
+    /// A function declared `#[rustc_intrinsic]`: it has no address.
+    fn is_intrinsic(&self, d: DefId) -> bool {
+        let def = &self.r.defs[d.0 as usize];
+        let dast = &self.env.crates[def.krate as usize].files[def.file as usize].ast;
+        dast.children(def.node).iter().any(|&c| dast.kind(c) == Kind::Attribute && dast.text(c).trim_start_matches("#[").trim_end_matches(']').trim() == "rustc_intrinsic")
+    }
+
     fn adjust(&mut self, n: NodeId, adj: Vec<Adjust>, to: Ty) {
         if !adj.is_empty() {
             self.adjustments.entry(n).or_default().extend(adj);
@@ -4394,6 +4399,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
                 // `&[T; N] as &[U]`, `Box<[T; N]> as Box<[U]>`: `T` is `U`.
                 let s = self.norm(src);
+                // An intrinsic has no address to cast to a pointer.
+                if let (TyKind::FnDef(d, _), TyKind::FnPtr(_)) = (tcx.kind(s), tcx.kind(self.infer.shallow(target)))
+                    && self.is_intrinsic(d)
+                {
+                    self.err(n, ErrorKind::InvalidCast);
+                    return tcx.error();
+                }
                 if let (TyKind::Closure(cid, ..), TyKind::FnPtr(_)) = (tcx.kind(s), tcx.kind(self.infer.shallow(target))) {
                     self.cast_closures.push((n, cid));
                 }

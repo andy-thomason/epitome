@@ -306,9 +306,21 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
             // `size_of::<T>()` (`mem::size_of`, the intrinsic).
             Kind::Call if let Some(t) = self.size_of_arg(e) => Const::SizeOf(t),
             _ if let Some(h) = literal_hash(&ast.text(e)) => Const::Lit(h),
+            // `[N]`: an aggregate of a parameter differs from one of other
+            // text, as one of literals does.
+            Kind::Array | Kind::Tuple if self.names_generic(e) => Const::Lit(hash_of(&ast.text(e).split_whitespace().collect::<String>())),
             _ => Const::Expr(self.k, self.file, e),
         };
         self.tcx.konst(c)
+    }
+
+    /// Whether an expression names a generic parameter.
+    fn names_generic(&mut self, e: NodeId) -> bool {
+        let ast = self.ast();
+        if ast.kind(e) == Kind::PathExpr {
+            return matches!(ast.children(e).first().and_then(|&p| self.res(p)), Some(Res::Generic(_)));
+        }
+        ast.children(e).to_vec().into_iter().any(|c| self.names_generic(c))
     }
 
     /// The value of literals joined by `+`, `-` and `*` (and parentheses).

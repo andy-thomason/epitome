@@ -525,6 +525,8 @@ pub(super) struct FnCtxt<'a, 's> {
     coroutine: Option<(Ty, Ty)>,
     /// The next closure checked is marked `#[coroutine]`.
     coroutine_attr: bool,
+    /// Inside `auto_fails` (whose impl matching must not ask it again).
+    pub(super) in_auto: bool,
     /// The expression a call being checked calls (its path's `where`
     /// clauses are the call's to oblige).
     callee: Option<NodeId>,
@@ -683,6 +685,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             ret: tcx.unit(),
             coroutine: None,
             coroutine_attr: false,
+            in_auto: false,
             callee: None,
             diverging: Vec::new(),
             splatted: false,
@@ -3466,6 +3469,16 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     };
                     let mut args = vec![self_ty];
                     args.extend(self.qualified_args(self_ty, &trait_ref));
+                    // `<Foo as Trait<Opaque>>::Assoc::f()`: an impl is looked for without
+                    // defining the opaque type (old solver: it is no match); the next solver
+                    // defines it, unless two impls compete (type annotations needed).
+                    if args[1..].iter().any(|&x| matches!(tcx.kind(self.infer.shallow(x)), TyKind::Opaque(..))) {
+                        if !self.env.crates[self.k as usize].next_solver {
+                            self.require(n, self_ty, trait_ref.def, args[1..].to_vec());
+                        } else if self.index.trait_impls.get(&trait_ref.def).is_some_and(|e| e.all.len() > 1) {
+                            self.err(n, ErrorKind::TypeLeftUnknown);
+                        }
+                    }
                     self.project_or_var(a, &args)
                 } else if let Some((item, mut args)) = self.inherent_item(bt, mid, Ns::Type)
                     && let Some(ty) = tcx.type_of(item)

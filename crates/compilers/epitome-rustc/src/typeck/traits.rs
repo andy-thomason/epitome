@@ -593,6 +593,15 @@ impl<'a, 's> FnCtxt<'a, 's> {
         if let TyKind::Param(p) = tcx.kind(t) {
             return tcx.params[p.0 as usize].name != "Self" && !self.assumed(t, tr, &[]);
         }
+        // A `static` coroutine is not `Unpin`: it may borrow from itself.
+        if let TyKind::Closure(c, _, _) | TyKind::Coroutine(c, _, _) = tcx.kind(t)
+            && self.r.defs[tr.0 as usize].name == "Unpin"
+        {
+            let (k, f, node) = tcx.closure_at(c);
+            if self.env.ast(k, f).text(node).trim_start().starts_with("static") {
+                return true;
+            }
+        }
         let matches = |cx: &mut Self, i: usize| {
             let s = cx.probe();
             let ok = cx.impl_matches(i, t, &[], 1).is_some();
@@ -656,6 +665,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     return tcx.tys(l).first().is_some_and(|&x| self.auto_fails(x, tr, seen));
                 }
                 let Some(adt) = tcx.adts.get(&d) else { return false };
+                // An `unsafe auto trait` is not had by a type with an `unsafe` field.
+                if self.unsafe_auto(tr) && self.has_unsafe_field(d) {
+                    return true;
+                }
                 let params = tcx.all_params(d);
                 let args = tcx.tys(l);
                 if params.len() != args.len() {
@@ -694,6 +707,29 @@ impl<'a, 's> FnCtxt<'a, 's> {
             _ => return false,
         };
         parts.into_iter().any(|x| self.auto_fails(x, tr, seen))
+    }
+
+    /// Whether trait `tr` is written `unsafe auto trait`.
+    fn unsafe_auto(&self, tr: DefId) -> bool {
+        let (k, f, node) = self.env.at_of(tr);
+        let ast = self.env.ast(k, f);
+        let kw = |x: NodeId, w: &str| ast.children(x).iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == w);
+        kw(node, "unsafe") && kw(node, "auto")
+    }
+
+    /// Whether a field of the struct, enum or union `d` is written `unsafe`.
+    fn has_unsafe_field(&self, d: DefId) -> bool {
+        let (k, f, node) = self.env.at_of(d);
+        let ast = self.env.ast(k, f);
+        let mut stack = vec![node];
+        while let Some(x) = stack.pop() {
+            match ast.kind(x) {
+                Kind::FieldDef | Kind::TupleField if ast.children(x).iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == "unsafe") => return true,
+                Kind::Fn | Kind::Impl | Kind::Block => {}
+                _ => stack.extend(ast.children(x).iter().copied()),
+            }
+        }
+        false
     }
 
     /// What the closure `c`, written in this body, holds: of each variable
@@ -1609,6 +1645,15 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     let pa: Vec<Ty> = pa.into_iter().map(|x| self.normalize(x, depth + 1)).collect();
                     // `T: PartialEq` is `T: PartialEq<T>`.
                     let pa = self.full_trait_args(ptr.def, pt, pa);
+                    // (Selection takes an auto trait to hold: `impl<T: Send> Foo for T` does not apply to `*mut ()`.)
+                    if tcx.traits.get(&ptr.def).is_some_and(|x| x.is_auto) && pa.is_empty() && !self.in_auto && {
+                        self.in_auto = true;
+                        let f = self.auto_fails(pt, ptr.def, &mut Vec::new());
+                        self.in_auto = false;
+                        f
+                    } {
+                        return None;
+                    }
                     if !self.select(pt, ptr.def, &pa, depth + 1).holds() {
                         return None;
                     }

@@ -266,6 +266,17 @@ pub(super) fn projections(tcx: &TyCtxt, env: &Env, t: Ty, out: &mut Vec<(Ty, Def
             tcx.tys(s.inputs).into_iter().for_each(|x| projections(tcx, env, x, out));
             projections(tcx, env, s.output, out);
         }
+        // `dyn for<'a> Tr<<() as Other<'a>>::Ty>`: the arguments of its traits.
+        TyKind::Dyn(d) => {
+            for tr in tcx.dyn_of(d).traits {
+                for x in tcx.tys(tr.args) {
+                    projections(tcx, env, x, out);
+                }
+                for (_, b) in &tr.bindings {
+                    projections(tcx, env, *b, out);
+                }
+            }
+        }
         TyKind::Projection(a, l) => {
             each(l);
             let Some(tr) = tcx.generics[a.0 as usize].parent.filter(|&p| env.r.defs[p.0 as usize].kind == DefKind::Trait) else { return };

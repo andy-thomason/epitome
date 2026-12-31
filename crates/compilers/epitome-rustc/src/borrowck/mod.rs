@@ -637,6 +637,10 @@ pub(crate) fn written_by_caller(ast: &Ast<'_>, n: NodeId) -> bool {
 
 /// Token `i`, if a macro's expansion has it from between the brackets of the
 /// call it came of.
+pub(crate) fn passed_in_token(ast: &Ast<'_>, i: usize) -> bool {
+    passed_in(ast, i).is_some()
+}
+
 fn passed_in<'a>(ast: &Ast<'a>, i: usize) -> Option<&'a str> {
     let call = ast.origin_of(i) as usize;
     if call == i {

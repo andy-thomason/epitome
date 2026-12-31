@@ -4,7 +4,7 @@ use super::obligations::{Required, bounds_at};
 use crate::error::ErrorKind;
 use super::{Adjust, BindingMode, BodyResult};
 use super::infer::{Infer, VarKind};
-use super::traits::TraitImpls;
+use super::traits::{Select, Source, TraitImpls};
 use crate::ast::{Ast, Kind, NodeId};
 use crate::hash::{FastMap, FastSet};
 use crate::resolve::{DefId, DefKind, Ns, Res, Resolver};
@@ -1420,6 +1420,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 self.err(n, ErrorKind::TypeLeftUnknown);
             }
         }
+        let impl_uses = self.gated_impl_uses();
         let methods = std::mem::take(&mut self.methods);
         let methods = methods
             .into_iter()
@@ -1492,6 +1493,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             types,
             methods,
             consts,
+            impl_uses,
             adjustments,
             pat_derefs,
             pat_eats,
@@ -1504,6 +1506,66 @@ impl<'a, 's> FnCtxt<'a, 's> {
             error_nodes,
             unknown_nodes,
         }
+    }
+
+    /// The features of the impls (of other crates) that the trait methods and
+    /// constants of this body use are bound to, by node. Not for the
+    /// library's own crates.
+    fn gated_impl_uses(&mut self) -> Vec<(NodeId, Vec<String>)> {
+        let mut out = Vec::new();
+        if matches!(self.crates[self.k as usize].name.as_str(), "core" | "alloc" | "std" | "proc_macro" | "test" | "libc" | "cfg_if" | "hashbrown" | "rustc_demangle" | "adler2" | "memchr" | "miniz_oxide" | "gimli" | "object" | "addr2line" | "std_detect" | "unwind" | "panic_unwind" | "panic_abort") {
+            return out;
+        }
+        let mut uses: Vec<(NodeId, DefId, Vec<Ty>)> = self.methods.iter().chain(self.consts.iter()).chain(self.wanted.iter()).cloned().collect();
+        // (`Type::method`: the type of the path.)
+        let ast = self.ast;
+        let paths: Vec<(NodeId, Ty)> = self.types.iter().filter(|(n, _)| ast.kind(**n) == Kind::PathExpr).map(|(n, t)| (*n, *t)).collect();
+        for (n, t) in paths {
+            let t = self.infer.resolve(t);
+            if let TyKind::FnDef(d, l) = self.tcx.kind(t)
+                && !uses.iter().any(|u| u.0 == n)
+            {
+                uses.push((n, d, self.tcx.tys(l).to_vec()));
+            }
+        }
+        for (n, d, args) in uses {
+            let Some(tr) = self.tcx.generics[d.0 as usize].parent else { continue };
+            if self.r.defs[tr.0 as usize].kind != crate::resolve::DefKind::Trait {
+                continue;
+            }
+            let args: Vec<Ty> = args.into_iter().map(|t| self.infer.resolve(t)).collect();
+            let np = self.tcx.all_params(tr).len();
+            if args.len() < np || np == 0 || args[..np].iter().any(|&t| self.tcx.has_infer(t)) {
+                continue;
+            }
+            let mut feats = Vec::new();
+            let mut work = vec![(args[0], tr, args[1..np].to_vec(), 0u32)];
+            let mut budget = 24;
+            while let Some((t, tr, targs, depth)) = work.pop() {
+                budget -= 1;
+                if budget == 0 {
+                    break;
+                }
+                let sel = self.select(t, tr, &targs, 1);
+                let Select::Yes(Source::Impl(i, iargs)) = sel else { continue };
+                let imp = self.tcx.impls[i].def;
+                feats.extend(super::gates::impl_features(self.crates, self.r, imp, self.k));
+                if depth < 3 {
+                    let params = self.tcx.all_params(imp);
+                    let iargs: Vec<Ty> = iargs.into_iter().map(|t| self.infer.resolve(t)).collect();
+                    for (ty, tr2, a2) in super::obligations::bounds_at(self.tcx, imp, &params, &iargs) {
+                        let (ty, a2): (Ty, Vec<Ty>) = (self.infer.resolve(ty), a2.into_iter().map(|t| self.infer.resolve(t)).collect());
+                        if !self.tcx.has_infer(ty) {
+                            work.push((ty, tr2, a2, depth + 1));
+                        }
+                    }
+                }
+            }
+            if !feats.is_empty() {
+                out.push((n, feats));
+            }
+        }
+        out
     }
 
     /// Counts why a type is an error (once per node), and gives `Error`.

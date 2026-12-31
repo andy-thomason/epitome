@@ -1086,7 +1086,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         if let Some(at) = written
             && self.r.defs[self.owner.0 as usize].kind == crate::resolve::DefKind::AssocFn
             && let Some(parent) = self.tcx.generics[self.owner.0 as usize].parent
-            && let Some(imp) = self.tcx.impls.iter().find(|x| x.def == parent)
+            && let Some(imp) = self.tcx.impl_index.get(&parent).map(|&n| &self.tcx.impls[n])
             && let Some(itr) = imp.trait_ref.clone()
             && let Some(sig) = self.tcx.fn_sig[self.owner.0 as usize]
             && let name = self.r.defs[self.owner.0 as usize].name
@@ -5038,7 +5038,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     ast.child(*seg, Kind::Name)
                 })
                 .map(|n| ast.token(n).ident_name());
-            tcx.impls.iter().find(|i| i.def == owner).and_then(|i| i.trait_ref.as_ref()).zip(name).and_then(|(t, name)| {
+            tcx.impl_index.get(&owner).map(|&n| &tcx.impls[n]).and_then(|i| i.trait_ref.as_ref()).zip(name).and_then(|(t, name)| {
                 let td = &self.r.defs[t.def.0 as usize];
                 let o: &'a Ast<'s> = self.env.ast(td.krate, td.file);
                 let f = o.children(td.node).iter().copied().find(|&m| {

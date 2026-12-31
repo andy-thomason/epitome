@@ -696,6 +696,9 @@ pub(super) fn check<'s>(session: &Session, crates: &[ParsedCrate<'s>], r: &Resol
     }
     out.append(&mut c.out);
     for (i, def) in r.defs.iter().enumerate() {
+        if def.kind == DefKind::AssocConst {
+            const_against_trait(crates, r, tcx, DefId(i as u32), &mut out);
+        }
         if def.kind == DefKind::AssocFn {
             self_types(session, crates, r, tcx, DefId(i as u32), &mut out);
             against_trait(crates, r, tcx, DefId(i as u32), &mut out);
@@ -806,5 +809,60 @@ fn against_trait<'s>(crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt<
     if asks {
         let ast = &crates[def.krate as usize].files[def.file as usize].ast;
         out.push((def.krate, def.file, ast.child(def.node, Kind::Name).unwrap_or(def.node), ErrorKind::MismatchedTypes));
+    }
+}
+
+/// An associated const of a trait impl whose type asks for a lifetime the trait's does not give: one
+/// that the impl's header does not mention, or an impl's own lifetime where the trait has `'static`.
+fn const_against_trait<'s>(crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt<'s>, d: DefId, out: &mut Vec<(u32, u32, NodeId, ErrorKind)>) {
+    fn lifetimes(ast: &Ast, n: NodeId, out: &mut Vec<String>) {
+        if ast.kind(n) == Kind::Lifetime {
+            out.push(ast.text(n).trim().to_string());
+        }
+        for &c in ast.children(n) {
+            lifetimes(ast, c, out);
+        }
+    }
+    let def = &r.defs[d.0 as usize];
+    let Some(imp) = def.parent.and_then(|m| r.modules[m.0 as usize].def).filter(|&p| r.defs[p.0 as usize].kind == DefKind::Impl) else { return };
+    let Some(tr) = tcx.impl_index.get(&imp).and_then(|&i| tcx.impls[i].trait_ref.as_ref()).map(|t| t.def) else { return };
+    let Some(tm) = r.defs[tr.0 as usize].module else { return };
+    let Some(Res::Def(td)) = r.lookup(tm, def.name, crate::resolve::Ns::Value, tm) else { return };
+    if r.defs[td.0 as usize].kind != DefKind::AssocConst {
+        return;
+    }
+    let ast = &crates[def.krate as usize].files[def.file as usize].ast;
+    let tdef = &r.defs[td.0 as usize];
+    let tast = &crates[tdef.krate as usize].files[tdef.file as usize].ast;
+    let (Some(&mt), Some(&tt)) = (
+        ast.children(def.node).iter().find(|&&c| crate::ty::lower::is_type(ast.kind(c))),
+        tast.children(tdef.node).iter().find(|&&c| crate::ty::lower::is_type(tast.kind(c))),
+    ) else {
+        return;
+    };
+    let (mut mine, mut theirs) = (Vec::new(), Vec::new());
+    lifetimes(ast, mt, &mut mine);
+    lifetimes(tast, tt, &mut theirs);
+    let idef = &r.defs[imp.0 as usize];
+    let iast = &crates[idef.krate as usize].files[idef.file as usize].ast;
+    let mut declared = Vec::new();
+    let mut header = Vec::new();
+    for &c in iast.children(idef.node) {
+        match iast.kind(c) {
+            Kind::Generics => lifetimes(iast, c, &mut declared),
+            Kind::ImplTrait => lifetimes(iast, c, &mut header),
+            k if crate::ty::lower::is_type(k) => lifetimes(iast, c, &mut header),
+            _ => {}
+        }
+    }
+    // (A lifetime bounded by `'static` is no lifetime of its own.)
+    if declared.iter().any(|l| l == "'static") {
+        return;
+    }
+    let own = |l: &String| l != "'static" && l != "'_" && declared.contains(l);
+    let unconstrained = mine.iter().any(|l| own(l) && !header.contains(l));
+    let asks_static = mine.len() == theirs.len() && mine.iter().zip(&theirs).any(|(m, t)| t == "'static" && own(m));
+    if unconstrained || asks_static {
+        out.push((def.krate, def.file, def.node, ErrorKind::MismatchedTypes));
     }
 }

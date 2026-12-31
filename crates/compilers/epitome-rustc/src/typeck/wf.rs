@@ -261,6 +261,11 @@ pub(super) fn projections(tcx: &TyCtxt, env: &Env, t: Ty, out: &mut Vec<(Ty, Def
     match tcx.kind(t) {
         TyKind::Adt(_, l) | TyKind::Tuple(l) => each(l),
         TyKind::Ref(_, x) | TyKind::Ptr(_, x) | TyKind::Slice(x) | TyKind::Array(x, _) => projections(tcx, env, x, out),
+        TyKind::FnPtr(s) => {
+            let s = tcx.sig_of(s);
+            tcx.tys(s.inputs).into_iter().for_each(|x| projections(tcx, env, x, out));
+            projections(tcx, env, s.output, out);
+        }
         TyKind::Projection(a, l) => {
             each(l);
             let Some(tr) = tcx.generics[a.0 as usize].parent.filter(|&p| env.r.defs[p.0 as usize].kind == DefKind::Trait) else { return };
@@ -353,6 +358,10 @@ fn impl_bounds(tcx: &TyCtxt, env: &Env, out: &mut Vec<Bound>) {
             if let Pred::Trait(t, b) = p {
                 projections(tcx, env, *t, &mut clause_projected);
                 tcx.tys(b.args).into_iter().for_each(|a| projections(tcx, env, a, &mut clause_projected));
+            }
+            if let Pred::Projection(_, _, l, v) = p {
+                projections(tcx, env, *v, &mut clause_projected);
+                tcx.tys(*l).into_iter().for_each(|a| projections(tcx, env, a, &mut clause_projected));
             }
         }
         for (ty, tr, a) in clause_projected {

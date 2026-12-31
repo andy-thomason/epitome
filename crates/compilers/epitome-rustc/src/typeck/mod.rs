@@ -180,6 +180,9 @@ pub struct Tables {
     /// names, and its generic arguments (an associated constant of a
     /// trait has `Self` first; monomorphisation picks the impl's).
     pub consts: FastMap<NodeId, (DefId, List)>,
+    /// The features the impls a node's trait calls select are bound to
+    /// (`#[unstable_feature_bound]`), as their crates wrote them.
+    pub impl_uses: FastMap<NodeId, Vec<String>>,
 }
 
 /// One body to check.
@@ -201,6 +204,7 @@ struct BodyResult {
     types: Vec<(NodeId, Ty)>,
     methods: Vec<(NodeId, DefId, List)>,
     consts: Vec<(NodeId, DefId, List)>,
+    impl_uses: Vec<(NodeId, Vec<String>)>,
     adjustments: Vec<(NodeId, Vec<Adjust>)>,
     pat_derefs: Vec<(NodeId, u32)>,
     pat_eats: Vec<NodeId>,
@@ -819,6 +823,7 @@ impl TypeckResults {
         let t = &mut self.tables[res.k as usize][res.file as usize];
         t.methods.extend(res.methods.into_iter().map(|(n, d, l)| (n, (d, l))));
         t.consts.extend(res.consts.into_iter().map(|(n, d, l)| (n, (d, l))));
+        t.impl_uses.extend(res.impl_uses);
         t.adjustments.extend(res.adjustments);
         t.pat_derefs.extend(res.pat_derefs);
         t.pat_eats.extend(res.pat_eats);
@@ -1237,18 +1242,37 @@ mod tests {
     }
 }
 
+/// Whether `c` is an error of a name that does not resolve.
+pub fn is_name_error(c: crate::error::Code) -> bool {
+    use crate::error::Code::*;
+    matches!(c, E0403 | E0404 | E0405 | E0407 | E0408 | E0411 | E0412 | E0415 | E0416 | E0422 | E0423 | E0424 | E0425 | E0426 | E0428 | E0429 | E0430 | E0431 | E0432 | E0433 | E0434 | E0435 | E0531 | E0532 | E0574 | E0575 | E0576 | E0603)
+}
+
 /// "Type annotations needed" is not said once something else is wrong: a name
 /// that does not resolve (found before any body is checked), or an error
 /// earlier in the file (or at the same place).
-pub fn quiet_ambiguity(diags: &mut Vec<crate::borrowck::Diagnostic>) {
+pub fn quiet_ambiguity(session: &Session, crates: &[ParsedCrate<'_>], only: &[u32], diags: &mut Vec<crate::borrowck::Diagnostic>) {
+    let spans = session.fn_spans(crates, only);
     use crate::error::Code::*;
-    let by_name = |c: crate::error::Code| {
+    let by_name = is_name_error;
+    let _unused = |c: crate::error::Code| {
         matches!(c, E0403 | E0404 | E0405 | E0407 | E0408 | E0411 | E0412 | E0415 | E0416 | E0422 | E0423 | E0424 | E0425 | E0426 | E0428 | E0429 | E0430 | E0431 | E0432 | E0433 | E0434 | E0435 | E0531 | E0532 | E0574 | E0575 | E0576 | E0603)
     };
     let named: FastSet<u32> = diags.iter().filter(|d| by_name(d.code)).map(|d| d.krate).collect();
     let others: Vec<(u32, String, usize, usize)> = diags.iter().filter(|d| !matches!(d.code, E0282 | E0658)).map(|d| (d.krate, d.file.clone(), d.line, d.col as usize)).collect();
+    let diags_before = diags.clone();
     diags.retain(|d| {
-        d.code != E0282 || !named.contains(&d.krate) && !others.iter().any(|o| o.0 == d.krate && o.1 == d.file && o.2 <= d.line)
+        if d.code != E0282 {
+            return true;
+        }
+        let inner = spans.get(&(d.krate, d.file.clone())).and_then(|v| v.iter().filter(|s| s.0 <= d.line && d.line <= s.1).min_by_key(|s| s.1 - s.0));
+        match inner {
+            Some(&(a, b)) => {
+                !others.iter().any(|o| o.0 == d.krate && o.1 == d.file && a <= o.2 && o.2 <= b)
+                    && !diags_before.iter().any(|o| o.krate == d.krate && o.file == d.file && o.line <= d.line && !(a <= o.line && o.line <= b) && !(by_name(o.code) || o.code == E0308 || o.code == E0282 || o.code == E0658))
+            }
+            None => !named.contains(&d.krate) && !others.iter().any(|o| o.0 == d.krate && o.1 == d.file && o.2 <= d.line),
+        }
     });
     // (A private field of a struct literal is found by a later pass, which a name that is not there stops.)
     diags.retain(|d| d.kind != ErrorKind::PrivateFieldNamed || !named.contains(&d.krate));

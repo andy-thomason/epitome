@@ -11,6 +11,30 @@ use crate::lexer::Edition;
 use crate::session::{ParsedCrate, Session};
 
 impl Session {
+    /// The line spans of the functions written in each file of crates `only`
+    /// (an error in another function does not spoil a body's inference).
+    pub fn fn_spans(&self, crates: &[ParsedCrate<'_>], only: &[u32]) -> FastMap<(u32, String), Vec<(usize, usize)>> {
+        let mut spans: FastMap<(u32, String), Vec<(usize, usize)>> = FastMap::default();
+        for &k in only {
+            for file in &crates[k as usize].files {
+                let ast = &file.ast;
+                let mut stack = vec![ast.root];
+                while let Some(n) = stack.pop() {
+                    stack.extend_from_slice(ast.children(n));
+                    if ast.kind(n) != Kind::Fn || !ast.is_original(n) {
+                        continue;
+                    }
+                    let toks = ast.tokens_of(n);
+                    let (Some(a), Some(b)) = (toks.first(), toks.last()) else { continue };
+                    if let (Some(x), Some(y)) = (self.sources.find(a.0).map(|s| s.locate(a.0)), self.sources.find(b.0).map(|s| s.locate(b.0))) {
+                        spans.entry((k, x.name)).or_default().push((x.line as usize, y.line as usize));
+                    }
+                }
+            }
+        }
+        spans
+    }
+
     /// `found` (type checking's errors) with the names of the crates
     /// `only` that do not resolve. Where a name does not, what type
     /// checking makes of that line is not reported.
@@ -35,9 +59,21 @@ impl Session {
         // checked), or an error earlier in the file.
         let others: Vec<(u32, String, usize, u32)> =
             found.iter().filter(|d| d.code != crate::error::Code::E0282).map(|d| (d.krate, d.file.clone(), d.line, d.col as u32)).collect();
+        let spans = self.fn_spans(crates, only);
+        let all = found.clone();
         found.retain(|d| {
-            d.code != crate::error::Code::E0282
-                || !named.contains(&d.krate) && !others.iter().any(|o| o.0 == d.krate && o.1 == d.file && (o.2, o.3) <= (d.line, d.col as u32))
+            if d.code != crate::error::Code::E0282 {
+                return true;
+            }
+            let line = d.line as usize;
+            let inner = spans.get(&(d.krate, d.file.clone())).and_then(|v| v.iter().filter(|s| s.0 <= line && line <= s.1).min_by_key(|s| s.1 - s.0));
+            match inner {
+                Some(&(a, b)) => {
+                    !others.iter().any(|o| o.0 == d.krate && o.1 == d.file && a <= o.2 && o.2 <= b)
+                        && !all.iter().any(|o| o.krate == d.krate && o.file == d.file && o.line <= line && !(a <= o.line && o.line <= b) && !matches!(o.code, crate::error::Code::E0308 | crate::error::Code::E0282 | crate::error::Code::E0658) && o.kind != ErrorKind::UnresolvedPath && !crate::typeck::is_name_error(o.code))
+                }
+                None => !named.contains(&d.krate) && !others.iter().any(|o| o.0 == d.krate && o.1 == d.file && (o.2, o.3) <= (d.line, d.col as u32)),
+            }
         });
         found
     }

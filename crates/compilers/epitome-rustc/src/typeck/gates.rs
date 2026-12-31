@@ -384,6 +384,20 @@ struct Walk<'a, 's> {
     out: Vec<Diagnostic>,
 }
 
+/// The features an impl of another crate is bound to
+/// (`#[unstable_feature_bound(a, b)]`).
+pub(super) fn impl_features(crates: &[ParsedCrate<'_>], r: &Resolver<'_>, d: DefId, k: u32) -> Vec<String> {
+    let def = &r.defs[d.0 as usize];
+    if def.krate == k {
+        return Vec::new();
+    }
+    let ast = &crates[def.krate as usize].files[def.file as usize].ast;
+    attributes(ast, def.node)
+        .filter(|(nm, _)| nm == "unstable_feature_bound")
+        .flat_map(|(_, a)| words(ast, a).skip_while(|&w| w != "(").skip(1).take_while(|&w| w != ")").filter(|w| *w != ",").map(|w| w.to_string()).collect::<Vec<_>>())
+        .collect()
+}
+
 /// The feature of an `#[unstable(feature = "X")]` on item `n`.
 fn own_unstable(ast: &Ast, n: NodeId) -> Option<String> {
     let (_, a) = attributes(ast, n).find(|(nm, _)| nm == "unstable")?;
@@ -692,8 +706,18 @@ impl Walk<'_, '_> {
         if !ast.is_original(leaf) {
             need.clear();
         }
-        // Library items.
-        if ast.is_original(n) {
+        // Library items. (What a macro was passed is the caller's; its own
+        // names are the macro's.)
+        let written = ast.is_original(n)
+            || match kind {
+                Kind::MethodCall => ast.child(n, Kind::Segment).is_some_and(|sg| crate::borrowck::passed_in_token(ast, ast.node(sg).first as usize)),
+                Kind::PathExpr | Kind::Path => crate::borrowck::passed_in_token(ast, ast.node(n).first as usize),
+                _ => false,
+            };
+        if written {
+            if let Some(fs) = self.res.tables[k][f].impl_uses.get(&n) {
+                need.extend(fs.iter().cloned());
+            }
             let used = match kind {
                 Kind::Path => match self.r.res_of(k, f, n) {
                     Some(Res::Def(d)) => Some(*d),

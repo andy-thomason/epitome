@@ -96,7 +96,7 @@ impl<'a, 's> LayoutCx<'a, 's> {
                 }
             }
             Const::SizeOf(t) => self.layout_of(t).ok().map(|l| l.size as i128),
-            Const::Infer(_) | Const::Error => None,
+            Const::Infer(_) | Const::Lit(_) | Const::Error => None,
         }
     }
 

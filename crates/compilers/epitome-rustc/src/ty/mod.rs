@@ -181,6 +181,9 @@ pub enum Const {
     /// While checking a body: the inference variable a const parameter's
     /// argument is (bound, when known, to a `ConstArg`).
     Infer(u32),
+    /// An array, tuple or struct of literals: a hash of its text, so that
+    /// two of them differ when their texts do.
+    Lit(u64),
     Error,
 }
 

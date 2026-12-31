@@ -347,6 +347,12 @@ impl<'t, 's> Infer<'t, 's> {
             Const::SizeOf(t) => self.simple_size(t),
             _ => None,
         };
+        if let (Const::Lit(a), Const::Lit(b)) = (self.tcx.const_of(c), self.tcx.const_of(d)) {
+            return a == b;
+        }
+        if matches!((self.tcx.const_of(c), self.tcx.const_of(d)), (Const::Lit(_), Const::Value(_)) | (Const::Value(_), Const::Lit(_))) {
+            return false;
+        }
         // Two const parameters of the body (`N` and `M`) are not the same.
         if let (Const::Param(p), Const::Param(q)) = (self.tcx.const_of(c), self.tcx.const_of(d))
             && p != q

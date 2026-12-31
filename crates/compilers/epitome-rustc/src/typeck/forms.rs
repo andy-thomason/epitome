@@ -613,6 +613,8 @@ impl<'s> Walk<'_, 's> {
         };
         if let (Some(lo), Some(hi)) = (end(kids[..at].first()), end(kids.get(at + 1)))
             && !matches!(self.tcx.kind(t), TyKind::Float(_))
+            // (A negative end of an unsigned range is said as `Neg` missing.)
+            && !(matches!(self.tcx.kind(t), TyKind::Uint(_)) && (lo < 0 || hi < 0))
             && (lo > hi || lo == hi && ast.text(kids[at]) == "..")
         {
             self.report(n, ErrorKind::EmptyRange);

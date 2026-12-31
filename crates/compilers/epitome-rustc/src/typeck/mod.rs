@@ -24,6 +24,7 @@ mod exhaustive;
 mod forms;
 mod gates;
 mod items;
+mod hr;
 mod privacy;
 mod unsafety;
 
@@ -645,6 +646,7 @@ impl Session {
         res.errors.extend(wf::check_items(tcx, &crate::ty::lower::Env { r, crates }, index));
         check::check_item_consts(tcx, r, crates, index, &mut res.errors);
         res.errors.extend(tcx.unfound.lock().unwrap().iter().cloned());
+        res.errors.extend(hr::check(self, crates, r, tcx));
         wf::check_derives(tcx, &crate::ty::lower::Env { r, crates }, index, &mut res.errors);
         res
     }

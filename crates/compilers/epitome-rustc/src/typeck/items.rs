@@ -23,6 +23,8 @@ struct Check<'a, 's> {
     /// In the return type of an `async fn` or one with `impl Trait`: lowered twice, so what is wrong there is said twice.
     twice: bool,
     fn_twice: bool,
+    /// Inside a `reuse`: the generics a path leaves out are inferred.
+    deleg: u32,
     /// The lifetimes of the items around that the one being walked does not see.
     around: Vec<&'s str>,
 }
@@ -78,6 +80,31 @@ impl<'s> Check<'_, 's> {
             let Some((at, name)) = self.name(c) else { continue };
             if name.0 == "_" {
                 continue;
+            }
+            // `#[eii(name)]` (or the item's name) defines a macro of that name.
+            if matches!(ast.kind(c), Kind::Fn | Kind::Static)
+                && let Some(a) = ast.children(c).iter().copied().find(|&a| ast.kind(a) == Kind::Attribute && {
+                    let t = ast.text(a);
+                    t.starts_with("#[eii(") || t.trim() == "#[eii]"
+                })
+            {
+                let t = ast.text(a).to_string();
+                let given = t.strip_prefix("#[eii(").map(|x| x.split(|ch: char| ch == ')' || ch == ',').next().unwrap_or("").trim());
+                let mac: &'s str = match given {
+                    Some(g) if !g.is_empty() && g.chars().all(|ch| ch.is_alphanumeric() || ch == '_') => Box::leak(g.to_string().into_boxed_str()),
+                    _ => name.0,
+                };
+                if !seen.insert(((mac, u32::MAX - 1), false)) {
+                    self.report(a, ErrorKind::DefinedTwice);
+                }
+                // The declaration is found to be the constant of that name.
+                if ast.children(n).iter().any(|&o| ast.kind(o) == Kind::Const && self.name(o).is_some_and(|x| x.1 == name)) {
+                    let at = ast.child(c, Kind::Name).unwrap_or(at);
+                    self.report(at, ErrorKind::TypeAsValue);
+                    if ast.kind(c) == Kind::Fn {
+                        self.report(ast.child(c, Kind::Params).unwrap_or(c), ErrorKind::TypeAsValue);
+                    }
+                }
             }
             for &value in namespaces {
                 if !seen.insert((name, value)) {
@@ -191,6 +218,11 @@ impl<'s> Check<'_, 's> {
         }
     }
 
+    fn ast_of(&self, d: DefId) -> &Ast<'s> {
+        let def = &self.r.defs[d.0 as usize];
+        &self.crates[def.krate as usize].files[def.file as usize].ast
+    }
+
     fn counts(&self, d: DefId) -> Option<Counts> {
         let def = &self.r.defs[d.0 as usize];
         if !matches!(def.kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Trait | DefKind::TypeAlias | DefKind::Fn | DefKind::AssocType) {
@@ -236,6 +268,17 @@ impl<'s> Check<'_, 's> {
             },
             _ => (d, false),
         };
+        // (A function a `reuse` defines has the generics of its target.)
+        let deleg = matches!(self.ast_of(d).kind(self.r.defs[d.0 as usize].node), Kind::Delegation | Kind::UseTree);
+        // (The lifetimes of a trait's function are generics of the one it defines.)
+        let deleg_trait = deleg && {
+            let def = &self.r.defs[d.0 as usize];
+            let a = self.ast_of(d);
+            a.child(def.node, Kind::Path).is_some_and(|p| {
+                a.child(p, Kind::QSelf).is_some()
+                    || matches!(self.r.res_of(def.krate as usize, def.file as usize, p), Some(&Res::Def(t)) if self.r.defs[t.0 as usize].kind == DefKind::AssocFn)
+            })
+        };
         let Some(c) = self.counts(d) else { return };
         let assoc = self.r.defs[d.0 as usize].kind == DefKind::AssocType;
         let Some(&last) = segments.len().checked_sub(left + 1).and_then(|i| segments.get(i)) else { return };
@@ -266,14 +309,57 @@ impl<'s> Check<'_, 's> {
         // (The lifetimes and the types and constants are counted, and said, apart.)
         let (lifetimes_wrong, types_wrong) = match ast.child(last, Kind::GenericArgs) {
             // (An associated type's lifetimes are not elided.)
-            None => (in_type && assoc && c.lifetimes > 0, in_type && c.required > 0),
+            None => (in_type && assoc && c.lifetimes > 0, in_type && c.required > 0 && self.deleg == 0 && !deleg),
             Some(g) => {
                 let args = ast.children(g);
                 let lifetimes = args.iter().filter(|&&a| ast.kind(a) == Kind::Lifetime).count();
                 let others = args.iter().filter(|&&a| !matches!(ast.kind(a), Kind::Lifetime | Kind::AssocConstraint)).count();
-                ((lifetimes != 0 || assoc) && lifetimes != c.lifetimes, others > c.total || others < c.required && (in_type || others > 0))
+                ((lifetimes != 0 || assoc) && lifetimes != c.lifetimes && !deleg_trait, !deleg && (others > c.total || others < c.required && (in_type || others > 0)))
             }
         };
+        // A type where a constant is wanted, or the other way round (E0747).
+        if let Some(g) = ast.child(last, Kind::GenericArgs)
+            && !deleg
+            && !assoc
+        {
+            let def = &self.r.defs[d.0 as usize];
+            let dast = self.ast_of(d);
+            let wants: Vec<bool> = dast
+                .child(def.node, Kind::Generics)
+                .map(|gg| dast.children(gg).iter().filter(|&&p| dast.kind(p) != Kind::LifetimeParam).map(|&p| dast.kind(p) == Kind::ConstParam).collect())
+                .unwrap_or_default();
+            let args: Vec<NodeId> = ast.children(g).iter().copied().filter(|&a| !matches!(ast.kind(a), Kind::Lifetime | Kind::AssocConstraint)).collect();
+            for (i, &a) in args.iter().enumerate() {
+                let Some(&want_const) = wants.get(i) else { break };
+                // Some(true): a constant; Some(false): a type; None: not known.
+                let got = match ast.kind(a) {
+                    Kind::Literal | Kind::Unary | Kind::Block => Some(true),
+                    Kind::PathType => ast.children(a).first().and_then(|&pp| match self.r.res_of(self.k as usize, self.f as usize, pp) {
+                        Some(Res::Generic(g)) => Some(ast.kind(*g) == Kind::ConstParam),
+                        Some(Res::Def(x)) => match self.r.defs[x.0 as usize].kind {
+                            DefKind::Const | DefKind::AssocConst => Some(true),
+                            DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::TypeAlias | DefKind::AssocType | DefKind::Trait => Some(false),
+                            _ => None,
+                        },
+                        Some(Res::PrimTy(_)) => Some(false),
+                        // (Not found: said so, and that a constant was wanted.)
+                        None if want_const && ast.children(pp).iter().filter(|&&c| ast.kind(c) == Kind::Segment).count() == 1 => Some(false),
+                        _ => None,
+                    }),
+                    Kind::InferType => None,
+                    k if crate::lower::is_type(k) => Some(false),
+                    _ => None,
+                };
+                // (The other ways round are said when the arguments are lowered.)
+                if in_type && want_const && got == Some(false) {
+                    self.report(a, ErrorKind::ArgumentOrder);
+                }
+                // (After the first, the rest are said no more.)
+                if got.is_some_and(|g| g != want_const) {
+                    break;
+                }
+            }
+        }
         for wrong in [lifetimes_wrong, types_wrong] {
             if wrong {
                 self.report(path, ErrorKind::GenericCount);
@@ -428,9 +514,11 @@ impl<'s> Check<'_, 's> {
         if kind == Kind::RetType {
             self.twice = self.fn_twice;
         }
+        self.deleg += (kind == Kind::Delegation) as u32;
         for &c in ast.children(n) {
             self.walk(c, kind, lifetimes, &inner);
         }
+        self.deleg -= (kind == Kind::Delegation) as u32;
         (self.twice, self.fn_twice) = saved;
         self.around.truncate(around);
         if item && !member {
@@ -648,7 +736,23 @@ impl<'s> Check<'_, 's> {
                 let parameters = |a: &Ast, n: NodeId| a.child(n, Kind::Params).map(|p| a.children(p).iter().filter(|&&c| matches!(a.kind(c), Kind::Param | Kind::SelfParam)).count());
                 let types = |a: &Ast, n: NodeId| a.child(n, Kind::Generics).map_or(0, |g| a.children(g).iter().filter(|&&c| a.kind(c) != Kind::LifetimeParam).count());
                 let receiver = |a: &Ast, n: NodeId| a.child(n, Kind::Params).is_some_and(|p| a.child(p, Kind::SelfParam).is_some());
-                if kind == Kind::Fn && receiver(ast, m) == receiver(other, t) && parameters(ast, m) != parameters(other, t) {
+                // `#[rustc_splat]` on the same parameter as the trait's.
+                let splatted = |a: &Ast, n: NodeId| -> Vec<usize> {
+                    a.child(n, Kind::Params)
+                        .map(|p| {
+                            a.children(p)
+                                .iter()
+                                .filter(|&&c| matches!(a.kind(c), Kind::Param | Kind::SelfParam))
+                                .enumerate()
+                                .filter(|&(_, &c)| a.children(c).iter().any(|&x| a.kind(x) == Kind::Attribute && a.text(x).contains("rustc_splat")))
+                                .map(|(i, _)| i)
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
+                if kind == Kind::Fn && splatted(ast, m) != splatted(other, t) {
+                    self.report(m, ErrorKind::MethodTypeDiffers);
+                } else if kind == Kind::Fn && receiver(ast, m) == receiver(other, t) && parameters(ast, m) != parameters(other, t) {
                     // (At the parameters, the first of them.)
                     let at = ast.child(m, Kind::Params).and_then(|p| ast.children(p).iter().copied().find(|&c| matches!(ast.kind(c), Kind::Param | Kind::SelfParam))).unwrap_or(m);
                     self.report(at, ErrorKind::ParamCountDiffers);
@@ -716,7 +820,7 @@ impl<'s> Check<'_, 's> {
             }
         }
         let missing_one = !one_of.is_empty() && !one_of.iter().any(|n| mine.iter().any(|m| m.0 == n.as_str()));
-        if missing_one || theirs.iter().any(|t| t.2 && !mine_names.iter().any(|m| same(t.0, m.0) && m.1 == t.1)) {
+        if missing_one || theirs.iter().any(|t| t.2 && !mine_names.iter().chain(mine.iter()).any(|m| same(t.0, m.0) && m.1 == t.1)) {
             let at = ast.children(imp).iter().copied().find(|&c| !matches!(ast.kind(c), Kind::Attribute | Kind::DocComment)).unwrap_or(imp);
             self.report(at, ErrorKind::MissingMembers);
         }
@@ -765,7 +869,7 @@ impl Session {
         let mut out = Vec::new();
         for &k in only {
             for (f, file) in crates[k as usize].files.iter().enumerate() {
-                let mut c = Check { session: self, r, crates, ast: &file.ast, k, f: f as u32, out: Vec::new(), twice: false, fn_twice: false, around: Vec::new() };
+                let mut c = Check { session: self, r, crates, ast: &file.ast, k, f: f as u32, out: Vec::new(), twice: false, fn_twice: false, deleg: 0, around: Vec::new() };
                 c.walk(file.ast.root, Kind::Mod, &mut Vec::new(), &[]);
                 out.append(&mut c.out);
             }
@@ -836,7 +940,7 @@ impl Session {
                 }
             }
         }
-        let check = |k: u32, f: u32| Check { session: self, r, crates, ast: &crates[k as usize].files[f as usize].ast, k, f, out: Vec::new(), twice: false, fn_twice: false, around: Vec::new() };
+        let check = |k: u32, f: u32| Check { session: self, r, crates, ast: &crates[k as usize].files[f as usize].ast, k, f, out: Vec::new(), twice: false, fn_twice: false, deleg: 0, around: Vec::new() };
         for i in &tcx.impls {
             let def = &r.defs[i.def.0 as usize];
             if let Some(t) = &i.trait_ref

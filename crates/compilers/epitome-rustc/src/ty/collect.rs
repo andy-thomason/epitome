@@ -104,15 +104,211 @@ pub(super) fn collect<'s>(crates: &[ParsedCrate<'s>], r: &Resolver<'s>) -> TyCtx
             _ => continue,
         };
         let Some(path) = path else { continue };
-        let Some(crate::resolve::Res::Def(target)) = r.res_of(at.0 as usize, at.1 as usize, path).cloned() else { continue };
+        let mut resolved = r.res_of(at.0 as usize, at.1 as usize, path).cloned();
+        // `<T as Trait>::f`: the trait's function of that name.
+        if let Some(q) = ast.child(path, Kind::QSelf)
+            && let Some(&tp) = ast.children(q).get(1)
+            && let Some(tpath) = ast.children(tp).first()
+            && let Some(crate::resolve::Res::Def(td)) = r.res_of(at.0 as usize, at.1 as usize, *tpath).cloned()
+            && let Some(tm) = r.defs[td.0 as usize].module
+            && let Some(name) = ast.children(path).iter().rev().find(|&&c| ast.kind(c) == Kind::Segment).and_then(|&sg| ast.child(sg, Kind::Name))
+        {
+            resolved = r.lookup(tm, ast.token(name).ident_name(), crate::resolve::Ns::Value, tm);
+        }
+        let Some(crate::resolve::Res::Def(target)) = resolved else { continue };
         if tcx.fn_sig[target.0 as usize].is_none() {
             continue;
         }
         tcx.fn_sig[d.0 as usize] = tcx.fn_sig[target.0 as usize];
         tcx.generics[d.0 as usize] = tcx.generics[target.0 as usize].clone();
         tcx.predicates[d.0 as usize] = tcx.predicates[target.0 as usize].clone();
+        flatten_reuse(&mut tcx, &env, d, at, ast, path, target);
+        // In an inherent impl, with a block: the first argument is `self` of the impl.
+        if ast.kind(at.2) == Kind::Delegation
+            && ast.child(at.2, Kind::Block).is_some()
+            && let Some(imp) = generics_parent(&env, d)
+            && env.r.defs[imp.0 as usize].kind == DefKind::Impl
+            && let def = &env.r.defs[imp.0 as usize]
+            && let Some(&st) = tcx.self_ty.get(&(def.krate, def.file, def.node))
+            && let Some(sig) = tcx.fn_sig[d.0 as usize]
+        {
+            let mut f = tcx.sig_of(sig);
+            let mut ins: Vec<Ty> = tcx.tys(f.inputs).into_iter().collect();
+            if let Some(first) = ins.first().copied() {
+                ins[0] = match tcx.kind(first) {
+                    TyKind::Ref(m, _) => tcx.mk(TyKind::Ref(m, st)),
+                    _ => st,
+                };
+                f.inputs = tcx.list(ins);
+                tcx.fn_sig[d.0 as usize] = Some(tcx.sig(f));
+            }
+        }
     }
     tcx
+}
+
+/// A function a `reuse` defines out of a trait's function: its generics are
+/// those of the trait left open by the path (the `Self` type, the arguments
+/// not written or written `_`), then the function's own; the rest are the
+/// path's arguments (a default left out is used, not generated).
+fn flatten_reuse<'s>(tcx: &mut TyCtxt<'s>, env: &Env<'_, 's>, d: DefId, at: At, ast: &Ast<'s>, path: NodeId, target: DefId) {
+    let Some(tr) = tcx.generics[target.0 as usize].parent else { return };
+    if env.r.defs[tr.0 as usize].kind != DefKind::Trait {
+        return;
+    }
+    let Some(sig) = tcx.fn_sig[target.0 as usize] else { return };
+    // (In a trait or impl, it is one of their items, with their generics, and their `Self`.)
+    let container = generics_parent(env, d);
+    let parent_count = container.map_or(0, |p| tcx.all_params(p).len());
+    let container_self: Option<Ty> = container.and_then(|p| match env.r.defs[p.0 as usize].kind {
+        DefKind::Trait => tcx.all_params(p).first().map(|&s| tcx.mk(TyKind::Param(s))),
+        DefKind::Impl => {
+            let def = &env.r.defs[p.0 as usize];
+            tcx.self_ty.get(&(def.krate, def.file, def.node)).copied()
+        }
+        _ => None,
+    });
+    if container.is_some() && container_self.is_none() {
+        return;
+    }
+    let tparams = tcx.all_params(tr);
+    let own: Vec<ParamId> = tcx.generics[target.0 as usize].own.clone();
+    let own_defaults = tcx.generics[target.0 as usize].defaults.clone();
+    // What the path says of the trait.
+    let (self_node, seg) = if let Some(q) = ast.child(path, Kind::QSelf) {
+        let kids = ast.children(q);
+        let tp = kids.get(1).and_then(|&t| ast.children(t).first().copied());
+        (kids.first().copied().filter(|&n| is_type(ast.kind(n))), tp.and_then(|p| ast.children(p).iter().rev().copied().find(|&c| ast.kind(c) == Kind::Segment)))
+    } else {
+        let segs: Vec<NodeId> = ast.children(path).iter().copied().filter(|&c| ast.kind(c) == Kind::Segment).collect();
+        (None, segs.len().checked_sub(2).map(|i| segs[i]))
+    };
+    let mut l = Lower { tcx, env, expanding: FastSet::default(), impl_self: None, holes: true, k: at.0, file: at.1, owner: d, failed: false };
+    let self_ty = self_node.map(|n| l.ty(n)).filter(|&t| !matches!(l.tcx.kind(t), TyKind::Infer(_))).or(container_self);
+    // (None: written `_`.)
+    let mut written: Vec<Option<Ty>> = Vec::new();
+    let mut any_written = false;
+    if let Some(g) = seg.and_then(|s| ast.child(s, Kind::GenericArgs)) {
+        for &a in ast.children(g) {
+            match ast.kind(a) {
+                Kind::Lifetime | Kind::AssocConstraint => {}
+                Kind::Literal | Kind::Unary | Kind::Block => {
+                    let c = l.konst(a);
+                    written.push(Some(l.tcx.mk(TyKind::ConstArg(c))));
+                    any_written = true;
+                }
+                _ => {
+                    let t = l.ty(a);
+                    written.push(Some(t).filter(|&t| !matches!(l.tcx.kind(t), TyKind::Infer(_))));
+                    any_written = true;
+                }
+            }
+        }
+    }
+    // The function's own, written on the last segment.
+    let mut written_own: Vec<Option<Ty>> = Vec::new();
+    let last_seg = ast.children(path).iter().rev().copied().find(|&c| ast.kind(c) == Kind::Segment);
+    if let Some(g) = last_seg.and_then(|s| ast.child(s, Kind::GenericArgs)) {
+        for &a in ast.children(g) {
+            match ast.kind(a) {
+                Kind::Lifetime | Kind::AssocConstraint => {}
+                Kind::Literal | Kind::Unary | Kind::Block => {
+                    let c = l.konst(a);
+                    written_own.push(Some(l.tcx.mk(TyKind::ConstArg(c))));
+                }
+                _ => {
+                    let t = l.ty(a);
+                    written_own.push(Some(t).filter(|&t| !matches!(l.tcx.kind(t), TyKind::Infer(_))));
+                }
+            }
+        }
+    }
+    let failed = l.failed;
+    drop(l);
+    if failed {
+        return;
+    }
+    let trait_defaults = tcx.generics[tr.0 as usize].defaults.clone();
+    let tparam_own = tcx.generics[tr.0 as usize].own.clone();
+    // The argument for each parameter of the trait and of the function: a
+    // type, or a new parameter of the function.
+    let mut args: Vec<Ty> = Vec::new();
+    let mut fresh: Vec<(ParamId, usize)> = Vec::new();
+    let mut fresh_ids: Vec<ParamId> = Vec::new();
+    let all: Vec<ParamId> = tparams.iter().copied().chain(own.iter().copied()).collect();
+    for (i, &p) in all.iter().enumerate() {
+        let explicit = if i < tparams.len() {
+            let pos = tparam_own.iter().position(|&q| q == p).unwrap_or(i);
+            if pos == 0 {
+                self_ty
+            } else {
+                match written.get(pos - 1) {
+                    Some(&w) => w,
+                    None if any_written => trait_defaults.get(pos).copied().flatten(),
+                    None => None,
+                }
+            }
+        } else {
+            written_own.get(i - tparams.len()).copied().flatten()
+        };
+        match explicit {
+            Some(t) => args.push(t),
+            None => {
+                let def = tcx.params[p.0 as usize].clone();
+                let id = ParamId(tcx.params.len() as u32);
+                tcx.params.push(ParamDef { owner: d, index: parent_count as u32 + fresh.len() as u32, ..def });
+                fresh.push((p, i));
+                fresh_ids.push(id);
+                args.push(tcx.param_arg(id));
+            }
+        }
+    }
+    // (A default may name earlier parameters.)
+    let n_trait = tparams.len();
+    for i in 0..args.len() {
+        if i < n_trait {
+            let a = subst(tcx, args[i], &all[..n_trait], &args[..n_trait]);
+            args[i] = a;
+        }
+    }
+    let mut f = tcx.sig_of(sig);
+    let ins: Vec<Ty> = tcx.tys(f.inputs).into_iter().map(|t| subst(tcx, t, &all, &args)).collect();
+    f.inputs = tcx.list(ins);
+    f.output = subst(tcx, f.output, &all, &args);
+    tcx.fn_sig[d.0 as usize] = Some(tcx.sig(f));
+    // (The trait's `where` clauses on a `Self` that is named are asked of it, not assumed.)
+    let mut preds: Vec<Pred> = if container.is_none() && matches!(tcx.kind(args[0]), TyKind::Param(_)) { tcx.predicates[tr.0 as usize].clone() } else { Vec::new() };
+    preds.extend(tcx.predicates[target.0 as usize].clone());
+    let preds: Vec<Pred> = preds
+        .into_iter()
+        .map(|p| match p {
+            Pred::Trait(t, r) => {
+                let a: Vec<Ty> = tcx.tys(r.args).into_iter().map(|x| subst(tcx, x, &all, &args)).collect();
+                let r2 = TraitRef { def: r.def, args: tcx.list(a), bindings: r.bindings.iter().map(|&(x, t)| (x, subst(tcx, t, &all, &args))).collect(), assoc_bounds: r.assoc_bounds.clone() };
+                Pred::Trait(subst(tcx, t, &all, &args), r2)
+            }
+            Pred::Projection(t, x, l, v) => {
+                let a: Vec<Ty> = tcx.tys(l).into_iter().map(|y| subst(tcx, y, &all, &args)).collect();
+                Pred::Projection(subst(tcx, t, &all, &args), x, tcx.list(a), subst(tcx, v, &all, &args))
+            }
+        })
+        .collect();
+    let mut preds = preds;
+    // (The call takes `Self: Trait<..>` as it is.)
+    let own_trait = TraitRef { def: tr, args: tcx.list(args[1..n_trait].to_vec()), bindings: Vec::new(), assoc_bounds: Vec::new() };
+    if container.is_none() && matches!(tcx.kind(args[0]), TyKind::Param(_)) {
+        preds.push(Pred::Trait(args[0], own_trait));
+    }
+    tcx.predicates[d.0 as usize] = preds;
+    tcx.reuse_args.insert(d, args.clone());
+    let new_own: Vec<ParamId> = fresh_ids;
+    let new_defaults: Vec<Option<Ty>> = fresh
+        .iter()
+        .map(|&(_, i)| {
+            if i >= n_trait { own_defaults.get(i - n_trait).copied().flatten().map(|t| subst(tcx, t, &all, &args)) } else { None }
+        })
+        .collect();
+    tcx.generics[d.0 as usize] = Generics { parent: container, parent_count: parent_count as u32, own: new_own, defaults: new_defaults };
 }
 
 /// An item's AST node and file's tree.
@@ -473,10 +669,21 @@ fn signature<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, d: DefId) -> Option<SigOut
                                 }
                                 Kind::Param => {
                                     let t = *ast.children(p).last().unwrap();
+                                    let mut splat_ty: Option<Ty> = None;
                                     if ast.children(p).iter().any(|&a| ast.kind(a) == Kind::Attribute && ast.text(a).contains("rustc_splat")) {
                                         splat = Some(inputs.len() as u16);
+                                        let st = l.ty(t);
+                                        splat_ty = Some(st);
+                                        // (The tuple or unit it must be; not known yet of a parameter.)
+                                        if matches!(tcx.kind(st), TyKind::Adt(..) | TyKind::Bool | TyKind::Char | TyKind::Str | TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Ref(..) | TyKind::Ptr(..) | TyKind::Array(..) | TyKind::Slice(_)) {
+                                            tcx.unfound.lock().unwrap().push((at.0, at.1, p, ErrorKind::TraitNotImplemented));
+                                        }
                                     }
-                                    inputs.push(l.ty(t));
+                                    let ty = match splat_ty.take() {
+                                        Some(x) => x,
+                                        None => l.ty(t),
+                                    };
+                                    inputs.push(ty);
                                 }
                                 Kind::Variadic => variadic = true,
                                 _ => {}

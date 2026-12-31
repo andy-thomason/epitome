@@ -795,6 +795,27 @@ impl<'s> Walk<'_, 's> {
                 }
             }
         }
+        // `where P: Trait<Assoc = T>` with `P` used: likewise.
+        if let Some(w) = ast.child(n, Kind::WhereClause) {
+            for &pr in ast.children(w) {
+                if ast.kind(pr) != Kind::WherePredicate {
+                    continue;
+                }
+                let kids = ast.children(pr);
+                let Some(&first) = kids.first() else { continue };
+                if !ast.tokens_of(first).iter().any(|t| used.contains(t.0)) {
+                    continue;
+                }
+                let mut stack = kids[1..].to_vec();
+                while let Some(c) = stack.pop() {
+                    if ast.kind(c) == Kind::AssocConstraint {
+                        used.extend(ast.tokens_of(c).iter().map(|t| t.0));
+                    } else {
+                        stack.extend_from_slice(ast.children(c));
+                    }
+                }
+            }
+        }
         // A field with an error in it (a name or lifetime that is not there) is
         // not judged to leave a parameter unused.
         let declared: FastSet<&str> = ast.children(g).iter().filter(|&&p| ast.kind(p) == Kind::LifetimeParam).flat_map(|&p| ast.children(p).iter().copied().filter(|&c| ast.kind(c) == Kind::Lifetime).map(|c| ast.token(c).0)).collect();

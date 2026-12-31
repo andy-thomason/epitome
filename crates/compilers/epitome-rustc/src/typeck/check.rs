@@ -549,6 +549,8 @@ pub(super) struct FnCtxt<'a, 's> {
     pub(super) located: Vec<(NodeId, ErrorKind)>,
     /// The types written as generic arguments (`f::<Foo<T>>()`): not values, so their size is judged by the item they are arguments of.
     arg_written: FastSet<NodeId>,
+    /// The block written for each aggregate constant argument.
+    pub(super) written_consts: crate::hash::FastMap<crate::ty::ConstId, NodeId>,
     /// Nodes already counted as errors.
     reported: FastSet<NodeId>,
     /// Checking the ends of a range pattern.
@@ -690,6 +692,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             errors: FastMap::default(),
             located: Vec::new(),
             arg_written: FastSet::default(),
+            written_consts: Default::default(),
             reported: FastSet::default(),
             in_range_pat: false,
             env_preds: Vec::new(),
@@ -2079,6 +2082,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let text = self.ast.text(n);
         if self.ast.kind(n) == Kind::Block && text.contains(|c: char| c.is_ascii_digit()) && text.contains(['u', 'i']) {
             c = self.tcx.konst(Const::Expr(self.k, self.file, n));
+        }
+        if matches!(self.tcx.const_of(c), Const::Lit(_)) && self.ast.kind(n) == Kind::Block {
+            self.written_consts.insert(c, n);
         }
         self.mk(TyKind::ConstArg(c))
     }
@@ -6700,6 +6706,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         },
                         _ => tcx.error(),
                     };
+                    let vt = if const_pat && has_projection_ty(tcx, vt) { self.norm(vt) } else { vt };
                     // (`None` against a `Result`; a unit struct where a field is.)
                     // (Of a constant, whose type is its own, it is judged where it is used.)
                     let unit = matches!(res, Res::Def(d) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Variant | DefKind::Struct));

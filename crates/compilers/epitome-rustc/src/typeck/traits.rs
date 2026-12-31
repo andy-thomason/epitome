@@ -1739,6 +1739,27 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
             }
         }
+        // Two impls of the program's own that both apply to a type that is
+        // fully known overlap (E0119, said once), and what they would give
+        // is an error, not a guess.
+        if matches!(sel, Select::Ambiguous) {
+            let rt = self.infer.resolve(t);
+            if !tcx.has_infer(rt) && !args.iter().any(|&x| tcx.has_infer(self.infer.resolve(x))) && !mentions_rigid(tcx, rt) {
+                let all = self.head_impls(tr, t);
+                let specializing = all.iter().any(|&j| self.impl_specializing(j));
+                let mut n = 0;
+                for j in all {
+                    let user = !matches!(self.crates[self.r.defs[tcx.impls[j].def.0 as usize].krate as usize].name.as_str(), "core" | "alloc" | "std");
+                    let s = self.probe();
+                    let ok = user && self.impl_matches(j, t, &args[1..], depth).is_some();
+                    self.rollback(s);
+                    n += ok as u32;
+                }
+                if n >= 2 && !specializing {
+                    return Some(tcx.error());
+                }
+            }
+        }
         match sel {
             Select::Yes(Source::Impl(i, iargs)) => {
                 let name = self.r.defs[assoc.0 as usize].name;

@@ -376,6 +376,8 @@ pub struct TyCtxt<'s> {
     pub(crate) def_at: FastMap<lower::At, DefId>,
     /// Generic parameters by where they are declared.
     pub(crate) param_at: FastMap<lower::At, ParamId>,
+    /// The declared type of each const parameter (`const M: [u8; N]`).
+    pub const_param_ty: FastMap<ParamId, Ty>,
     /// `Self` of each impl, trait and type definition, by its node.
     pub(crate) self_ty: FastMap<lower::At, Ty>,
     /// Lang items: `#[lang = "name"]` on an item.
@@ -420,6 +422,7 @@ impl<'s> TyCtxt<'s> {
             impls: Vec::new(),
             def_at: FastMap::default(),
             param_at: FastMap::default(),
+            const_param_ty: FastMap::default(),
             self_ty: FastMap::default(),
             lang: FastMap::default(),
             impl_index: FastMap::default(),

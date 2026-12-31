@@ -97,6 +97,14 @@ impl<'s> Check<'_, 's> {
                 if !seen.insert(((mac, u32::MAX - 1), false)) {
                     self.report(a, ErrorKind::DefinedTwice);
                 }
+                // The declaration is found to be the constant of that name.
+                if ast.children(n).iter().any(|&o| ast.kind(o) == Kind::Const && self.name(o).is_some_and(|x| x.1 == name)) {
+                    let at = ast.child(c, Kind::Name).unwrap_or(at);
+                    self.report(at, ErrorKind::TypeAsValue);
+                    if ast.kind(c) == Kind::Fn {
+                        self.report(ast.child(c, Kind::Params).unwrap_or(c), ErrorKind::TypeAsValue);
+                    }
+                }
             }
             for &value in namespaces {
                 if !seen.insert((name, value)) {

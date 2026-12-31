@@ -517,6 +517,8 @@ pub(super) struct FnCtxt<'a, 's> {
     /// Variables a `!` was coerced to: unknown at the end, they are `!`
     /// (2024) or `()` (before), as for rustc's diverging variables.
     diverging: Vec<Ty>,
+    /// The call being checked has a `#[rustc_splat]` parameter spread into its arguments.
+    splatted: bool,
     loops: Vec<Loop<'s>>,
     errors: FastMap<ErrorKind, usize>,
     /// Each error, where it was found.
@@ -637,6 +639,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             coroutine_attr: false,
             callee: None,
             diverging: Vec::new(),
+            splatted: false,
             try_blocks: Vec::new(),
             ret_failed: None,
             defined: FastMap::default(),
@@ -4527,7 +4530,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     }
                     self.types.get(&c).is_some_and(|&t| matches!(self.tcx.kind(self.infer.shallow(t)), TyKind::Closure(..) | TyKind::Param(_) | TyKind::Opaque(..) | TyKind::Dyn(_)))
                 });
-            self.err(n, if local { ErrorKind::ClosureArgCount } else { ErrorKind::WrongArgCount });
+            self.err(n, if local || self.splatted { ErrorKind::ClosureArgCount } else { ErrorKind::WrongArgCount });
         }
         self.check_each_arg(args, inputs, hints);
         self.pass_constructors(n, args, inputs);
@@ -4855,8 +4858,32 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         }
                     }
                 } else {
+                    // `#[rustc_splat]`: the tuple parameter is spread into arguments.
+                    let mut inputs = inputs;
+                    let splat = match tcx.kind(s) {
+                        TyKind::FnDef(d, _) => tcx.fn_sig[d.0 as usize].and_then(|x| tcx.sig_of(x).splat),
+                        _ => None,
+                    };
+                    // (A tuple not yet known is as long as the call is.)
+                    if let Some(i) = splat
+                        && let Some(&t) = inputs.get(i as usize)
+                        && self.infer.var_kind(self.infer.shallow(t)) == Some(VarKind::General)
+                    {
+                        let fresh: Vec<Ty> = (0..args.len().saturating_sub(inputs.len() - 1)).map(|_| self.infer.fresh()).collect();
+                        let tup = self.mk(TyKind::Tuple(tcx.list(fresh)));
+                        self.infer.unify(t, tup);
+                    }
+                    if let Some(i) = splat
+                        && let Some(&t) = inputs.get(i as usize)
+                        && let TyKind::Tuple(l) = tcx.kind(self.infer.shallow(t))
+                    {
+                        let elems = tcx.tys(l);
+                        inputs.splice(i as usize..=i as usize, elems);
+                        self.splatted = true;
+                    }
                     let hints = self.argument_hints(&inputs, output, expect);
                     self.check_args_hinted(n, &args, &inputs, hints.as_deref());
+                    self.splatted = false;
                 }
                 output
             }

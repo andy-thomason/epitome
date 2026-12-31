@@ -230,7 +230,7 @@ impl<'s> Walk<'_, 's> {
                         }
                         // (Not on a type, a parameter, `Self`, an earlier segment, or the trait of `<T as Trait<..>>`.)
                         let typed = matches!(res, Some(Res::Def(_) | Res::PrimTy(_) | Res::Generic(_) | Res::SelfTy(..) | Res::Partial(..)));
-                        if !bound && !trait_ && typed || self.parent(1) == Some(Kind::ImplTrait) || !last || self.parent(2) == Some(Kind::QSelf) && trait_ {
+                        if !bound && !trait_ && typed || self.parent(1) == Some(Kind::ImplTrait) || self.parent(1) == Some(Kind::PathType) && self.parent(2) == Some(Kind::ImplTrait) || !last || self.parent(2) == Some(Kind::QSelf) && trait_ {
                             self.report(a, ErrorKind::ConstraintHere);
                             // (`<T as Trait<A = X>>::A` is said three times.)
                             if self.parent(2) == Some(Kind::QSelf) && trait_ && last {

@@ -31,6 +31,7 @@ pub(super) fn collect<'s>(session: &Session, crates: &[ParsedCrate<'s>]) -> Reso
             let lib = crate::sysroot::rust_src();
             crates.iter().map(|c| !(lib.as_ref().is_some_and(|l| c.dir.starts_with(l)) || { let d = c.dir.to_string_lossy(); d.contains("/rustlib/src/") || d.contains("/library/") })).collect()
         },
+        crate_proc_macro_names: crates.iter().map(|c| c.proc_macro_names.clone()).collect(),
         crate_proc_macros: crates.iter().map(|c| c.proc_macros.iter().map(|p| p.0.clone()).collect()).collect(),
         editions: crates.iter().map(|c| c.edition).collect(),
         preludes: vec![None; crates.len()],

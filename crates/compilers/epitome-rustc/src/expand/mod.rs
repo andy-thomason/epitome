@@ -396,6 +396,7 @@ impl Session {
                 }
                 list.extend(cache[lib].iter().map(|(n, k)| (*n, lib.clone(), *k)));
             }
+            c.proc_macro_names = list.iter().map(|x| x.0.to_string()).collect();
             out.push(list);
         }
         out

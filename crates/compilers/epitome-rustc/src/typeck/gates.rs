@@ -524,6 +524,16 @@ impl Walk<'_, '_> {
             let d = self.session.diagnostic_at(ast, n, self.k, ErrorKind::Unstable);
             self.out.push(d);
         }
+        // An attribute on a block's tail expression.
+        if kind == Kind::Block
+            && !self.enabled.contains("stmt_expr_attributes")
+            && let Some(&last) = ast.children(n).last()
+            && ast.kind(last) == Kind::AttrExpr
+            && ast.is_original(last)
+        {
+            let d = self.session.diagnostic_at(ast, last, self.k, ErrorKind::Unstable);
+            self.out.push(d);
+        }
         // An attribute on an expression in an array length, a match arm's
         // body or a `let`'s value.
         if kind == Kind::AttrExpr && matches!(parent, Kind::ArrayType | Kind::MatchArm | Kind::LetStmt) && ast.is_original(n) && !self.enabled.contains("stmt_expr_attributes") {

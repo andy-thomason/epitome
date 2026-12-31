@@ -195,6 +195,8 @@ pub struct Resolver<'s> {
     /// The names of each crate's proc-macro libraries
     /// (`CrateRoot::proc_macro`), which are not crates of the session.
     pub crate_proc_macros: Vec<Vec<String>>,
+    /// The macros those libraries define, by crate (empty until listed).
+    pub crate_proc_macro_names: Vec<Vec<String>>,
     pub editions: Vec<Edition>,
     /// Each crate's std prelude module, if it has one.
     pub preludes: Vec<Option<ModId>>,

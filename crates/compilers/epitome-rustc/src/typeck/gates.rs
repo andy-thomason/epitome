@@ -165,7 +165,7 @@ fn syntax(ast: &Ast, n: NodeId, parent: Kind, constant: bool, need: &mut Vec<&'s
                         want("reborrow");
                     }
                 }
-                n if n.starts_with("rustc_") && !matches!(n, "rustc_on_unimplemented") && parent != Kind::Mod => want("rustc_attrs"),
+                n if n.starts_with("rustc_") && !matches!(n, "rustc_on_unimplemented" | "rustc_splat") && parent != Kind::Mod => want("rustc_attrs"),
                 _ if name.contains("contracts::") => want("contracts"),
                 _ => {}
             }

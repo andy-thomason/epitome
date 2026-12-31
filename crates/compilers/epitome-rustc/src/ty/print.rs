@@ -216,6 +216,7 @@ impl TyCtxt<'_> {
             Const::Infer(v) => {
                 let _ = write!(out, "?{v}");
             }
+            Const::Lit(_) => out.push_str("{value}"),
             Const::Error => out.push_str("{error}"),
         }
     }

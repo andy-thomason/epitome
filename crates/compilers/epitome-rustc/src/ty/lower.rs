@@ -284,6 +284,7 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
             Kind::Paren | Kind::Binary if let Some(v) = self.fold(e) => Const::Value(v),
             // `size_of::<T>()` (`mem::size_of`, the intrinsic).
             Kind::Call if let Some(t) = self.size_of_arg(e) => Const::SizeOf(t),
+            _ if let Some(h) = literal_hash(&ast.text(e)) => Const::Lit(h),
             _ => Const::Expr(self.k, self.file, e),
         };
         self.tcx.konst(c)
@@ -1206,4 +1207,38 @@ fn match_ty(tcx: &TyCtxt, pattern: Ty, actual: Ty, params: &[ParamId], args: &mu
         (_, TyKind::Infer(_) | TyKind::Opaque(..)) => true,
         _ => pattern == actual,
     }
+}
+
+/// A hash of an aggregate of literals (`[3]`, `(1, true)`, `Foo { x: 1 }`),
+/// its text without spaces, where it names no constant.
+fn literal_hash(text: &str) -> Option<u64> {
+    let t = text.trim();
+    if !(t.starts_with('[') || t.starts_with('(') || t.starts_with(|c: char| c.is_ascii_uppercase()) || t.starts_with('&')) {
+        return None;
+    }
+    let b: Vec<char> = t.chars().filter(|c| !c.is_whitespace()).collect();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c.is_ascii_alphabetic() || c == '_' {
+            let st = i;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == '_') {
+                i += 1;
+            }
+            let w: String = b[st..i].iter().collect();
+            let digits_suffix = st > 0 && b[st - 1].is_ascii_digit();
+            if !(digits_suffix || w == "true" || w == "false" || i < b.len() && matches!(b[i], '{' | '(' | ':') && b[i..].get(1) != Some(&':')) {
+                return None;
+            }
+            continue;
+        }
+        if !(c.is_ascii_digit() || "[](){},;:&-".contains(c)) {
+            return None;
+        }
+        i += 1;
+    }
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    b.hash(&mut h);
+    Some(h.finish())
 }

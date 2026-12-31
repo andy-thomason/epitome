@@ -1399,4 +1399,30 @@ pub fn quiet_ambiguity(session: &Session, crates: &[ParsedCrate<'_>], only: &[u3
     diags.retain(|d| d.code != E0220 || !barred.contains(&(d.krate, d.file.clone(), d.line)));
     let bare: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.code == E0782).map(|d| (d.krate, d.file.clone(), d.line)).collect();
     diags.retain(|d| d.code != E0225 || !bare.contains(&(d.krate, d.file.clone(), d.line)));
+    // A `dyn` of a trait that is not dyn compatible (E0038) is an error type
+    // for the rest of the item it is written in: the bounds and mismatches
+    // of what is made of it are not said.
+    let mut tainted: Vec<(u32, String, usize, usize)> = Vec::new();
+    for d in diags.iter().filter(|d| d.code == E0038) {
+        let Ok(text) = std::fs::read_to_string(&d.file) else { continue };
+        let lines: Vec<&str> = text.lines().collect();
+        // (An `impl dyn Trait` is the one that is checked: what is said in it stays.)
+        if diags.iter().any(|o| o.code == E0038 && o.file == d.file && lines.get(o.line.saturating_sub(1)).is_some_and(|l| l.trim_start().starts_with("impl"))) {
+            continue;
+        }
+        let end = (d.line..lines.len()).find(|&i| lines[i].starts_with('}')).map_or(lines.len(), |i| i + 1);
+        tainted.push((d.krate, d.file.clone(), d.line, end));
+    }
+    diags.retain(|d| {
+        d.kind != ErrorKind::TraitNotImplemented || !tainted.iter().any(|t| t.0 == d.krate && t.1 == d.file && d.line > t.2 && d.line <= t.3)
+    });
+    // An import that is not found is no path whose feature gate is checked.
+    let lost_import: FastSet<(u32, String, usize)> = diags.iter().filter(|d| matches!(d.code, E0432 | E0433)).map(|d| (d.krate, d.file.clone(), d.line)).collect();
+    diags.retain(|d| d.code != E0658 || !lost_import.contains(&(d.krate, d.file.clone(), d.line)));
+    // A type with an undeclared lifetime is an error type wherever it is used.
+    let lost_lifetime: FastSet<(u32, String)> = diags.iter().filter(|d| d.code == E0261).map(|d| (d.krate, d.file.clone())).collect();
+    diags.retain(|d| d.kind != ErrorKind::TraitNotImplemented || !lost_lifetime.contains(&(d.krate, d.file.clone())));
+    // Overlapping impls (E0119) leave their methods uncompared with the trait.
+    let overlap2: FastSet<(u32, String)> = diags.iter().filter(|d| d.code == E0119).map(|d| (d.krate, d.file.clone())).collect();
+    diags.retain(|d| d.code != E0195 || !overlap2.contains(&(d.krate, d.file.clone())));
 }

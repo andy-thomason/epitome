@@ -475,6 +475,14 @@ impl FnCtxt<'_, '_> {
         if tcx.lang.get("transmute_trait") == Some(&tr) {
             return self.transmute_fails(t, targs);
         }
+        // An impl whose header has an error (`impl B for &Missing`) stands
+        // for what was meant, which is not known: nothing is judged unmet
+        // against its trait (an error type fits every type).
+        if tcx.sig_errors > 0
+            && tcx.impls.iter().any(|i| self.r.defs[i.def.0 as usize].krate == self.k && i.trait_ref.as_ref().is_some_and(|x| x.def == tr) && !i.negative && (tcx.has_error(i.self_ty) || tcx.tys(i.trait_ref.as_ref().unwrap().args).iter().any(|&a| tcx.has_error(a))))
+        {
+            return false;
+        }
         // A trait alias holds if what it stands for does.
         if self.r.defs[tr.0 as usize].kind == DefKind::TraitAlias {
             let params = tcx.all_params(tr);

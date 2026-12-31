@@ -99,6 +99,29 @@
 //! - `--std`: load `std` and the crates it is built from (from the
 //!   toolchain's rust-src, as `sysroot::std_crates` lists them) before
 //!   the crates given, with the feature and environment they expect.
+//! - `--batch LIST [FILE.rs...] [--std] [--typeck|--borrowck] [--edition N]
+//!   [--expect] [--verbose] [--jobs N] [--timeout SECS]`: type check (and
+//!   with both `--typeck` and `--borrowck`, borrow check; `--borrowck`
+//!   alone checks only borrows; `--typeck` is the default) many test files
+//!   in as few processes as possible, loading `std` once for each, and
+//!   print a line per test, in order: `path: ok`, or `path: E0277@12
+//!   E0308@20` (codes with lines, sorted). `LIST` is a file of paths, one
+//!   a line (`file.rs#rev` for one revision of a test with
+//!   `//@ revisions`; `#` starts a comment line; `-` reads stdin), or a
+//!   `.rs` file itself, and any number of them may follow. Each test is its
+//!   own crate, seeing only `std` and its own `//@ aux-build` crates; its
+//!   edition and `--cfg` come from its `//@` headers (`--edition`, default
+//!   2015 as for rustc's tests, is for those that name none). `--verbose` prints each diagnostic indented below the line.
+//!   `--expect` compares with what the test's `.stderr` expects, by set of
+//!   codes as `tests/ui_check_pass.rs` does, and prints `path: PASS [..]`
+//!   or `path: FAIL (missing E0308; extra E0599) [..]`. Other lines are
+//!   `IGNORED` (`//@ ignore-*`), `SKIP (why)` (needs what the batch cannot
+//!   give), `ERROR`. The tests run in `--jobs` child processes (default a
+//!   quarter of the hardware threads); a child that crashes or runs longer
+//!   than `--timeout` (60 s and 0.2 s a test) is run again in halves, so
+//!   the test at fault alone gets `path: CRASH (..)` or `path: TIMEOUT`
+//!   (and the exit code is 1). The library is `EPITOME_RUST_LIBRARY`, or
+//!   `EPITOME_RUST/library`, or the toolchain's rust-src.
 //! - `--dump-layout`: the layout of every non-generic struct, enum, union
 //!   and type alias of the last crate given.
 //! - `--parse-tree dir`: parse every `.rs` file under `dir` (each on its
@@ -119,7 +142,13 @@ use epitome_rustc::source::Source;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod batch_cli;
+
 fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if batch_cli::wanted(&args) {
+        return batch_cli::main(args);
+    }
     let mut edition = Edition::default();
     let mut options = Options::default();
     let (mut dump, mut sexp, mut tokens, mut print, mut roundtrip) = (false, false, false, false, false);

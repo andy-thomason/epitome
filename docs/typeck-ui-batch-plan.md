@@ -21,6 +21,12 @@ when the suite runs after it), not the editing. So work in rounds:
    cluster of todo tests (a shell loop over the todo lines) and write down,
    per test, the line rustc expects (`.stderr` next to it) against what
    Epitome says. Group by cause. Nothing is rebuilt in this step.
+   Better, one process for the whole cluster: `target/debug/epitome-rustc
+   --batch list.txt --std --typeck --expect` (a path a line, `file.rs#rev`
+   for a revision) loads `std` once and prints `path: E0308@12 ...`, or
+   `PASS` / `FAIL (missing ..; extra ..)` with `--expect`; 647 todo tests
+   take about 75 s, 50 tests 1.7 s against 83 s one by one. A test that
+   crashes or hangs is found by halving and printed as `CRASH` / `TIMEOUT`.
 2. **Pick 5 to 10 independent fixes** that touch different functions or files
    (so they do not interact), most tests per fix first.
 3. **Implement them all, then build once.**

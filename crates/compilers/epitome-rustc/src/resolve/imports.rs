@@ -39,7 +39,12 @@ pub(super) fn resolve_imports(r: &mut Resolver) {
         // own, which it may re-export.)
         let via_crate = imp.path.len() == 2
             && first.is_some_and(|first| r.crate_index.get(*first).is_some_and(|&k| !r.crate_proc_macros[k].is_empty()));
-        !builtin && !via_crate && !first.is_some_and(|first| r.crate_proc_macros[imp.krate as usize].iter().any(|p| p == first))
+        // (Unless the libraries' macros are known and the imported name is none of them.)
+        let last = imp.path.last().copied();
+        let known = |k: usize| !r.crate_proc_macro_names[k].is_empty() && !matches!(imp.kind, ImportKind::Glob) && !last.is_some_and(|l| r.crate_proc_macro_names[k].iter().any(|n| n == l));
+        let via_crate = via_crate && !first.is_some_and(|first| r.crate_index.get(*first).is_some_and(|&k| known(k)));
+        let own = first.is_some_and(|first| r.crate_proc_macros[imp.krate as usize].iter().any(|p| p == first)) && !(imp.path.len() == 2 && known(imp.krate as usize));
+        !builtin && !via_crate && !own
     });
     r.failed_imports = pending;
     find_preludes(r);

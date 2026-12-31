@@ -115,6 +115,8 @@ pub struct MacroDef<'s> {
     /// `#[rustc_macro_transparency = "transparent"]`: its `$crate` is the
     /// call site's crate.
     pub transparent: bool,
+    /// `#[unstable(feature = "x")]`: the feature a call needs.
+    pub unstable: Option<String>,
     pub kind: MacroKind<'s>,
 }
 
@@ -195,6 +197,25 @@ impl Session {
             let resolver = crate::resolve::module_tree(self, crates);
             let lookups = Lookups::default();
             let editions: Vec<Edition> = crates.iter().map(|c| c.edition).collect();
+            // Per crate: the features it enables (`None` for the library's own crates).
+            let features: Vec<Option<Vec<String>>> = crates
+                .iter()
+                .map(|c| {
+                    if matches!(c.name.as_str(), "core" | "alloc" | "std" | "proc_macro" | "test" | "panic_unwind" | "panic_abort" | "unwind") {
+                        return None;
+                    }
+                    let mut v = Vec::new();
+                    if let Some(file) = c.files.first() {
+                        let ast = &file.ast;
+                        for &a in ast.children(ast.root) {
+                            if ast.kind(a) == Kind::InnerAttribute && ast.child(a, Kind::Path).is_some_and(|p| ast.text(p) == "feature") {
+                                v.extend(ast.tokens_of(a).iter().map(|t| t.0.to_string()));
+                            }
+                        }
+                    }
+                    Some(v)
+                })
+                .collect();
             let names: Vec<String> = crates.iter().map(|c| c.name.clone()).collect();
             let dirs: Vec<std::path::PathBuf> = crates.iter().map(|c| c.dir.clone()).collect();
             let jobs: Vec<(usize, usize, &mut ParsedFile<'s>)> = crates
@@ -217,6 +238,7 @@ impl Session {
                     crate_name: &names[k],
                     edition: editions[k],
                     editions: &editions,
+                    features: &features,
                     result: FileResult::default(),
                 };
                 x.expand_file(file);
@@ -353,6 +375,7 @@ impl<'s> Macros<'s> {
                     exported: false,
                     item: true,
                     transparent: false,
+                    unstable: None,
                     kind: MacroKind::Proc(lib.clone(), *kind),
                 });
                 self.by_name[k].entry(name).or_default().push(i);
@@ -402,6 +425,7 @@ impl Session {
                 }
                 list.extend(cache[lib].iter().map(|(n, k)| (*n, lib.clone(), *k)));
             }
+            c.proc_macro_names = list.iter().map(|d| d.0.to_string()).collect();
             out.push(list);
         }
         out
@@ -512,6 +536,12 @@ fn collect_defs<'s>(
                     item,
                     transparent: crate::session::attribute_value(ast, k, "rustc_macro_transparency")
                         .is_some_and(|v| v == "transparent"),
+                    unstable: ast
+                        .children(k)
+                        .iter()
+                        .copied()
+                        .find(|&a| ast.kind(a) == Kind::Attribute && ast.child(a, Kind::Path).is_some_and(|p| ast.text_is(p, "unstable")))
+                        .and_then(|a| ast.tokens_of(a).iter().map(|t| t.0).skip_while(|&w| w != "feature").nth(2).map(|w| w.trim_matches('"').to_string())),
                     kind,
                 });
             }
@@ -596,6 +626,8 @@ struct Expander<'x, 's> {
     edition: Edition,
     /// Every crate's edition, for what other crates' macros write.
     editions: &'x [Edition],
+    /// Every crate's enabled features (`None`: the library's own).
+    features: &'x [Option<Vec<String>>],
     result: FileResult<'s>,
 }
 
@@ -788,6 +820,15 @@ impl<'x, 's> Expander<'x, 's> {
         pos.extend(node_pos(ast, call));
         let module = scope;
         let def = self.resolve(&segs, root, &pos, module);
+        // A macro marked `#[unstable]`, called (as written) without its feature.
+        if let Some(d) = def
+            && let Some(feature) = &self.macros.defs[d].unstable
+            && ast.is_original(call)
+            && self.features[self.krate].as_ref().is_some_and(|f| !f.iter().any(|w| w.trim_matches('"') == feature))
+        {
+            let at = ast.token(path).0;
+            self.result.emitted.push(Error::new(at, ErrorKind::Unstable));
+        }
         let input: Vec<Token<'s>> = self.desugar_docs(inner(ast, tt));
         let call_tok = ast.node(call).first as usize;
         let eof = ast.tokens_of(tt).last().map_or(Token(""), |t| Token(&t.0[..0]));
@@ -1045,6 +1086,15 @@ impl<'x, 's> Expander<'x, 's> {
             let found = self.resolve(&segs, None, &[u32::MAX], &[]);
             self.segs = segs;
             let Some(d) = found else { continue };
+            // A `macro_rules!` attribute of another crate needs `macro_attr` here.
+            if matches!(self.macros.defs[d].kind, MacroKind::Rules(_))
+                && self.macros.defs[d].krate != self.krate
+                && self.features[self.macros.defs[d].krate].is_some()
+                && file.ast.is_original(a)
+                && self.features[self.krate].as_ref().is_some_and(|f| !f.iter().any(|w| *w == "macro_attr"))
+            {
+                self.result.emitted.push(Error::new(file.ast.token(a).0, ErrorKind::Unstable));
+            }
             let MacroKind::Proc(lib, crate::proc_macro::ProcMacroKind::Attr) = &self.macros.defs[d].kind else {
                 continue;
             };

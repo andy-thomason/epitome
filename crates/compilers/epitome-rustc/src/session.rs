@@ -178,6 +178,8 @@ pub struct ParsedCrate<'s> {
     /// The root file's directory, the current directory for proc macros.
     pub dir: PathBuf,
     pub proc_macros: Vec<(String, PathBuf)>,
+    /// The names of the macros those libraries define, once listed.
+    pub proc_macro_names: Vec<String>,
     pub files: Vec<ParsedFile<'s>>,
     /// Every error found, by file.
     pub errors: Vec<Error<'s>>,
@@ -375,6 +377,7 @@ impl Session {
                 follow_modules: r.follow_modules,
                 dir: r.root.parent().map_or_else(PathBuf::new, Path::to_path_buf),
                 proc_macros: r.proc_macros.clone(),
+                proc_macro_names: Vec::new(),
                 files: Vec::new(),
                 errors: Vec::new(),
                 loaded: FastSet::default(),

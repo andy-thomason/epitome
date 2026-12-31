@@ -977,7 +977,9 @@ pub fn run_files(library: &Path, specs: &[String], o: &BatchOptions) -> Vec<Stri
         for (j, &ti) in group.iter().enumerate() {
             let t = &tests[ti];
             let k = c.first + j;
-            let mut found: Vec<(String, usize)> = diags.iter().filter(|d| d.krate as usize == k).map(|d| (d.code.to_string(), d.line)).collect();
+            // (A check-pass test whose flags stop rustc early, `-Zunpretty=expanded`, is not checked further.)
+            let reached = o.want != Want::Pass || Stage::of(&t.cfg) == Stage::Check;
+            let mut found: Vec<(String, usize)> = diags.iter().filter(|d| reached && d.krate as usize == k).map(|d| (d.code.to_string(), d.line)).collect();
             found.sort();
             let mut notes: Vec<String> = Vec::new();
             let flat = |s: String| s.split_whitespace().collect::<Vec<_>>().join("_");

@@ -33,6 +33,30 @@ impl Session {
         lines
     }
 
+    /// The files with a `reuse Tr::*` in an inherent impl, which defines functions
+    /// the resolver does not list (so a call of one is not missed).
+    pub fn glob_reuse_files(&self, crates: &[ParsedCrate<'_>], only: &[u32]) -> FastSet<(u32, String)> {
+        let mut out = FastSet::default();
+        for &k in only {
+            for file in &crates[k as usize].files {
+                let ast = &file.ast;
+                let mut stack = vec![ast.root];
+                while let Some(n) = stack.pop() {
+                    stack.extend_from_slice(ast.children(n));
+                    if ast.kind(n) != Kind::Delegation || !ast.children(n).iter().any(|&c| ast.kind(c) == Kind::UseGlob) {
+                        continue;
+                    }
+                    if let Some(a) = ast.tokens_of(n).first()
+                        && let Some(x) = self.sources.find(a.0).map(|s| s.locate(a.0))
+                    {
+                        out.insert((k, x.name));
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// The line spans of the functions written in each file of crates `only`
     /// (an error in another function does not spoil a body's inference).
     pub fn fn_spans(&self, crates: &[ParsedCrate<'_>], only: &[u32]) -> FastMap<(u32, String), Vec<(usize, usize)>> {

@@ -5843,6 +5843,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
         if !matches!(self.res(path), Some(Res::Def(_))) && ast.child(path, Kind::QSelf).is_none() {
             // (The block is still the body of the function, of `fn()`.)
             if let Some(b) = block {
+                // (Of a target not found, the block's `self` is not known.)
+                self.types.insert(deleg, tcx.error());
                 self.delegated_block(b, None, mark);
             }
             return;
@@ -5921,11 +5923,15 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
         let (Some(b), Some(&first)) = (block, inputs.first()) else { return };
         let want = self.norm(first);
-        let Some(got) = self.delegated_block(b, Some(want), mark) else { return };
         let def = &self.r.defs[d.0 as usize];
         let target = self.env.ast(def.krate, def.file);
         let method = def.kind == DefKind::AssocFn
             && target.child(def.node, Kind::Params).is_some_and(|p| target.child(p, Kind::SelfParam).is_some());
+        // (Of a target without a `self`, the block's `self` is the first parameter, as it is.)
+        if !method {
+            self.types.insert(deleg, want);
+        }
+        let Some(got) = self.delegated_block(b, Some(want), mark) else { return };
         let g = self.infer.shallow(got);
         if method
             && qself.is_none()

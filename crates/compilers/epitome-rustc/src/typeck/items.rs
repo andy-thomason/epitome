@@ -228,9 +228,18 @@ impl<'s> Check<'_, 's> {
             },
             _ => return,
         };
+        // A variant: the arguments are the enum's, written on either segment.
+        let (d, variant) = match self.r.defs[d.0 as usize].kind {
+            DefKind::Variant if !in_type => match self.r.defs[d.0 as usize].parent.and_then(|m| self.r.modules[m.0 as usize].def) {
+                Some(e) if self.r.defs[e.0 as usize].kind == DefKind::Enum => (e, true),
+                _ => return,
+            },
+            _ => (d, false),
+        };
         let Some(c) = self.counts(d) else { return };
         let assoc = self.r.defs[d.0 as usize].kind == DefKind::AssocType;
         let Some(&last) = segments.len().checked_sub(left + 1).and_then(|i| segments.get(i)) else { return };
+        let last = if variant && ast.child(last, Kind::GenericArgs).is_none() && segments.len() >= 2 { segments[segments.len() - 2] } else { last };
         if ast.child(last, Kind::FnSugar).is_some() {
             // `Trait(A) -> B` is for the `Fn` traits only.
             let def = &self.r.defs[d.0 as usize];

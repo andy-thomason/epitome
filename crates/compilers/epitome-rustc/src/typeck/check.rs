@@ -3589,7 +3589,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 };
                 // A method of a raw pointer to what is not known yet (2018 on).
                 if let TyKind::Ptr(_, x) = tcx.kind(r)
-                    && self.infer.var_kind(self.infer.shallow(x)) == Some(VarKind::General)
+                    && self.infer.var_kind(self.infer.shallow(x)).is_some()
                     && self.env.crates[self.k as usize].edition >= crate::lexer::Edition::E2018
                 {
                     for &a in &args {

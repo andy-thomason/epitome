@@ -65,6 +65,19 @@ pub(super) fn collect<'s>(crates: &[ParsedCrate<'s>], r: &Resolver<'s>) -> TyCtx
     for &d in &defs {
         let ds = defaults(&tcx, &env, d);
         tcx.generics[d.0 as usize].defaults = ds;
+        let own = tcx.generics[d.0 as usize].own.clone();
+        for p in own {
+            if !tcx.params[p.0 as usize].is_const {
+                continue;
+            }
+            let at = tcx.params[p.0 as usize].at;
+            let ast = env.ast(at.0, at.1);
+            if let Some(&tn) = ast.children(at.2).iter().find(|&&c| is_type(ast.kind(c))) {
+                let mut l = Lower { tcx: &tcx, env: &env, expanding: FastSet::default(), impl_self: None, holes: false, k: at.0, file: at.1, owner: d, failed: false };
+                let t = l.ty(tn);
+                tcx.const_param_ty.insert(p, t);
+            }
+        }
     }
     for &d in &defs {
         if r.defs[d.0 as usize].kind == DefKind::Impl {

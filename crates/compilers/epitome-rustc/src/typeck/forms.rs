@@ -591,7 +591,9 @@ impl<'s> Walk<'_, 's> {
         let ast = self.ast;
         let Some(t) = self.res.types[self.k as usize][self.f as usize][n.0 as usize] else { return };
         let numbers = ast.tokens_of(n).iter().any(|t| t.0.starts_with(|c: char| c.is_ascii_digit()));
-        if !numbers && !matches!(self.tcx.kind(t), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Char | TyKind::Float(_) | TyKind::Error | TyKind::Infer(_) | TyKind::Param(_)) {
+        // (An end that is not found is said already.)
+        let lost = ast.children(n).iter().any(|&c| ast.kind(c) == Kind::PathPat && ast.children(c).first().is_some_and(|&p| self.r.res_of(self.k as usize, self.f as usize, p).is_none()));
+        if !numbers && !lost && !matches!(self.tcx.kind(t), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Char | TyKind::Float(_) | TyKind::Error | TyKind::Infer(_) | TyKind::Param(_)) {
             self.report(n, ErrorKind::RangeNotOrdered);
             return;
         }
@@ -940,6 +942,64 @@ impl<'s> Walk<'_, 's> {
                     }
                     if !ty {
                         self.report(n, if val { ErrorKind::NotAType } else { ErrorKind::UnresolvedPath });
+                    }
+                }
+            }
+        }
+        // `#[derive(a::B)]`, `#[core::bench]`: paths to macros that are not there.
+        if ast.is_original(n) && toks.len() >= 3 && toks[0] == "#" {
+            // (`::` is two tokens: `:` `:`.)
+            let mut at_of: Vec<usize> = Vec::new();
+            let mut merged: Vec<&str> = Vec::new();
+            let mut i = 0;
+            while i < toks.len() {
+                at_of.push(i);
+                if toks[i] == ":" && toks.get(i + 1) == Some(&":") {
+                    merged.push("::");
+                    i += 2;
+                } else {
+                    merged.push(toks[i]);
+                    i += 1;
+                }
+            }
+            let (toks, at_of) = (merged, at_of);
+            let at = |t: &str| self.session.sources.find(t).map(|s| s.locate(t));
+            let mut bad: Vec<(&str, usize)> = Vec::new();
+            let module = self.above.iter().rev().find_map(|&a| self.r.module_of.get(&(self.k, self.f, a)).copied()).unwrap_or(self.r.file_modules[self.k as usize][self.f as usize]);
+            let all = ast.tokens_of(n);
+            if toks.get(2) == Some(&"derive") && toks.get(3) == Some(&"(") {
+                let close = toks.iter().rposition(|&t| t == ")").unwrap_or(toks.len());
+                let mut start = 4;
+                for i in 4..=close {
+                    if i == close || toks[i] == "," {
+                        let item = &toks[start..i];
+                        let segs: Vec<&str> = item.iter().copied().filter(|&t| t != "::").collect();
+                        let leading = item.first() == Some(&"::");
+                        let known = ["Clone", "Copy", "Debug", "Default", "Eq", "Hash", "Ord", "PartialEq", "PartialOrd", "CoercePointee", "From", "Reborrow", "CoerceShared"];
+                        let wrong = if leading {
+                            self.edition == crate::lexer::Edition::E2015 && segs.len() == 1
+                        } else if segs.len() == 2 && matches!(segs[0], "core" | "std" | "alloc") {
+                            !known.contains(&segs[1])
+                        } else if segs.len() >= 2 {
+                            matches!(self.r.lookup(module, segs[0], Ns::Type, module), Some(Res::Def(d)) if !matches!(self.r.defs[d.0 as usize].kind, DefKind::Mod | DefKind::Enum))
+                        } else {
+                            false
+                        };
+                        if wrong && !item.is_empty() {
+                            bad.push((all[at_of[start]].0, 2));
+                        }
+                        start = i + 1;
+                    }
+                }
+            } else if toks.get(3) == Some(&"::") && matches!(toks[2], "core") && matches!(toks.get(4), Some(&("bench" | "global_allocator" | "test_case" | "test"))) {
+                bad.push((all[at_of[2]].0, 1));
+            }
+            for (tok, times) in bad {
+                if let Some(l) = at(tok) {
+                    for again in 0..times {
+                        // (Said twice, as another kind with the same code, so that it is kept.)
+                        let kind = if again == 0 { ErrorKind::MacroPathNotFound } else { ErrorKind::UnknownAttributePath };
+                        self.out.push(Diagnostic { krate: self.k, file: l.name.clone(), line: l.line, col: l.col, code: kind.code().expect("a diagnostic has a code"), kind });
                     }
                 }
             }

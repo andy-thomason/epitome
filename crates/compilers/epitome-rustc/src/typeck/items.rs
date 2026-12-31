@@ -228,15 +228,37 @@ impl<'s> Check<'_, 's> {
             },
             _ => return,
         };
+        // A variant: the arguments are the enum's, written on either segment.
+        let (d, variant) = match self.r.defs[d.0 as usize].kind {
+            DefKind::Variant if !in_type => match self.r.defs[d.0 as usize].parent.and_then(|m| self.r.modules[m.0 as usize].def) {
+                Some(e) if self.r.defs[e.0 as usize].kind == DefKind::Enum => (e, true),
+                _ => return,
+            },
+            _ => (d, false),
+        };
         let Some(c) = self.counts(d) else { return };
         let assoc = self.r.defs[d.0 as usize].kind == DefKind::AssocType;
         let Some(&last) = segments.len().checked_sub(left + 1).and_then(|i| segments.get(i)) else { return };
+        let last = if variant && ast.child(last, Kind::GenericArgs).is_none() && segments.len() >= 2 { segments[segments.len() - 2] } else { last };
         if ast.child(last, Kind::FnSugar).is_some() {
             // `Trait(A) -> B` is for the `Fn` traits only.
             let def = &self.r.defs[d.0 as usize];
             if def.kind == DefKind::Trait && !matches!(def.name, "Fn" | "FnMut" | "FnOnce" | "AsyncFn" | "AsyncFnMut" | "AsyncFnOnce") {
-                self.report(path, ErrorKind::GenericCount);
-                self.report(path, ErrorKind::AssocTypeNotFound);
+                // (Without `unboxed_closures` it is a gate's to say.)
+                let enabled = self.crates[self.k as usize].files.first().is_some_and(|file| {
+                    let fa = &file.ast;
+                    fa.children(fa.root).iter().any(|&x| fa.kind(x) == Kind::InnerAttribute && fa.tokens_of(x).iter().any(|w| w.0 == "unboxed_closures"))
+                });
+                if enabled {
+                    let tast = &self.crates[def.krate as usize].files[def.file as usize].ast;
+                    let output = tast.children(def.node).iter().any(|&c| tast.kind(c) == Kind::TypeAlias && name_of(tast, c).is_some_and(|x| tast.token(x).ident_name() == "Output"));
+                    if c.total < 1 || c.required > 1 {
+                        self.report(path, ErrorKind::GenericCount);
+                    }
+                    if !output {
+                        self.report(path, ErrorKind::AssocTypeNotFound);
+                    }
+                }
             }
             return;
         }
@@ -648,6 +670,23 @@ impl<'s> Check<'_, 's> {
                     };
                     if types(ast, m) + implicit(ast, m) != types(other, t) + implicit(other, t) {
                         self.report(m, ErrorKind::AssocGenericsDiffer);
+                    } else {
+                        // A type parameter where the trait has a constant one (or the other way about).
+                        let sorts = |a: &Ast, n: NodeId| -> Vec<String> {
+                            a.child(n, Kind::Generics).map_or(Vec::new(), |g| {
+                                a.children(g)
+                                    .iter()
+                                    .filter(|&&c| a.kind(c) != Kind::LifetimeParam)
+                                    .map(|&c| if a.kind(c) == Kind::ConstParam { a.tokens_of(c).iter().skip_while(|w| w.0 != ":").map(|w| w.0).collect::<String>() } else { String::new() })
+                                    .collect()
+                            })
+                        };
+                        let asynchronous = |a: &Ast, n: NodeId| a.children(n).iter().any(|&c| a.kind(c) == Kind::Keyword && a.token(c).0 == "async");
+                        // An `async fn` for a method that returns a boxed future.
+                        let plain = !asynchronous(other, t) && !other.tokens_of(t).iter().any(|w| w.0 == "impl");
+                        if sorts(ast, m) != sorts(other, t) || asynchronous(ast, m) && plain {
+                            self.report(m, ErrorKind::MethodTypeDiffers);
+                        }
                     }
                 }
             }
@@ -664,6 +703,17 @@ impl<'s> Check<'_, 's> {
                 (false, _) => ErrorKind::NoTraitType,
             };
             self.report(m, why);
+        }
+        // What `reuse` defines, whether or not it is right: `reuse a::b as c`, `reuse a::b`, `reuse a::*`.
+        for &d in ast.children(imp).iter().filter(|&&d| ast.kind(d) == Kind::Delegation) {
+            let toks: Vec<&str> = ast.tokens_of(d).iter().map(|t| t.0).take_while(|&t| t != "{" && t != ";").collect();
+            if toks.contains(&"*") {
+                for t in theirs.iter().filter(|t| t.1 == Kind::Fn) {
+                    mine_names.push((t.0, Kind::Fn));
+                }
+            } else if let Some(&last) = toks.iter().rev().find(|&&t| t.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_') && t != "reuse" && t != "as") {
+                mine_names.push((last, Kind::Fn));
+            }
         }
         let missing_one = !one_of.is_empty() && !one_of.iter().any(|n| mine.iter().any(|m| m.0 == n.as_str()));
         if missing_one || theirs.iter().any(|t| t.2 && !mine_names.iter().any(|m| same(t.0, m.0) && m.1 == t.1)) {

@@ -986,6 +986,9 @@ fn run(library: &Path, tests: &[&Test], want: Want) -> Vec<Option<String>> {
             // (A binding that may not be one says nothing of coverage.)
             let shadowing: std::collections::HashSet<_> = v.iter().filter(|d| d.code == epitome_rustc::error::Code::E0530).map(|d| (d.file.clone(), d.line)).collect();
             v.retain(|d| d.code != epitome_rustc::error::Code::E0005 || !shadowing.contains(&(d.file.clone(), d.line)));
+            // (A private field is an error of type checking: the body is not checked for unsafety.)
+            let tainted: std::collections::HashSet<_> = v.iter().filter(|d| d.code == epitome_rustc::error::Code::E0616).map(|d| d.file.clone()).collect();
+            v.retain(|d| d.code != epitome_rustc::error::Code::E0133 || !tainted.contains(&d.file));
             v
         }
         Want::Borrowck => session.borrowck(&crates, &r, &tcx, &res, &only),

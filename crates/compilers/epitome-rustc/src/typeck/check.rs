@@ -563,6 +563,9 @@ pub(super) struct FnCtxt<'a, 's> {
     /// Projections waiting for their types to be known: `<args>::assoc`
     /// is the variable.
     pub(super) pending: Vec<(DefId, crate::ty::List, Ty)>,
+    /// The expression being checked: where a projection settled later is blamed.
+    pub(super) cur_expr: Option<NodeId>,
+    pub(super) pending_at: FastMap<Ty, NodeId>,
     /// Trait predicates on a known type whose trait arguments are still
     /// variables (`NonNull<u8>: From<Unique<?T>>`): selecting the impl
     /// once only one matches says what the variables are.
@@ -662,6 +665,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
             negated: Vec::new(),
             pending: Vec::new(),
             pending_traits: Vec::new(),
+            cur_expr: None,
+            pending_at: FastMap::default(),
             scope_cache: FastMap::default(),
         };
         cx.env_predicates();
@@ -2111,6 +2116,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
             && !tcx.has_error(x)
             && !matches!(tcx.kind(x), TyKind::Dyn(_) | TyKind::Param(_) | TyKind::Opaque(..) | TyKind::Projection(..) | TyKind::Closure(..) | TyKind::FnDef(..) | TyKind::Array(..) | TyKind::Slice(_) | TyKind::Str)
             && !super::wf::is_unsized(tcx, &self.env, self.owner, x, 0)
+            || {
+                // (An opaque type with `?Sized` is not sized, which a trait object needs of what it is made from: old solver only.)
+                let (x, y) = (self.infer.shallow(x), self.infer.shallow(y));
+                matches!(tcx.kind(y), TyKind::Dyn(_))
+                    && matches!(tcx.kind(x), TyKind::Opaque(..))
+                    && !self.env.crates[self.k as usize].next_solver
+                    && super::wf::is_unsized(tcx, &self.env, self.owner, x, 0)
+            }
     }
 
     fn may_be_unsized(&self, t: Ty) -> bool {
@@ -3237,7 +3250,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// The type of expression `n`, checked against `expect` where that
     /// helps inference (the caller still coerces).
     pub(super) fn expr(&mut self, n: NodeId, expect: Option<Ty>) -> Ty {
+        let saved = self.cur_expr.replace(n);
         let t = self.expr_inner(n, expect);
+        self.cur_expr = saved;
         self.types.insert(n, t);
         t
     }
@@ -5675,6 +5690,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     // Worked out once something says what `R` is
                     // (`if let Err(()) = try {}`).
                     self.pending.push((o, tcx.list(vec![rs]), out));
+                    if let Some(c) = self.cur_expr { self.pending_at.insert(out, c); }
                 } else {
                     let ro = self.project_or_var(o, &[rs]);
                     self.infer.unify(ro, out);

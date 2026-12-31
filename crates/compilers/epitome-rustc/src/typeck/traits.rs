@@ -302,6 +302,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
         if let Pred::Projection(_, a, l, t) = &pred {
             self.pending.push((*a, *l, *t));
+            if let Some(c) = self.cur_expr { self.pending_at.entry(*t).or_insert(c); }
         }
         self.obligations.push(pred);
     }
@@ -1776,6 +1777,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
         let v = self.infer.fresh();
         self.pending.push((assoc, tcx.list(args.to_vec()), v));
+        if let Some(c) = self.cur_expr { self.pending_at.entry(v).or_insert(c); }
         self.obligations.push(Pred::Projection(args[0], assoc, tcx.list(args.to_vec()), v));
         v
     }
@@ -2075,6 +2077,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let mut i = 0;
         while i < self.pending.len() {
             let (a, l, v) = self.pending[i];
+            let origin = self.pending_at.get(&v).copied();
             let args: Vec<Ty> = tcx.tys(l).into_iter().map(|x| self.infer.shallow(x)).collect();
             // A variable is known only by its obligations (an `impl
             // FnMut` result's, say): not from this one itself.
@@ -2116,7 +2119,21 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     let ntr = self.trait_of(a).map_or(usize::MAX, |tr| tcx.all_params(tr).len());
                     let own_only = ntr < args.len() && !args[..ntr].iter().any(|&x| tcx.has_infer(self.infer.resolve(x)));
                     if rigid && (!tcx.has_infer(p) || own_only) && !tcx.has_error(p) {
-                        self.infer.unify(p, v);
+                        if !self.infer.unify(p, v)
+                            && let Some(at) = origin.or(self.cur_expr)
+                        {
+                            let rv = self.infer.resolve(v);
+                            if !tcx.has_infer(rv) && !tcx.has_error(rv) && !tcx.has_infer(p) && !matches!(tcx.kind(rv), TyKind::Projection(..))
+                                && matches!(tcx.kind(self.infer.shallow(args[0])), TyKind::Param(_))
+                                && self.trait_of(a).is_some_and(|tr| {
+                                    let n = tcx.all_params(tr).len();
+                                    let rest: Vec<Ty> = args[1..n.min(args.len())].to_vec();
+                                    self.select(args[0], tr, &rest, 1).holds()
+                                })
+                            {
+                                self.err(at, crate::error::ErrorKind::MismatchedTypes);
+                            }
+                        }
                         self.pending.swap_remove(i);
                     } else {
                         i += 1;

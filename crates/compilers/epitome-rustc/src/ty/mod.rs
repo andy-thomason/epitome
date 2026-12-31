@@ -336,6 +336,8 @@ pub struct OpaqueDef {
     pub bounds: Vec<TraitRef>,
     /// `impl !Trait`: the traits the hidden type must not have.
     pub neg_bounds: Vec<DefId>,
+    /// `impl Trait + ?Sized`.
+    pub maybe_sized: bool,
 }
 
 /// The types and signatures of a session's crates.

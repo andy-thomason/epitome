@@ -187,6 +187,8 @@ pub struct ParsedCrate<'s> {
     /// Parent links, by position, for files loaded later.
     parent_pos: Vec<Option<(Vec<u32>, NodeId)>>,
     root_features: std::sync::OnceLock<RootFeatures>,
+    /// Whether the crate is checked with the next trait solver (`-Znext-solver`).
+    pub next_solver: bool,
 }
 
 /// The `#![feature(..)]`s of a crate's root that change type checking.
@@ -353,6 +355,7 @@ impl Session {
                 loaded: FastSet::default(),
                 parent_pos: Vec::new(),
                 root_features: Default::default(),
+                next_solver: r.cfg.as_ref().is_some_and(|c| c.is_set("epitome_next_solver")),
             })
             .collect();
         let jobs = roots

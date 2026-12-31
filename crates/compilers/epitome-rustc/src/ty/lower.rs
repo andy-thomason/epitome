@@ -147,7 +147,11 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
             Kind::ImplTraitType => {
                 let bounds = kids.first().map(|&b| self.bounds(b)).unwrap_or_default();
                 let neg_bounds = kids.first().map(|&b| self.neg_bounds(b).into_iter().map(|t| t.def).collect()).unwrap_or_default();
-                let id = self.tcx.new_opaque(OpaqueDef { owner: self.owner, bounds, neg_bounds });
+                let ast = self.ast();
+                let maybe_sized = kids.first().is_some_and(|&b| {
+                    ast.children(b).iter().any(|&tb| ast.kind(tb) == Kind::TraitBound && ast.children(tb).first().is_some_and(|&o| ast.kind(o) == Kind::Op && ast.token(o).0 == "?"))
+                });
+                let id = self.tcx.new_opaque(OpaqueDef { owner: self.owner, bounds, neg_bounds, maybe_sized });
                 self.tcx.mk(TyKind::Opaque(id, self.tcx.identity_args(self.owner)))
             }
             Kind::DynTraitType => {

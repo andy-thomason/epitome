@@ -8,6 +8,10 @@ use super::image::{Alloc, Image, Ref};
 use crate::layout::{Abi, Fields, LayoutCx, Prim, TagEncoding, Variants};
 use crate::ty::{AdtKind, Ty, TyKind};
 
+fn pl_sized(lcx: &LayoutCx, x: Ty) -> bool {
+    lcx.layout_of(x).ok().is_none_or(|l| l.is_sized())
+}
+
 pub(crate) fn validate(lcx: &LayoutCx, img: &Image, t: Ty) -> Option<String> {
     V { lcx, img }.check(0, 0, t, 0)
 }
@@ -22,6 +26,12 @@ fn has_ptr(a: &Alloc, off: u64, size: u64) -> bool {
     a.ptrs.iter().any(|q| q.0 < off + size && q.0 + 8 > off)
 }
 
+/// Some of `size` bytes at `off` were never written.
+fn uninit(a: &Alloc, off: u64, size: u64) -> bool {
+    a.init.get(off as usize..(off + size) as usize).is_some_and(|f| f.iter().any(|&b| !b))
+}
+
+const NOUNINIT: &str = "constructing invalid value: encountered uninitialized memory, but expected an integer";
 const NOINT: &str = "unable to turn pointer into integer";
 
 fn read(a: &Alloc, off: u64, size: u64) -> Option<u128> {
@@ -45,8 +55,16 @@ impl V<'_, '_, '_> {
             return None;
         }
         match tcx.kind(t) {
-            TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) => has_ptr(a, off, l.size).then(|| NOINT.into()),
+            TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) => {
+                if uninit(a, off, l.size) {
+                    return Some(NOUNINIT.into());
+                }
+                has_ptr(a, off, l.size).then(|| NOINT.into())
+            }
             TyKind::Bool => {
+                if uninit(a, off, 1) {
+                    return Some(NOUNINIT.into());
+                }
                 if has_ptr(a, off, 1) {
                     return Some(NOINT.into());
                 }
@@ -54,6 +72,9 @@ impl V<'_, '_, '_> {
                 (v > 1).then(|| format!("constructing invalid value: encountered {v:#x}, but expected a boolean"))
             }
             TyKind::Char => {
+                if uninit(a, off, 4) {
+                    return Some(NOUNINIT.into());
+                }
                 if has_ptr(a, off, 4) {
                     return Some(NOINT.into());
                 }
@@ -62,6 +83,14 @@ impl V<'_, '_, '_> {
             }
             TyKind::Ref(_, x) => {
                 let p = self.ptr();
+                if uninit(a, off, p) {
+                    return Some(NOUNINIT.into());
+                }
+                if !pl_sized(self.lcx, x) {
+                    if let Some(m) = self.meta(a, off + p, x) {
+                        return Some(m);
+                    }
+                }
                 let ptr_at = a.ptrs.iter().find(|q| q.0 == off);
                 let pl = self.lcx.layout_of(x).ok();
                 let (size, align) = pl.as_ref().map_or((0, 1), |p| (p.size, p.align));
@@ -72,7 +101,23 @@ impl V<'_, '_, '_> {
                         if v == 0 {
                             return Some("constructing invalid value: encountered a null reference".into());
                         }
-                        if sized && size == 0 {
+                        let (need, elem_dead) = if sized {
+                            (size, false)
+                        } else {
+                            match tcx.kind(x) {
+                                TyKind::Slice(e) => {
+                                    let el = self.lcx.layout_of(e).ok()?;
+                                    let n = read(a, off + p, p)?;
+                                    ((n as u64).saturating_mul(el.size), el.is_uninhabited() && n > 0)
+                                }
+                                TyKind::Str => (read(a, off + p, p)? as u64, false),
+                                _ => (1, false),
+                            }
+                        };
+                        if elem_dead || (sized && pl.as_ref().is_some_and(|l| l.is_uninhabited())) {
+                            return Some("constructing invalid value: encountered a reference to an uninhabited type".into());
+                        }
+                        if need == 0 {
                             return (v % align as u128 != 0).then(|| "constructing invalid value: encountered an unaligned reference".into());
                         }
                         Some("constructing invalid value: encountered a dangling reference".into())
@@ -115,7 +160,24 @@ impl V<'_, '_, '_> {
                 }
             }
             TyKind::FnPtr(_) => {
-                (a.ptrs.iter().all(|q| q.0 != off) && read(a, off, self.ptr())? == 0).then(|| "constructing invalid value: encountered a null function pointer".into())
+                if uninit(a, off, self.ptr()) {
+                    return Some(NOUNINIT.into());
+                }
+                match a.ptrs.iter().find(|q| q.0 == off) {
+                    Some((_, Ref::Alloc(_), _)) => Some("constructing invalid value: encountered a data pointer, but expected a function pointer".into()),
+                    Some(_) => None,
+                    None => Some("constructing invalid value: encountered a dangling or null function pointer".into()),
+                }
+            }
+            TyKind::Ptr(_, x) => {
+                let p = self.ptr();
+                if uninit(a, off, p) {
+                    return Some(NOUNINIT.into());
+                }
+                if has_ptr(a, off, p) && false {
+                    return None;
+                }
+                if self.lcx.layout_of(x).ok().is_some_and(|l| !l.is_sized()) { self.meta(a, off + p, x) } else { None }
             }
             TyKind::Tuple(ts) => {
                 for (i, e) in tcx.tys(ts).into_iter().enumerate() {
@@ -136,6 +198,15 @@ impl V<'_, '_, '_> {
             }
             TyKind::Pat(..) => self.range(a, off, &l),
             TyKind::Adt(d, args) => {
+                // A box is a reference to what it holds.
+                if tcx.lang.get("owned_box") == Some(&d) {
+                    let inner = *tcx.tys(args).first()?;
+                    let r = tcx.mk(TyKind::Ref(crate::ty::Mutbl::Not, inner));
+                    return self.check(al, off, r, depth);
+                }
+                if matches!(self.lcx.r.defs[d.0 as usize].name, "MaybeDangling" | "MaybeUninit") {
+                    return None;
+                }
                 let adt = tcx.adts.get(&d)?;
                 let params = tcx.all_params(d);
                 let args: Vec<Ty> = tcx.tys(args).into_iter().collect();
@@ -177,8 +248,19 @@ impl V<'_, '_, '_> {
                         }
                         Variants::Multiple { tag, tag_offset, encoding, discriminants, variants } => {
                             let size = tag.size(self.ptr());
+                            if uninit(a, off + tag_offset, size) {
+                                return Some(NOUNINIT.into());
+                            }
                             if has_ptr(a, off + tag_offset, size) {
-                                return Some(NOINT.into());
+                                // (A niche that holds a pointer: the variant with the data.)
+                                let TagEncoding::Niche { untagged, .. } = encoding else { return Some(NOINT.into()) };
+                                let (v, vl) = (*untagged as usize, variants.get(*untagged as usize)?);
+                                for j in 0..adt.variants.get(v)?.fields.len() {
+                                    if let Some(m) = self.check(al, off + vl.offset(j), field(v, j), depth + 1) {
+                                        return Some(m);
+                                    }
+                                }
+                                return None;
                             }
                             let raw = read(a, off + tag_offset, size)?;
                             let mask = if size >= 16 { u128::MAX } else { (1u128 << (size * 8)) - 1 };
@@ -208,6 +290,23 @@ impl V<'_, '_, '_> {
         }
     }
 
+    /// The length or vtable half of a pointer to something unsized.
+    fn meta(&self, a: &Alloc, off: u64, x: Ty) -> Option<String> {
+        let p = self.ptr();
+        if uninit(a, off, p) {
+            return Some(NOUNINIT.into());
+        }
+        let at = a.ptrs.iter().find(|q| q.0 == off);
+        match self.lcx.tcx.kind(x) {
+            TyKind::Dyn(_) => match at {
+                None => Some("constructing invalid value: encountered something that is not a vtable pointer, but expected a vtable pointer".into()),
+                _ => None,
+            },
+            TyKind::Slice(_) | TyKind::Str => at.map(|_| NOINT.into()),
+            _ => None,
+        }
+    }
+
     /// A scalar value outside the range its layout allows.
     fn range(&self, a: &Alloc, off: u64, l: &crate::layout::Layout) -> Option<String> {
         let Abi::Scalar(s) = l.abi else { return None };
@@ -219,6 +318,9 @@ impl V<'_, '_, '_> {
         }
         if s.available(self.ptr()) == 0 {
             return None;
+        }
+        if uninit(a, off, s.size(self.ptr())) {
+            return Some(NOUNINIT.into());
         }
         if has_ptr(a, off, s.size(self.ptr())) {
             return Some(NOINT.into());

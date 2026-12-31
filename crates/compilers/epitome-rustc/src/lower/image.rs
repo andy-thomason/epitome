@@ -44,6 +44,8 @@ struct Mem {
     /// The global it is the copy of, if any.
     global: Option<GlobalId>,
     writable: bool,
+    /// Which bytes have been written.
+    init: Vec<bool>,
 }
 
 /// What a run leaves: the value, and the memory it points to that is not
@@ -57,6 +59,8 @@ pub(crate) struct Image {
 /// address, what it is the address of and an addend.
 pub(crate) struct Alloc {
     pub bytes: Vec<u8>,
+    /// Which bytes were written (empty: all).
+    pub init: Vec<bool>,
     pub ptrs: Vec<(u64, Ref, i64)>,
 }
 
@@ -118,7 +122,7 @@ pub(crate) fn run(m: &Module, job: Job) -> Result<Image, Stop> {
     let dl = DataLayout::parse(&String::from_utf8_lossy(m.data_layout.as_deref().unwrap_or_default())).map_err(|_| Stop::Unsupported)?;
     let mut r = Run { m, dl, mems: Vec::new(), globals: BTreeMap::new(), target: job.target, pending: job.pending, steps: 0, depth: 0, panic: None, at: None };
     let t = r.mems.len();
-    r.mems.push(Mem { bytes: vec![0; job.size as usize], ptrs: BTreeMap::new(), global: Some(job.target), writable: true });
+    r.mems.push(Mem { bytes: vec![0; job.size as usize], ptrs: BTreeMap::new(), global: Some(job.target), writable: true, init: vec![false; job.size as usize] });
     r.globals.insert(job.target, t);
     if r.call(job.init, Vec::new()).is_none() {
         let at = r.at;
@@ -154,7 +158,7 @@ impl Run<'_> {
                 };
                 ptrs.push((off, to, add));
             }
-            allocs.push(Alloc { bytes: mem.bytes.clone(), ptrs });
+            allocs.push(Alloc { bytes: mem.bytes.clone(), init: mem.init.clone(), ptrs });
         }
         Some(Image { allocs })
     }
@@ -305,7 +309,7 @@ impl<'m> Run<'m> {
         }
         let GlobalKind::Variable(v) = &self.m.global(g).kind else { return Some(Base::Global(g)) };
         let size = self.size(v.ty).filter(|&s| s <= LARGEST)? as usize;
-        let mut mem = Mem { bytes: vec![0; size], ptrs: BTreeMap::new(), global: Some(g), writable: false };
+        let mut mem = Mem { bytes: vec![0; size], ptrs: BTreeMap::new(), global: Some(g), writable: false, init: vec![true; size] };
         if let Some(c) = v.init {
             self.serialize(c, &mut mem, 0)?;
         } else {
@@ -321,7 +325,14 @@ impl<'m> Run<'m> {
     fn serialize(&mut self, c: ConstId, mem: &mut Mem, off: u64) -> Option<()> {
         let k = self.m.consts.get(c).clone();
         match &k.kind {
-            ConstKind::Zero | ConstKind::Undef | ConstKind::Poison | ConstKind::Null => Some(()),
+            ConstKind::Undef | ConstKind::Poison => {
+                let n = self.size(k.ty).unwrap_or(0) as usize;
+                for i in off as usize..(off as usize + n).min(mem.init.len()) {
+                    mem.init[i] = false;
+                }
+                Some(())
+            }
+            ConstKind::Zero | ConstKind::Null => Some(()),
             ConstKind::Int(a) => {
                 let n = self.store_size(k.ty)? as usize;
                 let mut v: u128 = 0;
@@ -467,6 +478,12 @@ impl<'m> Run<'m> {
                 return Some(V::Ptr(Some(b), a));
             }
         }
+        // A pointer read as an integer of its size stays a pointer.
+        if n == 8 && matches!(self.ty(t), Type::Int(64)) {
+            if let Some(&(b, a)) = mem.ptrs.get(&off) {
+                return Some(V::Ptr(Some(b), a));
+            }
+        }
         if mem.ptrs.range(off.saturating_sub(7)..off + n).next().is_some() {
             return None;
         }
@@ -491,6 +508,7 @@ impl<'m> Run<'m> {
         for s in stale {
             mem.ptrs.remove(&s);
         }
+        mem.init[off as usize..(off + n) as usize].fill(true);
         match v {
             V::Checked(..) => return None,
             V::Ptr(Some(b), a) => {
@@ -524,6 +542,7 @@ impl<'m> Run<'m> {
             mem.ptrs.remove(&s);
         }
         mem.bytes[off as usize..(off + n) as usize].fill(b);
+        mem.init[off as usize..(off + n) as usize].fill(true);
         Some(())
     }
 
@@ -534,6 +553,7 @@ impl<'m> Run<'m> {
             return None;
         }
         let bytes = self.mems[si].bytes[soff as usize..(soff + n) as usize].to_vec();
+        let flags = self.mems[si].init[soff as usize..(soff + n) as usize].to_vec();
         let ptrs: Vec<(u64, (Base, i64))> = self.mems[si].ptrs.range(soff..soff + n).map(|(&o, &p)| (o - soff, p)).collect();
         let mem = &mut self.mems[di];
         let stale: Vec<u64> = mem.ptrs.range(doff.saturating_sub(7)..doff + n).map(|x| *x.0).collect();
@@ -541,6 +561,7 @@ impl<'m> Run<'m> {
             mem.ptrs.remove(&s);
         }
         mem.bytes[doff as usize..(doff + n) as usize].copy_from_slice(&bytes);
+        mem.init[doff as usize..(doff + n) as usize].copy_from_slice(&flags);
         for (o, p) in ptrs {
             mem.ptrs.insert(doff + o, p);
         }
@@ -784,7 +805,7 @@ impl<'m> Run<'m> {
                         };
                         let size = self.size(*ty)?.checked_mul(n).filter(|&s| s <= LARGEST)?;
                         let i = self.mems.len();
-                        self.mems.push(Mem { bytes: vec![0; size as usize], ptrs: BTreeMap::new(), global: None, writable: true });
+                        self.mems.push(Mem { bytes: vec![0; size as usize], ptrs: BTreeMap::new(), global: None, writable: true, init: vec![false; size as usize] });
                         Some(V::Ptr(Some(Base::Mem(i)), 0))
                     }
                     Op::Load { ptr, atomic: None, .. } => {
@@ -971,6 +992,7 @@ impl<'m> Run<'m> {
                             (CastOp::FPToSI | CastOp::FPToUI, V::Int(x)) => V::Int(saturate(self.float(from, x)?, matches!(op, CastOp::FPToSI), self.bits(to)?)),
                             (CastOp::PtrToInt | CastOp::PtrToAddr, V::Ptr(None, a)) => V::Int(mask(a as u128, self.bits(to)?)),
                             (CastOp::IntToPtr, V::Int(x)) => V::Ptr(None, x as i64),
+                            (CastOp::PtrToInt | CastOp::PtrToAddr | CastOp::IntToPtr, p @ V::Ptr(Some(_), _)) if self.bits(to) == Some(64) => p,
                             _ => return None,
                         })
                     }

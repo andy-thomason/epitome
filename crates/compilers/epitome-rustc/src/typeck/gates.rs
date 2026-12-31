@@ -199,6 +199,8 @@ fn syntax(ast: &Ast, n: NodeId, parent: Kind, constant: bool, need: &mut Vec<&'s
         Kind::UseExpr => want("ergonomic_clones"),
         Kind::Match if words(ast, n).next() != Some("match") => want("postfix_match"),
         Kind::Const if !has(Kind::Name) && has(Kind::ConstBlock) => want("const_block_items"),
+        // `Inner<const { 1 }>`, `const N: usize = const { 1 }` on a parameter: an unbraced const block as an argument.
+        Kind::ConstBlock if matches!(parent, Kind::GenericArgs | Kind::ConstParam) => want("min_generic_const_args"),
         Kind::Fn if keyword(ast, n, "contract_requires") || keyword(ast, n, "contract_ensures") => want("contracts_internals"),
         Kind::Fn if keyword(ast, n, "final") => want("final_associated_functions"),
         Kind::Const if keyword(ast, n, "type") => want("min_generic_const_args"),

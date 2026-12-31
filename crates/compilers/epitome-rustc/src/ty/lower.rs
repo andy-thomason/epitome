@@ -1227,6 +1227,10 @@ fn match_ty(tcx: &TyCtxt, pattern: Ty, actual: Ty, params: &[ParamId], args: &mu
 /// string as the array of its bytes), where it names no constant.
 fn literal_hash(text: &str) -> Option<u64> {
     let t = text.trim();
+    // (`Assume { .. }` of a transmutability check is read as written.)
+    if t.contains("Assume") || t.contains("..") {
+        return None;
+    }
     let canon: String = if let Some(body) = t.strip_prefix("b\"").and_then(|r| r.strip_suffix('"')) {
         if body.contains('\\') {
             return None;

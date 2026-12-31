@@ -285,7 +285,15 @@ impl<'s> Walk<'_, 's> {
                 .zip(&params)
                 .filter(|&(a, &p)| {
                     // A type where a constant parameter is: `f::<[u8; 3]>()`.
-                    p == Kind::ConstParam && params.len() == written && matches!(ast.kind(a), Kind::ArrayType | Kind::TupleType | Kind::RefType | Kind::SliceType | Kind::PtrType | Kind::FnPtrType | Kind::NeverType)
+                    p == Kind::ConstParam && params.len() == written
+                        // A struct, a variant or the like named where a constant is.
+                        && ast.kind(a) == Kind::PathType
+                        && ast.child(a, Kind::Path).is_some_and(|q| match self.r.res_of(self.k as usize, self.f as usize, q) {
+                            Some(&Res::Def(d)) => matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Variant),
+                            Some(Res::Partial(base, _)) => matches!(**base, Res::Def(d) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Enum | DefKind::Union)),
+                            _ => false,
+                        })
+                        || p == Kind::ConstParam && params.len() == written && matches!(ast.kind(a), Kind::ArrayType | Kind::TupleType | Kind::RefType | Kind::SliceType | Kind::PtrType | Kind::FnPtrType | Kind::NeverType)
                         || p == Kind::TypeParam
                         // (Too few arguments is said alone.)
                         && written >= params.len()

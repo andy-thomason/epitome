@@ -231,6 +231,28 @@ struct Reader<'a, 's> {
     ast: &'a Ast<'s>,
     k: u32,
     f: u32,
+    /// The node being checked (to know which modules it is inside).
+    site: Option<NodeId>,
+}
+
+/// The `mod` items that enclose `target`, outermost first.
+fn mod_path(ast: &Ast<'_>, node: NodeId, target: NodeId, path: &mut Vec<NodeId>) -> bool {
+    if node == target {
+        return true;
+    }
+    let is_mod = ast.kind(node) == Kind::Mod;
+    if is_mod {
+        path.push(node);
+    }
+    for &c in ast.children(node) {
+        if mod_path(ast, c, target, path) {
+            return true;
+        }
+    }
+    if is_mod {
+        path.pop();
+    }
+    false
 }
 
 impl Reader<'_, '_> {
@@ -271,7 +293,15 @@ impl Reader<'_, '_> {
     fn hidden_field(&self, d: DefId, i: usize) -> bool {
         let def = &self.r.defs[d.0 as usize];
         if def.krate == self.k {
-            return false;
+            // (In the same crate: private to the module it is in, and what is inside that.)
+            let (Some(site), true) = (self.site, def.file == self.f) else { return false };
+            let (mut mine, mut theirs) = (Vec::new(), Vec::new());
+            if !mod_path(self.ast, self.ast.root, def.node, &mut mine) || !mod_path(self.ast, self.ast.root, site, &mut theirs) {
+                return false;
+            }
+            if theirs.starts_with(&mine) {
+                return false;
+            }
         }
         let ast = &self.crates[def.krate as usize].files[def.file as usize].ast;
         let fields: Vec<NodeId> = ast
@@ -352,7 +382,7 @@ impl Reader<'_, '_> {
         }
         let ast = &self.crates[def.krate as usize].files[def.file as usize].ast;
         let init = *ast.children(def.node).iter().rev().find(|&&c| crate::lower::is_expr(ast.kind(c)))?;
-        Some((Reader { ast, k: def.krate, f: def.file, ..*self }, init))
+        Some((Reader { ast, k: def.krate, f: def.file, site: None, ..*self }, init))
     }
 
     /// The integer (or `char`) `n` is, a literal or a constant simple
@@ -751,7 +781,7 @@ impl Session {
         for &k in only {
             for (f, file) in crates[k as usize].files.iter().enumerate() {
                 let ast = &file.ast;
-                let reader = Reader { tcx, r, crates, res, ast, k, f: f as u32 };
+                let reader = Reader { tcx, r, crates, res, ast, k, f: f as u32, site: None };
                 let none = FastSet::default();
                 let here = wrong.get(&(k, f as u32)).unwrap_or(&none);
                 let sound = |n: NodeId| !super::unsafety::spoilt(ast, n, here);
@@ -764,12 +794,13 @@ impl Session {
                         continue;
                     }
                     stack.extend_from_slice(kids);
+                    let reader = Reader { site: Some(n), ..reader };
                     match ast.kind(n) {
                         Kind::Match => {
                             let Some(&scrut) = kids.first() else { continue };
                             let Some(st) = reader.ty(scrut) else { continue };
                             let arms: Vec<NodeId> = kids[1..].iter().copied().filter(|&a| ast.kind(a) == Kind::MatchArm).collect();
-                            if tcx.has_error(st) || !sound(scrut) || !arms.iter().all(|&a| reader.pattern_of(a).is_some_and(|p| sound(p) && reader.ty(p).is_some())) {
+                            if tcx.has_error(st) || tcx.has_infer(st) || !sound(scrut) || !arms.iter().all(|&a| reader.pattern_of(a).is_some_and(|p| sound(p) && reader.ty(p).is_some())) {
                                 continue;
                             }
                             let bad = if arms.is_empty() {
@@ -795,6 +826,33 @@ impl Session {
                             }
                             if reader.ty(p).is_some_and(|t| !tcx.has_error(t)) && sound(n) && reader.uncovered(&[p]) {
                                 out.push(self.diagnostic_at(ast, p, k, ErrorKind::Refutable));
+                            }
+                        }
+                        Kind::Binary if kids.len() == 3 && ast.text(kids[1]) == "=" && sound(n) => {
+                            // A destructuring assignment of a variant that is not the only one.
+                            let lhs = kids[0];
+                            let (path, n_fields) = match ast.kind(lhs) {
+                                Kind::PathExpr => (lhs, Some(0)),
+                                Kind::Call => match ast.children(lhs).first() {
+                                    Some(&c) if ast.kind(c) == Kind::PathExpr => (c, Some(ast.children(lhs).len() - 1)),
+                                    _ => continue,
+                                },
+                                _ => continue,
+                            };
+                            let Some(nf) = n_fields else { continue };
+                            let Some(t) = reader.ty(lhs) else { continue };
+                            if tcx.has_error(t) {
+                                continue;
+                            }
+                            let Some((v, f)) = reader.variant(t, path, ast.children(path).first().copied().unwrap_or(path)) else { continue };
+                            if f.len() != nf || !matches!(tcx.kind(t), TyKind::Adt(d, _) if tcx.adts.get(&d).is_some_and(|a| a.kind == AdtKind::Enum)) {
+                                continue;
+                            }
+                            let Some(p) = reader.ctor(t, v, f.iter().map(|_| Pat::Wild).collect()) else { continue };
+                            let rows = vec![vec![&p]];
+                            let mut budget = 200_000;
+                            if missing(&rows, 1, &mut budget) == Some(true) {
+                                out.push(self.diagnostic_at(ast, lhs, k, ErrorKind::Refutable));
                             }
                         }
                         _ => {}

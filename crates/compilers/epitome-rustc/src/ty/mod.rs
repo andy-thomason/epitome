@@ -414,6 +414,8 @@ pub struct TyCtxt<'s> {
     /// `S<_>::T` written in a body: (the type with holes, its alias value, all parameters, arguments with holes, alias, impl).
     pub(crate) iat_pending: std::sync::Mutex<Vec<(Ty, Ty, Vec<ParamId>, Vec<Ty>, DefId, DefId)>>,
     pub(crate) iat_uses: std::sync::Mutex<FastMap<(u32, u32, NodeId), (DefId, DefId, DefId, Vec<Ty>)>>,
+    /// Type aliases with where clauses named in paths (by the path's node): the item they are written in, the alias and its arguments.
+    pub(crate) alias_uses: std::sync::Mutex<FastMap<(u32, u32, NodeId), (DefId, DefId, Vec<Ty>)>>,
     /// How many items have a signature, and how many contain an error.
     pub sig_count: usize,
     pub sig_errors: usize,
@@ -451,6 +453,7 @@ impl<'s> TyCtxt<'s> {
             evaluated: Default::default(),
             iat_pending: Default::default(),
             iat_uses: Default::default(),
+            alias_uses: Default::default(),
             const_images: Default::default(),
             frame_sizes: Default::default(),
             sig_count: 0,

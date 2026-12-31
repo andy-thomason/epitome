@@ -613,6 +613,9 @@ impl FnCtxt<'_, '_> {
         if ["sized", "meta_sized", "pointee_sized", "destruct", "freeze", "unsize", "tuple_trait", "discriminant_kind", "pointee_trait", "async_fn", "async_fn_mut", "async_fn_once"]
                 .iter()
                 .any(|l| tcx.lang.get(l) == Some(&tr))
+            // (`Tuple` of a number, a struct or a reference is plainly unmet.)
+            && !(tcx.lang.get("tuple_trait") == Some(&tr)
+                && matches!(tcx.kind(t), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char | TyKind::Adt(..) | TyKind::Ref(..)))
         {
             return false;
         }

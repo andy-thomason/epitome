@@ -875,6 +875,20 @@ pub(super) fn check_items<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index
             bounds_of(tcx, at, *owner, *a, args, &mut bounds);
         }
     }
+    // Where the alias is lazy, its bounds hold of what it is given.
+    for (&at, (owner, a, args)) in tcx.alias_uses.lock().unwrap().iter() {
+        let (ak, _, _) = env.at_of(*a);
+        let lazy = env.crates[ak as usize].files.iter().any(|f| {
+            let ast = &f.ast;
+            (0..ast.nodes.len() as u32).map(NodeId).filter(|&n| ast.kind(n) == Kind::InnerAttribute).any(|n| {
+                let t = ast.text(n);
+                t.contains("checked_type_aliases") || t.contains("lazy_type_alias")
+            })
+        });
+        if lazy {
+            bounds_of(tcx, at, *owner, *a, args, &mut bounds);
+        }
+    }
     default_bounds(tcx, env, &mut bounds);
     alias_opaque_bounds(tcx, env, &mut bounds);
     let allowed: Vec<bool> = (0..env.crates.len() as u32).map(|k| unsized_locals_allowed(env, k)).collect();

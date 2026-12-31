@@ -4926,6 +4926,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     Some(e) => {
                         let t = self.expr(e, Some(yields));
                         self.coerce(e, t, yields);
+                        self.sized_written.push((e, yields));
                     }
                     None => {
                         let u = self.unit();
@@ -5140,6 +5141,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         }
                     }
                     return self.unit();
+                }
+                // The place assigned to has a size.
+                if self.ast.kind(kids[0]) != Kind::Underscore {
+                    self.sized_written.push((kids[0], a));
                 }
                 let b = self.expr(kids[2], Some(a));
                 self.coerce(kids[2], b, a);
@@ -6730,6 +6735,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     if !self.crates[self.k as usize].root_features().offset_of_slice && !self.tcx.has_infer(cur) && super::wf::is_unsized(self.tcx, &self.env, self.owner, cur, 0) {
                         self.err(n, ErrorKind::TraitNotImplemented);
                     }
+                }
+                if super::wf::is_unsized(self.tcx, &self.env, self.owner, cur, 0) {
+                    self.err(n, ErrorKind::TraitNotImplemented);
                 }
                 self.mk(TyKind::Uint(UintTy::Usize))
             }

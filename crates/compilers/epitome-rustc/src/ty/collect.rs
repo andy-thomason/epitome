@@ -567,6 +567,26 @@ fn push_trait(tcx: &TyCtxt, preds: &mut Vec<Pred>, t: Ty, mut tr: TraitRef) {
     preds.push(Pred::Trait(t, tr));
 }
 
+/// The type of a field. One written as a type that wants a lifetime it is not given (E0106, said
+/// by the form check) has no type to be mismatched.
+fn field_ty(l: &mut Lower, t: NodeId) -> Ty {
+    let ast = l.env.ast(l.k, l.file);
+    let path = if ast.kind(t) == Kind::Path { Some(t) } else { ast.child(t, Kind::Path) };
+    if let Some(p) = path
+        && ast.child(p, Kind::QSelf).is_none()
+        && let Some(&crate::resolve::Res::Def(d)) = l.env.r.res_of(l.k as usize, l.file as usize, p)
+        && matches!(l.env.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Enum | DefKind::Union)
+        && !ast.tokens_of(p).iter().any(|t| t.0.starts_with('\''))
+    {
+        let def = &l.env.r.defs[d.0 as usize];
+        let da = l.env.ast(def.krate, def.file);
+        if da.child(def.node, Kind::Generics).is_some_and(|g| da.children(g).iter().any(|&c| da.kind(c) == Kind::LifetimeParam)) {
+            return l.tcx.error();
+        }
+    }
+    l.ty(t)
+}
+
 fn fields<'s>(l: &mut Lower<'_, '_, 's>, node: NodeId) -> (CtorKind, Vec<FieldDef<'s>>) {
     let ast = l.env.ast(l.k, l.file);
     if let Some(f) = ast.child(node, Kind::NamedFields) {
@@ -579,7 +599,7 @@ fn fields<'s>(l: &mut Lower<'_, '_, 's>, node: NodeId) -> (CtorKind, Vec<FieldDe
                 Some((name, t))
             })
             .collect::<Vec<_>>();
-        let fs = fs.into_iter().map(|(name, t)| FieldDef { name, ty: l.ty(t) }).collect();
+        let fs = fs.into_iter().map(|(name, t)| FieldDef { name, ty: field_ty(l, t) }).collect();
         (CtorKind::Named, fs)
     } else if let Some(f) = ast.child(node, Kind::TupleFields) {
         const NUMS: [&str; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15"];
@@ -591,7 +611,7 @@ fn fields<'s>(l: &mut Lower<'_, '_, 's>, node: NodeId) -> (CtorKind, Vec<FieldDe
         let fs = ts
             .into_iter()
             .enumerate()
-            .map(|(i, t)| FieldDef { name: NUMS.get(i).copied().unwrap_or("_"), ty: l.ty(t) })
+            .map(|(i, t)| FieldDef { name: NUMS.get(i).copied().unwrap_or("_"), ty: field_ty(l, t) })
             .collect();
         (CtorKind::Tuple, fs)
     } else {

@@ -755,7 +755,8 @@ fn classify(r: &Resolver, k: u32, module: ModId, rooted: bool, names: &[&str], v
             let mut found = None;
             while let (Some(id), None) = (m, &found) {
                 found = r.lookup(id, first, Ns::Type, module);
-                m = r.modules[id.0 as usize].parent.filter(|_| r.modules[id.0 as usize].block);
+                // (The module of a trait or impl is within its normal module, as a block is.)
+                m = r.modules[id.0 as usize].parent.filter(|_| r.modules[id.0 as usize].block || r.modules[id.0 as usize].normal != id);
             }
             match found {
                 Some(res) => r.module_of_res(&res),

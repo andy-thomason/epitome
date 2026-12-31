@@ -771,7 +771,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         _ => false,
                     }
                 };
-            let whole = !(ast.kind(up) == Kind::Field && first);
+            let whole = !(ast.kind(up) == Kind::Field && first) || self.env.crates[self.k as usize].edition < crate::lexer::Edition::E2021;
             match out.iter_mut().find(|x| x.local == p) {
                 Some(x) => {
                     x.by_value |= by_value;
@@ -1360,7 +1360,15 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
         // E0282: a body with nothing else wrong, and a type still unknown:
         // at the first variable bound to one, or else the first node.
-        if unknown_nodes > 0 && error_nodes == 0 && self.located.is_empty() {
+        // (Or a method's own trait arguments that nothing settles: `().foo(|| ())` of `Foo<T>`.)
+        let unknown_method_trait_args = unknown_nodes == 0
+            && self.methods.iter().any(|(_, d, args)| {
+                let n = self.tcx.generics[d.0 as usize].own.len();
+                args.len() > n + 1
+                    && self.trait_of(*d).is_some()
+                    && args[1..args.len() - n].iter().any(|&a| self.infer.var_kind(self.infer.shallow(a)) == Some(VarKind::General))
+            });
+        if (unknown_nodes > 0 || unknown_method_trait_args) && error_nodes == 0 && self.located.is_empty() {
             let unknown = |&&(_, t): &&(NodeId, Ty)| self.tcx.has_infer(t);
             // The generic item whose arguments are unknown, if any.
             // (Not an inherent function's path, whose written type says
@@ -1912,6 +1920,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     return true;
                 }
                 self.rollback(p);
+                if self.unsize_obligation_fails(x, y) {
+                    self.err(n, ErrorKind::TraitNotImplemented);
+                    return true;
+                }
             }
             (TyKind::Ref(m, x), TyKind::Ptr(m2, y)) | (TyKind::Ptr(m, x), TyKind::Ptr(m2, y)) if m == m2 || m == Mutbl::Mut => {
                 let p = self.probe();
@@ -1953,6 +1965,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     let ok = if self.wraps_pointer(a) { self.pointer_unsizes(x, y) } else { self.unsizes_to(x, y) };
                     if ok {
                         self.adjust(n, vec![Adjust::Unsize], w);
+                        return true;
+                    }
+                    if !self.wraps_pointer(a) && self.unsize_obligation_fails(x, y) {
+                        self.rollback(p);
+                        self.err(n, ErrorKind::TraitNotImplemented);
                         return true;
                     }
                 }
@@ -2083,6 +2100,19 @@ impl<'a, 's> FnCtxt<'a, 's> {
 
     /// Whether `t` is, or holds as an argument, a slice, `str` or `dyn`:
     /// something a pointer might be unsized to.
+    /// Whether `x` is a sized, known type that does not unsize to the trait
+    /// object `y`: the coercion is chosen and its obligations fail (E0277).
+    fn unsize_obligation_fails(&mut self, x: Ty, y: Ty) -> bool {
+        let tcx = self.tcx;
+        let (x, y) = (self.infer.shallow(x), self.infer.shallow(y));
+        matches!(tcx.kind(y), TyKind::Dyn(_))
+            && self.infer.var_kind(x).is_none()
+            && !tcx.has_infer(self.infer.resolve(x))
+            && !tcx.has_error(x)
+            && !matches!(tcx.kind(x), TyKind::Dyn(_) | TyKind::Param(_) | TyKind::Opaque(..) | TyKind::Projection(..) | TyKind::Closure(..) | TyKind::FnDef(..) | TyKind::Array(..) | TyKind::Slice(_) | TyKind::Str)
+            && !super::wf::is_unsized(tcx, &self.env, self.owner, x, 0)
+    }
+
     fn may_be_unsized(&self, t: Ty) -> bool {
         let tcx = self.tcx;
         match tcx.kind(self.infer.shallow(t)) {
@@ -3080,7 +3110,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 && (self.ast.is_original(n) || self.r.defs[tr.0 as usize].krate == self.k || matches!(self.env.crates[self.r.defs[tr.0 as usize].krate as usize].name.as_str(), "core" | "alloc" | "std"))
                 && !self.in_scope(tr)
                 && !self.in_some_block(tr)
-                && !steps.iter().any(|&(t, _)| matches!(self.tcx.kind(self.infer.shallow(t)), TyKind::Dyn(_) | TyKind::Param(_) | TyKind::Opaque(..) | TyKind::Projection(..)))
+                && !steps.iter().any(|&(t, _)| matches!(self.tcx.kind(self.infer.shallow(t)), TyKind::Dyn(_) | TyKind::Param(_) | TyKind::Projection(..)))
             {
                 self.err(n, ErrorKind::MethodNotFound);
             }
@@ -3458,7 +3488,15 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
                 // What is made a trait object by a cast implements it (`&() as
                 // &dyn Display`).
-                if let (TyKind::Ref(_, x) | TyKind::Ptr(_, x), TyKind::Ref(_, y) | TyKind::Ptr(_, y)) = (tcx.kind(s), tcx.kind(self.infer.shallow(target)))
+                let boxed = |cx: &Self, t: Ty| match cx.tcx.kind(cx.infer.shallow(t)) {
+                    TyKind::Adt(d, l) if Some(d) == cx.lang("owned_box") => cx.tcx.tys(l).first().copied(),
+                    _ => None,
+                };
+                let pointees = match (tcx.kind(s), tcx.kind(self.infer.shallow(target))) {
+                    (TyKind::Ref(_, x) | TyKind::Ptr(_, x), TyKind::Ref(_, y) | TyKind::Ptr(_, y)) => Some((x, y)),
+                    _ => boxed(self, s).zip(boxed(self, target)),
+                };
+                if let Some((x, y)) = pointees
                     && matches!(tcx.kind(self.infer.shallow(y)), TyKind::Dyn(_))
                 {
                     let x = self.infer.shallow(x);

@@ -2378,6 +2378,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
             let picked = self.select(self_ty, tr, &targs, 0);
                 self.where_depth = saved_depth;
             match picked {
+                // A closure is `Clone` by a builtin impl whatever it holds: the method is
+                // found and the bound on what it captured is what fails.
+                Select::No
+                    if tcx.lang.get("clone") == Some(&tr)
+                        && matches!(tcx.kind(self.infer.shallow(self_ty)), TyKind::Closure(..)) =>
+                {
+                    self.pending_traits.push((self_ty, tr, tcx.list(targs.clone())));
+                }
                 Select::No => {
                     self.rollback(s);
                     continue;

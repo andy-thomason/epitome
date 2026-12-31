@@ -295,6 +295,49 @@ impl<'s> Check<'_, 's> {
                 ((lifetimes != 0 || assoc) && lifetimes != c.lifetimes && !deleg_trait, !deleg && (others > c.total || others < c.required && (in_type || others > 0)))
             }
         };
+        // A type where a constant is wanted, or the other way round (E0747).
+        if let Some(g) = ast.child(last, Kind::GenericArgs)
+            && !deleg
+            && !assoc
+        {
+            let def = &self.r.defs[d.0 as usize];
+            let dast = self.ast_of(d);
+            let wants: Vec<bool> = dast
+                .child(def.node, Kind::Generics)
+                .map(|gg| dast.children(gg).iter().filter(|&&p| dast.kind(p) != Kind::LifetimeParam).map(|&p| dast.kind(p) == Kind::ConstParam).collect())
+                .unwrap_or_default();
+            let args: Vec<NodeId> = ast.children(g).iter().copied().filter(|&a| !matches!(ast.kind(a), Kind::Lifetime | Kind::AssocConstraint)).collect();
+            for (i, &a) in args.iter().enumerate() {
+                let Some(&want_const) = wants.get(i) else { break };
+                // Some(true): a constant; Some(false): a type; None: not known.
+                let got = match ast.kind(a) {
+                    Kind::Literal | Kind::Unary | Kind::Block => Some(true),
+                    Kind::PathType => ast.children(a).first().and_then(|&pp| match self.r.res_of(self.k as usize, self.f as usize, pp) {
+                        Some(Res::Generic(g)) => Some(ast.kind(*g) == Kind::ConstParam),
+                        Some(Res::Def(x)) => match self.r.defs[x.0 as usize].kind {
+                            DefKind::Const | DefKind::AssocConst => Some(true),
+                            DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::TypeAlias | DefKind::AssocType | DefKind::Trait => Some(false),
+                            _ => None,
+                        },
+                        Some(Res::PrimTy(_)) => Some(false),
+                        // (Not found: said so, and that a constant was wanted.)
+                        None if want_const && ast.children(pp).iter().filter(|&&c| ast.kind(c) == Kind::Segment).count() == 1 => Some(false),
+                        _ => None,
+                    }),
+                    Kind::InferType => None,
+                    k if crate::lower::is_type(k) => Some(false),
+                    _ => None,
+                };
+                // (The other ways round are said when the arguments are lowered.)
+                if in_type && want_const && got == Some(false) {
+                    self.report(a, ErrorKind::ArgumentOrder);
+                }
+                // (After the first, the rest are said no more.)
+                if got.is_some_and(|g| g != want_const) {
+                    break;
+                }
+            }
+        }
         for wrong in [lifetimes_wrong, types_wrong] {
             if wrong {
                 self.report(path, ErrorKind::GenericCount);

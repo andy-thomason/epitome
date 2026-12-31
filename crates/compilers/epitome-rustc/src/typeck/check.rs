@@ -519,6 +519,8 @@ pub(super) struct FnCtxt<'a, 's> {
     diverging: Vec<Ty>,
     /// The call being checked has a `#[rustc_splat]` parameter spread into its arguments.
     splatted: bool,
+    /// In a pattern that can fail to match: an array is not inferred for a slice pattern.
+    refutable: bool,
     loops: Vec<Loop<'s>>,
     errors: FastMap<ErrorKind, usize>,
     /// Each error, where it was found.
@@ -640,6 +642,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             callee: None,
             diverging: Vec::new(),
             splatted: false,
+            refutable: false,
             try_blocks: Vec::new(),
             ret_failed: None,
             defined: FastMap::default(),
@@ -2498,6 +2501,51 @@ impl<'a, 's> FnCtxt<'a, 's> {
     fn const_param_types(&mut self, all: &[crate::ty::ParamId], args: &[Ty], written: &[(usize, NodeId)]) {
         let tcx = self.tcx;
         for &(i, a) in written {
+            // A braced value plainly of another sort than the parameter's type: `{ true }` for a `u32`.
+            if self.ast.kind(a) == Kind::Block && tcx.params[all[i].0 as usize].is_const && self.ast.children(a).len() == 1 {
+                let ast = self.ast;
+                let mut e = ast.children(a)[0];
+                while ast.kind(e) == Kind::Paren && ast.children(e).len() == 1 {
+                    e = ast.children(e)[0];
+                }
+                // (0: unit, 1: bool, 2: char, 3: integer, 4: float, 5: string.)
+                let got = match ast.kind(e) {
+                    Kind::Tuple if ast.children(e).is_empty() => Some(0),
+                    Kind::Literal => {
+                        let t = ast.token(e).0;
+                        Some(if t == "true" || t == "false" {
+                            1
+                        } else if t.starts_with('\'') {
+                            2
+                        } else if t.starts_with('"') {
+                            5
+                        } else if t.contains('.') || t.ends_with("f32") || t.ends_with("f64") {
+                            4
+                        } else {
+                            3
+                        })
+                    }
+                    _ => None,
+                };
+                let (k, f, node) = tcx.params[all[i].0 as usize].at;
+                let past = self.env.ast(k, f);
+                if let (Some(got), Some(&ty_node)) = (got, past.children(node).iter().find(|&&c| crate::ty::lower::is_type(past.kind(c)))) {
+                    let mut l = Lower { tcx, env: &self.env, expanding: FastSet::default(), impl_self: None, holes: false, k, file: f, owner: tcx.params[all[i].0 as usize].owner, failed: false };
+                    let declared = l.ty(ty_node);
+                    let want = match tcx.kind(declared) {
+                        TyKind::Bool => Some(1),
+                        TyKind::Char => Some(2),
+                        TyKind::Int(_) | TyKind::Uint(_) => Some(3),
+                        _ => None,
+                    };
+                    // (A suffixed number is judged elsewhere.)
+                    let suffixed = got == 3 && ast.kind(e) == Kind::Literal && ast.token(e).0.contains(['u', 'i']);
+                    if want.is_some_and(|w| w != got) && !suffixed {
+                        self.err(a, ErrorKind::MismatchedTypes);
+                    }
+                }
+                continue;
+            }
             if self.ast.kind(a) != Kind::Literal || !tcx.params[all[i].0 as usize].is_const {
                 continue;
             }
@@ -3572,7 +3620,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
                 target
             }
-            Kind::Binary => self.binary(n, &kids),
+            Kind::Binary => self.binary(n, &kids, expect),
             Kind::Range => self.range(n, &kids),
             Kind::Call => self.call(n, &kids, expect),
             Kind::MethodCall => {
@@ -3767,7 +3815,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
             Kind::Let => {
                 let t = self.expr(kids[1], None);
+                let saved = std::mem::replace(&mut self.refutable, true);
                 self.pat(kids[0], t, Mutbl::Not, false);
+                self.refutable = saved;
                 self.mk(TyKind::Bool)
             }
             Kind::Match => {
@@ -3779,7 +3829,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 for &arm in &kids[1..] {
                     if ast.kind(arm) == Kind::MatchArm {
                         let ak = self.kids(arm);
+                        let saved = std::mem::replace(&mut self.refutable, true);
                         self.pat(ak[0], scrut, Mutbl::Not, false);
+                        self.refutable = saved;
                     }
                 }
                 for &arm in &kids[1..] {
@@ -4160,7 +4212,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
     }
 
-    fn binary(&mut self, n: NodeId, kids: &[NodeId]) -> Ty {
+    fn binary(&mut self, n: NodeId, kids: &[NodeId], expect: Option<Ty>) -> Ty {
         let tcx = self.tcx;
         let op = self.ast.text(kids[1]);
         let bool_ = self.mk(TyKind::Bool);
@@ -4180,8 +4232,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     if tcx.has_error(self.infer.resolve(a)) {
                         return tcx.error();
                     }
-                    self.err(kids[1], ErrorKind::NotAssignable);
-                    return tcx.error();
+                    // (Where a `bool` is wanted, that is what is said: the assignment is `()`.)
+                    if !expect.is_some_and(|e| tcx.kind(self.infer.shallow(e)) == TyKind::Bool) {
+                        self.err(kids[1], ErrorKind::NotAssignable);
+                    }
+                    return self.unit();
                 }
                 let b = self.expr(kids[2], Some(a));
                 self.coerce(kids[2], b, a);
@@ -5382,6 +5437,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 },
                 _ => None,
             };
+            // (A `Self` whose type was not found is said so where it is written.)
+            if let Some(&Res::SelfTy(f, sn)) = self.res(kids[0])
+                && tcx.self_ty.get(&(self.k, f, sn)).is_some_and(|&t| tcx.has_error(t))
+            {
+                return tcx.error();
+            }
             // (`Struct::Missing { }`: no associated type of a struct.)
             return self.err(
                 n,
@@ -5862,7 +5923,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
                             }
                         }
                     }
+                    let saved = std::mem::replace(&mut self.refutable, rest.get(1).is_some());
                     self.pat(pat, t, Mutbl::Not, false);
+                    self.refutable = saved;
                 }
                 Kind::ExprStmt => {
                     let Some(&e) = self.kids(s).last() else { continue };
@@ -6169,7 +6232,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     }
                 };
                 // Without `..`, one pattern for each element.
-                if rest.is_none() && kids.len() != elems.len() {
+                if rest.is_none() && kids.len() != elems.len() || rest.is_some() && kids.len() - 1 > elems.len() {
                     self.err(p, ErrorKind::MismatchedTypes);
                 }
                 self.positional(&kids, &elems, rest, bm, by_ref);
@@ -6282,6 +6345,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
             Kind::LitPat | Kind::RangePat => {
                 for &k in &kids {
                     match ast.kind(k) {
+                        // A range of what is not ordered: said as that, not as a mismatch.
+                        Kind::Literal if kind == Kind::RangePat && {
+                            let st = self.infer.shallow(t);
+                            matches!(tcx.kind(st), TyKind::Ref(..) | TyKind::Str | TyKind::Bool | TyKind::Tuple(_) | TyKind::Adt(..))
+                        } =>
+                        {
+                            self.literal(k, None);
+                        }
                         Kind::Literal => {
                             let lt = self.literal(k, Some(t));
                             let shallow = self.infer.shallow(t);
@@ -6356,6 +6427,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     TyKind::Slice(e) => e,
                     // Not known yet: with no `..`, an array of that many
                     // (`let [_, _] = a.into();`), as rustc infers it.
+                    _ if self.refutable && self.infer.var_kind(st) == Some(VarKind::General) => {
+                        self.err(p, ErrorKind::TypeLeftUnknown);
+                        return;
+                    }
                     _ => {
                         let e = self.infer.fresh();
                         let sl = if kids.iter().any(|&k| self.has_rest(k)) {

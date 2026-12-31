@@ -316,7 +316,17 @@ impl<'s> Check<'_, 's> {
             Some(g) => {
                 let args = ast.children(g);
                 let lifetimes = args.iter().filter(|&&a| ast.kind(a) == Kind::Lifetime).count();
-                let others = args.iter().filter(|&&a| !matches!(ast.kind(a), Kind::Lifetime | Kind::AssocConstraint)).count();
+                // (`Foo<N = 3>` of `const N`: the constraint is an argument that was mistaken, said so elsewhere.)
+                let mistaken = {
+                    let def = &self.r.defs[d.0 as usize];
+                    let dast = self.ast_of(d);
+                    let consts: Vec<&str> = dast
+                        .child(def.node, Kind::Generics)
+                        .map(|gg| dast.children(gg).iter().filter(|&&p| dast.kind(p) == Kind::ConstParam).filter_map(|&p| name_of(dast, p).map(|x| dast.token(x).ident_name())).collect())
+                        .unwrap_or_default();
+                    args.iter().filter(|&&a| ast.kind(a) == Kind::AssocConstraint && ast.child(a, Kind::Name).is_some_and(|x| consts.contains(&ast.token(x).ident_name()))).count()
+                };
+                let others = args.iter().filter(|&&a| !matches!(ast.kind(a), Kind::Lifetime | Kind::AssocConstraint)).count() + mistaken;
                 ((lifetimes != 0 || assoc) && lifetimes != c.lifetimes && !deleg_trait, !deleg && (others > c.total || others < c.required && (in_type || others > 0)))
             }
         };
@@ -836,6 +846,9 @@ impl<'s> Check<'_, 's> {
         if missing_one || doubled || theirs.iter().any(|t| t.2 && !mine_names.iter().chain(mine.iter()).any(|m| same(t.0, m.0) && m.1 == t.1)) {
             let at = ast.children(imp).iter().copied().find(|&c| !matches!(ast.kind(c), Kind::Attribute | Kind::DocComment)).unwrap_or(imp);
             self.report(at, ErrorKind::MissingMembers);
+            if let Some(d) = self.out.last_mut() {
+                d.subject = Some(trait_.0);
+            }
         }
     }
 }

@@ -694,7 +694,7 @@ impl Session {
             .filter_map(|(k, e)| {
                 let code = e.kind.code()?;
                 let at = self.sources.find(e.at)?.locate(e.at);
-                Some(crate::borrowck::Diagnostic { krate: k, file: at.name, line: at.line, col: at.col, code, kind: e.kind.clone() })
+                Some(crate::borrowck::Diagnostic { krate: k, file: at.name, line: at.line, col: at.col, code, kind: e.kind.clone(), subject: None })
             })
             .collect()
     }

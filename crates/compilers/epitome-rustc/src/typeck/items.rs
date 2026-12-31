@@ -830,8 +830,10 @@ impl<'s> Check<'_, 's> {
                 mine_names.push((last, Kind::Fn));
             }
         }
+        // A trait that names a method twice wants both: an impl's repeats are errors of their own, not the second.
+        let doubled = theirs.iter().any(|t| t.2 && t.1 == Kind::Fn && theirs.iter().filter(|u| u.1 == t.1 && same(u.0, t.0)).count() > 1 && mine.iter().any(|m| same(t.0, m.0)));
         let missing_one = repeated || !one_of.is_empty() && !one_of.iter().any(|n| mine.iter().any(|m| m.0 == n.as_str()));
-        if missing_one || theirs.iter().any(|t| t.2 && !mine_names.iter().chain(mine.iter()).any(|m| same(t.0, m.0) && m.1 == t.1)) {
+        if missing_one || doubled || theirs.iter().any(|t| t.2 && !mine_names.iter().chain(mine.iter()).any(|m| same(t.0, m.0) && m.1 == t.1)) {
             let at = ast.children(imp).iter().copied().find(|&c| !matches!(ast.kind(c), Kind::Attribute | Kind::DocComment)).unwrap_or(imp);
             self.report(at, ErrorKind::MissingMembers);
         }

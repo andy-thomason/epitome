@@ -523,7 +523,6 @@ traits/next-solver/assertion-left-right-goal.rs: no diagnostics (missing E0308@6
 traits/next-solver/coercion/upcast-wrong-substs.rs: no diagnostics (missing E0308@9)
 traits/next-solver/coherence/issue-102048.rs: no diagnostics (missing E0119@38)
 traits/next-solver/diagnostics/iterator-item-suggest-no-ice.rs: no diagnostics (missing E0277@16)
-traits/next-solver/diagnostics/projection-trait-ref.rs: wrong diagnostics (missing ; extra E0308@8 E0308@13)
 traits/next-solver/dont-ice-on-bad-transmute-in-typeck.rs: no diagnostics (missing E0277@7 E0277@7 E0277@7 E0277@7 E0277@12 E0277@12 E0277@12)
 traits/next-solver/find-param-recursion-issue-152716.rs: no diagnostics (missing E0277@16)
 traits/next-solver/issue-118950-root-region.rs: no diagnostics (missing E0277@13)

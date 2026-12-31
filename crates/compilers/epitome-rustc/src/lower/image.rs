@@ -48,6 +48,9 @@ struct Mem {
     init: Vec<bool>,
     /// Its alignment, if known (0 if not).
     align: u64,
+    /// Made by an `alloca`, and whether its frame has returned.
+    stack: bool,
+    dead: bool,
 }
 
 /// What a run leaves: the value, and the memory it points to that is not
@@ -128,7 +131,7 @@ pub(crate) fn run(m: &Module, job: Job) -> Result<Image, Stop> {
     let dl = DataLayout::parse(&String::from_utf8_lossy(m.data_layout.as_deref().unwrap_or_default())).map_err(|_| Stop::Unsupported)?;
     let mut r = Run { m, dl, mems: Vec::new(), globals: BTreeMap::new(), target: job.target, pending: job.pending, steps: 0, depth: 0, panic: None, at: None, sites: Vec::new() };
     let t = r.mems.len();
-    r.mems.push(Mem { bytes: vec![0; job.size as usize], ptrs: BTreeMap::new(), global: Some(job.target), writable: true, init: vec![false; job.size as usize], align: 0 });
+    r.mems.push(Mem { bytes: vec![0; job.size as usize], ptrs: BTreeMap::new(), global: Some(job.target), writable: true, init: vec![false; job.size as usize], align: 0, stack: false, dead: false });
     r.globals.insert(job.target, t);
     if r.call(job.init, Vec::new()).is_none() {
         // An error in what the program's own code calls is where its
@@ -321,7 +324,7 @@ impl<'m> Run<'m> {
         }
         let GlobalKind::Variable(v) = &self.m.global(g).kind else { return Some(Base::Global(g)) };
         let size = self.size(v.ty).filter(|&s| s <= LARGEST)? as usize;
-        let mut mem = Mem { bytes: vec![0; size], ptrs: BTreeMap::new(), global: Some(g), writable: false, init: vec![true; size], align: v.align.unwrap_or(0) };
+        let mut mem = Mem { bytes: vec![0; size], ptrs: BTreeMap::new(), global: Some(g), writable: false, init: vec![true; size], align: v.align.unwrap_or(0), stack: false, dead: false };
         if let Some(c) = v.init {
             self.serialize(c, &mut mem, 0)?;
         } else {
@@ -577,6 +580,56 @@ impl<'m> Run<'m> {
 
     /// Why reading a `t` at `p` reads memory that was never written, if
     /// it does (of an integer: a pointer or a float may be copied about).
+    /// Why reading a scalar `t` at `p` takes part of a pointer.
+    fn partial_pointer(&self, p: V, t: TypeId) -> Option<String> {
+        let (i, off) = self.mem_at(p)?;
+        let Type::Int(bits) = *self.ty(t) else { return None };
+        if bits > 64 {
+            return None;
+        }
+        let n = self.store_size(t)?;
+        let mem = self.mems.get(i)?;
+        if n == 8 && mem.ptrs.contains_key(&off) {
+            return None;
+        }
+        let (&at, _) = mem.ptrs.range(off.saturating_sub(7)..off + n).next()?;
+        Some(if at == off && n == 8 { "unable to turn pointer into integer".to_string() } else { "unable to read parts of a pointer".to_string() })
+    }
+
+    /// Why an access at `p` is through a dangling pointer.
+    fn dangling(&self, p: V) -> Option<String> {
+        match p {
+            V::Ptr(None, a) => Some(if a == 0 {
+                "memory access failed: attempting to access 1 bytes, but got null pointer".to_string()
+            } else {
+                format!("memory access failed: attempting to access 1 bytes, but got {a:#x}[noalloc] which is a dangling pointer (it has no provenance)")
+            }),
+            V::Ptr(Some(Base::Mem(i)), _) if self.mems[i].dead => Some("memory access failed: pointer to a stack allocation that was already freed, so this pointer is dangling".to_string()),
+            _ => None,
+        }
+    }
+
+    /// Why an access at `p` needing `need`-byte alignment is undefined.
+    fn misaligned(&self, p: V, need: u64) -> Option<String> {
+        if need <= 1 {
+            return None;
+        }
+        let have = match p {
+            V::Ptr(Some(Base::Mem(i)), off) => {
+                // (An alignment of 1 is as likely a byte array that lays out
+                // something of its own as it is a real one.)
+                let a = self.mems[i].align;
+                if a <= 1 {
+                    return None;
+                }
+                if off == 0 { a } else { a.min(1u64 << off.trailing_zeros().min(32)) }
+            }
+            V::Ptr(None, a) if a != 0 => 1u64 << a.trailing_zeros().min(32),
+            _ => return None,
+        };
+        (have < need).then(|| format!("accessing memory based on pointer with alignment {have}, but alignment {need} is required"))
+    }
+
     fn uninit_read(&self, p: V, t: TypeId) -> Option<String> {
         let (i, off) = self.mem_at(p)?;
         if !matches!(self.ty(t), Type::Int(n) if *n <= 128) {
@@ -867,8 +920,14 @@ impl<'m> Run<'m> {
             return None;
         }
         self.depth += 1;
+        let first = self.mems.len();
         let r = self.body(f, args);
         self.depth -= 1;
+        for m in &mut self.mems[first..] {
+            if m.stack {
+                m.dead = true;
+            }
+        }
         r
     }
 
@@ -934,19 +993,31 @@ impl<'m> Run<'m> {
                         };
                         let size = self.size(*ty)?.checked_mul(n).filter(|&s| s <= LARGEST)?;
                         let i = self.mems.len();
-                        self.mems.push(Mem { bytes: vec![0; size as usize], ptrs: BTreeMap::new(), global: None, writable: true, init: vec![false; size as usize], align: align.map_or(0, |a| a.bytes()) });
+                        self.mems.push(Mem { bytes: vec![0; size as usize], ptrs: BTreeMap::new(), global: None, writable: true, init: vec![false; size as usize], align: align.map_or(0, |a| a.bytes()), stack: true, dead: false });
                         Some(V::Ptr(Some(Base::Mem(i)), 0))
                     }
-                    Op::Load { ptr, atomic: None, .. } => {
+                    Op::Load { ptr, atomic: None, align, .. } => {
                         let p = val(self, &locals, *ptr)?;
+                        if let Some(why) = self.dangling(p).or_else(|| self.misaligned(p, align.map_or(1, |a| a.bytes()))) {
+                            self.panic = Some(why);
+                            return None;
+                        }
+                        if let Some(why) = self.partial_pointer(p, rty?) {
+                            self.panic = Some(why);
+                            return None;
+                        }
                         if let Some(why) = self.uninit_read(p, rty?) {
                             self.panic = Some(why);
                             return None;
                         }
                         Some(self.load(p, rty?)?)
                     }
-                    Op::Store { value, ptr, atomic: None, .. } => {
+                    Op::Store { value, ptr, atomic: None, align, .. } => {
                         let p = val(self, &locals, *ptr)?;
+                        if let Some(why) = self.dangling(p).or_else(|| self.misaligned(p, align.map_or(1, |a| a.bytes()))) {
+                            self.panic = Some(why);
+                            return None;
+                        }
                         let v = val(self, &locals, *value)?;
                         let t = match *value {
                             Value::Local(l) => f.locals[l.index()].ty,

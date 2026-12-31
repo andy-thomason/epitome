@@ -17,7 +17,6 @@ higher-ranked/leak-check/leak-check-in-selection-5-ambig.rs#old: type check: typ
 hygiene/cross-crate-define-and-use.rs: type check: struct literal of something that is not a struct or variant
 impl-trait/nested-hkl-lifetime.rs: type check: type annotations needed
 impl-trait/non-defining-uses/ambiguous-ops.rs#next: type check: dereference of something that does not implement `Deref`
-pattern/deref-patterns/const-pats-do-not-mislead-inference.rs#deref_patterns: type check: a trait bound is not satisfied
 proc-macro/edition-imports-2018.rs: import not resolved: __ui_test_240::check: use import::Path (as Path)
 proc-macro/modules-in-input.rs: path not resolved: attr_outlined
 proc-macro/panic-abort.rs: left out: proc-macro crate

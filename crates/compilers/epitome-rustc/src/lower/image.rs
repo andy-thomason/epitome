@@ -609,6 +609,25 @@ impl<'m> Run<'m> {
         }
     }
 
+    /// Why an access at `p` is to a static the run may not touch: an extern
+    /// static, or (for a write) another static's initial value.
+    fn forbidden_static(&self, p: V, write: bool) -> Option<String> {
+        match p {
+            V::Ptr(Some(Base::Global(g)), _) if g != self.target => match &self.m.global(g).kind {
+                GlobalKind::Variable(v) if v.init.is_none() => Some("cannot access extern static".to_string()),
+                _ => None,
+            },
+            V::Ptr(Some(Base::Mem(i)), _) if write => {
+                let mem = &self.mems[i];
+                match mem.global {
+                    Some(g) if g != self.target && !mem.stack => Some("modifying a static's initial value from another static's initializer".to_string()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     /// Why an access at `p` needing `need`-byte alignment is undefined.
     fn misaligned(&self, p: V, need: u64) -> Option<String> {
         if need <= 1 {
@@ -998,7 +1017,7 @@ impl<'m> Run<'m> {
                     }
                     Op::Load { ptr, atomic: None, align, .. } => {
                         let p = val(self, &locals, *ptr)?;
-                        if let Some(why) = self.dangling(p).or_else(|| self.misaligned(p, align.map_or(1, |a| a.bytes()))) {
+                        if let Some(why) = self.forbidden_static(p, false).or_else(|| self.dangling(p)).or_else(|| self.misaligned(p, align.map_or(1, |a| a.bytes()))) {
                             self.panic = Some(why);
                             return None;
                         }
@@ -1014,7 +1033,7 @@ impl<'m> Run<'m> {
                     }
                     Op::Store { value, ptr, atomic: None, align, .. } => {
                         let p = val(self, &locals, *ptr)?;
-                        if let Some(why) = self.dangling(p).or_else(|| self.misaligned(p, align.map_or(1, |a| a.bytes()))) {
+                        if let Some(why) = self.forbidden_static(p, true).or_else(|| self.dangling(p)).or_else(|| self.misaligned(p, align.map_or(1, |a| a.bytes()))) {
                             self.panic = Some(why);
                             return None;
                         }

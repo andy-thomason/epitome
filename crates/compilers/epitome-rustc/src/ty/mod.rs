@@ -382,6 +382,8 @@ pub struct TyCtxt<'s> {
     pub lang: FastMap<&'s str, DefId>,
     pub impl_index: FastMap<DefId, usize>,
     opaques: std::sync::Mutex<Vec<OpaqueDef>>,
+    /// `impl Trait`s whose defining body has errors: their hidden type is an error type.
+    tainted_opaques: std::sync::Mutex<crate::hash::FastSet<u32>>,
     /// Why types came out as errors, with counts.
     errors: std::sync::Mutex<FastMap<ErrorKind, usize>>,
     /// Associated types named that no trait has, where they are written.
@@ -431,6 +433,7 @@ impl<'s> TyCtxt<'s> {
             frame_sizes: Default::default(),
             sig_count: 0,
             sig_errors: 0,
+            tainted_opaques: Default::default(),
         }
     }
 
@@ -445,6 +448,16 @@ impl<'s> TyCtxt<'s> {
 
     pub fn opaque(&self, o: OpaqueId) -> OpaqueDef {
         self.opaques.lock().unwrap()[o.0 as usize].clone()
+    }
+
+    /// Says the hidden type of `o` is an error type (its defining body has errors); true if that is new.
+    pub fn taint_opaque(&self, o: OpaqueId) -> bool {
+        self.tainted_opaques.lock().unwrap().insert(o.0)
+    }
+
+    pub fn opaque_tainted(&self, o: OpaqueId) -> bool {
+        let t = self.tainted_opaques.lock().unwrap();
+        !t.is_empty() && t.contains(&o.0)
     }
 
     pub(crate) fn new_opaque(&self, o: OpaqueDef) -> OpaqueId {
@@ -543,7 +556,8 @@ impl<'s> TyCtxt<'s> {
     pub fn has_error(&self, t: Ty) -> bool {
         match self.kind(t) {
             TyKind::Error => true,
-            TyKind::Tuple(l) | TyKind::Adt(_, l) | TyKind::FnDef(_, l) | TyKind::Projection(_, l) | TyKind::Opaque(_, l) => {
+            TyKind::Opaque(o, l) => self.opaque_tainted(o) || self.tys(l).into_iter().any(|x| self.has_error(x)),
+            TyKind::Tuple(l) | TyKind::Adt(_, l) | TyKind::FnDef(_, l) | TyKind::Projection(_, l) => {
                 self.tys(l).into_iter().any(|x| self.has_error(x))
             }
             TyKind::Ref(_, x) | TyKind::Ptr(_, x) | TyKind::Slice(x) | TyKind::Pat(x, ..) => self.has_error(x),

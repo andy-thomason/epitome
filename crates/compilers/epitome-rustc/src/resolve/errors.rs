@@ -11,6 +11,28 @@ use crate::lexer::Edition;
 use crate::session::{ParsedCrate, Session};
 
 impl Session {
+    /// The lines `impl` items start on, per file of `only`.
+    pub fn impl_lines(&self, crates: &[ParsedCrate<'_>], only: &[u32]) -> FastMap<(u32, String), Vec<usize>> {
+        let mut lines: FastMap<(u32, String), Vec<usize>> = FastMap::default();
+        for &k in only {
+            for file in &crates[k as usize].files {
+                let ast = &file.ast;
+                let mut stack = vec![ast.root];
+                while let Some(n) = stack.pop() {
+                    stack.extend_from_slice(ast.children(n));
+                    if ast.kind(n) != Kind::Impl || !ast.is_original(n) {
+                        continue;
+                    }
+                    let Some(a) = ast.tokens_of(n).first() else { continue };
+                    if let Some(x) = self.sources.find(a.0).map(|s| s.locate(a.0)) {
+                        lines.entry((k, x.name)).or_default().push(x.line as usize);
+                    }
+                }
+            }
+        }
+        lines
+    }
+
     /// The line spans of the functions written in each file of crates `only`
     /// (an error in another function does not spoil a body's inference).
     pub fn fn_spans(&self, crates: &[ParsedCrate<'_>], only: &[u32]) -> FastMap<(u32, String), Vec<(usize, usize)>> {
@@ -50,7 +72,7 @@ impl Session {
         // (And it is the resolver that says what does not resolve.)
         found.retain(|d| {
             d.kind != ErrorKind::UnresolvedPath
-                && last.get(&(d.krate, d.file.as_str(), d.line)).is_none_or(|&c| d.code == crate::error::Code::E0061 || d.code == crate::error::Code::E0308 && d.col as usize > c + 3)
+                && last.get(&(d.krate, d.file.as_str(), d.line)).is_none_or(|&c| d.code == crate::error::Code::E0061 || d.code == crate::error::Code::E0308 && d.col as usize > c + 3 || d.code == crate::error::Code::E0599 && d.col as usize > c)
         });
         let named: FastSet<u32> = names.iter().map(|d| d.krate).collect();
         found.extend(names);
@@ -58,7 +80,7 @@ impl Session {
         // wrong: a name that does not resolve (found before any body is
         // checked), or an error earlier in the file.
         let others: Vec<(u32, String, usize, u32)> =
-            found.iter().filter(|d| !matches!(d.code, crate::error::Code::E0282 | crate::error::Code::E0061)).map(|d| (d.krate, d.file.clone(), d.line, d.col as u32)).collect();
+            found.iter().filter(|d| !matches!(d.code, crate::error::Code::E0282 | crate::error::Code::E0061 | crate::error::Code::E0530)).map(|d| (d.krate, d.file.clone(), d.line, d.col as u32)).collect();
         let spans = self.fn_spans(crates, only);
         let all = found.clone();
         found.retain(|d| {
@@ -264,6 +286,22 @@ impl Session {
                     let kind = ast.kind(n);
                     if matches!(kind, Kind::Use | Kind::Visibility | Kind::Attribute | Kind::InnerAttribute | Kind::TokenTree | Kind::MacroRules | Kind::MacroDef) {
                         continue;
+                    }
+                    // `const M: u32 = u8`: a primitive type is no value.
+                    if kind == Kind::ConstParam && ast.is_original(n) {
+                        let kids: Vec<NodeId> = ast.children(n).iter().copied().filter(|&c| !matches!(ast.kind(c), Kind::Attribute | Kind::DocComment)).collect();
+                        if let [_, _, def] = kids[..]
+                            && ast.kind(def) == Kind::PathType
+                            && let Some(path) = ast.child(def, Kind::Path)
+                            && let segs = ast.children(path).iter().copied().filter(|&c| ast.kind(c) == Kind::Segment).collect::<Vec<_>>()
+                            && segs.len() == 1
+                            && ast.child(segs[0], Kind::GenericArgs).is_none()
+                            && ast.child(segs[0], Kind::Name).is_some_and(|x| {
+                                matches!(ast.token(x).ident_name(), "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "f16" | "f32" | "f64" | "f128" | "bool" | "char" | "str")
+                            })
+                        {
+                            out.push(self.diagnostic_at(ast, path, k, ErrorKind::TypeAsValue));
+                        }
                     }
                     if kind == Kind::FieldInit && ast.is_original(n) {
                         let kids: Vec<NodeId> = ast.children(n).iter().copied().filter(|&c| !matches!(ast.kind(c), Kind::Attribute | Kind::DocComment)).collect();

@@ -1351,13 +1351,14 @@ pub fn quiet_ambiguity(session: &Session, crates: &[ParsedCrate<'_>], only: &[u3
         d.kind = ErrorKind::TraitNotImplemented;
     }
     let spans = session.fn_spans(crates, only);
+    let impls = session.impl_lines(crates, only);
     use crate::error::Code::*;
     let by_name = is_name_error;
     let _unused = |c: crate::error::Code| {
         matches!(c, E0403 | E0404 | E0405 | E0407 | E0408 | E0411 | E0412 | E0415 | E0416 | E0422 | E0423 | E0424 | E0425 | E0426 | E0428 | E0429 | E0430 | E0431 | E0432 | E0433 | E0434 | E0435 | E0531 | E0532 | E0574 | E0575 | E0576 | E0603)
     };
     let named: FastSet<u32> = diags.iter().filter(|d| by_name(d.code)).map(|d| d.krate).collect();
-    let others: Vec<(u32, String, usize, usize)> = diags.iter().filter(|d| !matches!(d.code, E0282 | E0658 | E0061)).map(|d| (d.krate, d.file.clone(), d.line, d.col as usize)).collect();
+    let others: Vec<(u32, String, usize, usize)> = diags.iter().filter(|d| !matches!(d.code, E0282 | E0658 | E0061 | E0530)).map(|d| (d.krate, d.file.clone(), d.line, d.col as usize)).collect();
     let diags_before = diags.clone();
     diags.retain(|d| {
         if d.code != E0282 {
@@ -1373,7 +1374,9 @@ pub fn quiet_ambiguity(session: &Session, crates: &[ParsedCrate<'_>], only: &[u3
         match inner {
             Some(&(a, b)) => {
                 // (A name that is not found in an item's signature, before the body, leaves an error type in it.)
-                let in_item = |o: &crate::borrowck::Diagnostic| by_name(o.code) && o.krate == d.krate && o.file == d.file && o.line <= d.line && !spans.get(&(o.krate, o.file.clone())).is_some_and(|v| v.iter().any(|s| s.0 <= o.line && o.line <= s.1));
+                let in_item = |o: &crate::borrowck::Diagnostic| by_name(o.code) && o.krate == d.krate && o.file == d.file && o.line <= d.line && !spans.get(&(o.krate, o.file.clone())).is_some_and(|v| v.iter().any(|s| s.0 <= o.line && o.line <= s.1))
+                    // (Not one in an impl's header: the bodies in it are still checked, with `Self` an error.)
+                    && !impls.get(&(o.krate, o.file.clone())).is_some_and(|v| v.contains(&o.line));
                 !diags_before.iter().any(in_item)
                 && !others.iter().any(|o| o.0 == d.krate && o.1 == d.file && a <= o.2 && o.2 <= b)
                     && !diags_before.iter().any(|o| o.krate == d.krate && o.file == d.file && o.line <= d.line && !(a <= o.line && o.line <= b) && !(by_name(o.code) || o.code == E0308 || o.code == E0282 || o.code == E0658))

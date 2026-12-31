@@ -281,7 +281,7 @@ fn syntax(ast: &Ast, n: NodeId, parent: Kind, constant: bool, need: &mut Vec<&'s
             }
         }
         Kind::Fn if kids.iter().any(|&c| ast.kind(c) == Kind::Attribute && ast.text(c).contains("\"llvm.")) => want("link_llvm_intrinsics"),
-        Kind::Impl if ast.child(n, Kind::ImplTrait).is_some_and(|t| words(ast, t).last() == Some("Freeze")) => want("freeze_impls"),
+        Kind::Impl if ast.child(n, Kind::ImplTrait).is_some_and(|t| words(ast, t).filter(|&w| w != "for").last() == Some("Freeze")) => want("freeze_impls"),
         _ => {}
     }
 }

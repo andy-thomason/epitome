@@ -92,6 +92,19 @@ impl Session {
             let mut glob = false;
             let mut failed: Vec<usize> = r.failed_imports.iter().copied().filter(|&i| r.imports[i].krate == k).collect();
             failed.sort_unstable();
+            // `use self::*;` fails too (typeck says so): what it might have bound is unknown.
+            for imp in r.imports.iter().filter(|imp| imp.krate == k && matches!(imp.kind, ImportKind::Glob)) {
+                if let Some((mut at, used)) = r.path_start(&imp.path, imp.rooted, imp.module, k, imp.edition) {
+                    let mut found = true;
+                    for &s in imp.path.get(used..).unwrap_or_default() {
+                        match r.lookup(at, s, Ns::Type, imp.module).and_then(|x| r.module_of_res(&x)) {
+                            Some(m) => at = m,
+                            None => found = false,
+                        }
+                    }
+                    glob |= found && at == imp.module;
+                }
+            }
             for &i in &failed {
                 match r.imports[i].kind {
                     ImportKind::Single(n) => {
@@ -649,7 +662,7 @@ fn classify(r: &Resolver, k: u32, module: ModId, rooted: bool, names: &[&str], v
             if let Some(res) = r.lookup(id, name, ns, module) {
                 return Some(res);
             }
-            m = r.modules[id.0 as usize].parent;
+            m = r.modules[id.0 as usize].parent.filter(|_| r.modules[id.0 as usize].block || r.modules[id.0 as usize].normal != id);
         }
         None
     };

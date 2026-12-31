@@ -229,6 +229,8 @@ pub struct Resolver<'s> {
     /// or semi-opaque), sorted: their generic parameters are hygienic
     /// too, not just their locals.
     pub opaque_bodies: Vec<(usize, usize)>,
+    /// `extern crate`s (crate, name bound, address of the `crate` token), to be told if written in a macro 2.0's body.
+    pub macro_externs: Vec<(u32, String, usize)>,
     /// The text built-in macros and derives wrote, sorted
     /// (`Session::builtin_texts`).
     pub builtin_texts: Vec<(usize, usize)>,

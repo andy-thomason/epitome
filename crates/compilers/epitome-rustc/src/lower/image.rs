@@ -51,6 +51,9 @@ struct Mem {
     /// Made by an `alloca`, and whether its frame has returned.
     stack: bool,
     dead: bool,
+    /// Made by `const_allocate` (1), and once `const_make_global` has been
+    /// called on it (2).
+    heap: u8,
 }
 
 /// What a run leaves: the value, and the memory it points to that is not
@@ -88,6 +91,8 @@ struct Run<'m> {
     target: GlobalId,
     /// Statics whose values are not worked out yet: they cannot be read.
     pending: &'m FastSet<GlobalId>,
+    /// The `static mut`s, which a constant may not read.
+    mutable: Option<&'m FastSet<GlobalId>>,
     steps: usize,
     depth: usize,
     /// What the run panicked with, if it did.
@@ -118,6 +123,8 @@ pub(crate) struct Job<'a> {
     pub target: GlobalId,
     pub size: u64,
     pub pending: &'a FastSet<GlobalId>,
+    /// The `static mut`s: reading one is an error in a constant.
+    pub mutable: Option<&'a FastSet<GlobalId>>,
     /// For an image to be used in another module: the statics, which are
     /// referred to by name, as functions are; other memory is copied.
     pub portable: Option<&'a FastSet<GlobalId>>,
@@ -129,9 +136,9 @@ pub(crate) fn run(m: &Module, job: Job) -> Result<Image, Stop> {
         return Err(Stop::Unsupported);
     }
     let dl = DataLayout::parse(&String::from_utf8_lossy(m.data_layout.as_deref().unwrap_or_default())).map_err(|_| Stop::Unsupported)?;
-    let mut r = Run { m, dl, mems: Vec::new(), globals: BTreeMap::new(), target: job.target, pending: job.pending, steps: 0, depth: 0, panic: None, at: None, sites: Vec::new() };
+    let mut r = Run { m, dl, mems: Vec::new(), globals: BTreeMap::new(), target: job.target, pending: job.pending, mutable: job.mutable, steps: 0, depth: 0, panic: None, at: None, sites: Vec::new() };
     let t = r.mems.len();
-    r.mems.push(Mem { bytes: vec![0; job.size as usize], ptrs: BTreeMap::new(), global: Some(job.target), writable: true, init: vec![false; job.size as usize], align: 0, stack: false, dead: false });
+    r.mems.push(Mem { bytes: vec![0; job.size as usize], ptrs: BTreeMap::new(), global: Some(job.target), writable: true, init: vec![false; job.size as usize], align: 0, stack: false, dead: false, heap: 0 });
     r.globals.insert(job.target, t);
     if r.call(job.init, Vec::new()).is_none() {
         // An error in what the program's own code calls is where its
@@ -143,10 +150,37 @@ pub(crate) fn run(m: &Module, job: Job) -> Result<Image, Stop> {
         };
         return Err(r.panic.take().map_or(Stop::Unsupported, |why| Stop::Panic(why, at)));
     }
-    r.export(t, job.portable).ok_or(Stop::Unsupported)
+    let img = r.export(t, job.portable).ok_or(Stop::Unsupported)?;
+    if let Some(why) = r.heap_leak(t) {
+        return Err(Stop::Panic(why, None));
+    }
+    Ok(img)
 }
 
 impl Run<'_> {
+    /// Why the heap memory the final value (block `t`) points to is not
+    /// allowed there: freed, or never made global.
+    fn heap_leak(&self, t: usize) -> Option<String> {
+        let mut seen = vec![t];
+        let mut k = 0;
+        while k < seen.len() {
+            for &(b, _) in self.mems[seen[k]].ptrs.values() {
+                if let Base::Mem(i) = b
+                    && !seen.contains(&i)
+                {
+                    seen.push(i);
+                }
+            }
+            k += 1;
+        }
+        seen.iter().find_map(|&i| {
+            let m = &self.mems[i];
+            ((m.heap != 0 || m.stack) && m.dead)
+                .then(|| "encountered a dangling reference (use-after-free)".to_string())
+                .or_else(|| (m.heap == 1).then(|| "encountered `const_allocate` pointer in final value that was not made global".to_string()))
+        })
+    }
+
     /// The image of block `t` and all it points to.
     fn export(&self, t: usize, portable: Option<&FastSet<GlobalId>>) -> Option<Image> {
         let mut blocks = vec![t];
@@ -324,7 +358,7 @@ impl<'m> Run<'m> {
         }
         let GlobalKind::Variable(v) = &self.m.global(g).kind else { return Some(Base::Global(g)) };
         let size = self.size(v.ty).filter(|&s| s <= LARGEST)? as usize;
-        let mut mem = Mem { bytes: vec![0; size], ptrs: BTreeMap::new(), global: Some(g), writable: false, init: vec![true; size], align: v.align.unwrap_or(0), stack: false, dead: false };
+        let mut mem = Mem { bytes: vec![0; size], ptrs: BTreeMap::new(), global: Some(g), writable: false, init: vec![true; size], align: v.align.unwrap_or(0), stack: false, dead: false, heap: 0 };
         if let Some(c) = v.init {
             self.serialize(c, &mut mem, 0)?;
         } else {
@@ -596,6 +630,72 @@ impl<'m> Run<'m> {
         Some(if at == off && n == 8 { "unable to turn pointer into integer".to_string() } else { "unable to read parts of a pointer".to_string() })
     }
 
+    /// The compile-time heap: `const_allocate`, `const_deallocate` and
+    /// `const_make_global`.
+    fn heap_op(&mut self, op: &str, args: &[V]) -> Result<Option<V>, String> {
+        let int = |i: usize| match args.get(i) {
+            Some(&V::Int(x)) => Ok(x),
+            _ => Err("unsupported".to_string()),
+        };
+        let pow2 = |a: u128, what: &str| if a.is_power_of_two() { Ok(()) } else { Err(format!("invalid align passed to `{what}`: {a} is not a power of 2")) };
+        match op {
+            "const_allocate" => {
+                let (size, align) = (int(0)?, int(1)?);
+                if align != 0 {
+                    pow2(align, "const_allocate")?;
+                }
+                if size > LARGEST as u128 {
+                    return Err("unsupported".into());
+                }
+                let i = self.mems.len();
+                self.mems.push(Mem { bytes: vec![0; size as usize], ptrs: BTreeMap::new(), global: None, writable: true, init: vec![false; size as usize], align: align.max(1) as u64, stack: false, dead: false, heap: 1 });
+                Ok(Some(V::Ptr(Some(Base::Mem(i)), 0)))
+            }
+            "const_deallocate" => {
+                let (size, align) = (int(1)?, int(2)?);
+                if align != 0 {
+                    pow2(align, "const_deallocate")?;
+                }
+                let align = align.max(1);
+                let Some(&V::Ptr(b, off)) = args.first() else { return Err("unsupported".into()) };
+                // (Memory that is not this run's heap is left alone.)
+                let Some(Base::Mem(i)) = b else { return Ok(None) };
+                let mem = &mut self.mems[i];
+                if mem.heap == 0 || mem.heap == 2 {
+                    return Ok(None);
+                }
+                if mem.dead {
+                    return Err("memory access failed: attempting to access 1 bytes, but got a pointer to memory that has been freed, so this pointer is dangling".into());
+                }
+                if off != 0 {
+                    return Err(format!("deallocating ALLOC with a pointer that is not at its start (offset {off})"));
+                }
+                if mem.bytes.len() as u128 != size || mem.align as u128 != align {
+                    return Err(format!("incorrect layout on deallocation: ALLOC has size {} and alignment {}, but gave size {size} and alignment {align}", mem.bytes.len(), mem.align));
+                }
+                mem.dead = true;
+                Ok(None)
+            }
+            _ => {
+                let Some(&p) = args.first() else { return Err("unsupported".into()) };
+                let V::Ptr(Some(Base::Mem(i)), _) = p else { return Err("pointer passed to `const_make_global` does not point to a heap allocation".into()) };
+                let mem = &mut self.mems[i];
+                if mem.heap == 0 {
+                    return Err("pointer passed to `const_make_global` does not point to a heap allocation: ALLOC".into());
+                }
+                if mem.dead {
+                    return Err("memory access failed: attempting to access 1 bytes, but got a pointer to memory that has been freed, so this pointer is dangling".into());
+                }
+                if mem.heap == 2 {
+                    return Err("attempting to call `const_make_global` twice on the same allocation ALLOC".into());
+                }
+                mem.heap = 2;
+                mem.writable = false;
+                Ok(Some(p))
+            }
+        }
+    }
+
     /// Why an access at `p` is through a dangling pointer.
     fn dangling(&self, p: V) -> Option<String> {
         match p {
@@ -604,6 +704,7 @@ impl<'m> Run<'m> {
             } else {
                 format!("memory access failed: attempting to access 1 bytes, but got {a:#x}[noalloc] which is a dangling pointer (it has no provenance)")
             }),
+            V::Ptr(Some(Base::Mem(i)), _) if self.mems[i].dead && self.mems[i].heap != 0 => Some("memory access failed: attempting to access 1 bytes, but got a pointer to memory that has been freed, so this pointer is dangling".to_string()),
             V::Ptr(Some(Base::Mem(i)), _) if self.mems[i].dead => Some("memory access failed: pointer to a stack allocation that was already freed, so this pointer is dangling".to_string()),
             _ => None,
         }
@@ -617,6 +718,7 @@ impl<'m> Run<'m> {
                 GlobalKind::Variable(v) if v.init.is_none() => Some("cannot access extern static".to_string()),
                 _ => None,
             },
+            V::Ptr(Some(Base::Mem(i)), _) if !write && self.mems[i].global.is_some_and(|g| g != self.target && self.mutable.is_some_and(|s| s.contains(&g))) => Some("constant accesses mutable global memory".to_string()),
             V::Ptr(Some(Base::Mem(i)), _) if write => {
                 let mem = &self.mems[i];
                 match mem.global {
@@ -1012,7 +1114,7 @@ impl<'m> Run<'m> {
                         };
                         let size = self.size(*ty)?.checked_mul(n).filter(|&s| s <= LARGEST)?;
                         let i = self.mems.len();
-                        self.mems.push(Mem { bytes: vec![0; size as usize], ptrs: BTreeMap::new(), global: None, writable: true, init: vec![false; size as usize], align: align.map_or(0, |a| a.bytes()), stack: true, dead: false });
+                        self.mems.push(Mem { bytes: vec![0; size as usize], ptrs: BTreeMap::new(), global: None, writable: true, init: vec![false; size as usize], align: align.map_or(0, |a| a.bytes()), stack: true, dead: false, heap: 0 });
                         Some(V::Ptr(Some(Base::Mem(i)), 0))
                     }
                     Op::Load { ptr, atomic: None, align, .. } => {
@@ -1237,6 +1339,15 @@ impl<'m> Run<'m> {
                                 return None;
                             }
                             None
+                        } else if let Some(op) = name.strip_prefix(super::body::PTRCHECK).filter(|o| o.starts_with("heap.")) {
+                            match self.heap_op(&op[5..], &args) {
+                                Ok(v) => v,
+                                Err(why) => {
+                                    self.at = args.last().and_then(|&a| self.location(a));
+                                    self.panic = Some(why);
+                                    return None;
+                                }
+                            }
                         } else if let Some(op) = name.strip_prefix(super::body::PTRCHECK) {
                             if op == "site" {
                                 if let Some(loc) = args.first().and_then(|&a| self.location(a)) {

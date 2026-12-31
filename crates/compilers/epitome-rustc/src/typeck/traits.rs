@@ -662,6 +662,26 @@ impl<'a, 's> FnCtxt<'a, 's> {
             TyKind::Closure(c, _, _) | TyKind::AsyncBlock(c, _, _) if self.closures.contains(&c) => self.captured_types(c),
             // One of another body: what it was found to hold.
             TyKind::Closure(c, _, _) | TyKind::AsyncBlock(c, _, _) if self.foreign_captured.contains_key(&c) => self.foreign_captured[&c].clone(),
+            // The `impl Trait` an `async fn` or `-> impl Trait` of a trait gives, for a type that is a parameter: only its bounds are known.
+            TyKind::Opaque(o, l)
+                if self.r.defs[tcx.opaque(o).owner.0 as usize].kind == crate::resolve::DefKind::AssocFn
+                    && self.trait_of(tcx.opaque(o).owner).is_some()
+                    && tcx.tys(l).first().is_some_and(|&x| matches!(tcx.kind(self.infer.shallow(x)), TyKind::Param(_))) =>
+            {
+                return !self.assumed(t, tr, &[]) && !self.type_bounds(t).iter().any(|p| matches!(p, Pred::Trait(_, b) if b.def == tr));
+            }
+            // The future of a trait's `async fn`, for a type that is a parameter: nothing says what it holds.
+            TyKind::AsyncBlock(c, _, l)
+                if !self.closures.contains(&c)
+                    && !self.foreign_captured.contains_key(&c)
+                    && tcx.tys(l).first().is_some_and(|&x| matches!(tcx.kind(self.infer.shallow(x)), TyKind::Param(_)))
+                    && {
+                        let (k, f, node) = tcx.closure_at(c);
+                        self.r.defs.iter().enumerate().any(|(i, d)| d.krate == k && d.file == f && d.node == node && d.kind == crate::resolve::DefKind::AssocFn && self.trait_of(DefId(i as u32)).is_some())
+                    } =>
+            {
+                return !self.assumed(t, tr, &[]);
+            }
             // An associated type of a parameter, that nothing says has it.
             TyKind::Projection(_, l) if tcx.tys(l).first().is_some_and(|&x| matches!(tcx.kind(self.infer.shallow(x)), TyKind::Param(_))) => return !self.assumed(t, tr, &[]),
             _ => return false,

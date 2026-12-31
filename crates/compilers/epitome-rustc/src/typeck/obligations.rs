@@ -386,6 +386,14 @@ impl FnCtxt<'_, '_> {
                 return Some((rt, args.to_vec()));
             }
         }
+        // An `async` block is no coroutine, nor a coroutine a future, whatever is not known yet.
+        {
+            let rt = self.infer.resolve(t);
+            let is = |n: &str| self.tcx.lang.get(n) == Some(&tr);
+            if matches!(self.tcx.kind(rt), TyKind::AsyncBlock(..)) && is("coroutine") || matches!(self.tcx.kind(rt), TyKind::Coroutine(..)) && is("future_trait") {
+                return Some((rt, args.to_vec()));
+            }
+        }
         // An `unsafe fn` (or one of another ABI) is no `Fn*`, whatever its generic arguments are yet.
         {
             let rt = self.infer.resolve(t);

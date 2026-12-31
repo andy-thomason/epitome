@@ -2458,6 +2458,15 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 if defining && let Some(&(v, _)) = self.defined.get(&o) {
                     return v;
                 }
+                // A type alias `impl Trait` this body does not define stays as it is.
+                if defining && self.r.defs[self.tcx.opaque(o).owner.0 as usize].kind == DefKind::TypeAlias && !self.defines(o)
+                    && !{
+                        let me = &self.r.defs[self.owner.0 as usize];
+                        self.ast.children(me.node).iter().any(|&c| self.ast.kind(c) == Kind::Attribute && self.ast.text(c).trim_start_matches("#[").starts_with("define_opaque"))
+                    }
+                {
+                    return t;
+                }
                 let v = self.infer.fresh();
                 let def = tcx.opaque(o);
                 let (params, args) = (tcx.all_params(def.owner), tcx.tys(l));
@@ -5430,7 +5439,16 @@ impl<'a, 's> FnCtxt<'a, 's> {
             TyKind::Adt(d, l) if tcx.lang.get("Option") == Some(&d) || self.r.defs[d.0 as usize].name == "Result" => {
                 tcx.tys(l)[0]
             }
-            _ => self.err(n, ErrorKind::TryNotTry),
+            _ => {
+                let t = self.err(n, ErrorKind::TryNotTry);
+                // (In a function that returns nothing, rustc says that of the `?` too.)
+                let ret = self.infer.resolve(self.ret);
+                if self.coroutine.is_none() && tcx.kind(ret) == TyKind::Tuple(tcx.list(Vec::new())) && tcx.kind(self.infer.resolve(s)) != TyKind::Error {
+                    self.reported.remove(&n);
+                    self.err(n, ErrorKind::TraitAlsoNotImplemented(1));
+                }
+                t
+            }
         }
     }
 

@@ -1,0 +1,6 @@
+/home/amy/rust-lang/tests/ui/unstable-feature-bound/unstable-feature-cross-crate-exact-symbol.rs: expected [("E0658", 16)]; got [("E0658", 16)]
+/home/amy/rust-lang/tests/ui/unstable-feature-bound/unstable-feature-cross-crate-require-bound.rs: expected [("E0658", 12)]; got [("E0658", 12)]
+/home/amy/rust-lang/tests/ui/unstable-feature-bound/unstable_impl_coherence.rs: expected [("E0119", 14)]; got [("E0119", 14)]
+/home/amy/rust-lang/tests/ui/unstable-feature-bound/unstable-feature-bound-two-error.rs: expected [("E0658", 9)]; got [("E0658", 9), ("E0658", 11)]
+/home/amy/rust-lang/tests/ui/unstable-feature-bound/unstable_feature_bound_staged_api.rs: expected [("E0658", 8)]; got []
+/home/amy/rust-lang/tests/ui/unstable-feature-bound/unstable_impl_coherence.rs: expected [("E0119", 14)]; got [("E0119", 14)]

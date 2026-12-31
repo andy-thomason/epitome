@@ -4,7 +4,7 @@ use super::obligations::{Required, bounds_at};
 use crate::error::ErrorKind;
 use super::{Adjust, BindingMode, BodyResult};
 use super::infer::{Infer, VarKind};
-use super::traits::TraitImpls;
+use super::traits::{Select, Source, TraitImpls};
 use crate::ast::{Ast, Kind, NodeId};
 use crate::hash::{FastMap, FastSet};
 use crate::resolve::{DefId, DefKind, Ns, Res, Resolver};
@@ -435,6 +435,8 @@ pub(super) struct FnCtxt<'a, 's> {
     pub(super) foreign_captured: crate::hash::FastMap<crate::ty::ClosureId, Vec<Ty>>,
     /// How many `select`s are open, one in another.
     pub(super) select_nesting: u32,
+    /// Selections left for the outermost one running (a blow-up is ambiguous).
+    pub(super) select_fuel: u32,
     /// The `(type, trait)` selections in progress, and whether one came back to itself.
     pub(super) select_stack: Vec<(Ty, DefId)>,
     pub(super) select_cycle: bool,
@@ -470,6 +472,8 @@ pub(super) struct FnCtxt<'a, 's> {
     /// matches a reference type (even a `&mut`) when the value is one, and
     /// eats an inherited reference only otherwise.
     ref_pat_structural: bool,
+    /// `#![feature(mut_ref)]`.
+    mut_ref: bool,
     /// Inside a `&` pattern of the structural form: bindings are at most shared.
     cap_shared: u32,
     bindings: FastMap<NodeId, BindingMode>,
@@ -623,6 +627,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             pin_ergonomics: features.pin_ergonomics,
             ref_pat_eat: features.ref_pat_eat,
             ref_pat_structural: features.ref_pat_structural,
+            mut_ref: features.mut_ref,
             cap_shared: 0,
             bindings: FastMap::default(),
             param_pats: FastSet::default(),
@@ -641,6 +646,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             deferred_auto: Vec::new(),
             foreign_captured: Default::default(),
             select_nesting: 0,
+            select_fuel: 0,
             select_stack: Vec::new(),
             select_cycle: false,
             projecting: false,
@@ -1080,7 +1086,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         if let Some(at) = written
             && self.r.defs[self.owner.0 as usize].kind == crate::resolve::DefKind::AssocFn
             && let Some(parent) = self.tcx.generics[self.owner.0 as usize].parent
-            && let Some(imp) = self.tcx.impls.iter().find(|x| x.def == parent)
+            && let Some(imp) = self.tcx.impl_index.get(&parent).map(|&n| &self.tcx.impls[n])
             && let Some(itr) = imp.trait_ref.clone()
             && let Some(sig) = self.tcx.fn_sig[self.owner.0 as usize]
             && let name = self.r.defs[self.owner.0 as usize].name
@@ -1417,6 +1423,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 self.err(n, ErrorKind::TypeLeftUnknown);
             }
         }
+        let impl_uses = self.gated_impl_uses();
         let methods = std::mem::take(&mut self.methods);
         let methods = methods
             .into_iter()
@@ -1489,6 +1496,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             types,
             methods,
             consts,
+            impl_uses,
             adjustments,
             pat_derefs,
             pat_eats,
@@ -1501,6 +1509,66 @@ impl<'a, 's> FnCtxt<'a, 's> {
             error_nodes,
             unknown_nodes,
         }
+    }
+
+    /// The features of the impls (of other crates) that the trait methods and
+    /// constants of this body use are bound to, by node. Not for the
+    /// library's own crates.
+    fn gated_impl_uses(&mut self) -> Vec<(NodeId, Vec<String>)> {
+        let mut out = Vec::new();
+        if matches!(self.crates[self.k as usize].name.as_str(), "core" | "alloc" | "std" | "proc_macro" | "test" | "libc" | "cfg_if" | "hashbrown" | "rustc_demangle" | "adler2" | "memchr" | "miniz_oxide" | "gimli" | "object" | "addr2line" | "std_detect" | "unwind" | "panic_unwind" | "panic_abort") {
+            return out;
+        }
+        let mut uses: Vec<(NodeId, DefId, Vec<Ty>)> = self.methods.iter().chain(self.consts.iter()).chain(self.wanted.iter()).cloned().collect();
+        // (`Type::method`: the type of the path.)
+        let ast = self.ast;
+        let paths: Vec<(NodeId, Ty)> = self.types.iter().filter(|(n, _)| ast.kind(**n) == Kind::PathExpr).map(|(n, t)| (*n, *t)).collect();
+        for (n, t) in paths {
+            let t = self.infer.resolve(t);
+            if let TyKind::FnDef(d, l) = self.tcx.kind(t)
+                && !uses.iter().any(|u| u.0 == n)
+            {
+                uses.push((n, d, self.tcx.tys(l).to_vec()));
+            }
+        }
+        for (n, d, args) in uses {
+            let Some(tr) = self.tcx.generics[d.0 as usize].parent else { continue };
+            if self.r.defs[tr.0 as usize].kind != crate::resolve::DefKind::Trait {
+                continue;
+            }
+            let args: Vec<Ty> = args.into_iter().map(|t| self.infer.resolve(t)).collect();
+            let np = self.tcx.all_params(tr).len();
+            if args.len() < np || np == 0 || args[..np].iter().any(|&t| self.tcx.has_infer(t)) {
+                continue;
+            }
+            let mut feats = Vec::new();
+            let mut work = vec![(args[0], tr, args[1..np].to_vec(), 0u32)];
+            let mut budget = 24;
+            while let Some((t, tr, targs, depth)) = work.pop() {
+                budget -= 1;
+                if budget == 0 {
+                    break;
+                }
+                let sel = self.select(t, tr, &targs, 1);
+                let Select::Yes(Source::Impl(i, iargs)) = sel else { continue };
+                let imp = self.tcx.impls[i].def;
+                feats.extend(super::gates::impl_features(self.crates, self.r, imp, self.k));
+                if depth < 3 {
+                    let params = self.tcx.all_params(imp);
+                    let iargs: Vec<Ty> = iargs.into_iter().map(|t| self.infer.resolve(t)).collect();
+                    for (ty, tr2, a2) in super::obligations::bounds_at(self.tcx, imp, &params, &iargs) {
+                        let (ty, a2): (Ty, Vec<Ty>) = (self.infer.resolve(ty), a2.into_iter().map(|t| self.infer.resolve(t)).collect());
+                        if !self.tcx.has_infer(ty) {
+                            work.push((ty, tr2, a2, depth + 1));
+                        }
+                    }
+                }
+            }
+            if !feats.is_empty() {
+                out.push((n, feats));
+            }
+        }
+        out
     }
 
     /// Counts why a type is an error (once per node), and gives `Error`.
@@ -1517,6 +1585,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
         };
         // A method called with the wrong number of arguments is said at its name.
         let n = if why == ErrorKind::WrongArgCount && self.ast.kind(n) == Kind::MethodCall && self.ast.children(n).len() >= 2 { self.ast.children(n)[1] } else { n };
+        // A method that is not there (an inherent impl's bounds not met) is said, not the bound.
+        if why == ErrorKind::MethodNotFound
+            && self.ast.kind(n) == Kind::MethodCall
+            && let Some(l) = self.located.iter_mut().find(|l| l.0 == n && l.1 == ErrorKind::TraitNotImplemented)
+        {
+            l.1 = why;
+            return self.tcx.error();
+        }
         if self.reported.insert(n) {
             let text = why.to_string();
             self.located.push((n, why.clone()));
@@ -1529,6 +1605,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let mut node = self.ast.text(n).replace('\n', " ");
                 node.truncate((0..=80.min(node.len())).rev().find(|&i| node.is_char_boundary(i)).unwrap_or(0));
                 eprintln!("{text}: {} in {}", node, self.r.def_path(self.owner));
+
             }
         }
         self.tcx.error()
@@ -2137,6 +2214,21 @@ impl<'a, 's> FnCtxt<'a, 's> {
     fn unsize_obligation_fails(&mut self, x: Ty, y: Ty) -> bool {
         let tcx = self.tcx;
         let (x, y) = (self.infer.shallow(x), self.infer.shallow(y));
+        // A struct whose last argument is the one made a trait object (`Fat<Foo>` to `Fat<dyn Bar>`).
+        if let (TyKind::Adt(a, xl), TyKind::Adt(b, yl)) = (tcx.kind(x), tcx.kind(y))
+            && a == b
+            && tcx.adts.get(&a).is_some_and(|d| d.kind == crate::ty::AdtKind::Struct)
+        {
+            let (xs, ys) = (tcx.tys(xl), tcx.tys(yl));
+            if let (Some(&lx), Some(&ly)) = (xs.last(), ys.last())
+                && xs.len() == ys.len()
+                && matches!(tcx.kind(self.infer.shallow(ly)), TyKind::Dyn(_))
+                && xs[..xs.len() - 1].iter().zip(&ys).all(|(&p, &q)| self.infer.resolve(p) == self.infer.resolve(q))
+            {
+                return self.unsize_obligation_fails(lx, ly);
+            }
+            return false;
+        }
         matches!(tcx.kind(y), TyKind::Dyn(_))
             && self.infer.var_kind(x).is_none()
             && !tcx.has_infer(self.infer.resolve(x))
@@ -2333,7 +2425,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
             let p = self.probe();
             if !self.infer.unify(sa, sb) {
                 self.rollback(p);
-                if let Some(ptr) = self.fn_pointer_of(sa)
+                // (An unsafe function among them makes the pointer unsafe.)
+                let first = self.fn_pointer_of(sa);
+                let second = self.fn_pointer_of(sb);
+                let unsafe_one = |me: &Self, t: Option<Ty>| t.is_some_and(|t| matches!(me.tcx.kind(t), TyKind::FnPtr(s) if me.tcx.sig_of(s).unsafety));
+                let pick = if !unsafe_one(self, first) && unsafe_one(self, second) { second } else { first };
+                if let Some(ptr) = pick
                     && self.coerce(n, a, ptr)
                     && self.coerce(n, b, ptr)
                 {
@@ -3233,13 +3330,34 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // of, in the receiver, as its variable.)
         self.rollback(s);
         let first = self.norm(recv_ty);
-        for t in [first, self.reveal_own(first)] {
+        let revealed = self.reveal_own(first);
+        // (A hidden type not yet found is not for a method to settle.)
+        let unsettled = revealed != first && self.tcx.has_infer(self.infer.resolve(revealed));
+        for t in [first, revealed] {
+            if unsettled && t == revealed {
+                break;
+            }
             let steps = [(t, None)];
             if let Some(f) = self.method_call_in(n, recv_node, &steps, name, true).or_else(|| self.method_call_in(n, recv_node, &steps, name, false)) {
                 return Some(f);
             }
         }
         None
+    }
+
+    /// Whether an inherent method is private to a module this body is not in.
+    fn private_here(&self, item: DefId) -> bool {
+        let Some(imp) = self.inherent_impl_of(item) else { return false };
+        let idef = &self.r.defs[imp.0 as usize];
+        let d = &self.r.defs[item.0 as usize];
+        let ast = &self.env.crates[d.krate as usize].files[d.file as usize].ast;
+        if d.krate != self.k || ast.child(d.node, Kind::Visibility).is_some() {
+            return false;
+        }
+        match (idef.parent, self.r.defs[self.owner.0 as usize].parent) {
+            (Some(at), Some(from)) => !self.r.visible(crate::resolve::Vis::Restricted(self.r.modules[at.0 as usize].normal), from),
+            _ => false,
+        }
     }
 
     fn method_call_in(&mut self, n: NodeId, recv_node: NodeId, steps: &[(Ty, Option<Adjust>)], name: &str, scoped: bool) -> Option<(DefId, Vec<Ty>, Ty)> {
@@ -3283,6 +3401,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     if let Some((item, impl_args)) = self.inherent_item(tj, name, Ns::Value)
                         && self.r.defs[item.0 as usize].kind == DefKind::AssocFn
                         && self.has_self(item)
+                        // (A private method is passed over for a trait's, found first.)
+                        && !(scoped && self.private_here(item))
                     {
                         let own = tcx.generics[item.0 as usize].own.len();
                         let mut args = impl_args;
@@ -3296,6 +3416,28 @@ impl<'a, 's> FnCtxt<'a, 's> {
                                 (r != recv || sr != sp) && self.infer.unify(sr, r)
                             })
                         {
+                            {
+                                let params = tcx.all_params(item);
+                                let bounds = if params.len() == args.len() { bounds_at(tcx, item, &params, &args) } else { Vec::new() };
+                                let mut none_fits = false;
+                                for b in &bounds {
+                                    let t = self.infer.shallow(self.infer.resolve(b.0));
+                                    let cands: Vec<Ty> = match self.infer.var_kind(t) {
+                                        Some(VarKind::Int) => {
+                                            use crate::ty::{IntTy::*, UintTy::*};
+                                            [I8, I16, I32, I64, I128, Isize].into_iter().map(|x| tcx.mk(TyKind::Int(x))).chain([U8, U16, U32, U64, U128, Usize].into_iter().map(|x| tcx.mk(TyKind::Uint(x)))).collect()
+                                        }
+                                        Some(VarKind::Float) => [crate::ty::FloatTy::F32, crate::ty::FloatTy::F64].into_iter().map(|x| tcx.mk(TyKind::Float(x))).collect(),
+                                        _ => continue,
+                                    };
+                                    if !tcx.tys(tcx.list(b.2.clone())).iter().any(|&a| tcx.has_infer(self.infer.resolve(a))) && cands.into_iter().all(|c| self.fails(c, b.1, &b.2)) {
+                                        none_fits = true;
+                                    }
+                                }
+                                if none_fits {
+                                    self.err(n, ErrorKind::MethodNotFound);
+                                }
+                            }
                             if let Some(imp) = self.inherent_impl_of(item) {
                                 let bounds = bounds_at(tcx, imp, &tcx.all_params(item), &args);
                                 // (A number not yet of a type, `Some(42).as_deref()`, is of none that fits: no method.)
@@ -3582,9 +3724,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         self.rollback(p);
                         let s = self.norm(src);
                         if let (TyKind::Ptr(_, x), TyKind::Ptr(_, y)) = (tcx.kind(s), tcx.kind(self.infer.shallow(target))) {
-                            let p = self.probe();
-                            if !self.infer.unify(y, x) {
-                                self.rollback(p);
+                            // (Checked after the body, as casts are: what is done with `p as *const _` before then does not know the pointee.)
+                            if self.infer.var_kind(self.infer.shallow(y)) == Some(VarKind::General) {
+                                self.pointer_casts.push((y, x));
+                            } else {
+                                let p = self.probe();
+                                if !self.infer.unify(y, x) {
+                                    self.rollback(p);
+                                }
                             }
                         }
                     }
@@ -4118,6 +4265,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         }
                         o
                     }
+                    // (Before 2018, `.await` is a field name.)
+                    None if self.env.crates[self.k as usize].edition < crate::lexer::Edition::E2018 => self.err(n, ErrorKind::FieldNotFound),
                     None => self.err(n, ErrorKind::AwaitNotFuture),
                 }
             }
@@ -4314,6 +4463,17 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 return bool_;
             }
             "=" => {
+                // `a * b = c` (a missing `;`): the operands are checked, not the operator.
+                if self.ast.kind(kids[0]) == Kind::Binary && self.ast.children(kids[0]).len() == 3 && self.ast.kind(self.ast.children(kids[0])[0]) == Kind::Call {
+                    let l = self.ast.children(kids[0]).to_vec();
+                    let lt = self.expr(l[0], None);
+                    if self.infer.shallow(lt) == self.unit() {
+                        self.expr(l[2], None);
+                        self.expr(kids[2], None);
+                        self.err(kids[1], ErrorKind::NotAssignable);
+                        return self.unit();
+                    }
+                }
                 let a = self.expr(kids[0], None);
                 if !self.assignable(kids[0]) {
                     self.expr(kids[2], None);
@@ -4461,16 +4621,20 @@ impl<'a, 's> FnCtxt<'a, 's> {
         if both_prim || self.infer.var_kind(sa).is_some() && self.infer.var_kind(sb).is_some() {
             if !shift {
                 let (ra, rb) = (self.infer.resolve(sa), self.infer.resolve(sb));
-                let numeric = |t: Ty| matches!(tcx.kind(t), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_));
-                // `i32 * f32`: only that no `Mul<f32>` is implemented for
+                let (numeric_a, numeric_b, float_a, float_b, concrete) = {
+                    let vk = |t: Ty| self.infer.var_kind(t);
+                    let numeric = |t: Ty| matches!(tcx.kind(t), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_)) || matches!(vk(t), Some(VarKind::Int | VarKind::Float));
+                    let float = |t: Ty| matches!(tcx.kind(t), TyKind::Float(_)) || vk(t) == Some(VarKind::Float);
+                    (numeric(ra), numeric(rb), float(ra), float(rb), vk(ra).is_none() && vk(rb).is_none())
+                };
+                // `i32 * f32`, `f64 - 1`: only that no `Mul<f32>` is implemented for
                 // `i32` is said, not also that the types differ.
-                let float = |t: Ty| matches!(tcx.kind(t), TyKind::Float(_));
-                if !(numeric(ra) && numeric(rb) && float(ra) != float(rb)) {
+                if !(numeric_a && numeric_b && float_a != float_b) {
                     self.coerce(kids[2], b, a);
                 }
                 // `usize + u16`: besides the right side's type being wrong,
                 // no `Add<u16>` is implemented for `usize`.
-                if numeric(ra) && numeric(rb) && ra != rb {
+                if numeric_a && numeric_b && (float_a != float_b || ra != rb && concrete) {
                     self.err(n, ErrorKind::OperandNotImplemented);
                 }
             }
@@ -4583,16 +4747,18 @@ impl<'a, 's> FnCtxt<'a, 's> {
         };
         if let Some(tr) = self.lang(lang)
             && known(self, sa)
-            && known(self, b)
         {
+            let known_b = known(self, b);
             let p = self.probe();
             let v = self.infer.fresh();
             let none = matches!(self.select(sa, tr, &[v], 0), super::traits::Select::No);
             self.rollback(p);
             let why = if none {
                 Some(ErrorKind::BinaryOpNotImplemented)
-            } else {
+            } else if known_b {
                 self.several_impls(sa, tr).then_some(ErrorKind::TraitNotImplemented)
+            } else {
+                None
             };
             if let Some(why) = why {
                 self.err(n, why);
@@ -4872,7 +5038,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     ast.child(*seg, Kind::Name)
                 })
                 .map(|n| ast.token(n).ident_name());
-            tcx.impls.iter().find(|i| i.def == owner).and_then(|i| i.trait_ref.as_ref()).zip(name).and_then(|(t, name)| {
+            tcx.impl_index.get(&owner).map(|&n| &tcx.impls[n]).and_then(|i| i.trait_ref.as_ref()).zip(name).and_then(|(t, name)| {
                 let td = &self.r.defs[t.def.0 as usize];
                 let o: &'a Ast<'s> = self.env.ast(td.krate, td.file);
                 let f = o.children(td.node).iter().copied().find(|&m| {
@@ -5132,6 +5298,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 if matches!(tcx.kind(s), TyKind::Error) {
                     return tcx.error();
                 }
+                // A call of what never returns: its type is not known to be a function.
+                if matches!(tcx.kind(s), TyKind::Never) {
+                    return self.err(n, ErrorKind::TypeLeftUnknown);
+                }
                 self.err(n, ErrorKind::CallNotFunction)
             }
         }
@@ -5219,7 +5389,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     let holds = self.select(t, tr, &targs, 0).holds();
                     self.rollback(p);
                     // (`x.f::<T>` can only be a method, of whatever type.)
-                    if holds && (self.ast.child(n, Kind::Segment).is_some() || matches!(tcx.kind(t), TyKind::Dyn(_) | TyKind::Param(_))) {
+                    if holds && (self.ast.child(n, Kind::Segment).is_some() || matches!(tcx.kind(t), TyKind::Dyn(_) | TyKind::Param(_)) || self.in_scope(tr)) {
                         found = true;
                         break;
                     }
@@ -5708,7 +5878,17 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
         }
         let ret = match kids.iter().copied().find(|&c| ast.kind(c) == Kind::RetType) {
-            Some(r) => self.written_ty(self.ast.children(r)[0]),
+            Some(r) => {
+                let w = self.written_ty(self.ast.children(r)[0]);
+                // (`-> _` is what the expected signature says.)
+                if let Some(e) = expected_ret
+                    && !is_async
+                    && tcx.has_infer(self.infer.resolve(w))
+                {
+                    self.infer.unify(w, e);
+                }
+                w
+            }
             None => expected_ret.unwrap_or_else(|| self.infer.fresh()),
         };
         let body = *kids.last().unwrap();
@@ -6150,11 +6330,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // `deref_patterns`: a slice or constructor pattern matches through a
         // smart pointer to the value it describes.
         if self.deref_patterns
-            && matches!(kind, Kind::SlicePat | Kind::TupleStructPat | Kind::StructPat)
+            && matches!(kind, Kind::SlicePat | Kind::TupleStructPat | Kind::StructPat | Kind::TuplePat)
             && let TyKind::Adt(a, _) = tcx.kind(self.infer.shallow(t))
             && (Some(a) != self.lang("pin") || !self.pin_ergonomics)
         {
-            let head = if kind != Kind::SlicePat {
+            let head = if kind != Kind::SlicePat && kind != Kind::TuplePat {
                 let pk = self.kids(p);
                 match pk.first().and_then(|&c| self.res(c)) {
                     Some(&Res::Def(d)) => match self.r.defs[d.0 as usize].kind {
@@ -6167,13 +6347,20 @@ impl<'a, 's> FnCtxt<'a, 's> {
             } else {
                 None
             };
-            if kind == Kind::SlicePat || head.is_some_and(|h| h != a) {
+            if kind == Kind::SlicePat || kind == Kind::TuplePat || head.is_some_and(|h| h != a) {
                 let s = self.norm(t);
                 if let Some((x, how)) = self.deref_once(s) {
                     if how == Adjust::OverloadedDeref
                         && let Some(tr) = self.lang("deref")
                     {
                         self.record_trait_method(p, tr, "deref", s, &[]);
+                        // A pattern sees through only what is `DerefPure`, and `DerefMut` where it binds by `&mut`.
+                        if let Some(pure) = self.lang("deref_pure") {
+                            self.require(p, s, pure, Vec::new());
+                        }
+                        if by_ref && bm == Mutbl::Mut && let Some(dm) = self.lang("deref_mut") {
+                            self.require(p, s, dm, Vec::new());
+                        }
                     }
                     return self.pat(p, x, bm, by_ref);
                 }
@@ -6225,6 +6412,16 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 } else {
                     BindingMode::Value
                 };
+                // (Edition 2024's `mut x` under an inherited reference is gated.)
+                if !has_ref
+                    && by_ref
+                    && is_mut
+                    && !self.mut_ref
+                    && (self.ref_pat_eat || self.ref_pat_structural)
+                    && self.env.crates[self.k as usize].edition >= crate::lexer::Edition::E2024
+                {
+                    self.err(p, ErrorKind::Unstable);
+                }
                 let bt = match mode {
                     BindingMode::Ref(m) if self.pin_peeled == Some(m) && !has_ref => {
                         let r = self.mk(TyKind::Ref(m, t));
@@ -6345,7 +6542,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         v
                     }
                     _ => {
-                        self.err(p, ErrorKind::TupleRestOfUnknown);
+                        if self.infer.var_kind(st).is_none() && !matches!(tcx.kind(st), TyKind::Never | TyKind::Error | TyKind::Param(_) | TyKind::Opaque(..) | TyKind::Projection(..)) && !tcx.has_error(st) {
+                            self.err(p, ErrorKind::MismatchedTypes);
+                        } else {
+                            self.err(p, ErrorKind::TupleRestOfUnknown);
+                        }
                         return;
                     }
                 };
@@ -6431,6 +6632,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     && let Some(eq) = self.lang("eq")
                 {
                     self.implicit_call(p, eq, "eq", vec![t, t]);
+                }
+                // A function is no constant to match against.
+                if matches!(tcx.kind(self.infer.shallow(vt)), TyKind::FnDef(..)) {
+                    self.err(p, ErrorKind::NotAPatternCtor);
+                    return;
                 }
                 // A static is no constant to match against.
                 if matches!(self.res(kids[0]), Some(Res::Def(d)) if self.r.defs[d.0 as usize].kind == DefKind::Static) {

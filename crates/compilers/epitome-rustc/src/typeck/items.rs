@@ -964,12 +964,19 @@ impl Session {
         };
         let partial: FastSet<DefId> = tcx.impls.iter().filter(|i| is_default(i.def)).filter_map(|i| i.trait_ref.as_ref().map(|t| t.def)).collect();
         let mut provided: FastSet<(DefId, String)> = FastSet::default();
-        for i in tcx.impls.iter().filter(|i| is_default(i.def)) {
+        for i in tcx.impls.iter() {
+            // (A blanket impl's items are inherited by what specialises it.)
+            let whole = is_default(i.def) || matches!(tcx.kind(i.self_ty), TyKind::Param(_)) && {
+                let d = &r.defs[i.def.0 as usize];
+                let a = &crates[d.krate as usize].files[0].ast;
+                a.children(a.root).iter().any(|&c| a.kind(c) == Kind::InnerAttribute && a.text(c).contains("specialization"))
+            };
             let Some(t) = &i.trait_ref else { continue };
             let def = &r.defs[i.def.0 as usize];
             let ast = &crates[def.krate as usize].files[def.file as usize].ast;
             for &m in ast.children(def.node) {
                 if matches!(ast.kind(m), Kind::Fn | Kind::Const | Kind::TypeAlias)
+                    && (whole || ast.children(m).iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == "default"))
                     && let Some(n) = name_of(ast, m)
                 {
                     provided.insert((t.def, ast.token(n).ident_name().to_string()));

@@ -381,7 +381,10 @@ fn forms(session: &Session, ast: &Ast, k: u32, n: NodeId, parent: Kind, constant
                         }
                     }
                     if end || toks[i].0 == "," && level == 0 {
-                        if i > start && let Ok(frag) = parse_fragment(toks[start..i].to_vec(), eof, edition, Fragment::Expr) {
+                        // (An argument that is no expression may be a type: `type_ascribe!(p, a<p:p<e=6>>)`.)
+                        if i > start
+                            && let Some(frag) = [Fragment::Expr, Fragment::Type].into_iter().find_map(|what| parse_fragment(toks[start..i].to_vec(), eof, edition, what).ok())
+                        {
                             forms(session, &frag, k, frag.root, Kind::Mod, false, enabled, edition, depth + 1, out);
                         }
                         start = i + 1;

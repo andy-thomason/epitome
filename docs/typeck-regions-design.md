@@ -70,3 +70,24 @@ method probing, closure signature inference with lifetimes (`regions/higher-rank
 implied`), E0521/E0621 (borrowck), `nll/issue-57362*` (method probing with fn pointer
 impls), `lifetimes/*mismatch*` (needs regions of references: a full region solver, see
 `docs/borrowck-region-solver.md`).
+
+## Higher-ranked bounds on caller parameters (night12-a-hrnext)
+
+A callee predicate `for<'t> F: Foo<'t>` (written `F: for<'t> Foo<'t>` or
+`where for<'t> F: Foo<'t>`, with the bound lifetime used in the trait's
+arguments; the `Fn(&T)` sugar is excluded) asked of a caller type parameter
+`F` of a plain `fn` needs the caller's own bounds to supply it. The rule
+(`hr_bounds` in typeck/check.rs, a source-text check like `binder_bounds`):
+
+- Collect the caller's written bounds on `F`, each marked higher-ranked or not.
+- Close them over supertraits read from the trait's `Bounds` node: a supertrait
+  is higher-ranked if it is written with `for<..>` using its lifetime, or if the
+  bound it comes from is (`Baz: for<'c> Bar<'c>`, `Bar<'c>: for<'t> Foo<'t>`).
+- If the demanded trait is not in the closure as higher-ranked, report E0277.
+- Skipped when the demanded trait has a blanket impl, or the parameter belongs
+  to an impl or trait rather than the fn.
+
+Targets: higher-ranked/trait-bounds/hrtb-higher-ranker-supertraits and
+-transitive. Not done: fn-pointer impl matching on `fn(&T)` (nll/issue-57362-1),
+higher-ranked projection bounds (hrtb-doesnt-borrow-self-*), the `#next` E0282
+group and constrain_in_projection*.

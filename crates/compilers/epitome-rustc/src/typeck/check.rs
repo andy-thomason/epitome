@@ -1062,6 +1062,123 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
     }
 
+    /// The bounds written on a fn's own generics: `(bounded name, trait name, higher-ranked)`,
+    /// where higher-ranked means a `for<'a>` binder whose lifetime the trait's arguments use.
+    fn written_bounds(&self, d: DefId) -> Vec<(String, String, bool)> {
+        let (k, f, node) = self.env.at_of(d);
+        let ast = self.env.ast(k, f);
+        let mut out = Vec::new();
+        let mut one = |subject: String, outer: Option<NodeId>, root: NodeId, out: &mut Vec<(String, String, bool)>| {
+            let mut stack = vec![root];
+            while let Some(c) = stack.pop() {
+                if ast.kind(c) == Kind::TraitBound {
+                    out.extend(self.trait_bound_of(ast, c, outer).map(|(t, hr)| (subject.clone(), t, hr)));
+                } else {
+                    stack.extend(ast.children(c).iter().copied());
+                }
+            }
+        };
+        if let Some(g) = ast.child(node, Kind::Generics) {
+            for &c in ast.children(g) {
+                if ast.kind(c) == Kind::TypeParam {
+                    let name = ast.text(c).split([':', '=']).next().unwrap_or("").trim().to_string();
+                    one(name, None, c, &mut out);
+                }
+            }
+        }
+        if let Some(w) = ast.child(node, Kind::WhereClause) {
+            for &pred in ast.children(w) {
+                if ast.kind(pred) != Kind::WherePredicate {
+                    continue;
+                }
+                let outer = ast.child(pred, Kind::ForLifetimes);
+                let Some(b) = ast.children(pred).iter().copied().find(|&c| crate::lower::is_type(ast.kind(c))) else { continue };
+                let subject = ast.text(b).trim().to_string();
+                for &c in ast.children(pred) {
+                    if c != b && ast.kind(c) != Kind::ForLifetimes {
+                        one(subject.clone(), outer, c, &mut out);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// A trait bound's trait name, and whether it is `for<'a> Tr<'a>`: higher-ranked with the
+    /// bound lifetime in the trait's arguments (not the `Fn(&T)` sugar, which elides it).
+    fn trait_bound_of(&self, ast: &Ast, b: NodeId, outer: Option<NodeId>) -> Option<(String, bool)> {
+        let path = ast.child(b, Kind::Path)?;
+        let text = ast.text(path);
+        let name = text.split('<').next().unwrap_or("").rsplit("::").next().unwrap_or("").trim().to_string();
+        let mut lts = Vec::new();
+        for f in [outer, ast.child(b, Kind::ForLifetimes)].into_iter().flatten() {
+            lts.extend(ast.children(f).iter().filter(|&&c| ast.kind(c) == Kind::LifetimeParam).map(|&c| ast.text(c).split(':').next().unwrap_or("").trim().to_string()));
+        }
+        let args = text.split_once('<').map(|x| x.1).unwrap_or("");
+        let hr = !text.contains('(') && lts.iter().any(|l| !l.is_empty() && args.contains(l.as_str()));
+        if name.is_empty() { None } else { Some((name, hr)) }
+    }
+
+    /// `for<'t> F: Foo<'t>` asked of a caller's type parameter `F`: the caller must have a
+    /// higher-ranked bound for it, directly or through a higher-ranked supertrait.
+    fn hr_bounds(&mut self, n: NodeId, d: DefId, args: &[Ty]) {
+        let tcx = self.tcx;
+        if !matches!(self.r.defs[d.0 as usize].kind, DefKind::Fn | DefKind::AssocFn) || self.r.defs[self.owner.0 as usize].kind != DefKind::Fn {
+            return;
+        }
+        let demands: Vec<_> = self.written_bounds(d).into_iter().filter(|b| b.2).collect();
+        if demands.is_empty() {
+            return;
+        }
+        let params = tcx.all_params(d);
+        let mine = self.written_bounds(self.owner);
+        for (subject, tname, _) in demands {
+            let Some(i) = params.iter().position(|&p| tcx.params[p.0 as usize].name == subject) else { continue };
+            let TyKind::Param(q) = tcx.kind(self.infer.resolve(args[i])) else { continue };
+            let qd = &tcx.params[q.0 as usize];
+            if qd.owner != self.owner {
+                continue;
+            }
+            // (Traits of the same file as the item: names alone collide across a session.)
+            let (ck, cf, _) = self.env.at_of(self.owner);
+            let traits_named = |name: &str| -> Vec<DefId> { (0..self.r.defs.len()).map(|i| DefId(i as u32)).filter(|&t| {
+                let def = &self.r.defs[t.0 as usize];
+                def.kind == DefKind::Trait && def.name == name && def.krate == ck && def.file == cf
+            }).collect() };
+            let theirs = traits_named(&tname);
+            if theirs.is_empty() || theirs.iter().any(|t| self.index.trait_impls.get(t).is_some_and(|e| !e.blanket.is_empty())) {
+                continue;
+            }
+            // Every higher-ranked bound the caller has for it, with their supertraits.
+            let mut seen: FastSet<(String, bool)> = FastSet::default();
+            let mut work: Vec<(String, bool)> = mine.iter().filter(|b| b.0 == qd.name).map(|b| (b.1.clone(), b.2)).collect();
+            while let Some((t, hr)) = work.pop() {
+                if !seen.insert((t.clone(), hr)) {
+                    continue;
+                }
+                for td in traits_named(&t) {
+                    let (k, f, node) = self.env.at_of(td);
+                    let ast = self.env.ast(k, f);
+                    for &c in ast.children(node) {
+                        if ast.kind(c) != Kind::Bounds {
+                            continue;
+                        }
+                        for &b in ast.children(c) {
+                            if ast.kind(b) == Kind::TraitBound
+                                && let Some((s, shr)) = self.trait_bound_of(ast, b, None)
+                            {
+                                work.push((s, hr || shr));
+                            }
+                        }
+                    }
+                }
+            }
+            if !seen.contains(&(tname.clone(), true)) {
+                self.err(n, ErrorKind::TraitNotImplemented);
+            }
+        }
+    }
+
     /// E0277: the bounds of the generic functions used (and, for a
     /// trait's method, the trait itself of its `Self`) that no impl or
     /// assumption satisfies. Only predicates wholly known are judged.
@@ -1100,6 +1217,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             self.check_const(n, d, &args);
             self.require_item(n, d, &args);
             self.binder_bounds(n, d);
+            self.hr_bounds(n, d, &args);
             // A projection in a parameter's type (`x: T::A`) is a bound of its own.
             if matches!(self.r.defs[d.0 as usize].kind, DefKind::Fn | DefKind::AssocFn)
                 && let Some(Some(sid)) = tcx.fn_sig.get(d.0 as usize)

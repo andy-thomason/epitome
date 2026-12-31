@@ -666,6 +666,14 @@ impl Walk<'_, '_> {
                     }
                 }
             }
+            // `Foo(isize)` for a trait that is not of the `Fn` family.
+            Kind::Path
+                if ast.is_original(n)
+                    && ast.children(n).iter().rev().find(|&&c| ast.kind(c) == Kind::Segment).is_some_and(|&sg| ast.child(sg, Kind::FnSugar).is_some())
+                    && matches!(self.r.res_of(k, f, n), Some(&Res::Def(d)) if self.r.defs[d.0 as usize].kind == DefKind::Trait && !matches!(self.r.defs[d.0 as usize].name, "Fn" | "FnMut" | "FnOnce" | "AsyncFn" | "AsyncFnMut" | "AsyncFnOnce")) =>
+            {
+                want("unboxed_closures")
+            }
             Kind::Path if matches!(self.r.res_of(k, f, n), None | Some(Res::PrimTy(_))) => match ast.text(n).as_str() {
                 "f16" => want("f16"),
                 "f128" => want("f128"),

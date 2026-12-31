@@ -944,6 +944,48 @@ impl<'s> Walk<'_, 's> {
                 }
             }
         }
+        // `#[derive(a::B)]`, `#[core::bench]`: paths to macros that are not there.
+        if ast.is_original(n) && toks.len() >= 3 && toks[0] == "#" {
+            let at = |t: &str| self.session.sources.find(t).map(|s| s.locate(t));
+            let mut bad: Vec<(&str, usize)> = Vec::new();
+            let module = self.above.iter().rev().find_map(|&a| self.r.module_of.get(&(self.k, self.f, a)).copied()).unwrap_or(self.r.file_modules[self.k as usize][self.f as usize]);
+            let all = ast.tokens_of(n);
+            if toks.get(2) == Some(&"derive") && toks.get(3) == Some(&"(") {
+                let close = toks.iter().rposition(|&t| t == ")").unwrap_or(toks.len());
+                let mut start = 4;
+                for i in 4..=close {
+                    if i == close || toks[i] == "," {
+                        let item = &toks[start..i];
+                        let segs: Vec<&str> = item.iter().copied().filter(|&t| t != "::").collect();
+                        let leading = item.first() == Some(&"::");
+                        let known = ["Clone", "Copy", "Debug", "Default", "Eq", "Hash", "Ord", "PartialEq", "PartialOrd", "CoercePointee", "From", "Reborrow", "CoerceShared"];
+                        let wrong = if leading {
+                            self.edition == crate::lexer::Edition::E2015 && segs.len() == 1
+                        } else if segs.len() == 2 && matches!(segs[0], "core" | "std" | "alloc") {
+                            !known.contains(&segs[1])
+                        } else if segs.len() >= 2 {
+                            matches!(self.r.lookup(module, segs[0], Ns::Type, module), Some(Res::Def(d)) if !matches!(self.r.defs[d.0 as usize].kind, DefKind::Mod | DefKind::Enum))
+                        } else {
+                            false
+                        };
+                        if wrong && !item.is_empty() {
+                            bad.push((all[start].0, 2));
+                        }
+                        start = i + 1;
+                    }
+                }
+            } else if toks.get(3) == Some(&"::") && matches!(toks[2], "core" | "std") && matches!(toks.get(4), Some(&("bench" | "global_allocator" | "test_case" | "test"))) {
+                bad.push((all[2].0, 1));
+            }
+            for (tok, times) in bad {
+                if let Some(l) = at(tok) {
+                    for _ in 0..times {
+                        let kind = ErrorKind::MacroPathNotFound;
+                        self.out.push(Diagnostic { krate: self.k, file: l.name.clone(), line: l.line, col: l.col, code: kind.code().expect("a diagnostic has a code"), kind });
+                    }
+                }
+            }
+        }
         let Some(path) = ast.child(n, Kind::Path) else { return };
         let text = ast.text(path);
         let mut names = text.split("::");

@@ -1480,6 +1480,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
         } else {
             (n, why)
         };
+        // A method called with the wrong number of arguments is said at its name.
+        let n = if why == ErrorKind::WrongArgCount && self.ast.kind(n) == Kind::MethodCall && self.ast.children(n).len() >= 2 { self.ast.children(n)[1] } else { n };
         if self.reported.insert(n) {
             let text = why.to_string();
             self.located.push((n, why.clone()));

@@ -235,8 +235,21 @@ impl<'s> Check<'_, 's> {
             // `Trait(A) -> B` is for the `Fn` traits only.
             let def = &self.r.defs[d.0 as usize];
             if def.kind == DefKind::Trait && !matches!(def.name, "Fn" | "FnMut" | "FnOnce" | "AsyncFn" | "AsyncFnMut" | "AsyncFnOnce") {
-                self.report(path, ErrorKind::GenericCount);
-                self.report(path, ErrorKind::AssocTypeNotFound);
+                // (Without `unboxed_closures` it is a gate's to say.)
+                let enabled = self.crates[self.k as usize].files.first().is_some_and(|file| {
+                    let fa = &file.ast;
+                    fa.children(fa.root).iter().any(|&x| fa.kind(x) == Kind::InnerAttribute && fa.tokens_of(x).iter().any(|w| w.0 == "unboxed_closures"))
+                });
+                if enabled {
+                    let tast = &self.crates[def.krate as usize].files[def.file as usize].ast;
+                    let output = tast.children(def.node).iter().any(|&c| tast.kind(c) == Kind::TypeAlias && name_of(tast, c).is_some_and(|x| tast.token(x).ident_name() == "Output"));
+                    if c.total < 1 || c.required > 1 {
+                        self.report(path, ErrorKind::GenericCount);
+                    }
+                    if !output {
+                        self.report(path, ErrorKind::AssocTypeNotFound);
+                    }
+                }
             }
             return;
         }
@@ -648,6 +661,23 @@ impl<'s> Check<'_, 's> {
                     };
                     if types(ast, m) + implicit(ast, m) != types(other, t) + implicit(other, t) {
                         self.report(m, ErrorKind::AssocGenericsDiffer);
+                    } else {
+                        // A type parameter where the trait has a constant one (or the other way about).
+                        let sorts = |a: &Ast, n: NodeId| -> Vec<String> {
+                            a.child(n, Kind::Generics).map_or(Vec::new(), |g| {
+                                a.children(g)
+                                    .iter()
+                                    .filter(|&&c| a.kind(c) != Kind::LifetimeParam)
+                                    .map(|&c| if a.kind(c) == Kind::ConstParam { a.tokens_of(c).iter().skip_while(|w| w.0 != ":").map(|w| w.0).collect::<String>() } else { String::new() })
+                                    .collect()
+                            })
+                        };
+                        let asynchronous = |a: &Ast, n: NodeId| a.children(n).iter().any(|&c| a.kind(c) == Kind::Keyword && a.token(c).0 == "async");
+                        // An `async fn` for a method that returns a boxed future.
+                        let plain = !asynchronous(other, t) && !other.tokens_of(t).iter().any(|w| w.0 == "impl");
+                        if sorts(ast, m) != sorts(other, t) || asynchronous(ast, m) && plain {
+                            self.report(m, ErrorKind::MethodTypeDiffers);
+                        }
                     }
                 }
             }

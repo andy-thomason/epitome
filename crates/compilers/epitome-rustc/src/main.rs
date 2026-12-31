@@ -883,7 +883,11 @@ fn main() -> ExitCode {
             diags.extend(session.form_diagnostics(&crates, &r, &tcx, &res, &only).into_iter().filter(|d| d.code != epitome_rustc::error::Code::E0277 || !said.contains(&(d.file.clone(), d.line, d.code))));
             diags.extend(session.coherence_diagnostics(&crates, &r, &tcx, &only));
             diags.extend(session.gate_diagnostics(&crates, &r, &tcx, &res, &only));
-            diags.extend(session.privacy_diagnostics(&crates, &r, &tcx, &res, &only));
+            let private = session.privacy_diagnostics(&crates, &r, &tcx, &res, &only);
+            // (A field that is private is an error of type checking: the body is not checked for unsafety.)
+            let tainted: std::collections::HashSet<_> = private.iter().filter(|d| d.code == epitome_rustc::error::Code::E0616).map(|d| d.file.clone()).collect();
+            diags.retain(|d| d.code != epitome_rustc::error::Code::E0133 || !tainted.contains(&d.file));
+            diags.extend(private);
             if diags.is_empty() {
                 diags = session.constant_diagnostics(&crates, &r, &tcx, &mut res, &only);
             }

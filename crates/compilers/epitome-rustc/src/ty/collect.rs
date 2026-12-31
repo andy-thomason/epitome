@@ -65,6 +65,19 @@ pub(super) fn collect<'s>(crates: &[ParsedCrate<'s>], r: &Resolver<'s>) -> TyCtx
     for &d in &defs {
         let ds = defaults(&tcx, &env, d);
         tcx.generics[d.0 as usize].defaults = ds;
+        let own = tcx.generics[d.0 as usize].own.clone();
+        for p in own {
+            if !tcx.params[p.0 as usize].is_const {
+                continue;
+            }
+            let at = tcx.params[p.0 as usize].at;
+            let ast = env.ast(at.0, at.1);
+            if let Some(&tn) = ast.children(at.2).iter().find(|&&c| is_type(ast.kind(c))) {
+                let mut l = Lower { tcx: &tcx, env: &env, expanding: FastSet::default(), impl_self: None, holes: false, k: at.0, file: at.1, owner: d, failed: false };
+                let t = l.ty(tn);
+                tcx.const_param_ty.insert(p, t);
+            }
+        }
     }
     for &d in &defs {
         if r.defs[d.0 as usize].kind == DefKind::Impl {
@@ -192,7 +205,7 @@ fn flatten_reuse<'s>(tcx: &mut TyCtxt<'s>, env: &Env<'_, 's>, d: DefId, at: At, 
         for &a in ast.children(g) {
             match ast.kind(a) {
                 Kind::Lifetime | Kind::AssocConstraint => {}
-                Kind::Literal | Kind::Unary | Kind::Block => {
+                Kind::Literal | Kind::Unary | Kind::Block | Kind::ConstBlock => {
                     let c = l.konst(a);
                     written.push(Some(l.tcx.mk(TyKind::ConstArg(c))));
                     any_written = true;
@@ -212,7 +225,7 @@ fn flatten_reuse<'s>(tcx: &mut TyCtxt<'s>, env: &Env<'_, 's>, d: DefId, at: At, 
         for &a in ast.children(g) {
             match ast.kind(a) {
                 Kind::Lifetime | Kind::AssocConstraint => {}
-                Kind::Literal | Kind::Unary | Kind::Block => {
+                Kind::Literal | Kind::Unary | Kind::Block | Kind::ConstBlock => {
                     let c = l.konst(a);
                     written_own.push(Some(l.tcx.mk(TyKind::ConstArg(c))));
                 }
@@ -865,6 +878,10 @@ pub(crate) fn subst_const(tcx: &TyCtxt, c: super::ConstId, params: &[ParamId], a
             let (x, y) = (subst_const(tcx, a, params, args), subst_const(tcx, b, params, args));
             mk_bin(tcx, op, x, y)
         }
+        super::Const::Unev(i, l) => {
+            let args2: Vec<Ty> = tcx.tys(l).into_iter().map(|x| subst(tcx, x, params, args)).collect();
+            tcx.konst(super::Const::Unev(subst_const(tcx, i, params, args), tcx.list(args2)))
+        }
         _ => c,
     }
 }
@@ -914,7 +931,7 @@ pub(crate) fn subst(tcx: &TyCtxt, t: Ty, params: &[ParamId], args: &[Ty]) -> Ty 
                 Some(i) if i < args.len() => args[i],
                 _ => t,
             },
-            super::Const::SizeOf(_) | super::Const::Bin(..) => tcx.mk(TyKind::ConstArg(subst_const(tcx, c, params, args))),
+            super::Const::SizeOf(_) | super::Const::Bin(..) | super::Const::Unev(..) => tcx.mk(TyKind::ConstArg(subst_const(tcx, c, params, args))),
             _ => t,
         },
         TyKind::FnPtr(s) => {

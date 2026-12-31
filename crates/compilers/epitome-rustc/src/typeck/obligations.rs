@@ -10,6 +10,7 @@ use crate::resolve::{DefId, DefKind};
 use crate::ty::collect::subst;
 use crate::ty::{Const, ParamId, Pred, Ty, TyCtxt, TyKind};
 use super::check::FnCtxt;
+use super::has_param;
 
 /// A bound a body needs, and what to say at `at` if it does not hold.
 pub(super) struct Required {
@@ -56,25 +57,34 @@ impl FnCtxt<'_, '_> {
         }
         for (&p, &a) in params.iter().zip(args) {
             let TyKind::ConstArg(c) = tcx.kind(a) else { continue };
-            let Const::Expr(k, f, n) = tcx.const_of(c) else { continue };
+            let (k, f, n) = match tcx.const_of(c) {
+                Const::Expr(k, f, n) => (k, f, n),
+                Const::Lit(_) if let Some(&n) = self.written_consts.get(&c) => (self.k, self.file, n),
+                _ => continue,
+            };
             let info = &tcx.params[p.0 as usize];
-            let (pk, pf, node) = info.at;
+            let (_pk, _pf, _node) = info.at;
             if !info.is_const || (k, f) != (self.k, self.file) || self.ast.kind(n) != Kind::Block {
                 continue;
             }
-            // (Only a literal, or nothing: no generics to be in scope.)
+            // (Only a literal, a closure, or an aggregate of literals: no generics to be in scope.)
             let inner = self.ast.text(n).trim_start_matches('{').trim_end_matches('}').trim().to_string();
             let literal = matches!(inner.as_str(), "" | "true" | "false") || inner.starts_with(|c: char| c.is_ascii_digit()) && inner.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
             // (A closure is no constant of a primitive type either.)
             let closure = inner.starts_with(['|']) || inner.starts_with("async |") || inner.starts_with("async ||") || inner.starts_with("move |");
-            if !literal && !closure {
+            let body = self.ast.children(n).first().copied();
+            let closed = self.ast.children(n).len() == 1 && body.is_some_and(|b| matches!(self.ast.kind(b), Kind::Array | Kind::ArrayRepeat | Kind::Tuple) && self.closed_expr(b));
+            if !literal && !closure && !closed {
                 continue;
             }
-            let written = self.env.ast(pk, pf);
-            let text = written.text(node).to_string();
-            let declared = text.rsplit(':').next().unwrap_or("").trim();
-            let Some(kind) = crate::consteval::prim_named(declared) else { continue };
-            let want = tcx.mk(kind);
+            let Some(&declared) = tcx.const_param_ty.get(&p) else { continue };
+            let declared = subst(tcx, declared, &params, args);
+            let declared = self.infer.resolve(declared);
+            let prim = matches!(tcx.kind(declared), TyKind::Bool | TyKind::Char | TyKind::Int(_) | TyKind::Uint(_));
+            if (!prim && !closed) || tcx.has_infer(declared) || tcx.has_error(declared) || has_param(tcx, declared) {
+                continue;
+            }
+            let want = declared;
             let before = self.located.len();
             let got = self.expr(n, Some(want));
             self.coerce(n, got, want);
@@ -94,6 +104,16 @@ impl FnCtxt<'_, '_> {
                     self.located.push((at, ErrorKind::NotTransmutable));
                 }
             }
+        }
+    }
+
+    /// Whether an expression is made of literals only (and so means the
+    /// same wherever it is written).
+    fn closed_expr(&self, e: NodeId) -> bool {
+        match self.ast.kind(e) {
+            Kind::Literal => true,
+            Kind::Array | Kind::ArrayRepeat | Kind::Tuple | Kind::Paren | Kind::Unary => self.ast.children(e).iter().all(|&c| self.closed_expr(c)),
+            _ => false,
         }
     }
 
@@ -374,6 +394,41 @@ impl FnCtxt<'_, '_> {
                 let blanket_or_same = tcx.impls.iter().any(|i| i.trait_ref.as_ref().is_some_and(|x| x.def == tr) && !i.negative && head(i.self_ty).is_none_or(|x| x == h));
                 if !blanket_or_same && !self.assumed(rt, tr, args) {
                     return Some((rt, args.to_vec()));
+                }
+            }
+        }
+        // An impl for a type with an anonymous constant (`A<{ 6 + 1 }>` of `generic_const_exprs`) carries its
+        // own arguments: a variable among them cannot be what holds it, so `A<_>: Bar<_>` of an impl
+        // `impl<N> Bar<N> for A<{ 6 + 1 }>` is not so (the occurs check), not left open.
+        {
+            let rt = self.infer.resolve(t);
+            let tcx = self.tcx;
+            let unev = |x: Ty| matches!(tcx.kind(x), TyKind::Adt(_, l) if tcx.tys(l).into_iter().any(|a| matches!(tcx.kind(a), TyKind::ConstArg(c) if matches!(tcx.const_of(c), Const::Unev(..)))));
+            if tcx.has_infer(rt)
+                && !tcx.has_error(rt)
+                && !auto
+                && self.located.is_empty()
+                && matches!(tcx.kind(rt), TyKind::Adt(..))
+                && self.r.defs[tr.0 as usize].krate == self.k
+                && self.r.defs[tr.0 as usize].kind == DefKind::Trait
+                && !self.assumed(rt, tr, args)
+            {
+                let cands: Vec<usize> = (0..tcx.impls.len()).filter(|&i| tcx.impls[i].trait_ref.as_ref().is_some_and(|x| x.def == tr) && !tcx.impls[i].negative).collect();
+                if cands.iter().any(|&i| unev(tcx.impls[i].self_ty)) {
+                    let args_now: Vec<Ty> = args.iter().map(|&a| self.infer.resolve(a)).collect();
+                    let mut any = false;
+                    for i in cands {
+                        let snap = self.probe();
+                        let m = self.impl_matches(i, rt, &args_now, 1).is_some();
+                        self.rollback(snap);
+                        if m {
+                            any = true;
+                            break;
+                        }
+                    }
+                    if !any {
+                        return Some((rt, args.to_vec()));
+                    }
                 }
             }
         }

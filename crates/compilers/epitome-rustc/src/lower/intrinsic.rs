@@ -228,6 +228,30 @@ impl Fx<'_, '_, '_, '_> {
             "black_box" => Ok(Pv::Val(args[0])),
             // Allocation at compile time: at run time, none (null), and
             // nothing to free.
+            "const_allocate" | "const_deallocate" | "const_make_global" if self.cx.const_eval => {
+                // The evaluator's heap (`image.rs`) does these.
+                let ptr = self.ptr_t();
+                let isz = self.isize_t();
+                let loc = self.caller_location().map_err(|e| e.to_string())?;
+                let lt = self.b.type_of(loc);
+                let mut a = Vec::new();
+                for x in args {
+                    a.push(self.imm(x)?);
+                }
+                a.push(loc);
+                let (ret, tys) = match name {
+                    "const_allocate" => (ptr, vec![isz, isz, lt]),
+                    "const_deallocate" => (self.b.module().types.void(), vec![ptr, isz, isz, lt]),
+                    _ => (ptr, vec![ptr, lt]),
+                };
+                let f = self.b.module().declare(&format!("{}heap.{name}", super::body::PTRCHECK), ret, &tys, false);
+                match self.b.call(f, &a) {
+                    Some(r) => imm(r),
+                    None => Ok(Pv::Val(self.unit())),
+                }
+            }
+            // Allocation at compile time: at run time, none (null), and
+            // nothing to free.
             "const_allocate" => {
                 let ptr = self.ptr_t();
                 let z = self.b.module().const_zero(ptr);

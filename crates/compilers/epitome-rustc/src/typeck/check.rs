@@ -549,6 +549,8 @@ pub(super) struct FnCtxt<'a, 's> {
     pub(super) located: Vec<(NodeId, ErrorKind)>,
     /// The types written as generic arguments (`f::<Foo<T>>()`): not values, so their size is judged by the item they are arguments of.
     arg_written: FastSet<NodeId>,
+    /// The block written for each aggregate constant argument.
+    pub(super) written_consts: crate::hash::FastMap<crate::ty::ConstId, NodeId>,
     /// Nodes already counted as errors.
     reported: FastSet<NodeId>,
     /// Checking the ends of a range pattern.
@@ -690,6 +692,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             errors: FastMap::default(),
             located: Vec::new(),
             arg_written: FastSet::default(),
+            written_consts: Default::default(),
             reported: FastSet::default(),
             in_range_pat: false,
             env_preds: Vec::new(),
@@ -1414,6 +1417,67 @@ impl<'a, 's> FnCtxt<'a, 's> {
     }
 
     /// E0277: a variable bound by value to a type with no size.
+    /// E0080: a function used with arguments for which the constant in its
+    /// signature or bounds overflows (`[u8; N - 1]` with `N = 0`).
+    fn check_const_overflow(&mut self) {
+        let tcx = self.tcx;
+        fn overflows(tcx: &TyCtxt, c: crate::ty::ConstId) -> bool {
+            match tcx.const_of(c) {
+                Const::Bin(op, a, b) => {
+                    if let (Const::Value(x), Const::Value(y)) = (tcx.const_of(a), tcx.const_of(b)) {
+                        return match op {
+                            b'+' => x.checked_add(y),
+                            b'-' => x.checked_sub(y),
+                            _ => x.checked_mul(y),
+                        }
+                        .is_none();
+                    }
+                    overflows(tcx, a) || overflows(tcx, b)
+                }
+                Const::Unev(i, _) => overflows(tcx, i),
+                _ => false,
+            }
+        }
+        fn walk(tcx: &TyCtxt, t: Ty, depth: u32) -> bool {
+            if depth > 6 {
+                return false;
+            }
+            match tcx.kind(t) {
+                TyKind::Array(x, c) => overflows(tcx, c) || walk(tcx, x, depth + 1),
+                TyKind::ConstArg(c) => overflows(tcx, c),
+                TyKind::Ref(_, x) | TyKind::Ptr(_, x) | TyKind::Slice(x) => walk(tcx, x, depth + 1),
+                TyKind::Tuple(l) | TyKind::Adt(_, l) => tcx.tys(l).into_iter().any(|x| walk(tcx, x, depth + 1)),
+                _ => false,
+            }
+        }
+        let mut uses: Vec<(NodeId, DefId, Vec<Ty>)> = self.wanted.clone();
+        uses.extend(self.methods.iter().cloned());
+        for (n, d, args) in uses {
+            let params = tcx.all_params(d);
+            if params.len() != args.len() || params.is_empty() {
+                continue;
+            }
+            let args: Vec<Ty> = args.into_iter().map(|t| self.infer.resolve(t)).collect();
+            if args.iter().any(|&a| tcx.has_infer(a)) {
+                continue;
+            }
+            let mut tys = Vec::new();
+            if let Some(sig) = tcx.fn_sig.get(d.0 as usize).copied().flatten() {
+                let sig = tcx.sig_of(sig);
+                tys.push(sig.output);
+                tys.extend(tcx.tys(sig.inputs));
+            }
+            for p in &tcx.predicates[d.0 as usize] {
+                if let Pred::Trait(t, _) = p {
+                    tys.push(*t);
+                }
+            }
+            if tys.into_iter().any(|t| walk(tcx, subst(tcx, t, &params, &args), 0)) {
+                self.located.push((n, ErrorKind::ConstPanic("attempt to compute a constant that would overflow".into())));
+            }
+        }
+    }
+
     fn check_sized_locals(&mut self) {
         for (at, v) in std::mem::take(&mut self.sized_written) {
             let t = self.infer.resolve(v);
@@ -1609,6 +1673,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         self.check_needed();
         self.check_negative();
         self.check_sized_locals();
+        self.check_const_overflow();
         let captures: Vec<(crate::ty::ClosureId, Vec<super::Capture>)> =
             self.closures.clone().into_iter().map(|c| (c, self.captures(c))).collect();
         let mut held: Vec<(crate::ty::ClosureId, Vec<NodeId>)> = self.closures.clone().into_iter().map(|c| (c, self.held_locals(c))).collect();
@@ -2093,7 +2158,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// A written generic argument: a type, or a constant (`4`, `{ N + 1
     /// }`, `{ Ordering::Relaxed }`) as a `ConstArg`.
     fn written_arg(&mut self, n: NodeId) -> Ty {
-        if !matches!(self.ast.kind(n), Kind::Literal | Kind::Unary | Kind::Block) {
+        if !matches!(self.ast.kind(n), Kind::Literal | Kind::Unary | Kind::Block | Kind::ConstBlock) {
             self.arg_written.insert(n);
             return self.written_ty(n);
         }
@@ -2116,8 +2181,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let mut c = l.konst(n);
         // (`{ 0u8 }` is kept as written: its type is to be checked.)
         let text = self.ast.text(n);
-        if self.ast.kind(n) == Kind::Block && text.contains(|c: char| c.is_ascii_digit()) && text.contains(['u', 'i']) {
+        // (A closure is checked against the parameter's type too.)
+        let inner = text.trim_start_matches('{').trim_start();
+        let closure = ["|", "async |", "async move |", "move |"].iter().any(|p| inner.starts_with(p));
+        if self.ast.kind(n) == Kind::Block && (text.contains(|c: char| c.is_ascii_digit()) && text.contains(['u', 'i']) || closure) {
             c = self.tcx.konst(Const::Expr(self.k, self.file, n));
+        }
+        if matches!(self.tcx.const_of(c), Const::Lit(_)) && self.ast.kind(n) == Kind::Block {
+            self.written_consts.insert(c, n);
         }
         self.mk(TyKind::ConstArg(c))
     }
@@ -3461,7 +3532,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                             .copied()
                             .filter(|&a| {
                                 is_type(self.ast.kind(a))
-                                    || matches!(self.ast.kind(a), Kind::Literal | Kind::Unary | Kind::Block)
+                                    || matches!(self.ast.kind(a), Kind::Literal | Kind::Unary | Kind::Block | Kind::ConstBlock)
                             })
                             .collect();
                         let count = written.len();
@@ -3493,7 +3564,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         && let Some(g) = ast.child(segs[segs.len() - 2], Kind::GenericArgs)
                     {
                         let arg = |a: NodeId| {
-                            is_type(ast.kind(a)) || matches!(ast.kind(a), Kind::Literal | Kind::Unary | Kind::Block)
+                            is_type(ast.kind(a)) || matches!(ast.kind(a), Kind::Literal | Kind::Unary | Kind::Block | Kind::ConstBlock)
                         };
                         let written: Vec<NodeId> = ast.children(g).iter().copied().filter(|&a| arg(a)).collect();
                         for (i, a) in written.into_iter().enumerate() {
@@ -3540,6 +3611,20 @@ impl<'a, 's> FnCtxt<'a, 's> {
         match self.inherent_item(bt, name, Ns::Value) {
             Some((item, impl_args)) => {
                 let tcx = self.tcx;
+                // An impl whose parameter is `Sized` (as it says nothing else) does not apply to
+                // an unsized type written as its argument (`Inline::<dyn Debug>::new`): the item
+                // is not found, and the type written is itself ill-formed.
+                if let Some(imp) = tcx.generics[item.0 as usize].parent.filter(|i| self.r.defs[i.0 as usize].kind == DefKind::Impl) {
+                    let own = tcx.generics[imp.0 as usize].own.clone();
+                    let bad = own.iter().zip(&impl_args).any(|(&p, &a)| {
+                        let a = self.infer.resolve(a);
+                        !tcx.has_infer(a) && super::wf::bad_argument(tcx, &self.env, self.owner, p, a)
+                    });
+                    if bad {
+                        self.located.push((path, ErrorKind::SizeUnknown));
+                        return self.err(n, ErrorKind::AssocItemNotFound);
+                    }
+                }
                 let own = tcx.generics[item.0 as usize].own.len();
                 let mut args = impl_args;
                 let fresh = (0..own).map(|_| self.infer.fresh()).collect::<Vec<_>>();
@@ -3562,7 +3647,20 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
             None => match self.trait_assoc_value(n, bt, name) {
                 Some(t) => t,
-                None => self.err(n, ErrorKind::AssocItemNotFound),
+                None => {
+                    // (The type written is ill-formed whether or not the item is there.)
+                    if let TyKind::Adt(d, l) = tcx.kind(bt) {
+                        let args = tcx.tys(l);
+                        let bad = tcx.all_params(d).into_iter().zip(args).any(|(p, a)| {
+                            let a = self.infer.resolve(a);
+                            !tcx.has_infer(a) && super::wf::bad_argument(tcx, &self.env, self.owner, p, a)
+                        });
+                        if bad {
+                            self.located.push((path, ErrorKind::SizeUnknown));
+                        }
+                    }
+                    self.err(n, ErrorKind::AssocItemNotFound)
+                }
             },
         }
     }
@@ -5053,6 +5151,20 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 return self.err(kids[2], ErrorKind::MismatchedTypes);
             }
         }
+        // A parameter with one bound of the operator's trait (`Self: Add<Output = Self>`):
+        // that says what the right side should be.
+        if let Some(tr) = self.lang(lang)
+            && matches!(self.tcx.kind(sa), TyKind::Param(_))
+        {
+            let p = self.probe();
+            let v = self.infer.fresh();
+            let one = matches!(self.select(sa, tr, &[v], 0), super::traits::Select::Yes(super::traits::Source::Bound));
+            let want = self.infer.resolve(v);
+            self.rollback(p);
+            if one && !self.tcx.has_infer(want) && !self.several_impls(sa, tr) {
+                return self.err(kids[2], ErrorKind::MismatchedTypes);
+            }
+        }
         let why = self.no_operator(sa, lang);
         self.err(n, why)
     }
@@ -5276,8 +5388,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // Closures last, so that the other arguments settle what they take.
         let mut order: Vec<usize> = (0..args.len()).filter(|&i| self.ast.kind(args[i]) != Kind::Closure).collect();
         order.extend((0..args.len()).filter(|&i| self.ast.kind(args[i]) == Kind::Closure));
-        for i in order {
+        for (nth, i) in order.into_iter().enumerate() {
             let a = args[i];
+            // What the bounds on earlier arguments settle (`T: Convert<?U>` with one impl)
+            // is known to the later ones.
+            if nth > 0 && !self.pending_traits.is_empty() && inputs.get(i).is_some_and(|&w| self.tcx.has_infer(self.infer.resolve(w))) {
+                self.process_pending();
+            }
             match inputs.get(i) {
                 Some(&want) => {
                     // A hint that is only a variable (an `impl Trait` of
@@ -6745,6 +6862,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         },
                         _ => tcx.error(),
                     };
+                    let vt = if const_pat && has_projection_ty(tcx, vt) { self.norm(vt) } else { vt };
                     // (`None` against a `Result`; a unit struct where a field is.)
                     // (Of a constant, whose type is its own, it is judged where it is used.)
                     let unit = matches!(res, Res::Def(d) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Variant | DefKind::Struct));
@@ -6955,8 +7073,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     self.err(p, ErrorKind::NotAPatternCtor);
                 } else if constructor && !tuple {
                     self.err(p, ErrorKind::NotAPatternCtor);
-                } else if constructor && wrong && !fields.iter().any(|&x| tcx.has_error(x)) {
-                    self.err(p, ErrorKind::PatternFieldCount);
+                } else if constructor && wrong {
+                    // (Besides the mismatch already said of the pattern, `P()` for a `U`.)
+                    let at = if self.reported.contains(&p) { kids[0] } else { p };
+                    self.err(at, ErrorKind::PatternFieldCount);
                 }
                 self.positional(pats, &fields, rest, bm, by_ref);
             }
@@ -7308,7 +7428,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
 /// Whether a node in generic arguments is an argument: a type, or a
 /// constant written as a literal, a negated one or a block.
 fn is_generic_arg(k: Kind) -> bool {
-    is_type(k) || matches!(k, Kind::Literal | Kind::Unary | Kind::Block)
+    is_type(k) || matches!(k, Kind::Literal | Kind::Unary | Kind::Block | Kind::ConstBlock)
 }
 
 /// Whether `t` has an `impl Trait` in it (at the top, behind references,

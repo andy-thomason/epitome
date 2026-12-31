@@ -336,7 +336,7 @@ impl<'s> Check<'_, 's> {
                 let Some(&want_const) = wants.get(i) else { break };
                 // Some(true): a constant; Some(false): a type; None: not known.
                 let got = match ast.kind(a) {
-                    Kind::Literal | Kind::Unary | Kind::Block => Some(true),
+                    Kind::Literal | Kind::Unary | Kind::Block | Kind::ConstBlock => Some(true),
                     Kind::PathType => ast.children(a).first().and_then(|&pp| match self.r.res_of(self.k as usize, self.f as usize, pp) {
                         Some(Res::Generic(g)) => Some(ast.kind(*g) == Kind::ConstParam),
                         Some(Res::Def(x)) => match self.r.defs[x.0 as usize].kind {

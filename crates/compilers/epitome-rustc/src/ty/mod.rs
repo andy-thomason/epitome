@@ -187,6 +187,10 @@ pub enum Const {
     /// Arithmetic (`b'+'`, `b'-'`, `b'*'`) on constants one of which is a
     /// parameter (`N + 1`): compared by structure.
     Bin(u8, ConstId, ConstId),
+    /// An anonymous constant (`6 + 1`) with the arguments of the item it is
+    /// in (`generic_const_exprs`): the same as its value once they are all
+    /// known, not before (a variable among them cannot be what holds it).
+    Unev(ConstId, List),
     Error,
 }
 
@@ -376,6 +380,8 @@ pub struct TyCtxt<'s> {
     pub(crate) def_at: FastMap<lower::At, DefId>,
     /// Generic parameters by where they are declared.
     pub(crate) param_at: FastMap<lower::At, ParamId>,
+    /// The declared type of each const parameter (`const M: [u8; N]`).
+    pub const_param_ty: FastMap<ParamId, Ty>,
     /// `Self` of each impl, trait and type definition, by its node.
     pub(crate) self_ty: FastMap<lower::At, Ty>,
     /// Lang items: `#[lang = "name"]` on an item.
@@ -428,6 +434,7 @@ impl<'s> TyCtxt<'s> {
             impls: Vec::new(),
             def_at: FastMap::default(),
             param_at: FastMap::default(),
+            const_param_ty: FastMap::default(),
             self_ty: FastMap::default(),
             lang: FastMap::default(),
             impl_index: FastMap::default(),

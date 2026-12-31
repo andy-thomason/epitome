@@ -1,0 +1,663 @@
+//! Region subtyping of function pointer types (`docs/typeck-regions-design.md`).
+//!
+//! `Ty` has no regions, so `fn(&'static u8)` and `for<'a> fn(&'a u8)` are one type to the
+//! checker. Here the declared types of locals, function items, casts and calls are read again
+//! from the source (`regions::sig`) and compared where a value is used as another type: a
+//! `let` with a type, an assignment, an argument, the arms of a `match`, an `#[eii]`
+//! implementation. An error is reported only where a region relation is certainly false.
+
+use std::cell::OnceCell;
+
+use crate::ast::{Ast, Kind, NodeId};
+use crate::error::ErrorKind;
+use crate::hash::{FastMap, FastSet};
+use crate::regions::sig::{annot_ty, fn_regions, item_ty, RArg, RTy, Region};
+use crate::regions::variance::{ParamKind, Variance, Variances};
+use crate::resolve::{DefId, DefKind, Res, Resolver};
+use crate::session::{ParsedCrate, Session};
+use crate::ty::{Mutbl, ParamId, TyCtxt};
+
+/// A region as one side of a comparison sees it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Atom {
+    /// Chosen by the caller: bound by the subtype's `for<>`.
+    E(u32),
+    /// Any: bound by the supertype's `for<>`.
+    P(u32),
+    Static,
+    /// A lifetime parameter of the enclosing item.
+    F(u32),
+    /// Not known: nothing is said of it.
+    U,
+}
+
+fn holds(x: Atom, y: Atom) -> bool {
+    match (x, y) {
+        (Atom::U, _) | (_, Atom::U) => true,
+        _ if x == y => true,
+        (Atom::Static, _) => true,
+        (Atom::P(_), _) => false,
+        (Atom::F(_), Atom::P(_)) => false,
+        _ => true,
+    }
+}
+
+#[derive(Default)]
+struct Solver {
+    lower: FastMap<u32, Vec<Atom>>,
+    upper: FastMap<u32, Vec<Atom>>,
+    bad: bool,
+}
+
+impl Solver {
+    /// `x` outlives `y`.
+    fn outlives(&mut self, x: Atom, y: Atom) {
+        match (x, y) {
+            (Atom::E(_), Atom::E(_)) => {}
+            (Atom::E(i), y) => self.upper.entry(i).or_default().push(y),
+            (x, Atom::E(i)) => self.lower.entry(i).or_default().push(x),
+            _ => {
+                if !holds(x, y) {
+                    self.bad = true;
+                }
+            }
+        }
+    }
+
+    fn ok(&self) -> bool {
+        if self.bad {
+            return false;
+        }
+        for (i, ls) in &self.lower {
+            let Some(us) = self.upper.get(i) else { continue };
+            for &l in ls {
+                for &u in us {
+                    if !holds(l, u) {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+}
+
+fn flip(v: Variance) -> Variance {
+    match v {
+        Variance::Co => Variance::Contra,
+        Variance::Contra => Variance::Co,
+        v => v,
+    }
+}
+
+/// How a parameter that varies as `pv` varies in a place that varies as `ctx`.
+fn compose(ctx: Variance, pv: Variance) -> Variance {
+    match (ctx, pv) {
+        (Variance::Bi, _) | (_, Variance::Bi) => Variance::Bi,
+        (_, Variance::Inv) | (Variance::Inv, _) => Variance::Inv,
+        (c, Variance::Co) => c,
+        (c, Variance::Contra) => flip(c),
+    }
+}
+
+fn has_fnptr(t: &RTy) -> bool {
+    match t {
+        RTy::FnPtr(..) => true,
+        RTy::Ref(_, _, t) | RTy::Ptr(_, t) | RTy::Slice(t) | RTy::Array(t) => has_fnptr(t),
+        RTy::Tuple(ts) => ts.iter().any(has_fnptr),
+        RTy::Adt(_, a) => a.iter().any(|x| matches!(x, RArg::Ty(t) if has_fnptr(t))),
+        _ => false,
+    }
+}
+
+/// `t` with each of its regions replaced.
+fn map_regions(t: &RTy, f: &mut dyn FnMut(Region) -> Region) -> RTy {
+    let args = |a: &[RArg], f: &mut dyn FnMut(Region) -> Region| -> Vec<RArg> {
+        a.iter()
+            .map(|x| match x {
+                RArg::Region(r) => RArg::Region(f(*r)),
+                RArg::Ty(t) => RArg::Ty(map_regions(t, f)),
+                x => x.clone(),
+            })
+            .collect()
+    };
+    match t {
+        RTy::Ref(r, m, t) => {
+            let r = f(*r);
+            RTy::Ref(r, *m, Box::new(map_regions(t, f)))
+        }
+        RTy::Ptr(m, t) => RTy::Ptr(*m, Box::new(map_regions(t, f))),
+        RTy::Slice(t) => RTy::Slice(Box::new(map_regions(t, f))),
+        RTy::Array(t) => RTy::Array(Box::new(map_regions(t, f))),
+        RTy::Tuple(ts) => RTy::Tuple(ts.iter().map(|t| map_regions(t, f)).collect()),
+        RTy::Adt(d, a) => RTy::Adt(*d, args(a, f)),
+        RTy::FnPtr(b, i, o) => RTy::FnPtr(b.clone(), i.iter().map(|t| map_regions(t, f)).collect(), Box::new(map_regions(o, f))),
+        t => t.clone(),
+    }
+}
+
+/// `t` with type parameters replaced.
+fn subst(t: &RTy, m: &FastMap<ParamId, RTy>) -> RTy {
+    match t {
+        RTy::Param(p) => m.get(p).cloned().unwrap_or_else(|| t.clone()),
+        RTy::Ref(r, mu, t) => RTy::Ref(*r, *mu, Box::new(subst(t, m))),
+        RTy::Ptr(mu, t) => RTy::Ptr(*mu, Box::new(subst(t, m))),
+        RTy::Slice(t) => RTy::Slice(Box::new(subst(t, m))),
+        RTy::Array(t) => RTy::Array(Box::new(subst(t, m))),
+        RTy::Tuple(ts) => RTy::Tuple(ts.iter().map(|t| subst(t, m)).collect()),
+        RTy::Adt(d, a) => RTy::Adt(
+            *d,
+            a.iter()
+                .map(|x| match x {
+                    RArg::Ty(t) => RArg::Ty(subst(t, m)),
+                    x => x.clone(),
+                })
+                .collect(),
+        ),
+        RTy::FnPtr(b, i, o) => RTy::FnPtr(b.clone(), i.iter().map(|t| subst(t, m)).collect(), Box::new(subst(o, m))),
+        t => t.clone(),
+    }
+}
+
+struct Check<'a, 's> {
+    session: &'a Session,
+    crates: &'a [ParsedCrate<'s>],
+    r: &'a Resolver<'s>,
+    tcx: &'a TyCtxt<'s>,
+    variances: OnceCell<Variances>,
+    out: Vec<(u32, u32, NodeId, ErrorKind)>,
+    // The function being walked.
+    k: usize,
+    f: usize,
+    owner: DefId,
+    ast: &'a Ast<'s>,
+    locals: FastMap<NodeId, RTy>,
+}
+
+impl<'a, 's> Check<'a, 's> {
+    fn variances(&self) -> &Variances {
+        self.variances.get_or_init(|| self.session.variances(self.crates, self.r, self.tcx))
+    }
+
+    fn report(&mut self, n: NodeId) {
+        self.out.push((self.k as u32, self.f as u32, n, ErrorKind::MismatchedTypes));
+    }
+
+    // ---- the relation ----
+
+    fn atom(&self, r: Region, binder: &[u32], existential: bool) -> Atom {
+        match r {
+            Region::Static => Atom::Static,
+            Region::Bound(i) if binder.contains(&i) => {
+                if existential {
+                    Atom::E(i)
+                } else {
+                    Atom::P(i)
+                }
+            }
+            Region::Param(i) => Atom::F(i),
+            _ => Atom::U,
+        }
+    }
+
+    /// The constraints that a place of variance `var` in `g` (of the subtype's function
+    /// pointer, binding `gb`) and `w` (of the supertype's, binding `wb`) make.
+    fn relate(&self, g: &RTy, w: &RTy, var: Variance, gb: &[u32], wb: &[u32], s: &mut Solver) {
+        if var == Variance::Bi {
+            return;
+        }
+        let region = |a: Region, b: Region, var: Variance, s: &mut Solver| {
+            let (x, y) = (self.atom(a, gb, true), self.atom(b, wb, false));
+            match var {
+                Variance::Co => s.outlives(x, y),
+                Variance::Contra => s.outlives(y, x),
+                Variance::Inv => {
+                    s.outlives(x, y);
+                    s.outlives(y, x);
+                }
+                Variance::Bi => {}
+            }
+        };
+        match (g, w) {
+            (RTy::Ref(r1, m1, t1), RTy::Ref(r2, _, t2)) => {
+                region(*r1, *r2, var, s);
+                self.relate(t1, t2, if *m1 == Mutbl::Mut { Variance::Inv } else { var }, gb, wb, s);
+            }
+            (RTy::Ptr(m1, t1), RTy::Ptr(_, t2)) => self.relate(t1, t2, if *m1 == Mutbl::Mut { Variance::Inv } else { var }, gb, wb, s),
+            (RTy::Slice(a), RTy::Slice(b)) | (RTy::Array(a), RTy::Array(b)) => self.relate(a, b, var, gb, wb, s),
+            (RTy::Tuple(a), RTy::Tuple(b)) if a.len() == b.len() => {
+                for (x, y) in a.iter().zip(b) {
+                    self.relate(x, y, var, gb, wb, s);
+                }
+            }
+            (RTy::Adt(d1, a1), RTy::Adt(d2, a2)) if d1 == d2 && a1.len() == a2.len() => {
+                let Some(ps) = self.variances().of(*d1) else { return };
+                if ps.len() != a1.len() {
+                    return;
+                }
+                for ((x, y), p) in a1.iter().zip(a2).zip(ps) {
+                    let v = compose(var, p.variance);
+                    match (x, y) {
+                        (RArg::Region(a), RArg::Region(b)) if p.kind == ParamKind::Lifetime => region(*a, *b, v, s),
+                        (RArg::Ty(a), RArg::Ty(b)) => self.relate(a, b, v, gb, wb, s),
+                        _ => {}
+                    }
+                }
+            }
+            // (A function pointer in a function pointer's argument: not looked into.)
+            _ => {}
+        }
+    }
+
+    /// Whether `g` could be a subtype of `w` (or equal, if `eq`), both function pointers.
+    fn fn_ok(&self, g: &RTy, w: &RTy, eq: bool) -> bool {
+        let (RTy::FnPtr(gb, gi, go), RTy::FnPtr(wb, wi, wo)) = (g, w) else { return true };
+        if gi.len() != wi.len() {
+            return true;
+        }
+        let mut s = Solver::default();
+        let (vi, vo) = if eq { (Variance::Inv, Variance::Inv) } else { (Variance::Contra, Variance::Co) };
+        for (a, b) in gi.iter().zip(wi) {
+            self.relate(a, b, vi, gb, wb, &mut s);
+        }
+        self.relate(go, wo, vo, gb, wb, &mut s);
+        s.ok()
+    }
+
+    /// Whether a value of type `g` could be used as `w`: `var` is `Co` for a coercion, `Inv` for
+    /// equal types.
+    fn sub(&self, g: &RTy, w: &RTy, var: Variance) -> bool {
+        match (g, w) {
+            (RTy::FnPtr(..), RTy::FnPtr(..)) => match var {
+                Variance::Co => self.fn_ok(g, w, false),
+                Variance::Contra => self.fn_ok(w, g, false),
+                Variance::Inv => self.fn_ok(g, w, true) && self.fn_ok(w, g, true),
+                Variance::Bi => true,
+            },
+            (RTy::Ref(_, m, a), RTy::Ref(_, _, b)) => self.sub(a, b, if *m == Mutbl::Mut { Variance::Inv } else { var }),
+            (RTy::Ptr(m, a), RTy::Ptr(_, b)) => self.sub(a, b, if *m == Mutbl::Mut { Variance::Inv } else { var }),
+            (RTy::Slice(a), RTy::Slice(b)) | (RTy::Array(a), RTy::Array(b)) => self.sub(a, b, var),
+            (RTy::Tuple(a), RTy::Tuple(b)) if a.len() == b.len() => a.iter().zip(b).all(|(x, y)| self.sub(x, y, var)),
+            (RTy::Adt(d1, a1), RTy::Adt(d2, a2)) if d1 == d2 && a1.len() == a2.len() => {
+                let Some(ps) = self.variances().of(*d1) else { return true };
+                if ps.len() != a1.len() {
+                    return true;
+                }
+                a1.iter().zip(a2).zip(ps).all(|((x, y), p)| match (x, y) {
+                    (RArg::Ty(a), RArg::Ty(b)) => self.sub(a, b, compose(var, p.variance)),
+                    _ => true,
+                })
+            }
+            _ => true,
+        }
+    }
+
+    // ---- what an expression is declared to be ----
+
+    fn annot(&self, n: NodeId) -> Option<RTy> {
+        annot_ty(self.crates, self.r, self.tcx, self.owner, self.k, self.f, n)
+    }
+
+    fn contains(&self, n: NodeId, kind: Kind) -> bool {
+        self.ast.kind(n) == kind || self.ast.children(n).iter().any(|&c| self.contains(c, kind))
+    }
+
+    /// A function item as a function pointer: the late bound lifetimes and the elided ones are bound.
+    fn item_fn(&self, d: DefId, subst_map: &FastMap<ParamId, RTy>) -> Option<(Vec<RTy>, RTy, Vec<u32>)> {
+        let fr = fn_regions(self.crates, self.r, self.tcx, d)?;
+        let late: Vec<bool> = fr.lifetimes.iter().map(|l| l.late).collect();
+        let base = fr.bound;
+        let mut ids: Vec<u32> = Vec::new();
+        let mut map = |r: Region| match r {
+            Region::Param(i) if late.get(i as usize).copied().unwrap_or(false) => {
+                let id = base + i;
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+                Region::Bound(id)
+            }
+            Region::Elided(i) => {
+                let id = base + late.len() as u32 + i;
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+                Region::Bound(id)
+            }
+            r => r,
+        };
+        let inputs: Vec<RTy> = fr.inputs.iter().map(|t| subst(&map_regions(t, &mut map), subst_map)).collect();
+        let output = subst(&map_regions(&fr.output, &mut map), subst_map);
+        Some((inputs, output, ids))
+    }
+
+    /// The generic arguments written on a path's last segments, as types.
+    fn turbofish(&self, path: NodeId) -> Vec<RTy> {
+        let ast = self.ast;
+        let segs: Vec<NodeId> = ast.children(path).iter().copied().filter(|&c| ast.kind(c) == Kind::Segment).collect();
+        let mut out = Vec::new();
+        for &s in segs.iter().rev().take(2).rev() {
+            if let Some(g) = ast.child(s, Kind::GenericArgs) {
+                for &a in ast.children(g) {
+                    if crate::ty::lower::is_type(ast.kind(a)) {
+                        out.push(self.annot(a).unwrap_or(RTy::Plain));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn param_map(&self, d: DefId, path: NodeId) -> FastMap<ParamId, RTy> {
+        let written = self.turbofish(path);
+        let mut m = FastMap::default();
+        let own: Vec<ParamId> = self.tcx.generics[d.0 as usize].own.iter().copied().filter(|&p| !self.tcx.params[p.0 as usize].is_const).collect();
+        for (p, t) in own.into_iter().zip(written) {
+            m.insert(p, t);
+        }
+        m
+    }
+
+    fn path_res(&self, e: NodeId) -> Option<&'a Res> {
+        let p = self.ast.child(e, Kind::Path)?;
+        self.r.res_of(self.k, self.f, p)
+    }
+
+    fn expr_rty(&mut self, e: NodeId) -> Option<RTy> {
+        let ast = self.ast;
+        match ast.kind(e) {
+            Kind::Paren => ast.children(e).last().copied().and_then(|c| self.expr_rty(c)),
+            Kind::Block => {
+                if ast.children(e).iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 != "unsafe") {
+                    return None;
+                }
+                let tail = ast.children(e).iter().copied().filter(|&c| crate::lower::is_expr(ast.kind(c))).last()?;
+                // (Only a block that ends in the expression: not `{ f(); }`.)
+                self.expr_rty(tail)
+            }
+            Kind::Cast => {
+                let ty = *ast.children(e).last()?;
+                if self.contains(ty, Kind::InferType) {
+                    return None;
+                }
+                self.annot(ty)
+            }
+            Kind::PathExpr => {
+                let path = ast.child(e, Kind::Path)?;
+                match self.path_res(e)? {
+                    Res::Local(p) => self.locals.get(p).cloned(),
+                    &Res::Def(d) => match self.r.defs[d.0 as usize].kind {
+                        DefKind::Fn | DefKind::AssocFn => {
+                            let m = self.param_map(d, path);
+                            let (i, o, ids) = self.item_fn(d, &m)?;
+                            Some(RTy::FnPtr(ids, i, Box::new(o)))
+                        }
+                        DefKind::Static | DefKind::Const => item_ty(self.crates, self.r, self.tcx, d),
+                        DefKind::Variant => {
+                            let en = self.tcx.generics[d.0 as usize].parent?;
+                            let written = self.turbofish(path);
+                            let def = &self.r.defs[en.0 as usize];
+                            let dast = &self.crates[def.krate as usize].files[def.file as usize].ast;
+                            let mut ti = 0;
+                            let mut args = Vec::new();
+                            for &p in dast.child(def.node, Kind::Generics).map(|g| dast.children(g)).unwrap_or(&[]) {
+                                match dast.kind(p) {
+                                    Kind::LifetimeParam => args.push(RArg::Region(Region::Unknown)),
+                                    Kind::TypeParam => {
+                                        args.push(RArg::Ty(written.get(ti).cloned().unwrap_or(RTy::Plain)));
+                                        ti += 1;
+                                    }
+                                    _ => args.push(RArg::Const),
+                                }
+                            }
+                            Some(RTy::Adt(en, args))
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            }
+            Kind::Call => {
+                let kids = ast.children(e);
+                let callee = *kids.first()?;
+                if ast.kind(callee) != Kind::PathExpr {
+                    return None;
+                }
+                let &Res::Def(d) = self.path_res(callee)? else { return None };
+                if !matches!(self.r.defs[d.0 as usize].kind, DefKind::Fn | DefKind::AssocFn) {
+                    return None;
+                }
+                let path = ast.child(callee, Kind::Path)?;
+                let m = self.param_map(d, path);
+                let (_, o, _) = self.item_fn(d, &m)?;
+                // (What it returns has no region of the call's.)
+                let mut rs = Vec::new();
+                o.regions(&mut rs);
+                rs.iter().all(|r| matches!(r, Region::Static | Region::Bound(_))).then_some(o)
+            }
+            _ => None,
+        }
+    }
+
+    // ---- the walk ----
+
+    fn pat_name(&self, pat: NodeId) -> bool {
+        self.ast.kind(pat) == Kind::IdentPat && !self.ast.children(pat).iter().any(|&c| crate::lower::is_pattern(self.ast.kind(c)))
+    }
+
+    fn check_use(&mut self, at: NodeId, got: &RTy, want: &RTy) {
+        if has_fnptr(got) && has_fnptr(want) && !self.sub(got, want, Variance::Co) {
+            self.report(at);
+        }
+    }
+
+    fn walk(&mut self, n: NodeId) {
+        let ast = self.ast;
+        match ast.kind(n) {
+            Kind::LetStmt => {
+                let kids = ast.children(n).to_vec();
+                // Inits first: what they mention is outside the new name.
+                for &c in &kids {
+                    self.walk(c);
+                }
+                let pat = kids.iter().copied().find(|&c| crate::lower::is_pattern(ast.kind(c)));
+                let ty = kids.iter().copied().find(|&c| crate::ty::lower::is_type(ast.kind(c)));
+                let init = kids.iter().copied().find(|&c| crate::lower::is_expr(ast.kind(c)));
+                let got = init.and_then(|i| self.expr_rty(i));
+                let want = ty.filter(|&t| !self.contains(t, Kind::InferType)).and_then(|t| self.annot(t));
+                if let (Some(g), Some(w), Some(i)) = (&got, &want, init) {
+                    self.check_use(i, g, w);
+                }
+                if let Some(p) = pat.filter(|&p| self.pat_name(p)) {
+                    if let Some(t) = want.or(got) {
+                        self.locals.insert(p, t);
+                    }
+                }
+                return;
+            }
+            Kind::Binary => {
+                let kids = ast.children(n).to_vec();
+                for &c in &kids {
+                    self.walk(c);
+                }
+                if kids.len() == 3 && ast.token(kids[1]).0 == "=" && ast.kind(kids[0]) == Kind::PathExpr {
+                    if let (Some(w), Some(g)) = (self.expr_rty(kids[0]), self.expr_rty(kids[2])) {
+                        self.check_use(kids[2], &g, &w);
+                    }
+                }
+                return;
+            }
+            Kind::Call => {
+                let kids = ast.children(n).to_vec();
+                for &c in &kids {
+                    self.walk(c);
+                }
+                if let (Some(&callee), Some(&list)) = (kids.first(), kids.get(1))
+                    && ast.kind(callee) == Kind::PathExpr
+                    && let Some(&Res::Def(d)) = self.path_res(callee)
+                    && matches!(self.r.defs[d.0 as usize].kind, DefKind::Fn | DefKind::AssocFn)
+                    && let Some(path) = ast.child(callee, Kind::Path)
+                {
+                    let m = self.param_map(d, path);
+                    if let Some((inputs, _, _)) = self.item_fn(d, &m) {
+                        let args: Vec<NodeId> = ast.children(list).iter().copied().filter(|&a| crate::lower::is_expr(ast.kind(a))).collect();
+                        if args.len() == inputs.len() {
+                            for (a, w) in args.into_iter().zip(&inputs) {
+                                if has_fnptr(w)
+                                    && let Some(g) = self.expr_rty(a)
+                                {
+                                    self.check_use(a, &g, w);
+                                }
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+            Kind::Match => {
+                let kids = ast.children(n).to_vec();
+                for &c in &kids {
+                    self.walk(c);
+                }
+                let mut first: Option<RTy> = None;
+                for &arm in kids.iter().skip(1).filter(|&&a| ast.kind(a) == Kind::MatchArm) {
+                    let Some(&body) = ast.children(arm).last() else { continue };
+                    let Some(t) = self.expr_rty(body) else { continue };
+                    if !has_fnptr(&t) {
+                        continue;
+                    }
+                    match &first {
+                        None => first = Some(t),
+                        Some(f) => {
+                            // (The arms' types must be equal.)
+                            if !self.sub(f, &t, Variance::Inv) {
+                                self.report(body);
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+            // (A function inside: its own definition.)
+            Kind::Fn => return,
+            _ => {}
+        }
+        for &c in ast.children(n).to_vec().iter() {
+            self.walk(c);
+        }
+    }
+
+    fn function(&mut self, d: DefId) {
+        let def = &self.r.defs[d.0 as usize];
+        let node = def.node;
+        let ast = self.ast;
+        let Some(body) = ast.child(node, Kind::Block) else { return };
+        self.locals.clear();
+        self.owner = d;
+        if let Some(ps) = ast.child(node, Kind::Params) {
+            for &p in ast.children(ps) {
+                if ast.kind(p) != Kind::Param {
+                    continue;
+                }
+                let kids = ast.children(p);
+                let (Some(&pat), Some(&ty)) = (kids.iter().find(|&&c| crate::lower::is_pattern(ast.kind(c))), kids.last()) else { continue };
+                if self.pat_name(pat)
+                    && let Some(t) = self.annot(ty)
+                {
+                    self.locals.insert(pat, t);
+                }
+            }
+        }
+        self.walk(body);
+    }
+}
+
+/// The function pointer region errors of `crates`.
+pub(super) fn check<'s>(session: &Session, crates: &[ParsedCrate<'s>], r: &Resolver<'s>, tcx: &TyCtxt<'s>) -> Vec<(u32, u32, NodeId, ErrorKind)> {
+    let mut with_fnptr: FastSet<(usize, usize)> = FastSet::default();
+    for (k, c) in crates.iter().enumerate() {
+        for (f, file) in c.files.iter().enumerate() {
+            let ast = &file.ast;
+            if (0..ast.nodes.len() as u32).any(|i| ast.kind(NodeId(i)) == Kind::FnPtrType) {
+                with_fnptr.insert((k, f));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if with_fnptr.is_empty() {
+        return out;
+    }
+    let first_ast = &crates[0].files[0].ast;
+    let mut c = Check {
+        session,
+        crates,
+        r,
+        tcx,
+        variances: OnceCell::new(),
+        out: Vec::new(),
+        k: 0,
+        f: 0,
+        owner: DefId(0),
+        ast: first_ast,
+        locals: FastMap::default(),
+    };
+    for (i, def) in r.defs.iter().enumerate() {
+        if !matches!(def.kind, DefKind::Fn | DefKind::AssocFn) {
+            continue;
+        }
+        let (k, f) = (def.krate as usize, def.file as usize);
+        if !with_fnptr.contains(&(k, f)) {
+            continue;
+        }
+        c.k = k;
+        c.f = f;
+        c.ast = &crates[k].files[f].ast;
+        c.function(DefId(i as u32));
+    }
+    out.append(&mut c.out);
+    // `#[eii]`: an implementation's type is a subtype of the declaration's.
+    for (name, decl, imp) in eii_pairs(crates, r) {
+        let (Some(dt), Some(it)) = (item_ty(crates, r, tcx, decl), item_ty(crates, r, tcx, imp)) else { continue };
+        if has_fnptr(&dt) && has_fnptr(&it) && !c.sub(&it, &dt, Variance::Co) {
+            let def = &r.defs[imp.0 as usize];
+            let ast = &crates[def.krate as usize].files[def.file as usize].ast;
+            let at = ast.child(def.node, Kind::Name).unwrap_or(def.node);
+            let _ = name;
+            out.push((def.krate, def.file, at, ErrorKind::MismatchedTypes));
+        }
+    }
+    out
+}
+
+/// Each `#[eii(name)] static` and the `#[name] static` that implements it.
+fn eii_pairs<'s>(crates: &[ParsedCrate<'s>], r: &Resolver<'s>) -> Vec<(String, DefId, DefId)> {
+    let mut decls: FastMap<(u32, u32, String), DefId> = FastMap::default();
+    let mut imps: Vec<(String, DefId)> = Vec::new();
+    for (i, def) in r.defs.iter().enumerate() {
+        if def.kind != DefKind::Static {
+            continue;
+        }
+        let ast = &crates[def.krate as usize].files[def.file as usize].ast;
+        for &a in ast.children(def.node) {
+            if ast.kind(a) != Kind::Attribute {
+                continue;
+            }
+            let t = ast.text(a);
+            if let Some(rest) = t.strip_prefix("#[eii(") {
+                let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                decls.insert((def.krate, def.file, name), DefId(i as u32));
+            } else if let Some(rest) = t.strip_prefix("#[") {
+                let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                if !name.is_empty() && t.trim() == format!("#[{name}]") {
+                    imps.push((name, DefId(i as u32)));
+                }
+            }
+        }
+    }
+    imps.into_iter()
+        .filter_map(|(name, imp)| {
+            let def = &r.defs[imp.0 as usize];
+            let decl = *decls.get(&(def.krate, def.file, name.clone()))?;
+            (decl != imp).then_some((name, decl, imp))
+        })
+        .collect()
+}

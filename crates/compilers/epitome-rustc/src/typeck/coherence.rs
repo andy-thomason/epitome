@@ -299,12 +299,28 @@ impl<'a, 's> Cx<'a, 's> {
                 written(ast, c, &mut header);
             }
         }
-        let in_assoc: Vec<&str> = ast
+        let mut in_assoc: Vec<&str> = ast
             .children(item)
             .iter()
             .filter(|&&c| ast.kind(c) == Kind::TypeAlias)
             .flat_map(|&c| ast.tokens_of(c).iter().map(|t| t.0))
             .collect();
+        // What a method returns where the trait's returns `impl Trait` is an
+        // associated type too.
+        if let Some(tr) = &imp.trait_ref {
+            let (tast, titem) = self.ast(tr.def);
+            let opaque = |f: NodeId| tast.child(f, Kind::RetType).is_some_and(|r| tast.tokens_of(r).iter().any(|t| t.0 == "impl"));
+            for &c in ast.children(item) {
+                if ast.kind(c) != Kind::Fn {
+                    continue;
+                }
+                let Some(name) = ast.child(c, Kind::Name).map(|x| ast.token(x).0) else { continue };
+                let rpitit = tast.children(titem).iter().any(|&t| tast.kind(t) == Kind::Fn && tast.child(t, Kind::Name).is_some_and(|x| tast.token(x).0 == name) && opaque(t));
+                if rpitit && let Some(r) = ast.child(c, Kind::RetType) {
+                    in_assoc.extend(ast.tokens_of(r).iter().map(|t| t.0));
+                }
+            }
+        }
         let where_text: Vec<&str> = ast.child(item, Kind::WhereClause).map_or(Vec::new(), |w| ast.tokens_of(w).iter().map(|t| t.0).collect());
         for &p in ast.children(generics) {
             if ast.kind(p) != Kind::LifetimeParam {

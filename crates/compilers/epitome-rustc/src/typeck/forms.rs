@@ -428,8 +428,26 @@ impl<'s> Walk<'_, 's> {
             Tuple(_) | Array(..) | Str | Slice(_) => true,
             _ => false,
         };
+        // An enum of another crate that may grow variants is no number.
+        let growing = |t: TyKind| match t {
+            Adt(d, _) => {
+                let def = &self.r.defs[d.0 as usize];
+                def.krate != self.k && tcx.adts.get(&d).is_some_and(|a| a.kind == AdtKind::Enum) && {
+                    let (a, node) = self.def_ast(d);
+                    crate::session::has_attribute(a, node, "non_exhaustive")
+                        || tcx.adts[&d].variants.iter().any(|v| v.def.is_some_and(|vd| {
+                            let (a, node) = self.def_ast(vd);
+                            crate::session::has_attribute(a, node, "non_exhaustive")
+                        }))
+                }
+            }
+            _ => false,
+        };
         let why = match (tcx.kind(from), tcx.kind(to)) {
+            (f, Int(_) | Uint(_)) if growing(f) => Some(ErrorKind::InvalidCast),
             (f, Int(_) | Uint(_)) if compound(f) => Some(ErrorKind::NonPrimitiveCast),
+            (Ref(_, x), Ptr(_, y)) if matches!(tcx.kind(x), Array(..)) && matches!(tcx.kind(y), Adt(..)) && self.shapeless(y, 0) => Some(ErrorKind::InvalidCast),
+            (Param(_), Ref(..)) => Some(ErrorKind::NonPrimitiveCast),
             (Ref(..), Int(_) | Uint(_) | Float(_)) => Some(ErrorKind::InvalidCast),
             // A reference is no `bool` or `char`; a number is no wide pointer.
             (Ref(..), Bool | Char) => Some(ErrorKind::InvalidCast),

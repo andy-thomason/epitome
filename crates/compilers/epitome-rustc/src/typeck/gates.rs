@@ -318,6 +318,10 @@ fn forms(session: &Session, ast: &Ast, k: u32, n: NodeId, parent: Kind, constant
             }
         }
     }
+    // `Item = 42`: an associated const bound (as written, so also under `cfg(false)`).
+    if kind == Kind::AssocConstraint && !enabled.contains("min_generic_const_args") && ast.children(n).iter().any(|&c| matches!(ast.kind(c), Kind::Literal | Kind::Block)) {
+        need.push("associated_const_equality");
+    }
     // (`arbitrary_self_types` allows pointers too; `unsized` ones aside.)
     if need.iter().any(|&f| !enabled.contains(f)) {
         // At the item, not an attribute on it; a generic constant, at what
@@ -662,7 +666,6 @@ impl Walk<'_, '_> {
             // `type const N: usize = 10;` in a trait: a default, as a type has.
             Kind::Const if parent == Kind::Trait && keyword(ast, n, "type") && kids.iter().any(|&c| !crate::lower::is_type(ast.kind(c)) && !matches!(ast.kind(c), Kind::Name | Kind::Keyword | Kind::Attribute | Kind::Visibility | Kind::Generics | Kind::WhereClause)) => want("associated_type_defaults"),
             Kind::TypeAlias if parent == Kind::Impl => {}
-            Kind::AssocConstraint if !self.enabled.contains("min_generic_const_args") && kids.iter().any(|&c| matches!(ast.kind(c), Kind::Literal | Kind::Block)) => want("associated_const_equality"),
             Kind::Literal => {
                 if let Some(w) = words(ast, n).next()
                     && w.starts_with(|c: char| c.is_ascii_digit())

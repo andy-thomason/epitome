@@ -898,8 +898,8 @@ impl<'x, 's> Expander<'x, 's> {
         }
         let site = file.ast.token(at).0;
         // A macro sees a doc comment as the attribute it stands for.
-        let body = self.desugar_docs(body);
-        let attr = attr.map(|a| self.desugar_docs(a));
+        let body = mbe::strip_invis(&self.desugar_docs(body));
+        let attr = attr.map(|a| mbe::strip_invis(&self.desugar_docs(a)));
         // What a macro gives is text to lex, and, from a host, the span each
         // token has: a token the macro took from its input is that token
         // again, at its place in the user's source.

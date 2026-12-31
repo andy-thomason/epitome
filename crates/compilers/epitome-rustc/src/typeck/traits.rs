@@ -1734,6 +1734,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
                 let Some((item, iargs)) = found else {
                     // The impl leaves it out: the trait's default (`type A = ();`).
+                    // (No default either: the impl is wrong, and is said to be.)
+                    if tcx.type_of(assoc).is_none() && !matches!(self.crates[self.r.defs[tcx.impls[i].def.0 as usize].krate as usize].name.as_str(), "core" | "alloc" | "std") {
+                        return Some(tcx.error());
+                    }
                     let it = tcx.type_of(assoc).filter(|&t| !tcx.has_error(t) && !matches!(tcx.kind(t), TyKind::Projection(a, _) if a == assoc))?;
                     let params = tcx.all_params(assoc);
                     let mut a: Vec<Ty> = args.to_vec();
@@ -1744,6 +1748,20 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     let it = subst(tcx, it, &params, &a);
                     return Some(self.normalize(it, depth + 1));
                 };
+                // A `default type` stays what it is called: a more specific
+                // impl may give another.
+                {
+                    let d = &self.r.defs[item.0 as usize];
+                    if self.impl_specializing(i)
+                        && !matches!(self.crates[d.krate as usize].name.as_str(), "core" | "alloc" | "std")
+                        && {
+                            let a = &self.crates[d.krate as usize].files[d.file as usize].ast;
+                            a.children(d.node).iter().any(|&c| a.kind(c) == Kind::Keyword && a.token(c).0 == "default")
+                        }
+                    {
+                        return None;
+                    }
+                }
                 let it = tcx.type_of(item)?;
                 let params = tcx.all_params(item);
                 let mut a = iargs;

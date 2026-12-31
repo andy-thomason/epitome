@@ -1259,7 +1259,7 @@ pub fn quiet_ambiguity(session: &Session, crates: &[ParsedCrate<'_>], only: &[u3
         matches!(c, E0403 | E0404 | E0405 | E0407 | E0408 | E0411 | E0412 | E0415 | E0416 | E0422 | E0423 | E0424 | E0425 | E0426 | E0428 | E0429 | E0430 | E0431 | E0432 | E0433 | E0434 | E0435 | E0531 | E0532 | E0574 | E0575 | E0576 | E0603)
     };
     let named: FastSet<u32> = diags.iter().filter(|d| by_name(d.code)).map(|d| d.krate).collect();
-    let others: Vec<(u32, String, usize, usize)> = diags.iter().filter(|d| !matches!(d.code, E0282 | E0658)).map(|d| (d.krate, d.file.clone(), d.line, d.col as usize)).collect();
+    let others: Vec<(u32, String, usize, usize)> = diags.iter().filter(|d| !matches!(d.code, E0282 | E0658 | E0061)).map(|d| (d.krate, d.file.clone(), d.line, d.col as usize)).collect();
     let diags_before = diags.clone();
     diags.retain(|d| {
         if d.code != E0282 {

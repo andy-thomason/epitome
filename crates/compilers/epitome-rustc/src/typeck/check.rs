@@ -5129,6 +5129,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     self.expr(kids[2], None);
                     // (What is wrong in the left side is said, not also that.)
                     if tcx.has_error(self.infer.resolve(a)) {
+                        // (A destructuring assignment where a `bool` is wanted is still `()`: `if Err(e) = r`.)
+                        if self.ast.kind(kids[0]) == Kind::Call && expect.is_some_and(|e| tcx.kind(self.infer.shallow(e)) == TyKind::Bool) {
+                            return self.unit();
+                        }
                         return tcx.error();
                     }
                     // (Where a `bool` is wanted, that is what is said: the assignment is `()`.)
@@ -5556,7 +5560,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     while self.ast.kind(c) == Kind::Paren {
                         c = *self.ast.children(c).last().unwrap();
                     }
-                    self.types.get(&c).is_some_and(|&t| matches!(self.tcx.kind(self.infer.shallow(t)), TyKind::Closure(..) | TyKind::Param(_) | TyKind::Opaque(..) | TyKind::Dyn(_)))
+                    self.types.get(&c).is_some_and(|&t| matches!(self.tcx.kind(self.infer.shallow(t)), TyKind::Closure(..) | TyKind::Param(_) | TyKind::Opaque(..) | TyKind::Dyn(_) | TyKind::Adt(..)))
                 });
             self.err(n, if local || self.splatted { ErrorKind::ClosureArgCount } else { ErrorKind::WrongArgCount });
         }
@@ -6220,6 +6224,19 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
             }
         }
+        // An `Index` impl for the type, whose where clauses do not hold of what was given:
+        // those bounds are what is not met, and the index is not the type wanted.
+        if let Some(tr) = self.lang("index") {
+            for k in 0..steps.len() {
+                let t = self.infer.resolve(steps[k].0);
+                let TyKind::Adt(d, _) = tcx.kind(t) else { continue };
+                let has_impl = tcx.impls.iter().any(|x| x.trait_ref.as_ref().is_some_and(|r| r.def == tr) && matches!(tcx.kind(x.self_ty), TyKind::Adt(e, _) if e == d));
+                if has_impl {
+                    self.err(n, ErrorKind::TraitNotImplemented);
+                    return self.err(idx_node, ErrorKind::MismatchedTypes);
+                }
+            }
+        }
         self.err(n, ErrorKind::IndexNotIndex)
     }
 
@@ -6744,7 +6761,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
             "type_ascribe" if kids.len() == 3 => {
                 let t = self.written_ty(kids[2]);
                 let e = self.expr(kids[1], Some(t));
-                self.infer.unify(e, t);
+                // (An ascription is a subtyping, not a coercion.)
+                if !self.infer.unify(e, t) && !tcx_err(self, e) && !tcx_err(self, t) {
+                    self.err(kids[1], ErrorKind::MismatchedTypes);
+                }
                 t
             }
             "wrap_binder" | "unwrap_binder" if kids.len() >= 2 => {
@@ -7764,4 +7784,8 @@ fn has_dyn(tcx: &TyCtxt, t: Ty) -> bool {
         TyKind::Adt(_, l) => tcx.tys(l).into_iter().any(|x| has_dyn(tcx, x)),
         _ => false,
     }
+}
+
+fn tcx_err(c: &FnCtxt<'_, '_>, t: Ty) -> bool {
+    c.tcx.has_error(c.infer.resolve(t))
 }

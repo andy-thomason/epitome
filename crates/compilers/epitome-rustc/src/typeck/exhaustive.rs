@@ -590,7 +590,7 @@ impl Reader<'_, '_> {
     fn pat(&self, p: NodeId) -> Option<Pat> {
         let derefs = self.res.tables[self.k as usize][self.f as usize].pat_derefs.get(&p).copied().unwrap_or(0);
         let smart = self.res.tables[self.k as usize][self.f as usize].pat_smart.contains(&p);
-        let was = self.behind.replace(self.behind.get() || smart);
+        let was = self.behind.replace(self.behind.get() || smart || derefs > 0);
         let inner = self.inner(p);
         self.behind.set(was);
         let mut out = inner?;

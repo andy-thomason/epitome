@@ -12,13 +12,17 @@ fn pl_sized(lcx: &LayoutCx, x: Ty) -> bool {
     lcx.layout_of(x).ok().is_none_or(|l| l.is_sized())
 }
 
-pub(crate) fn validate(lcx: &LayoutCx, img: &Image, t: Ty) -> Option<String> {
-    V { lcx, img }.check(0, 0, t, 0)
+/// `locals`: the initialiser has `let`s of its own, so a reference to stack
+/// memory that has gone is to one of them (and not a temporary the
+/// compiler keeps for as long as the constant lives).
+pub(crate) fn validate(lcx: &LayoutCx, img: &Image, t: Ty, locals: bool) -> Option<String> {
+    V { lcx, img, locals }.check(0, 0, t, 0)
 }
 
 struct V<'c, 'a, 's> {
     lcx: &'c LayoutCx<'a, 's>,
     img: &'c Image,
+    locals: bool,
 }
 
 /// An address stored within `size` bytes of `off`.
@@ -125,6 +129,10 @@ impl V<'_, '_, '_> {
                     Some((_, to, add)) => {
                         let Ref::Alloc(i) = to else { return None };
                         let target = self.img.allocs.get(*i)?;
+                        // (A temporary that holds an address is one the compiler promotes: `&&STATIC`.)
+                        if target.dead && self.locals && target.ptrs.is_empty() {
+                            return Some("constructing invalid value: encountered a dangling reference (use-after-free)".into());
+                        }
                         let add = *add;
                         if add < 0 {
                             return None;
@@ -198,7 +206,15 @@ impl V<'_, '_, '_> {
                 }
                 None
             }
-            TyKind::Pat(..) => self.range(a, off, &l),
+            TyKind::Pat(_, _, hi) => {
+                // An exclusive end at the type's minimum: `1..0` (see `pattern_range`).
+                if let crate::ty::Const::Value(h) = tcx.const_of(hi)
+                    && h > u64::MAX as u128
+                {
+                    return Some("exclusive range end at minimum value of type".into());
+                }
+                self.range(a, off, &l)
+            }
             TyKind::Adt(d, args) => {
                 // A box is a reference to what it holds.
                 if tcx.lang.get("owned_box") == Some(&d) {

@@ -1183,6 +1183,11 @@ fn pattern_range(t: TyKind, pat: &str) -> Option<(u128, u128)> {
         }
         _ => return None,
     };
+    // An exclusive end at the type's minimum (`1..0`) is an error: a mark
+    // beyond the mask, which `validity` tells.
+    if hi < min && bits <= 64 && parts.len() == 1 {
+        return Some((lo as u128 & mask, (1u128 << 64) | (hi as u128 & mask)));
+    }
     Some((lo as u128 & mask, hi as u128 & mask))
 }
 

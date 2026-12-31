@@ -368,6 +368,17 @@ impl FnCtxt<'_, '_> {
                 }
             }
         }
+        // An `unsafe fn` (or one of another ABI) is no `Fn*`, whatever its generic arguments are yet.
+        {
+            let rt = self.infer.resolve(t);
+            if matches!(self.tcx.kind(rt), TyKind::FnDef(..))
+                && ["fn", "fn_mut", "fn_once"].iter().any(|l| self.tcx.lang.get(l) == Some(&tr))
+                && self.not_plainly_callable(rt)
+                && !self.tcx.has_error(rt)
+            {
+                return Some((rt, args.to_vec()));
+            }
+        }
         let t = match settled(self, t) {
             Some(t) => t,
             // A struct with a `_` left in it (`Misc<_>: From<T>`) is judged by its head when the

@@ -36,7 +36,7 @@ impl FnCtxt<'_, '_> {
                 // (A `const` trait's methods are not all `const`.)
                 let (k, f, node) = self.env.at_of(d);
                 let ast = self.env.ast(k, f);
-                if ast.children(node).iter().any(|&c| ast.kind(c) == Kind::Attribute && ast.text(c).contains("rustc_non_const_trait_method")) {
+                if ast.children(node).iter().any(|&c| ast.kind(c) == Kind::Attribute && (ast.text(c).contains("rustc_non_const_trait_method") || ast.text(c).contains("rustc_do_not_const_check"))) {
                     return None;
                 }
                 let within = self.tcx.generics[d.0 as usize].parent;
@@ -117,8 +117,34 @@ impl FnCtxt<'_, '_> {
             // No bound names it: a blanket `const impl` may give it.
             return depth < 4 && self.blanket_const_impl(t, tr, targs, context, depth);
         }
+        // An associated type with a `[const]` bound holds it only where its own trait does.
+        if let TyKind::Projection(assoc, l) = tcx.kind(t)
+            && let Some(owner_tr) = self.trait_of(assoc)
+            && let Some(&first) = tcx.tys(l).first()
+            && matches!(tcx.kind(self.infer.shallow(first)), TyKind::Param(_))
+        {
+            let first = self.infer.shallow(first);
+            if !self.const_holds(first, owner_tr, &[], Some(Context::Maybe), depth + 1) {
+                return false;
+            }
+            // (And what the associated type's own `where` clauses ask of its arguments.)
+            let params = tcx.all_params(assoc);
+            let args = tcx.tys(l);
+            if params.len() == args.len() {
+                for (name, btr, always) in self.const_bounds(assoc) {
+                    let Some(j) = params.iter().position(|p| tcx.params[p.0 as usize].name == name) else { continue };
+                    let a = self.infer.resolve(args[j]);
+                    let ctx = if always { Context::Always } else { Context::Maybe };
+                    if !tcx.has_infer(a) && !self.const_holds(a, btr, &[], Some(ctx), depth + 1) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
         let s = self.probe();
-        let found = self.select(t, tr, &[], 0);
+        let full = self.full_trait_args(tr, t, targs.to_vec());
+        let found = self.select(t, tr, &full, 0);
         self.rollback(s);
         match found {
             Select::Yes(Source::Impl(i, _)) => self.keyword_of(tcx.impls[i].def, &["const"]),
@@ -155,7 +181,7 @@ impl FnCtxt<'_, '_> {
     /// The use at `n` of `d` with `args`.
     pub(super) fn check_const(&mut self, n: NodeId, d: DefId, args: &[Ty]) {
         let tcx = self.tcx;
-        let context = self.const_context();
+        let context = if self.const_block_nodes.contains(&n) && self.called_paths.contains(&n) { Some(Context::Always) } else { self.const_context() };
         let params = tcx.all_params(d);
         if params.len() != args.len() {
             return;
@@ -188,6 +214,71 @@ impl FnCtxt<'_, '_> {
             };
             if !tcx.has_infer(t) && !tcx.has_error(t) && !self.const_holds(t, tr, targs, context, 0) {
                 self.err(n, ErrorKind::TraitNotImplemented);
+            }
+        }
+    }
+}
+
+/// E0277 for a `const impl` that does not keep what its trait asks of it: a supertrait written
+/// `[const] Foo` needs a `const` impl of it for the type, and so does a `[const]` bound on an
+/// associated type, for the type the impl gives it.
+pub(super) fn check_const_impls<'s>(
+    tcx: &crate::ty::TyCtxt<'s>,
+    r: &crate::resolve::Resolver<'s>,
+    crates: &[crate::session::ParsedCrate<'s>],
+    index: &super::check::Index<'s>,
+    out: &mut Vec<(u32, u32, NodeId, ErrorKind)>,
+) {
+    for imp in tcx.impls.iter() {
+        let Some(tr) = imp.trait_ref.as_ref().map(|t| t.def) else { continue };
+        if imp.negative || imp.partial {
+            continue;
+        }
+        let idef = &r.defs[imp.def.0 as usize];
+        let iast = &crates[idef.krate as usize].files[idef.file as usize].ast;
+        if !has_keyword(iast, idef.node, &["const"]) {
+            continue;
+        }
+        let tdef = &r.defs[tr.0 as usize];
+        let tast = &crates[tdef.krate as usize].files[tdef.file as usize].ast;
+        // (Only traits whose own `[const]` bounds are written.)
+        if !tast.text(tdef.node).contains("const]") && !tast.text(tdef.node).contains("~const") {
+            continue;
+        }
+        let mut solver = super::Solver::for_owner(tcx, r, crates, index, imp.def);
+        let cx = &mut solver.cx;
+        let mut found = Vec::new();
+        cx.const_bounds_of(tdef.krate, tdef.file, tdef.node, "Self", &mut found);
+        for (_, sup, _) in found {
+            // (The supertrait's arguments, as this impl's trait gives them.)
+            let tparams = tcx.all_params(tr);
+            let mut given = vec![imp.self_ty];
+            given.extend(tcx.tys(imp.trait_ref.as_ref().unwrap().args));
+            let sup_args: Vec<Ty> = tcx
+                .traits
+                .get(&tr)
+                .and_then(|t| t.supertraits.iter().find(|s| s.def == sup))
+                .map(|s| tcx.tys(s.args).into_iter().map(|a| crate::ty::collect::subst(tcx, a, &tparams, &given)).collect())
+                .unwrap_or_default();
+            if tparams.len() == given.len() && !cx.const_holds(imp.self_ty, sup, &sup_args, Some(Context::Always), 0) {
+                out.push((idef.krate, idef.file, idef.node, ErrorKind::TraitNotImplemented));
+            }
+        }
+        for (j, d) in r.defs.iter().enumerate() {
+            if d.kind != DefKind::AssocType || tcx.generics[j].parent != Some(tr) {
+                continue;
+            }
+            let mut asked = Vec::new();
+            cx.const_bounds_of(d.krate, d.file, d.node, &d.name.to_string(), &mut asked);
+            if asked.is_empty() {
+                continue;
+            }
+            let Some((vi, vdef)) = r.defs.iter().enumerate().find(|(v, o)| o.kind == DefKind::AssocType && o.name == d.name && tcx.generics[*v].parent == Some(imp.def)) else { continue };
+            let Some(value) = tcx.type_of(DefId(vi as u32)) else { continue };
+            for (_, bound, _) in asked {
+                if !tcx.has_infer(value) && !cx.const_holds(value, bound, &[], Some(Context::Maybe), 0) {
+                    out.push((vdef.krate, vdef.file, vdef.node, ErrorKind::TraitNotImplemented));
+                }
             }
         }
     }

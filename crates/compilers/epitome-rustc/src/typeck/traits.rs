@@ -2482,7 +2482,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 continue;
             }
             match self.r.defs[item.0 as usize].kind {
-                DefKind::AssocFn => return Some(self.mk(TyKind::FnDef(item, tcx.list(args)))),
+                DefKind::AssocFn => {
+                    self.const_uses.push((n, item, args.clone()));
+                    return Some(self.mk(TyKind::FnDef(item, tcx.list(args))));
+                }
                 DefKind::AssocConst => {
                     if let Some(ct) = tcx.type_of(item) {
                         self.consts.push((n, item, args.clone()));

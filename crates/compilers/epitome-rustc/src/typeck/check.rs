@@ -565,6 +565,13 @@ pub(super) struct FnCtxt<'a, 's> {
     pub(super) pending: Vec<(DefId, crate::ty::List, Ty)>,
     /// The expression being checked: where a projection settled later is blamed.
     pub(super) cur_expr: Option<NodeId>,
+    /// Trait functions used by path (`T::func`), for the `const` checks.
+    pub(super) const_uses: Vec<(NodeId, DefId, Vec<Ty>)>,
+    /// How many `const { }` blocks the expression being checked is in.
+    pub(super) in_const_block: u32,
+    /// The callee expressions of calls.
+    pub(super) called_paths: FastSet<NodeId>,
+    pub(super) const_block_nodes: FastSet<NodeId>,
     pub(super) pending_at: FastMap<Ty, NodeId>,
     /// Trait predicates on a known type whose trait arguments are still
     /// variables (`NonNull<u8>: From<Unique<?T>>`): selecting the impl
@@ -666,6 +673,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
             pending: Vec::new(),
             pending_traits: Vec::new(),
             cur_expr: None,
+            const_uses: Vec::new(),
+            in_const_block: 0,
+            called_paths: FastSet::default(),
+            const_block_nodes: FastSet::default(),
             pending_at: FastMap::default(),
             scope_cache: FastMap::default(),
         };
@@ -868,6 +879,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // (And a trait's constant has its trait asked of its `Self`.)
         let trait_consts: Vec<_> = self.consts.iter().filter(|c| self.trait_of(c.1).is_some()).cloned().collect();
         wanted.extend(trait_consts);
+        for (n, d, args) in std::mem::take(&mut self.const_uses) {
+            if tcx.all_params(d).len() == args.len() && !skip.contains(&n) && self.called_paths.contains(&n) {
+                self.check_const(n, d, &args);
+            }
+        }
         for (i, (n, d, args)) in wanted.into_iter().enumerate() {
             let params = tcx.all_params(d);
             if params.len() != args.len() || skip.contains(&n) {
@@ -3250,6 +3266,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// The type of expression `n`, checked against `expect` where that
     /// helps inference (the caller still coerces).
     pub(super) fn expr(&mut self, n: NodeId, expect: Option<Ty>) -> Ty {
+        if self.in_const_block > 0 {
+            self.const_block_nodes.insert(n);
+        }
         let saved = self.cur_expr.replace(n);
         let t = self.expr_inner(n, expect);
         self.cur_expr = saved;
@@ -3382,7 +3401,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
                 self.mk(TyKind::Array(elem, c))
             }
-            Kind::Block | Kind::ConstBlock => self.block(n, expect),
+            Kind::ConstBlock => {
+                self.in_const_block += 1;
+                let t = self.block(n, expect);
+                self.in_const_block -= 1;
+                t
+            }
+            Kind::Block => self.block(n, expect),
             Kind::Unary => self.unary(n, &kids, expect),
             Kind::Borrow => {
                 let raw = kids.iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.token(c).0 == "raw");
@@ -4845,6 +4870,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             c = *self.ast.children(c).last().unwrap();
         }
         self.callee = Some(c);
+        self.called_paths.insert(c);
         let callee = self.expr(kids[0], None);
         self.callee = None;
         let args = self.kids(kids[1]);

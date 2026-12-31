@@ -644,6 +644,7 @@ impl Session {
         self.judge_leaks(crates, r, tcx, index, &mut res);
         res.errors.extend(wf::check_items(tcx, &crate::ty::lower::Env { r, crates }, index));
         check::check_item_consts(tcx, r, crates, index, &mut res.errors);
+        constness::check_const_impls(tcx, r, crates, index, &mut res.errors);
         res.errors.extend(tcx.unfound.lock().unwrap().iter().cloned());
         wf::check_derives(tcx, &crate::ty::lower::Env { r, crates }, index, &mut res.errors);
         res

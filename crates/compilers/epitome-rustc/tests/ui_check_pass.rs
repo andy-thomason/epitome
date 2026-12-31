@@ -802,6 +802,13 @@ fn cfg_with(options: &[String]) -> Option<CfgSet> {
     if options.iter().any(|c| c.strip_prefix("rustc:-Znext-solver").is_some_and(|v| v != "=no")) {
         cfg.set("epitome_next_solver");
     }
+    // (`-Zunleash-the-miri-inside-of-you`: constants may do what only a run may.)
+    if options.iter().any(|c| c.starts_with("rustc:-Zunleash-the-miri-inside-of-you")) {
+        cfg.set("epitome_unleash");
+    }
+    if options.iter().any(|c| c.starts_with("rustc:-Zextra-const-ub-checks")) {
+        cfg.set("epitome_extra_const_ub");
+    }
     for c in options.iter().filter(|c| !c.starts_with("rustc:")) {
         // `--cfg r#false` sets `false`.
         let c = c.strip_prefix("r#").unwrap_or(c);

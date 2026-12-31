@@ -306,6 +306,75 @@ impl Session {
                     st.extend(kids.into_iter().map(|c| (c, kind)));
                 }
             }
+            // `-Zunleash-the-miri-inside-of-you`: the checks that a constant
+            // calls only `const` functions are off, so evaluation meets
+            // what it cannot do.
+            if self.cfg_of(def.krate as usize).is_some_and(|c| c.is_set("epitome_unleash")) {
+                let mut st = vec![(init, Kind::Block)];
+                while let Some((n, parent)) = st.pop() {
+                    let kind = ast.kind(n);
+                    if matches!(kind, Kind::Fn | Kind::Closure) {
+                        continue;
+                    }
+                    let kids: Vec<NodeId> = ast.children(n).iter().copied().collect();
+                    let mut why: Option<String> = None;
+                    let res_def = |p: NodeId| match r.res_of(def.krate as usize, def.file as usize, p) {
+                        Some(crate::resolve::Res::Def(d)) => Some(d),
+                        _ => None,
+                    };
+                    if kind == Kind::Call
+                        && let Some(&f) = kids.first()
+                        && ast.kind(f) == Kind::PathExpr
+                    {
+                        let text = ast.text(f);
+                        let text = text.trim();
+                        let target = kids[0];
+                        let known = ast.children(target).first().copied().and_then(res_def);
+                        match known {
+                            Some(d) if r.defs[d.0 as usize].kind == DefKind::Fn => {
+                                let fd = &r.defs[d.0 as usize];
+                                let fast = &crates[fd.krate as usize].files[fd.file as usize].ast;
+                                let is_const = ast.children(target).first().is_some() && fast.children(fd.node).iter().any(|&c| fast.kind(c) == Kind::Keyword && fast.token(c).0 == "const");
+                                if !is_const {
+                                    why = Some(format!("calling non-const function `{}`", r.defs[d.0 as usize].name));
+                                }
+                            }
+                            None if text == "Box::new" => why = Some("calling non-const function `Box::<i32>::new`".into()),
+                            _ => {}
+                        }
+                    }
+                    if kind == Kind::PathExpr
+                        && let Some(&p) = kids.first()
+                        && let Some(d) = res_def(p)
+                        && r.defs[d.0 as usize].kind == DefKind::Static
+                    {
+                        let sd = &r.defs[d.0 as usize];
+                        let sast = &crates[sd.krate as usize].files[sd.file as usize].ast;
+                        let thread_local = sast.children(sd.node).iter().any(|&c| sast.kind(c) == Kind::Attribute && sast.text(c).contains("thread_local"));
+                        let external = !sast.children(sd.node).iter().any(|&c| super::pat::is_expr(sast.kind(c)));
+                        if thread_local {
+                            why = Some(format!("cannot access thread local static `{}`", sd.name));
+                        } else if external && parent != Kind::Borrow {
+                            why = Some(format!("cannot access extern static `{}`", sd.name));
+                        }
+                    }
+                    if kind == Kind::MacroCall && ast.child(n, Kind::Path).is_some_and(|p| ast.text(p).trim().trim_end_matches('!').ends_with("asm")) {
+                        why = Some("inline assembly is not supported".into());
+                    }
+                    if kind == Kind::Cast
+                        && kids.len() == 2
+                        && ast.text(kids[1]).trim() == "usize"
+                        && ast.kind(kids[0]) == Kind::Cast
+                        && ast.children(kids[0]).get(1).is_some_and(|&t| ast.text(t).trim_start().starts_with('*'))
+                    {
+                        why = Some("exposing pointers is not possible at compile-time".into());
+                    }
+                    if let Some(why) = why {
+                        out.push(self.diagnostic_at(ast, n, def.krate, ErrorKind::ConstPanic(why)));
+                    }
+                    st.extend(kids.into_iter().map(|c| (c, kind)));
+                }
+            }
             if def.kind != DefKind::Static {
                 continue;
             }

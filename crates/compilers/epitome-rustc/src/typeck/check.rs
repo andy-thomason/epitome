@@ -3233,13 +3233,34 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // of, in the receiver, as its variable.)
         self.rollback(s);
         let first = self.norm(recv_ty);
-        for t in [first, self.reveal_own(first)] {
+        let revealed = self.reveal_own(first);
+        // (A hidden type not yet found is not for a method to settle.)
+        let unsettled = revealed != first && self.tcx.has_infer(self.infer.resolve(revealed));
+        for t in [first, revealed] {
+            if unsettled && t == revealed {
+                break;
+            }
             let steps = [(t, None)];
             if let Some(f) = self.method_call_in(n, recv_node, &steps, name, true).or_else(|| self.method_call_in(n, recv_node, &steps, name, false)) {
                 return Some(f);
             }
         }
         None
+    }
+
+    /// Whether an inherent method is private to a module this body is not in.
+    fn private_here(&self, item: DefId) -> bool {
+        let Some(imp) = self.inherent_impl_of(item) else { return false };
+        let idef = &self.r.defs[imp.0 as usize];
+        let d = &self.r.defs[item.0 as usize];
+        let ast = &self.env.crates[d.krate as usize].files[d.file as usize].ast;
+        if d.krate != self.k || ast.child(d.node, Kind::Visibility).is_some() {
+            return false;
+        }
+        match (idef.parent, self.r.defs[self.owner.0 as usize].parent) {
+            (Some(at), Some(from)) => !self.r.visible(crate::resolve::Vis::Restricted(self.r.modules[at.0 as usize].normal), from),
+            _ => false,
+        }
     }
 
     fn method_call_in(&mut self, n: NodeId, recv_node: NodeId, steps: &[(Ty, Option<Adjust>)], name: &str, scoped: bool) -> Option<(DefId, Vec<Ty>, Ty)> {
@@ -3283,6 +3304,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     if let Some((item, impl_args)) = self.inherent_item(tj, name, Ns::Value)
                         && self.r.defs[item.0 as usize].kind == DefKind::AssocFn
                         && self.has_self(item)
+                        // (A private method is passed over for a trait's, found first.)
+                        && !(scoped && self.private_here(item))
                     {
                         let own = tcx.generics[item.0 as usize].own.len();
                         let mut args = impl_args;
@@ -5132,6 +5155,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 if matches!(tcx.kind(s), TyKind::Error) {
                     return tcx.error();
                 }
+                // A call of what never returns: its type is not known to be a function.
+                if matches!(tcx.kind(s), TyKind::Never) {
+                    return self.err(n, ErrorKind::TypeLeftUnknown);
+                }
                 self.err(n, ErrorKind::CallNotFunction)
             }
         }
@@ -5219,7 +5246,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     let holds = self.select(t, tr, &targs, 0).holds();
                     self.rollback(p);
                     // (`x.f::<T>` can only be a method, of whatever type.)
-                    if holds && (self.ast.child(n, Kind::Segment).is_some() || matches!(tcx.kind(t), TyKind::Dyn(_) | TyKind::Param(_))) {
+                    if holds && (self.ast.child(n, Kind::Segment).is_some() || matches!(tcx.kind(t), TyKind::Dyn(_) | TyKind::Param(_)) || self.in_scope(tr)) {
                         found = true;
                         break;
                     }
@@ -6431,6 +6458,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     && let Some(eq) = self.lang("eq")
                 {
                     self.implicit_call(p, eq, "eq", vec![t, t]);
+                }
+                // A function is no constant to match against.
+                if matches!(tcx.kind(self.infer.shallow(vt)), TyKind::FnDef(..)) {
+                    self.err(p, ErrorKind::NotAPatternCtor);
+                    return;
                 }
                 // A static is no constant to match against.
                 if matches!(self.res(kids[0]), Some(Res::Def(d)) if self.r.defs[d.0 as usize].kind == DefKind::Static) {

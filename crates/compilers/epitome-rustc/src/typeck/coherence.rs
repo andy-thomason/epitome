@@ -225,12 +225,27 @@ impl<'a, 's> Cx<'a, 's> {
             }
         }
         let params = &tcx.generics[imp.def.0 as usize].own;
+        // (What the header writes, outside projections: a parameter it names is
+        // not unconstrained, but lost to an error of the header's.)
+        let mut named: Vec<&str> = Vec::new();
+        for &c in ast.children(item) {
+            if crate::lower::is_type(ast.kind(c)) || ast.kind(c) == Kind::ImplTrait {
+                written(ast, c, &mut named);
+            }
+        }
+        let mut done: Vec<&str> = Vec::new();
         for &p in ast.children(generics) {
             if ast.kind(p) != Kind::TypeParam {
                 continue;
             }
             let Some(name) = ast.child(p, Kind::Name) else { continue };
             let text = ast.token(name).ident_name();
+            // (A name declared twice is said once, as a duplicate.)
+            if done.contains(&text) || named.contains(&text) {
+                done.push(text);
+                continue;
+            }
+            done.push(text);
             if let Some(&id) = params.iter().find(|&&id| tcx.params[id.0 as usize].name == text)
                 && !seen.contains(&id)
                 && !tcx.has_error(imp.self_ty)
@@ -814,6 +829,27 @@ impl<'a, 's> Cx<'a, 's> {
                     && let Some(&Res::Def(d)) = self.r.res_of(k as usize, f as usize, p)
                     && !self.dyn_compatible(d, 0)
                 {
+                    // `dyn Tr<A = X>` of a generic associated type written
+                    // without its arguments: that is said, and this no more.
+                    let tdef = &self.r.defs[d.0 as usize];
+                    let (tast, titem) = (&crates[tdef.krate as usize].files[tdef.file as usize].ast, tdef.node);
+                    let gat_bare = ast.children(p).last().and_then(|&s| ast.child(s, Kind::GenericArgs)).is_some_and(|g| {
+                        ast.children(g).iter().any(|&c| {
+                            ast.kind(c) == Kind::AssocConstraint
+                                && ast.child(c, Kind::GenericArgs).is_none()
+                                && ast.child(c, Kind::Name).is_some_and(|x| {
+                                    let cname = ast.token(x).ident_name();
+                                    tast.children(titem).iter().any(|&m| {
+                                        tast.kind(m) == Kind::TypeAlias
+                                            && tast.child(m, Kind::Name).is_some_and(|y| tast.token(y).ident_name() == cname)
+                                            && tast.child(m, Kind::Generics).is_some_and(|g| !tast.children(g).is_empty())
+                                    })
+                                })
+                        })
+                    });
+                    if gat_bare {
+                        break;
+                    }
                     let found = self.session.diagnostic_at(ast, n, k, ErrorKind::NotDynCompatible);
                     self.once(found);
                     break;

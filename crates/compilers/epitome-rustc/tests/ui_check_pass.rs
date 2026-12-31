@@ -479,6 +479,11 @@ fn select_one(path: &Path, name: String, directives: &[(&str, &str)], rev: Optio
     // given to `rustc --print cfg`. If rustc does not take them, the test
     // is left out if one names a target, and the host's configuration is
     // used if not.
+    // `known-bug`: rustc only requires that the test fails; its `.stderr`
+    // records a bug, not what a correct compiler says.
+    if matches!(want, Want::Typeck | Want::Borrowck) && directives.iter().any(|d| d.0 == "known-bug") {
+        ignored = true;
+    }
     if cfg.iter().any(|c| c.starts_with("rustc:")) && rustc_cfg(&cfg).is_none() {
         if cfg.iter().any(|c| c.starts_with("rustc:--target=")) {
             left_out.get_or_insert("a target rustc does not know");

@@ -576,6 +576,13 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                         let args = self.args(d, last);
                         let args = self.tcx.tys(args);
                         let params = self.tcx.all_params(d);
+                        // `Alias<()>` of `type Alias<T> = T where String: From<T>`: judged with the item, where the alias is checked.
+                        if self.tcx.predicates[d.0 as usize].iter().any(|p| matches!(p, super::Pred::Trait(..)))
+                            && params.len() == args.len()
+                            && !args.iter().any(|&x| self.tcx.has_infer(x) || self.tcx.has_error(x))
+                        {
+                            self.tcx.alias_uses.lock().unwrap().insert((self.k, self.file, path), (self.owner, d, args.to_vec()));
+                        }
                         super::collect::subst(self.tcx, target, &params, &args)
                     }
                     DefKind::Trait | DefKind::TraitAlias => {

@@ -412,6 +412,8 @@ pub struct TyCtxt<'s> {
     /// item they are written in, the type, its impl and the impl's and
     /// the type's own arguments, where those are all known.
     pub(crate) iat_uses: std::sync::Mutex<FastMap<(u32, u32, NodeId), (DefId, DefId, DefId, Vec<Ty>)>>,
+    /// Type aliases with where clauses named in paths (by the path's node): the item they are written in, the alias and its arguments.
+    pub(crate) alias_uses: std::sync::Mutex<FastMap<(u32, u32, NodeId), (DefId, DefId, Vec<Ty>)>>,
     /// How many items have a signature, and how many contain an error.
     pub sig_count: usize,
     pub sig_errors: usize,
@@ -448,6 +450,7 @@ impl<'s> TyCtxt<'s> {
             unfound: Default::default(),
             evaluated: Default::default(),
             iat_uses: Default::default(),
+            alias_uses: Default::default(),
             const_images: Default::default(),
             frame_sizes: Default::default(),
             sig_count: 0,

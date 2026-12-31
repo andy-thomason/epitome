@@ -7338,6 +7338,15 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
             }
             Kind::LitPat | Kind::RangePat => {
+                // A range of constants on a type nothing has fixed: it is not known to be ordered.
+                if kind == Kind::RangePat
+                    && kids.iter().filter(|&&k| ast.kind(k) == Kind::PathPat).count() == 2
+                    && matches!(tcx.kind(self.infer.shallow(t)), TyKind::Infer(_))
+                    && self.infer.var_kind(self.infer.shallow(t)) == Some(VarKind::General)
+                {
+                    self.err(p, ErrorKind::TypeLeftUnknown);
+                    return;
+                }
                 for &k in &kids {
                     match ast.kind(k) {
                         // A range of what is not ordered: said as that, not as a mismatch.

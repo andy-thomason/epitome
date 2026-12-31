@@ -768,13 +768,21 @@ impl Session {
                 let none = FastSet::default();
                 let here = wrong.get(&(k, f as u32)).unwrap_or(&none);
                 let sound = |n: NodeId| !super::unsafety::spoilt(ast, n, here);
+                // (A binding that shadows a struct or variant (E0530) is mismatched, but only it is wrong:
+                // the rest of the function is judged.)
+                let fn_wrong: crate::hash::FastSet<NodeId> = here
+                    .iter()
+                    .copied()
+                    .filter(|&e| ast.kind(e) != Kind::IdentPat || !res.errors.iter().any(|x| x.0 == k && x.1 == f as u32 && x.2 == e) || res.errors.iter().any(|x| x.0 == k && x.1 == f as u32 && x.2 == e && x.3 != ErrorKind::MismatchedTypes))
+                    .collect();
+                let fn_sound = |n: NodeId| !super::unsafety::spoilt(ast, n, &fn_wrong);
                 let mut stack = vec![(ast.root, None)];
                 while let Some((n, inherited)) = stack.pop() {
                     let here_mod = r.module_of.get(&(k, f as u32, n)).copied().or(inherited);
                     at.set(here_mod);
                     let kids = ast.children(n);
                     if matches!(ast.kind(n), Kind::MacroRules | Kind::MacroDef | Kind::TokenTree | Kind::Attribute)
-                        || ast.kind(n) == Kind::Fn && !sound(n)
+                        || ast.kind(n) == Kind::Fn && !fn_sound(n)
                     {
                         continue;
                     }

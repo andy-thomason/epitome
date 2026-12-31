@@ -128,10 +128,17 @@ pub(super) fn collect<'s>(crates: &[ParsedCrate<'s>], r: &Resolver<'s>) -> TyCtx
         {
             resolved = r.lookup(tm, ast.token(name).ident_name(), crate::resolve::Ns::Value, tm);
         }
-        let Some(crate::resolve::Res::Def(target)) = resolved else { continue };
-        if tcx.fn_sig[target.0 as usize].is_none() {
-            continue;
-        }
+        // (A target that is missing leaves the function `fn()`, so its uses are still checked.)
+        let target = match resolved {
+            Some(crate::resolve::Res::Def(t)) if tcx.fn_sig[t.0 as usize].is_some() => t,
+            None if ast.kind(at.2) == Kind::Delegation && ast.child(at.2, Kind::Block).is_some() && tcx.fn_sig[d.0 as usize].is_none() => {
+                let inputs = tcx.list(Vec::new());
+                let output = tcx.unit();
+                tcx.fn_sig[d.0 as usize] = Some(tcx.sig(FnSig { inputs, output, unsafety: false, variadic: false, abi: Abi::Rust, splat: None }));
+                continue;
+            }
+            _ => continue,
+        };
         tcx.fn_sig[d.0 as usize] = tcx.fn_sig[target.0 as usize];
         tcx.generics[d.0 as usize] = tcx.generics[target.0 as usize].clone();
         tcx.predicates[d.0 as usize] = tcx.predicates[target.0 as usize].clone();

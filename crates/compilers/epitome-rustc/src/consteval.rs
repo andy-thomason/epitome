@@ -263,6 +263,22 @@ impl Eval<'_, '_, '_> {
             }));
         }
         let (x, y) = (a.int()?, b.int()?);
+        // Arithmetic that overflows its type is an error the interpreter of
+        // lowered code says: not a value here.
+        if matches!(op.as_str(), "+" | "-" | "*") && matches!((a, b), (Value::Int(_), Value::Int(_))) {
+            if let Some((bits, signed)) = self.int_type(kids[0]).or_else(|| self.int_type(kids[2])) {
+                if bits < 128 {
+                    let r = match op.as_str() {
+                        "+" => x.checked_add(y),
+                        "-" => x.checked_sub(y),
+                        _ => x.checked_mul(y),
+                    }?;
+                    if wrap(r, bits, signed) != r {
+                        return None;
+                    }
+                }
+            }
+        }
         Some(match op.as_str() {
             "+" => Value::Int(x.wrapping_add(y)),
             "-" => Value::Int(x.wrapping_sub(y)),

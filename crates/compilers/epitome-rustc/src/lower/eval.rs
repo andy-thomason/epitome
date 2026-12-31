@@ -252,7 +252,51 @@ impl Session {
         };
         let mut diags = self.evaluate_constants(crates, r, tcx, &index, res, &mono, super::Target::host(), &only);
         diags.extend(self.length_mismatches(crates, r, tcx, &index, res, &only));
+        diags.extend(self.static_self_access(crates, r, &only));
         diags
+    }
+
+    /// A static whose initialiser reads (or writes through) itself, or
+    /// assigns to a static: errors in evaluation whatever it computes.
+    fn static_self_access(&self, crates: &[ParsedCrate], r: &Resolver, only: &[u32]) -> Vec<Diagnostic> {
+        let mut out = Vec::new();
+        for (i, def) in r.defs.iter().enumerate() {
+            if def.kind != DefKind::Static || !only.contains(&def.krate) {
+                continue;
+            }
+            let ast = &crates[def.krate as usize].files[def.file as usize].ast;
+            let Some(init) = ast.children(def.node).iter().rev().copied().find(|&x| super::pat::is_expr(ast.kind(x))) else { continue };
+            let mut stack = vec![(init, Kind::Block, false)];
+            while let Some((n, parent, lhs)) = stack.pop() {
+                let kind = ast.kind(n);
+                if matches!(kind, Kind::Fn | Kind::Closure) {
+                    continue;
+                }
+                let kids: Vec<NodeId> = ast.children(n).iter().copied().collect();
+                if kind == Kind::PathExpr
+                    && let Some(&p) = kids.first()
+                    && let Some(crate::resolve::Res::Def(d)) = r.res_of(def.krate as usize, def.file as usize, p)
+                    && r.defs[d.0 as usize].kind == DefKind::Static
+                {
+                    let own = d.0 as usize == i;
+                    let why = if lhs && !own {
+                        Some("modifying a static's initial value from another static's initializer")
+                    } else if own && parent != Kind::Borrow {
+                        Some("encountered static that tried to access itself during initialization")
+                    } else {
+                        None
+                    };
+                    if let Some(why) = why {
+                        out.push(self.diagnostic_at(ast, n, def.krate, ErrorKind::ConstPanic(why.to_string())));
+                    }
+                }
+                let assign = kind == Kind::Binary && kids.len() == 3 && ast.text(kids[1]).trim() == "=";
+                for (j, &c) in kids.iter().enumerate() {
+                    stack.push((c, kind, assign && j == 0));
+                }
+            }
+        }
+        out
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -269,6 +313,7 @@ impl Session {
     ) -> Vec<Diagnostic> {
         let usize_ty = tcx.mk(TyKind::Uint(UintTy::Usize));
         let mut diags = Vec::new();
+        let mut per_instance = Vec::new();
         // A constant may depend on the size of a future (`size_of`), which is
         // known once the bodies of the futures are lowered: do that first.
         if Session::has_futures(tcx, crates, mono) {
@@ -395,7 +440,11 @@ impl Session {
                         }
                     }
                     Err(image::Stop::Panic(..)) if secondaries[i] => {}
-                    Err(image::Stop::Panic(why, at)) if only.contains(&r.defs[d.0 as usize].krate) => diags.push(self.const_error(crates, &t, why, at)),
+                    Err(image::Stop::Panic(why, at)) if only.contains(&r.defs[d.0 as usize].krate) => {
+                        // (One for each instance of a generic constant.)
+                        let e = self.const_error(crates, &t, why, at);
+                        if tcx.all_params(d).is_empty() { diags.push(e) } else { per_instance.push(e) }
+                    }
                     Err(_) => {}
                 }
             }
@@ -444,6 +493,8 @@ impl Session {
         }
         diags.sort_by(|a, b| (a.krate, &a.file, a.line, a.col).cmp(&(b.krate, &b.file, b.line, b.col)));
         diags.dedup();
+        diags.extend(per_instance);
+        diags.sort_by(|a, b| (a.krate, &a.file, a.line, a.col).cmp(&(b.krate, &b.file, b.line, b.col)));
         diags
     }
 

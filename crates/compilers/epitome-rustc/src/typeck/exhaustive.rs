@@ -233,6 +233,9 @@ struct Reader<'a, 's> {
     f: u32,
     /// The module of the code being read.
     at: &'a std::cell::Cell<Option<crate::resolve::ModId>>,
+    /// Inside a pattern that matched through a smart pointer: its place may hold what is invalid,
+    /// so no variant is left out for being empty.
+    behind: &'a std::cell::Cell<bool>,
 }
 
 impl Reader<'_, '_> {
@@ -313,7 +316,7 @@ impl Reader<'_, '_> {
             .variants
             .iter()
             .enumerate()
-            .filter(|(_, x)| x.fields.iter().all(|f| self.inhabited(f.ty, &args, 0)))
+            .filter(|(_, x)| self.behind.get() || x.fields.iter().all(|f| self.inhabited(f.ty, &args, 0)))
             .map(|(i, x)| (i as u32, x.fields.len()))
             .collect();
         Some(Pat::Variant { v, need: std::sync::Arc::new(need), open: self.sealed(d), fields })
@@ -586,7 +589,14 @@ impl Reader<'_, '_> {
     /// Pattern `p`; `None` for one not understood.
     fn pat(&self, p: NodeId) -> Option<Pat> {
         let derefs = self.res.tables[self.k as usize][self.f as usize].pat_derefs.get(&p).copied().unwrap_or(0);
-        let mut out = self.inner(p)?;
+        let smart = self.res.tables[self.k as usize][self.f as usize].pat_smart.contains(&p);
+        let was = self.behind.replace(self.behind.get() || smart);
+        let inner = self.inner(p);
+        self.behind.set(was);
+        let mut out = inner?;
+        if smart {
+            out = Pat::Single(vec![out]);
+        }
         for _ in 0..derefs {
             out = Pat::Single(vec![out]);
         }
@@ -764,7 +774,8 @@ impl Session {
             for (f, file) in crates[k as usize].files.iter().enumerate() {
                 let ast = &file.ast;
                 let at = std::cell::Cell::new(None);
-                let reader = Reader { tcx, r, crates, res, ast, k, f: f as u32, at: &at };
+                let behind = std::cell::Cell::new(false);
+                let reader = Reader { tcx, r, crates, res, ast, k, f: f as u32, at: &at, behind: &behind };
                 let none = FastSet::default();
                 let here = wrong.get(&(k, f as u32)).unwrap_or(&none);
                 let sound = |n: NodeId| !super::unsafety::spoilt(ast, n, here);

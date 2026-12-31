@@ -683,6 +683,10 @@ impl<'s> Check<'_, 's> {
 
     /// What an impl of a trait defines against what the trait has.
     fn implementation(&mut self, imp: NodeId, trait_: DefId, partial: bool, provided: &FastSet<(DefId, String)>, unsized_self: bool) {
+        // (A trait whose `use` failed is not the one that was meant: nothing is judged against it.)
+        if self.r.failed_imports.iter().any(|&i| self.r.imports[i].krate == self.k && matches!(self.r.imports[i].kind, crate::resolve::ImportKind::Single(nm) if nm == self.r.defs[trait_.0 as usize].name)) {
+            return;
+        }
         let ast = self.ast;
         let def = &self.r.defs[trait_.0 as usize];
         if def.kind != DefKind::Trait {

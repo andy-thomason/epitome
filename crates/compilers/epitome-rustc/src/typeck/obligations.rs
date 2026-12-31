@@ -122,6 +122,28 @@ impl FnCtxt<'_, '_> {
         for (ty, tr, args) in bounds_at(self.tcx, d, &self.tcx.all_params(d), args) {
             self.require(at, ty, tr, args);
         }
+        // `-Zexperimental-default-bounds`: a type parameter has the crate's default trait
+        // (`#[lang = "default_trait1"]`) unless it writes `?Trait`; judged of concrete types.
+        if let Some(&dt) = self.tcx.lang.get("default_trait1") {
+            let params = self.tcx.all_params(d);
+            let name = self.r.defs[dt.0 as usize].name.to_string();
+            if params.len() == args.len() {
+                for (&p, &a) in params.iter().zip(args) {
+                    let info = &self.tcx.params[p.0 as usize];
+                    if info.is_const || info.name == "Self" || info.name == "impl" {
+                        continue;
+                    }
+                    let a = self.infer.resolve(a);
+                    if matches!(self.tcx.kind(a), TyKind::Foreign(_) | TyKind::Adt(..)) && !self.tcx.has_infer(a) && !self.tcx.has_error(a) {
+                        let (k, f, owner) = self.env.at_of(info.owner);
+                        let relaxed = self.env.ast(k, f).text(owner).contains(&format!("?{name}"));
+                        if !relaxed {
+                            self.require(at, a, dt, Vec::new());
+                        }
+                    }
+                }
+            }
+        }
         if let Some(neg) = self.tcx.neg_predicates.get(&d) {
             let (params, args) = (self.tcx.all_params(d), args);
             if params.len() == args.len() {

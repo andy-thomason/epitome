@@ -196,7 +196,9 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
             Kind::DynTraitType => {
                 let b = kids.iter().copied().find(|&c| ast.kind(c) == Kind::Bounds);
                 let mut traits = b.map(|b| self.bounds(b)).unwrap_or_default();
-                if traits.is_empty() {
+                // (`dyn PointeeSized` names no trait an object could have.)
+                let pointee = self.tcx.lang.get("pointee_sized").copied();
+                if traits.is_empty() || pointee.is_some() && traits.iter().all(|t| Some(t.def) == pointee) {
                     return self.err(ErrorKind::DynWithoutTrait);
                 }
                 // The principal trait first, then the auto traits in order
@@ -730,10 +732,15 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
     fn own_impl_assoc(&mut self, base: &Res, name: &str, seg: Option<NodeId>) -> Option<Ty> {
         let Res::SelfTy(f, n) = base else { return None };
         let at = (self.k, *f, *n);
-        self.self_ty_at(&at)?;
+        let self_ty = self.self_ty_at(&at)?;
         let d = *self.tcx.def_at.get(&at)?;
         if self.env.r.defs[d.0 as usize].kind != DefKind::Impl {
             return None;
+        }
+        // `impl<T> Windows {`, whose own type was reported: nothing is known of `Self::A`.
+        if self.tcx.has_error(self_ty) {
+            self.failed = true;
+            return Some(self.tcx.error());
         }
         let m = self.env.r.defs[d.0 as usize].module.or_else(|| self.impl_module(d))?;
         let Some(Res::Def(a)) = self.env.r.lookup(m, name, Ns::Type, m) else { return None };

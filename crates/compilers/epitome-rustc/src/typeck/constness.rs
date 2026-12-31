@@ -28,7 +28,14 @@ impl FnCtxt<'_, '_> {
         has_keyword(self.env.ast(k, f), node, words)
     }
 
-    fn const_context(&self) -> Option<Context> {
+    fn has_const_trait_impl(&self) -> bool {
+        self.env.crates[self.k as usize].files.first().is_some_and(|f| {
+            let a = &f.ast;
+            a.children(a.root).iter().any(|&c| a.kind(c) == Kind::InnerAttribute && a.text(c).contains("feature") && a.text(c).split(|ch: char| !ch.is_alphanumeric() && ch != '_').any(|w| w == "const_trait_impl"))
+        })
+    }
+
+    pub(super) fn const_context(&self) -> Option<Context> {
         let d = self.owner;
         match self.r.defs[d.0 as usize].kind {
             DefKind::Const | DefKind::Static | DefKind::AssocConst => Some(Context::Always),
@@ -163,7 +170,7 @@ impl FnCtxt<'_, '_> {
                 let def = tcx.impls[i].def;
                 if !self.keyword_of(def, &["const"]) {
                     false
-                } else if true {
+                } else if !self.const_deep {
                     true
                 } else {
                     // (And its own `[const]` bounds hold of what it was given.)
@@ -268,6 +275,39 @@ impl FnCtxt<'_, '_> {
         })
     }
 
+    /// Whether `t` is, or ends in a field that is, an `extern type`.
+    fn foreign_tail(&self, t: Ty, depth: u32) -> bool {
+        let tcx = self.tcx;
+        match tcx.kind(self.infer.resolve(t)) {
+            TyKind::Foreign(_) => true,
+            TyKind::Adt(d, l) if depth < 6 => tcx.adts.get(&d).filter(|a| a.kind == crate::ty::AdtKind::Struct).and_then(|a| a.variants.first()?.fields.last()).is_some_and(|f| {
+                let ft = crate::ty::collect::subst(tcx, f.ty, &tcx.all_params(d), &tcx.tys(l));
+                self.foreign_tail(ft, depth + 1)
+            }),
+            _ => false,
+        }
+    }
+
+    /// E0080: `&x.a` in a constant, of a field that ends in an `extern type` after others: its offset
+    /// needs an alignment that is not known.
+    pub(super) fn extern_tail_offset(&mut self, n: NodeId, base: Ty, name: &str) {
+        if self.const_context() != Some(Context::Always) {
+            return;
+        }
+        let tcx = self.tcx;
+        let mut t = self.infer.resolve(base);
+        while let TyKind::Ref(_, x) | TyKind::Ptr(_, x) = tcx.kind(t) {
+            t = self.infer.resolve(x);
+        }
+        let TyKind::Adt(d, l) = tcx.kind(t) else { return };
+        let Some(v) = tcx.adts.get(&d).filter(|a| a.kind == crate::ty::AdtKind::Struct).and_then(|a| a.variants.first()) else { return };
+        let Some(i) = v.fields.iter().position(|f| f.name == name) else { return };
+        let ft = crate::ty::collect::subst(tcx, v.fields[i].ty, &tcx.all_params(d), &tcx.tys(l));
+        if i > 0 && self.foreign_tail(ft, 0) {
+            self.err(n, ErrorKind::ConstPanic("`extern type` field does not have a known offset".to_string()));
+        }
+    }
+
     /// The use at `n` of `d` with `args`.
     pub(super) fn check_const(&mut self, n: NodeId, d: DefId, args: &[Ty]) {
         let tcx = self.tcx;
@@ -302,8 +342,19 @@ impl FnCtxt<'_, '_> {
                 Some(_) if self.trait_of(d) == Some(tr) => args.get(1..tcx.all_params(tr).len()).unwrap_or_default(),
                 _ => &[],
             };
-            if !tcx.has_infer(t) && !tcx.has_error(t) && !self.const_holds(t, tr, targs, context, 0) {
-                self.err(n, ErrorKind::TraitNotImplemented);
+            if !tcx.has_infer(t) && !tcx.has_error(t) {
+                if !self.const_holds(t, tr, targs, context, 0) {
+                    self.err(n, ErrorKind::TraitNotImplemented);
+                } else if self.trait_of(d) == Some(tr) && self.r.defs[tr.0 as usize].krate != self.k && !self.has_const_trait_impl() {
+                    // A `const` trait's method in a constant, without `const_trait_impl` (where an impl is found).
+                    let s = self.probe();
+                    let full = self.full_trait_args(tr, t, targs.to_vec());
+                    let found = matches!(self.select(t, tr, &full, 0), Select::Yes(Source::Impl(..)));
+                    self.rollback(s);
+                    if found {
+                        self.err(n, ErrorKind::Unstable);
+                    }
+                }
             }
         }
     }
@@ -365,8 +416,12 @@ pub(super) fn check_const_impls<'s>(
             }
             let Some((vi, vdef)) = r.defs.iter().enumerate().find(|(v, o)| o.kind == DefKind::AssocType && o.name == d.name && tcx.generics[*v].parent == Some(imp.def)) else { continue };
             let Some(value) = tcx.type_of(DefId(vi as u32)) else { continue };
+            // (Judged where the value is written: its own `where` clauses are what it has.)
+            let mut vsolver = super::Solver::for_owner(tcx, r, crates, index, DefId(vi as u32));
+            let vcx = &mut vsolver.cx;
+            vcx.const_deep = true;
             for (_, bound, _) in asked {
-                if !tcx.has_infer(value) && !cx.const_holds(value, bound, &[], Some(Context::Maybe), 0) {
+                if !tcx.has_infer(value) && !vcx.const_holds(value, bound, &[], Some(Context::Maybe), 0) {
                     out.push((vdef.krate, vdef.file, vdef.node, ErrorKind::TraitNotImplemented));
                 }
             }

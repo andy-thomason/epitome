@@ -184,6 +184,11 @@ impl<'a, 's> Cx<'a, 's> {
                     out.insert(p);
                 }
             }
+            TyKind::ConstArg(c) => {
+                if let crate::ty::Const::Param(p) = tcx.const_of(c) {
+                    out.insert(p);
+                }
+            }
             TyKind::FnPtr(s) => {
                 let sig = tcx.sig_of(s);
                 tcx.tys(sig.inputs).iter().for_each(|&x| self.settled(x, out));
@@ -249,7 +254,7 @@ impl<'a, 's> Cx<'a, 's> {
         }
         let mut done: Vec<&str> = Vec::new();
         for &p in ast.children(generics) {
-            if ast.kind(p) != Kind::TypeParam {
+            if !matches!(ast.kind(p), Kind::TypeParam | Kind::ConstParam) {
                 continue;
             }
             let Some(name) = ast.child(p, Kind::Name) else { continue };
@@ -263,8 +268,10 @@ impl<'a, 's> Cx<'a, 's> {
             if let Some(&id) = params.iter().find(|&&id| tcx.params[id.0 as usize].name == text)
                 && !seen.contains(&id)
                 && !tcx.has_error(imp.self_ty)
+                // (A const parameter whose type is not found is lost to that error.)
+                && !(ast.kind(p) == Kind::ConstParam && tcx.const_param_ty.get(&id).is_none_or(|&t| tcx.has_error(t)))
             {
-                self.report(imp.def, Some(name), ErrorKind::Unconstrained);
+                self.report(imp.def, Some(name), if ast.kind(p) == Kind::ConstParam { ErrorKind::UnconstrainedConst } else { ErrorKind::Unconstrained });
             }
         }
         // A lifetime the header does not name, that an associated type does.
@@ -421,6 +428,30 @@ impl<'a, 's> Cx<'a, 's> {
             let at = ast.child(item, Kind::ImplTrait);
             self.report(imp.def, at, ErrorKind::NotCopy);
         }
+    }
+
+    /// An impl's header as written (up to its body).
+    fn header_text(&self, d: DefId) -> String {
+        let (ast, item) = self.ast(d);
+        let t = ast.text(item);
+        t.split('{').next().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// The header with its lifetimes and `for<..>` binders left out.
+    fn header_without_regions(&self, d: DefId) -> String {
+        let t = self.header_text(d);
+        let mut out = String::new();
+        let mut chars = t.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\'' {
+                while chars.peek().is_some_and(|c| c.is_alphanumeric() || *c == '_') {
+                    chars.next();
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out.replace("for<>", "").replace("for<, ", "").split_whitespace().collect::<Vec<_>>().join(" ").replace("& ", "&")
     }
 
     /// Whether crate `k` has `#![feature(name)]`.
@@ -1045,6 +1076,12 @@ impl Session {
                         earlier(i)
                             && tcx.impls[i].negative == imp.negative
                             && solver.overlaps(i, j, k)
+                            // (Two fn pointer types that differ only in their regions, `for<'a> fn(&'a ())` and `fn(&'static ())`, overlap
+                            // only under the leak check: a warning, not an error.)
+                            && !(matches!(tcx.kind(tcx.impls[i].self_ty), TyKind::FnPtr(_))
+                                && matches!(tcx.kind(imp.self_ty), TyKind::FnPtr(_))
+                                && cx.header_without_regions(tcx.impls[i].def) == cx.header_without_regions(imp.def)
+                                && cx.header_text(tcx.impls[i].def) != cx.header_text(imp.def))
                             // (With specialization, one that is more specific than the other is fine.)
                             // (But a `const impl` is not specialized by one that is not.)
                             && !(specializing

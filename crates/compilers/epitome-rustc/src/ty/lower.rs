@@ -256,6 +256,54 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
 
     /// A constant in a type: an array length.
     pub fn konst(&mut self, e: NodeId) -> super::ConstId {
+        let c = self.konst_raw(e);
+        // With `generic_const_exprs` an arithmetic expression is an anonymous
+        // constant that carries the substitutions of the item it is in, used
+        // or not (`fn f<T>() -> [u8; 6 + 1]` is not `[u8; 7]` while `T` is
+        // unknown, and `T` cannot be the type holding it).
+        let ast = self.ast();
+        if ast.kind(e) == Kind::Binary && matches!(self.tcx.const_of(c), Const::Value(_) | Const::Bin(..)) && self.gce() {
+            let args = self.tcx.identity_args(self.owner);
+            if !self.tcx.tys(args).is_empty() {
+                return self.tcx.konst(Const::Unev(c, args));
+            }
+        }
+        c
+    }
+
+    /// What is wrong with a path used as a constant that names a generic
+    /// type or a trait without saying their arguments (`Struct::N`).
+    fn bare_path_const(&self, e: NodeId) -> Option<ErrorKind> {
+        let ast = self.ast();
+        let p = *ast.children(e).first()?;
+        if ast.text(p).contains(['<', ' ']) {
+            return None;
+        }
+        let (base, partial) = match self.res(p)? {
+            Res::Partial(b, n) => (&**b, *n),
+            r => (r, 0),
+        };
+        let Res::Def(d) = base else { return None };
+        let def = &self.env.r.defs[d.0 as usize];
+        match def.kind {
+            DefKind::Struct | DefKind::Enum | DefKind::Union => {
+                let da = self.env.ast(def.krate, def.file);
+                let generic = da.child(def.node, Kind::Generics).is_some_and(|g| da.children(g).iter().any(|&c| matches!(da.kind(c), Kind::TypeParam | Kind::ConstParam) || partial == 0 && da.kind(c) == Kind::LifetimeParam));
+                generic.then_some(ErrorKind::MissingGenericArg)
+            }
+            DefKind::Trait if partial == 1 || ast.text(p).contains("::") => Some(ErrorKind::AmbiguousAssoc),
+            _ => None,
+        }
+    }
+
+    /// Whether the crate has `#![feature(generic_const_exprs)]`.
+    fn gce(&self) -> bool {
+        self.env.crates[self.k as usize].files.first().is_some_and(|f| {
+            f.ast.children(f.ast.root).iter().any(|&a| f.ast.kind(a) == Kind::InnerAttribute && f.ast.text(a).contains("generic_const_exprs"))
+        })
+    }
+
+    fn konst_raw(&mut self, e: NodeId) -> super::ConstId {
         let ast = self.ast();
         let c = match ast.kind(e) {
             // `true` and `false`, and a `char`, are values too.
@@ -282,6 +330,13 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
             // `<i32 as Foo>::ID` where nothing could implement `Foo` for
             // `i32`: no constant, and no more errors from what uses it.
             Kind::PathExpr if self.unimplemented_qualified(e) => Const::Error,
+            // `C` (a struct with parameters) or `Struct::N` where a constant is
+            // wanted, with its generic arguments left out; `Tr::N` of a trait,
+            // whose `Self` is not said.
+            Kind::PathExpr if let Some(why) = self.bare_path_const(e) => {
+                self.tcx.unfound.lock().unwrap().push((self.k, self.file, e, why));
+                Const::Error
+            }
             Kind::PathExpr => match ast.children(e).first().and_then(|&p| self.res(p)) {
                 Some(Res::Generic(n)) => match self.tcx.param_at.get(&(self.k, self.file, *n)) {
                     Some(&p) => Const::Param(p),
@@ -299,7 +354,7 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
             Kind::Binary if ast.children(e).len() == 3 && matches!(ast.text(ast.children(e)[1]).as_str(), "+" | "-" | "*") => {
                 let kids = ast.children(e).to_vec();
                 let op = ast.text(kids[1]).as_bytes()[0];
-                let (a, b) = (self.konst(kids[0]), self.konst(kids[2]));
+                let (a, b) = (self.konst_raw(kids[0]), self.konst_raw(kids[2]));
                 let ok = |c| matches!(self.tcx.const_of(c), Const::Value(_) | Const::Param(_) | Const::Bin(..));
                 if ok(a) && ok(b) { Const::Bin(op, a, b) } else { Const::Expr(self.k, self.file, e) }
             }
@@ -854,7 +909,7 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
             for &a in ast.children(g) {
                 match ast.kind(a) {
                     Kind::Lifetime | Kind::AssocConstraint => {}
-                    Kind::Literal | Kind::Unary | Kind::Block => {
+                    Kind::Literal | Kind::Unary | Kind::Block | Kind::ConstBlock => {
                         let c = self.konst(a);
                         tys.push(self.tcx.mk(TyKind::ConstArg(c)));
                     }
@@ -932,7 +987,7 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                                     }
                                 } else if let Some(ca) = super::collect::find_assoc_const(self.env, def, name)
                                     && let Some(&v) =
-                                        kids.iter().rev().find(|&&v| matches!(ast.kind(v), Kind::Literal | Kind::Unary | Kind::Block))
+                                        kids.iter().rev().find(|&&v| matches!(ast.kind(v), Kind::Literal | Kind::Unary | Kind::Block | Kind::ConstBlock))
                                 {
                                     // `ASSOC<N> = 10`: the value, then its own arguments.
                                     let value = self.konst(v);
@@ -941,7 +996,7 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                                         for &x in ast.children(g) {
                                             match ast.kind(x) {
                                                 Kind::Lifetime => {}
-                                                Kind::Literal | Kind::Unary | Kind::Block => {
+                                                Kind::Literal | Kind::Unary | Kind::Block | Kind::ConstBlock => {
                                                     let c = self.konst(x);
                                                     parts.push(self.tcx.mk(TyKind::ConstArg(c)));
                                                 }
@@ -953,7 +1008,7 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                                     bindings.push((ca, self.tcx.mk(TyKind::Tuple(l))));
                                 }
                             }
-                            Kind::Literal | Kind::Unary | Kind::Block => {
+                            Kind::Literal | Kind::Unary | Kind::Block | Kind::ConstBlock => {
                                 let c = self.konst(a);
                                 tys.push(self.tcx.mk(TyKind::ConstArg(c)));
                             }

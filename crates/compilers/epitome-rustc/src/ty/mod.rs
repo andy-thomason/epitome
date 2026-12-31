@@ -187,6 +187,10 @@ pub enum Const {
     /// Arithmetic (`b'+'`, `b'-'`, `b'*'`) on constants one of which is a
     /// parameter (`N + 1`): compared by structure.
     Bin(u8, ConstId, ConstId),
+    /// An anonymous constant (`6 + 1`) with the arguments of the item it is
+    /// in (`generic_const_exprs`): the same as its value once they are all
+    /// known, not before (a variable among them cannot be what holds it).
+    Unev(ConstId, List),
     Error,
 }
 

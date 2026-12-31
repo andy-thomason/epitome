@@ -617,6 +617,16 @@ impl Session {
         // it is called twice and both are shown at the call.)
         found.sort_by(|(a, an), (b, bn)| (a.krate, &a.file, a.line, a.col, a.code, an).cmp(&(b.krate, &b.file, b.line, b.col, b.code, bn)));
         found.dedup();
+        // (An operator a derive wrote is refused with the bound of the field it is for: both are said.)
+        let refused: FastSet<(u32, String, usize, usize)> = res
+            .errors
+            .iter()
+            .filter(|(k, f, n, why)| only.contains(k) && *why == ErrorKind::BinaryOpNotImplemented && crates[*k as usize].files[*f as usize].ast.kind(*n) == Kind::Binary)
+            .map(|(k, f, n, why)| {
+                let d = self.diagnostic_at(&crates[*k as usize].files[*f as usize].ast, *n, *k, why.clone());
+                (d.krate, d.file.clone(), d.line, d.col as usize)
+            })
+            .collect();
         let mut out: Vec<crate::borrowck::Diagnostic> = found.into_iter().map(|x| x.0).collect();
         // A bound judged where a type is already wrong says nothing new.
         // (Where the bound is judged before it, as a binding's type is
@@ -631,8 +641,6 @@ impl Session {
                 || wrong.get(&(d.krate, d.file.clone(), d.line)).is_none_or(|&c| (d.col as usize) < c)
         });
         // Nor does one at an operator already refused.
-        let refused: FastSet<(u32, String, usize, usize)> =
-            out.iter().filter(|d| d.code == Code::E0369).map(|d| (d.krate, d.file.clone(), d.line, d.col as usize)).collect();
         out.retain(|d| d.code != Code::E0277 || !refused.contains(&(d.krate, d.file.clone(), d.line, d.col as usize)));
         out
     }
@@ -1297,6 +1305,12 @@ pub fn is_name_error(c: crate::error::Code) -> bool {
 /// that does not resolve (found before any body is checked), or an error
 /// earlier in the file (or at the same place).
 pub fn quiet_ambiguity(session: &Session, crates: &[ParsedCrate<'_>], only: &[u32], diags: &mut Vec<crate::borrowck::Diagnostic>) {
+    // (A field of unknown size is a bound unmet until the filters below are done.)
+    let mut field_sized: FastSet<(u32, String, usize, usize)> = FastSet::default();
+    for d in diags.iter_mut().filter(|d| d.kind == ErrorKind::FieldSizeUnknown) {
+        field_sized.insert((d.krate, d.file.clone(), d.line, d.col as usize));
+        d.kind = ErrorKind::TraitNotImplemented;
+    }
     let spans = session.fn_spans(crates, only);
     use crate::error::Code::*;
     let by_name = is_name_error;
@@ -1384,7 +1398,7 @@ pub fn quiet_ambiguity(session: &Session, crates: &[ParsedCrate<'_>], only: &[u3
     let bad_copy: FastSet<(u32, String, usize)> = diags.iter().filter(|d| matches!(d.kind, ErrorKind::NotCopy | ErrorKind::NotConstParamTy | ErrorKind::NotConstParamTyField)).map(|d| (d.krate, d.file.clone(), d.line)).collect();
     // The supertraits of a `ConstParamTy_` that cannot be implemented are not said, where the derive is.
     let bad_cpt: FastSet<(u32, String, usize)> = diags.iter().filter(|d| matches!(d.kind, ErrorKind::NotConstParamTy | ErrorKind::NotConstParamTyField)).flat_map(|d| [(d.krate, d.file.clone(), d.line), (d.krate, d.file.clone(), d.line.saturating_sub(1))]).collect();
-    diags.retain(|d| !matches!(d.kind, ErrorKind::TraitNotImplemented | ErrorKind::TraitAlsoNotImplemented(_)) || !bad_cpt.contains(&(d.krate, d.file.clone(), d.line)));
+    diags.retain(|d| !matches!(d.kind, ErrorKind::TraitNotImplemented | ErrorKind::TraitAlsoNotImplemented(_)) || !bad_cpt.contains(&(d.krate, d.file.clone(), d.line)) || field_sized.contains(&(d.krate, d.file.clone(), d.line, d.col as usize)));
     // An `impl Trait` where it is not allowed (E0562) has no type to be
     // mismatched with.
     let bad_impl: FastSet<(u32, String)> = diags.iter().filter(|d| matches!(d.code, E0562 | E0261 | E0405 | E0404 | E0201) && d.kind != ErrorKind::ReuseTwice).map(|d| (d.krate, d.file.clone())).collect();
@@ -1448,7 +1462,7 @@ pub fn quiet_ambiguity(session: &Session, crates: &[ParsedCrate<'_>], only: &[u3
     let off_trait: FastSet<(u32, String)> = diags.iter().filter(|d| matches!(d.code, E0425 | E0412 | E0405)).map(|d| (d.krate, d.file.clone())).collect();
     let short_impl: Vec<(u32, String, usize)> = diags.iter().filter(|d| d.code == E0046).map(|d| (d.krate, d.file.clone(), d.line)).collect();
     diags.retain(|d| d.code != E0053 || !off_trait.contains(&(d.krate, d.file.clone())) && !short_impl.iter().any(|b| b.0 == d.krate && b.1 == d.file && b.2.abs_diff(d.line) <= 3));
-    let unconstrained: FastSet<(u32, String)> = diags.iter().filter(|d| d.code == E0207).map(|d| (d.krate, d.file.clone())).collect();
+    let unconstrained: FastSet<(u32, String)> = diags.iter().filter(|d| d.code == E0207 && d.kind != ErrorKind::UnconstrainedConst).map(|d| (d.krate, d.file.clone())).collect();
     diags.retain(|d| d.code != E0046 || !unconstrained.contains(&(d.krate, d.file.clone())));
     // A constraint that is not allowed is not looked up.
     let barred: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.code == E0229).map(|d| (d.krate, d.file.clone(), d.line)).collect();

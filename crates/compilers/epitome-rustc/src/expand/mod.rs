@@ -1402,6 +1402,12 @@ impl<'x, 's> Expander<'x, 's> {
             Place::Items => ast.children(root).to_vec(),
             Place::Stmts(semi) => {
                 let mut stmts = ast.children(root).to_vec();
+                // `m!();` giving nothing is still a statement: a block-like
+                // one before it is not the block's value.
+                if semi && stmts.is_empty() {
+                    let n = *ast.node(root);
+                    stmts.push(ast.push(Kind::EmptyStmt, n.first as usize, n.first as usize, &[]));
+                }
                 if semi && let Some(&last) = stmts.last() {
                     let k = ast.kind(last);
                     let is_stmt = matches!(

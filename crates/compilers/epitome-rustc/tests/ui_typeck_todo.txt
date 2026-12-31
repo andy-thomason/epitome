@@ -79,7 +79,6 @@ coherence/orphan-check-opaque-types-not-covering.rs: no diagnostics (missing E02
 coherence/warn-when-cycle-is-error-in-coherence.rs: no diagnostics (missing E0119@5)
 const-generics/adt_const_params/unsizing-wfcheck-issue-126272.rs: wrong diagnostics (missing E0204@9 E0277@11 E0277@11 E0277@11 E0277@11 E0277@25; extra E0204@11)
 const-generics/associated-const-bindings/dyn-compat-self-bound-on-assoc-const-allowed-and-enforced.rs: no diagnostics (missing E0277@21)
-const-generics/associated-const-bindings/issue-93835.rs: no diagnostics (missing E0658@4 E0658@4)
 const-generics/associated-const-bindings/unconstrained_impl_param.rs: no diagnostics (missing E0282@21)
 const-generics/generic_const_exprs/expected-type-of-closure-body-to-be-a-closure-or-coroutine-ice-113776.rs: no diagnostics (missing E0277@16 E0782@16)
 const-generics/generic_const_exprs/issue-105608.rs: no diagnostics (missing E0282@13)

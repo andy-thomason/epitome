@@ -46,6 +46,8 @@ struct Mem {
     writable: bool,
     /// Which bytes have been written.
     init: Vec<bool>,
+    /// Its alignment, if known (0 if not).
+    align: u64,
 }
 
 /// What a run leaves: the value, and the memory it points to that is not
@@ -61,6 +63,8 @@ pub(crate) struct Alloc {
     pub bytes: Vec<u8>,
     /// Which bytes were written (empty: all).
     pub init: Vec<bool>,
+    /// Its alignment, if known (0 if not).
+    pub align: u64,
     pub ptrs: Vec<(u64, Ref, i64)>,
 }
 
@@ -124,7 +128,7 @@ pub(crate) fn run(m: &Module, job: Job) -> Result<Image, Stop> {
     let dl = DataLayout::parse(&String::from_utf8_lossy(m.data_layout.as_deref().unwrap_or_default())).map_err(|_| Stop::Unsupported)?;
     let mut r = Run { m, dl, mems: Vec::new(), globals: BTreeMap::new(), target: job.target, pending: job.pending, steps: 0, depth: 0, panic: None, at: None, sites: Vec::new() };
     let t = r.mems.len();
-    r.mems.push(Mem { bytes: vec![0; job.size as usize], ptrs: BTreeMap::new(), global: Some(job.target), writable: true, init: vec![false; job.size as usize] });
+    r.mems.push(Mem { bytes: vec![0; job.size as usize], ptrs: BTreeMap::new(), global: Some(job.target), writable: true, init: vec![false; job.size as usize], align: 0 });
     r.globals.insert(job.target, t);
     if r.call(job.init, Vec::new()).is_none() {
         // An error in what the program's own code calls is where its
@@ -166,7 +170,7 @@ impl Run<'_> {
                 };
                 ptrs.push((off, to, add));
             }
-            allocs.push(Alloc { bytes: mem.bytes.clone(), init: mem.init.clone(), ptrs });
+            allocs.push(Alloc { bytes: mem.bytes.clone(), init: mem.init.clone(), align: mem.align, ptrs });
         }
         Some(Image { allocs })
     }
@@ -317,7 +321,7 @@ impl<'m> Run<'m> {
         }
         let GlobalKind::Variable(v) = &self.m.global(g).kind else { return Some(Base::Global(g)) };
         let size = self.size(v.ty).filter(|&s| s <= LARGEST)? as usize;
-        let mut mem = Mem { bytes: vec![0; size], ptrs: BTreeMap::new(), global: Some(g), writable: false, init: vec![true; size] };
+        let mut mem = Mem { bytes: vec![0; size], ptrs: BTreeMap::new(), global: Some(g), writable: false, init: vec![true; size], align: v.align.unwrap_or(0) };
         if let Some(c) = v.init {
             self.serialize(c, &mut mem, 0)?;
         } else {
@@ -476,6 +480,49 @@ impl<'m> Run<'m> {
         };
         if op == "site" {
             return None;
+        }
+        // Whether `n` bytes at `p` can be accessed (and, `init`, read as integers).
+        let access = |p: &V, n: u128, init: bool| -> Option<String> {
+            if n == 0 {
+                return None;
+            }
+            match *p {
+                V::Ptr(None, a) => Some(if a == 0 {
+                    format!("memory access failed: attempting to access {n} bytes, but got null pointer")
+                } else {
+                    format!("memory access failed: attempting to access {n} bytes, but got {a:#x}[noalloc] which is a dangling pointer (it has no provenance)")
+                }),
+                V::Ptr(Some(Base::Mem(i)), off) => {
+                    let mem = &self.mems[i];
+                    if off < 0 || off as u128 + n > mem.bytes.len() as u128 {
+                        return Some(format!("memory access failed: attempting to access {n} bytes, but got a pointer which is beyond the end of the allocation of size {} bytes", mem.bytes.len()));
+                    }
+                    let (a, b) = (off as usize, off as usize + n as usize);
+                    if init {
+                        if mem.init[a..b].iter().any(|&x| !x) {
+                            return Some(format!("reading memory at ALLOC[{a:#x}..{b:#x}], but memory is uninitialized at [{a:#x}..{b:#x}], and this operation requires initialized memory"));
+                        }
+                        if mem.ptrs.range(a.saturating_sub(7) as u64..b as u64).next().is_some() {
+                            return Some("unable to turn pointer into integer".into());
+                        }
+                    }
+                    None
+                }
+                _ => None,
+            }
+        };
+        if let Some(name) = op.strip_prefix("copy.").or_else(|| op.strip_prefix("write.")) {
+            let (dst, src, V::Int(count), V::Int(size)) = (args.first()?, args.get(1)?, args.get(2)?, args.get(3)?) else { return None };
+            let total = count.checked_mul(*size).filter(|&t| t <= i64::MAX as u128);
+            let Some(total) = total else {
+                return Some(format!("overflow computing total size of `{name}`"));
+            };
+            let write = op.starts_with("write.");
+            return access(dst, total, false).or_else(|| if write { None } else { access(src, total, false) });
+        }
+        if op == "compare" {
+            let (a, b, V::Int(n)) = (args.first()?, args.get(1)?, args.get(2)?) else { return None };
+            return access(a, *n, true).or_else(|| access(b, *n, true));
         }
         if let Some(msg) = op.strip_prefix("fail.") {
             return Some(format!("evaluation panicked: {}", msg.replace('_', " ")));
@@ -877,7 +924,7 @@ impl<'m> Run<'m> {
                         next = Some(to);
                         None
                     }
-                    Op::Alloca { ty, count, .. } => {
+                    Op::Alloca { ty, count, align, .. } => {
                         let n = match count {
                             Some(c) => match val(self, &locals, *c)? {
                                 V::Int(n) => n as u64,
@@ -887,7 +934,7 @@ impl<'m> Run<'m> {
                         };
                         let size = self.size(*ty)?.checked_mul(n).filter(|&s| s <= LARGEST)?;
                         let i = self.mems.len();
-                        self.mems.push(Mem { bytes: vec![0; size as usize], ptrs: BTreeMap::new(), global: None, writable: true, init: vec![false; size as usize] });
+                        self.mems.push(Mem { bytes: vec![0; size as usize], ptrs: BTreeMap::new(), global: None, writable: true, init: vec![false; size as usize], align: align.map_or(0, |a| a.bytes()) });
                         Some(V::Ptr(Some(Base::Mem(i)), 0))
                     }
                     Op::Load { ptr, atomic: None, .. } => {
@@ -1119,11 +1166,15 @@ impl<'m> Run<'m> {
                             return None;
                         } else if name.starts_with("llvm.memcpy") || name.starts_with("llvm.memmove") {
                             let V::Int(n) = *args.get(2)? else { return None };
-                            self.copy(args[0], args[1], n as u64)?;
+                            if n != 0 {
+                                self.copy(args[0], args[1], n as u64)?;
+                            }
                             None
                         } else if name.starts_with("llvm.memset") {
                             let (V::Int(b), V::Int(n)) = (*args.get(1)?, *args.get(2)?) else { return None };
-                            self.fill(args[0], b as u8, n as u64)?;
+                            if n != 0 {
+                                self.fill(args[0], b as u8, n as u64)?;
+                            }
                             None
                         } else if name.starts_with("llvm.threadlocal.address") {
                             Some(args[0])

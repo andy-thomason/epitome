@@ -521,6 +521,15 @@ impl Fx<'_, '_, '_, '_> {
                 let s = self.imm(src_or_val)?;
                 let n = self.imm(args[2])?;
                 let k = self.b.const_int(isz, size as i64);
+                if self.cx.const_eval {
+                    let void = self.b.module().types.void();
+                    let loc = self.caller_location().map_err(|e| e.to_string())?;
+                    let (dt, st, lt) = (self.b.type_of(d), self.b.type_of(s), self.b.type_of(loc));
+                    let nt = self.b.type_of(n);
+                    let op = if name.contains("set") || name == "write_bytes" { "write" } else { "copy" };
+                    let f = self.b.module().declare(&format!("{}{op}.{name}", super::body::PTRCHECK), void, &[dt, st, nt, isz, lt], false);
+                    self.b.call(f, &[d, s, n, k, loc]);
+                }
                 let bytes = self.b.mul(n, k);
                 let ptr = self.ptr_t();
                 let i1 = self.b.module().types.int(1);
@@ -579,6 +588,13 @@ impl Fx<'_, '_, '_, '_> {
                 let n = self.imm(args[2])?;
                 let ptr = self.ptr_t();
                 let i32t = self.b.module().types.int(32);
+                if self.cx.const_eval {
+                    let void = self.b.module().types.void();
+                    let loc = self.caller_location().map_err(|e| e.to_string())?;
+                    let (nt, lt) = (self.b.type_of(n), self.b.type_of(loc));
+                    let f = self.b.module().declare(&format!("{}compare", super::body::PTRCHECK), void, &[ptr, ptr, nt, lt], false);
+                    self.b.call(f, &[a, b, n, loc]);
+                }
                 let g = self.b.module().declare("memcmp", i32t, &[ptr, ptr, isz], false);
                 let r = self.b.call(g, &[a, b, n]).unwrap();
                 imm(r)
@@ -597,6 +613,13 @@ impl Fx<'_, '_, '_, '_> {
                     let i32t = self.b.module().types.int(32);
                     let g = self.b.module().declare("memcmp", i32t, &[ptr, ptr, isz], false);
                     let n = self.b.const_int(isz, size as i64);
+                    if self.cx.const_eval {
+                        let void = self.b.module().types.void();
+                        let loc = self.caller_location().map_err(|e| e.to_string())?;
+                        let lt = self.b.type_of(loc);
+                        let f = self.b.module().declare(&format!("{}compare", super::body::PTRCHECK), void, &[ptr, ptr, isz, lt], false);
+                        self.b.call(f, &[a, b, n, loc]);
+                    }
                     let c = self.b.call(g, &[a, b, n]).unwrap();
                     let zero = self.b.const_int(i32t, 0);
                     self.b.icmp(epitome_ir::module::ICmpPred::Eq, c, zero)

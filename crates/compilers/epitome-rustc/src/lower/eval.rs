@@ -32,7 +32,7 @@ pub(crate) struct Target {
 /// None of these can panic. `None` for any other, which is run.
 fn direct(r: &Resolver, tcx: &TyCtxt, crates: &[ParsedCrate], lcx: &crate::layout::LayoutCx, t: &Target) -> Option<image::Image> {
     let ptr = lcx.target.ptr_size as usize;
-    let image = |bytes: Vec<u8>| Some(image::Image { allocs: vec![image::Alloc { bytes, init: Vec::new(), ptrs: Vec::new() }] });
+    let image = |bytes: Vec<u8>| Some(image::Image { allocs: vec![image::Alloc { bytes, init: Vec::new(), align: 0, ptrs: Vec::new() }] });
     let word = |v: u64| v.to_le_bytes()[..ptr].to_vec();
     if let Some((d, l)) = t.of
         && r.def_path(d).starts_with("core::mem::SizedTypeProperties::")

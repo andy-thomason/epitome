@@ -104,7 +104,7 @@ impl V<'_, '_, '_> {
                         let (need, elem_dead) = if sized {
                             (size, false)
                         } else {
-                            match tcx.kind(x) {
+                            match tcx.kind(self.unsized_tail(x)) {
                                 TyKind::Slice(e) => {
                                     let el = self.lcx.layout_of(e).ok()?;
                                     let n = read(a, off + p, p)?;
@@ -134,28 +134,30 @@ impl V<'_, '_, '_> {
                         let need = if sized {
                             size
                         } else {
-                            match tcx.kind(x) {
+                            match tcx.kind(self.unsized_tail(x)) {
                                 TyKind::Slice(e) => (read(a, off + p, p)? as u64).saturating_mul(self.lcx.layout_of(e).ok()?.size),
                                 TyKind::Str => read(a, off + p, p)? as u64,
                                 _ => 0,
                             }
                         };
+                        if !sized && need > i64::MAX as u64 {
+                            return Some("constructing invalid value: encountered invalid reference metadata: slice is bigger than largest supported object".into());
+                        }
                         if add > target.bytes.len() as u64 || need > avail {
                             return Some("constructing invalid value: encountered a dangling reference (going beyond the bounds of its allocation)".into());
+                        }
+                        // Aligned for what it holds, as far as the block's alignment says.
+                        if target.align != 0 && sized && align > 1 {
+                            let eff = if add == 0 { target.align } else { target.align.min(1u64 << add.trailing_zeros()) };
+                            if eff < align {
+                                return Some("constructing invalid value: encountered an unaligned reference".into());
+                            }
                         }
                         if sized {
                             return self.check(*i, add, x, depth + 1);
                         }
-                        if let TyKind::Slice(e) = tcx.kind(x) {
-                            let n = read(a, off + p, p)? as u64;
-                            let stride = self.lcx.layout_of(e).ok()?.size;
-                            for k in 0..n.min(64) {
-                                if let Some(m) = self.check(*i, add.wrapping_add(k.wrapping_mul(stride)), e, depth + 1) {
-                                    return Some(m);
-                                }
-                            }
-                        }
-                        None
+                        let n = read(a, off + p, p)? as u64;
+                        self.check_unsized(*i, add, x, n, depth + 1)
                     }
                 }
             }
@@ -290,8 +292,66 @@ impl V<'_, '_, '_> {
         }
     }
 
+    /// What a struct ending in an unsized field ends in: a slice, `str`
+    /// or trait object (or `x` itself).
+    fn unsized_tail(&self, mut x: Ty) -> Ty {
+        let tcx = self.lcx.tcx;
+        for _ in 0..8 {
+            let TyKind::Adt(d, args) = tcx.kind(x) else { break };
+            let Some(adt) = tcx.adts.get(&d) else { break };
+            if adt.kind != AdtKind::Struct {
+                break;
+            }
+            let Some(f) = adt.variants[0].fields.last() else { break };
+            let params = tcx.all_params(d);
+            let args: Vec<Ty> = tcx.tys(args).into_iter().collect();
+            x = crate::ty::collect::subst(tcx, f.ty, &params, &args);
+        }
+        x
+    }
+
+    /// The contents of an unsized value `n` long (of its tail) at `off` of
+    /// allocation `al`.
+    fn check_unsized(&self, al: usize, off: u64, x: Ty, n: u64, depth: u32) -> Option<String> {
+        let tcx = self.lcx.tcx;
+        let a = self.img.allocs.get(al)?;
+        match tcx.kind(x) {
+            TyKind::Slice(e) => {
+                let stride = self.lcx.layout_of(e).ok()?.size;
+                for k in 0..n.min(64) {
+                    if let Some(m) = self.check(al, off.wrapping_add(k.wrapping_mul(stride)), e, depth) {
+                        return Some(m);
+                    }
+                }
+                None
+            }
+            TyKind::Str => (0..n.min(64)).any(|k| uninit(a, off + k, 1)).then(|| NOUNINIT.into()),
+            TyKind::Adt(d, args) => {
+                let adt = tcx.adts.get(&d)?;
+                if adt.kind != AdtKind::Struct {
+                    return None;
+                }
+                let l = self.lcx.layout_of(x).ok()?;
+                let params = tcx.all_params(d);
+                let args: Vec<Ty> = tcx.tys(args).into_iter().collect();
+                let fields = &adt.variants[0].fields;
+                for (j, f) in fields.iter().enumerate() {
+                    let t = crate::ty::collect::subst(tcx, f.ty, &params, &args);
+                    let at = off + l.offset(j);
+                    let m = if j + 1 == fields.len() { self.check_unsized(al, at, t, n, depth) } else { self.check(al, at, t, depth) };
+                    if m.is_some() {
+                        return m;
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
     /// The length or vtable half of a pointer to something unsized.
     fn meta(&self, a: &Alloc, off: u64, x: Ty) -> Option<String> {
+        let x = self.unsized_tail(x);
         let p = self.ptr();
         if uninit(a, off, p) {
             return Some(NOUNINIT.into());
@@ -300,6 +360,16 @@ impl V<'_, '_, '_> {
         match self.lcx.tcx.kind(x) {
             TyKind::Dyn(_) => match at {
                 None => Some("constructing invalid value: encountered something that is not a vtable pointer, but expected a vtable pointer".into()),
+                // A block of the image that is not one of the compiler's vtables.
+                Some((_, Ref::Alloc(i), add)) => {
+                    let vt = self.img.allocs.get(*i)?;
+                    let add = *add as u64;
+                    let bad = || Some("constructing invalid value: encountered a pointer that is not a vtable pointer, but expected a vtable pointer".to_string());
+                    if (vt.bytes.len() as u64) < add + 3 * p {
+                        return bad();
+                    }
+                    None
+                }
                 _ => None,
             },
             TyKind::Slice(_) | TyKind::Str => at.map(|_| NOINT.into()),

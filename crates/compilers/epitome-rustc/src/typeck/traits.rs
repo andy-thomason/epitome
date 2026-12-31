@@ -203,7 +203,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
     }
 
     /// The predicates a `dyn` or `impl Trait` type `t` brings.
-    fn type_bounds(&self, t: Ty) -> Vec<Pred> {
+    pub(super) fn type_bounds(&self, t: Ty) -> Vec<Pred> {
         let tcx = self.tcx;
         let mut out = Vec::new();
         match tcx.kind(t) {
@@ -531,6 +531,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// as far as type checking cares): `Sized` and its kin, `Tuple` for
     /// tuples, auto traits, and `Copy`/`Clone` for closures and function
     /// items and pointers.
+    pub(super) fn is_builtin_marker_pub(&self, tr: DefId, t: Ty) -> bool {
+        self.is_builtin_marker(tr, t)
+    }
+
     fn is_builtin_marker(&self, tr: DefId, t: Ty) -> bool {
         let tcx = self.tcx;
         let is = |name: &str| tcx.lang.get(name) == Some(&tr);
@@ -667,7 +671,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
 
     /// What the closure `c`, written in this body, holds: of each variable
     /// it uses whole, the value, or a reference to it.
-    fn captured_types(&mut self, c: crate::ty::ClosureId) -> Vec<Ty> {
+    pub(super) fn captured_types(&mut self, c: crate::ty::ClosureId) -> Vec<Ty> {
         let captures = self.captures(c);
         captures
             .into_iter()
@@ -829,6 +833,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // implement the `AsyncFn` traits, with that future as what a call
         // gives (`async || {}`).
         if ["async_fn", "async_fn_mut", "async_fn_once"].iter().any(|l| tcx.lang.get(l) == Some(&tr)) {
+            if self.not_plainly_callable(t) {
+                return Select::No;
+            }
             let sig = match tcx.kind(t) {
                 TyKind::FnDef(d, l) => self.callable_sig(d, l),
                 TyKind::FnPtr(s) | TyKind::Closure(_, s, _) => {

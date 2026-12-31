@@ -219,6 +219,21 @@ pub(super) fn named(tcx: &TyCtxt, t: Ty, out: &mut Vec<(DefId, Vec<Ty>)>) {
     }
 }
 
+/// The type aliases an `impl Trait` in `t` stands for, with their arguments.
+fn alias_uses(tcx: &TyCtxt, env: &Env, t: Ty, out: &mut Vec<(DefId, Vec<Ty>)>) {
+    match tcx.kind(t) {
+        TyKind::Opaque(o, l) => {
+            let owner = tcx.opaque(o).owner;
+            if env.r.defs[owner.0 as usize].kind == DefKind::TypeAlias {
+                out.push((owner, tcx.tys(l).to_vec()));
+            }
+        }
+        TyKind::Ref(_, x) | TyKind::Ptr(_, x) | TyKind::Slice(x) | TyKind::Array(x, _) => alias_uses(tcx, env, x, out),
+        TyKind::Adt(_, l) | TyKind::Tuple(l) => tcx.tys(l).into_iter().for_each(|x| alias_uses(tcx, env, x, out)),
+        _ => {}
+    }
+}
+
 /// The `impl Trait` types in `t`.
 fn opaques_in(tcx: &TyCtxt, t: Ty, out: &mut Vec<crate::ty::OpaqueId>) {
     match tcx.kind(t) {
@@ -787,6 +802,17 @@ pub(super) fn check_items<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index
         let mut judge = |n: NodeId, t: Ty, must: bool| {
             let mut types = Vec::new();
             named(tcx, t, &mut types);
+            // `Alias<T>` of a `type Alias<T: Bound> = impl Trait`: its parameters' bounds hold of what it is given.
+            let mut aliased = Vec::new();
+            alias_uses(tcx, env, t, &mut aliased);
+            for (a, args) in aliased {
+                bounds_of(tcx, (k, f, n), d, a, &args, &mut bounds);
+                if matches!(def.kind, DefKind::Fn | DefKind::AssocFn) && ast.child(node, Kind::Block).is_some() {
+                    for (ty, tr, bargs) in bounds_at(tcx, a, &tcx.all_params(a), &args) {
+                        bounds.push(Bound { at: (k, f, n), owner: d, ty, tr, args: bargs, why: ErrorKind::TraitAlsoNotImplemented(1) });
+                    }
+                }
+            }
             for (a, args) in types {
                 bounds_of(tcx, (k, f, n), d, a, &args, &mut bounds);
             }

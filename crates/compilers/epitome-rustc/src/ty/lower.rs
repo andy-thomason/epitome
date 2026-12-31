@@ -151,7 +151,24 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                 let maybe_sized = kids.first().is_some_and(|&b| {
                     ast.children(b).iter().any(|&tb| ast.kind(tb) == Kind::TraitBound && ast.children(tb).first().is_some_and(|&o| ast.kind(o) == Kind::Op && ast.token(o).0 == "?"))
                 });
-                let id = self.tcx.new_opaque(OpaqueDef { owner: self.owner, bounds, neg_bounds, maybe_sized });
+                let mut const_bounds = Vec::new();
+                if let Some(&b) = kids.first() {
+                    for &tb in self.ast().children(b).to_vec().iter() {
+                        let ast = self.ast();
+                        if ast.kind(tb) != Kind::TraitBound {
+                            continue;
+                        }
+                        let always = ast.children(tb).iter().any(|&c| ast.kind(c) == Kind::Keyword && ast.text_is(c, "const"));
+                        let maybe = ast.children(tb).iter().any(|&c| ast.kind(c) == Kind::Keyword && (ast.text_is(c, "[const]") || ast.text_is(c, "~const")));
+                        if (always || maybe)
+                            && let Some(path) = ast.child(tb, Kind::Path)
+                            && let Some(t) = self.trait_ref(path)
+                        {
+                            const_bounds.push((t.def, always));
+                        }
+                    }
+                }
+                let id = self.tcx.new_opaque(OpaqueDef { owner: self.owner, bounds, neg_bounds, maybe_sized, const_bounds });
                 self.tcx.mk(TyKind::Opaque(id, self.tcx.identity_args(self.owner)))
             }
             Kind::DynTraitType => {

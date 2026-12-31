@@ -368,11 +368,29 @@ impl FnCtxt<'_, '_> {
                 }
             }
         }
+        // An opaque type has what its bounds say (and what blanket impls give): `impl Debug: FromIterator<_>` is not so.
+        {
+            let rt = self.infer.resolve(t);
+            if let TyKind::Opaque(..) = self.tcx.kind(rt)
+                && !self.tcx.has_infer(rt)
+                && !auto
+                && !self.is_builtin_marker_pub(tr, rt)
+                && self.located.is_empty()
+                && !self.assumed(rt, tr, args)
+                && !self.type_bounds(rt).iter().any(|p| matches!(p, Pred::Trait(_, b) if b.def == tr))
+                && self.tcx.lang.get("sized") != Some(&tr)
+                && !self.tcx.impls.iter().any(|i| {
+                    i.trait_ref.as_ref().is_some_and(|x| x.def == tr) && !i.negative && matches!(self.tcx.kind(i.self_ty), TyKind::Param(_) | TyKind::Opaque(..) | TyKind::Projection(..))
+                })
+            {
+                return Some((rt, args.to_vec()));
+            }
+        }
         // An `unsafe fn` (or one of another ABI) is no `Fn*`, whatever its generic arguments are yet.
         {
             let rt = self.infer.resolve(t);
             if matches!(self.tcx.kind(rt), TyKind::FnDef(..))
-                && ["fn", "fn_mut", "fn_once"].iter().any(|l| self.tcx.lang.get(l) == Some(&tr))
+                && ["fn", "fn_mut", "fn_once", "async_fn", "async_fn_mut", "async_fn_once"].iter().any(|l| self.tcx.lang.get(l) == Some(&tr))
                 && self.not_plainly_callable(rt)
                 && !self.tcx.has_error(rt)
             {

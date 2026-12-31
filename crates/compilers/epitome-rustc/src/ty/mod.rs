@@ -338,6 +338,8 @@ pub struct OpaqueDef {
     pub neg_bounds: Vec<DefId>,
     /// `impl Trait + ?Sized`.
     pub maybe_sized: bool,
+    /// The bounds written `const Trait` (true) or `[const] Trait` (false).
+    pub const_bounds: Vec<(DefId, bool)>,
 }
 
 /// The types and signatures of a session's crates.

@@ -142,14 +142,104 @@ impl FnCtxt<'_, '_> {
             }
             return true;
         }
+        // `Destruct`: what is dropped must be dropped by `const` impls.
+        if tcx.lang.get("destruct") == Some(&tr) && depth < 6 {
+            return self.destructs(t, context, depth);
+        }
+        // An opaque type holds a `const` bound only where it is written.
+        if let TyKind::Opaque(o, _) = tcx.kind(t) {
+            let def = tcx.opaque(o);
+            if def.const_bounds.is_empty() {
+                // (Not told: taken to.)
+                return def.bounds.iter().all(|b| !self.includes(b.def, tr, 0)) || context.is_none();
+            }
+            return def.const_bounds.iter().any(|&(b, always)| self.includes(b, tr, 0) && (always || context == Some(Context::Maybe)));
+        }
         let s = self.probe();
         let full = self.full_trait_args(tr, t, targs.to_vec());
         let found = self.select(t, tr, &full, 0);
-        self.rollback(s);
-        match found {
-            Select::Yes(Source::Impl(i, _)) => self.keyword_of(tcx.impls[i].def, &["const"]),
+        let ok = match found {
+            Select::Yes(Source::Impl(i, iargs)) => {
+                let def = tcx.impls[i].def;
+                if !self.keyword_of(def, &["const"]) {
+                    false
+                } else if true {
+                    true
+                } else {
+                    // (And its own `[const]` bounds hold of what it was given.)
+                    let params = tcx.all_params(def);
+                    let iargs: Vec<Ty> = iargs.iter().map(|&a| self.infer.resolve(a)).collect();
+                    self.const_bounds(def).into_iter().all(|(name, bound, always)| {
+                        let j = params.iter().position(|p| tcx.params[p.0 as usize].name == name);
+                        let Some(&a) = j.and_then(|j| iargs.get(j)) else { return true };
+                        let context = if always { Some(Context::Always) } else { context };
+                        tcx.has_infer(a) || self.const_holds(a, bound, &[], context, depth + 1)
+                    })
+                }
+            }
             _ => true,
+        };
+        self.rollback(s);
+        ok
+    }
+
+    /// Whether dropping a `t` is done by `const` impls only.
+    fn destructs(&mut self, t: Ty, context: Option<Context>, depth: u32) -> bool {
+        let tcx = self.tcx;
+        let t = self.infer.resolve(t);
+        if tcx.has_infer(t) || tcx.has_error(t) {
+            return true;
         }
+        let Some(drop) = tcx.lang.get("drop").copied() else { return true };
+        let parts: Vec<Ty> = match tcx.kind(t) {
+            TyKind::Adt(d, l) => {
+                let args = tcx.tys(l);
+                // Its own `Drop` impl.
+                let mut impls = Vec::new();
+                if let Some(ti) = self.index.trait_impls.get(&drop) {
+                    for &i in ti.all.iter() {
+                        let s = self.probe();
+                        let m = self.impl_matches(i, t, &[], 1);
+                        let m = m.map(|a| a.iter().map(|&x| self.infer.resolve(x)).collect::<Vec<_>>());
+                        self.rollback(s);
+                        if let Some(a) = m {
+                            impls.push((i, a));
+                        }
+                    }
+                }
+                for (i, iargs) in impls {
+                    let def = tcx.impls[i].def;
+                    if !self.keyword_of(def, &["const"]) {
+                        return false;
+                    }
+                    let params = tcx.all_params(def);
+                    for (name, bound, always) in self.const_bounds(def) {
+                        let j = params.iter().position(|p| tcx.params[p.0 as usize].name == name);
+                        let Some(&a) = j.and_then(|j| iargs.get(j)) else { continue };
+                        let ctx = if always { Some(Context::Always) } else { context };
+                        if !tcx.has_infer(a) && !self.const_holds(a, bound, &[], ctx, depth + 1) {
+                            return false;
+                        }
+                    }
+                }
+                // Its fields.
+                match tcx.adts.get(&d) {
+                    Some(adt) => {
+                        let params = tcx.all_params(d);
+                        adt.variants.iter().flat_map(|v| v.fields.iter()).map(|f| crate::ty::collect::subst(tcx, f.ty, &params, &args)).collect()
+                    }
+                    None => Vec::new(),
+                }
+            }
+            TyKind::Tuple(l) => tcx.tys(l).to_vec(),
+            TyKind::Array(x, _) | TyKind::Slice(x) => vec![x],
+            TyKind::Closure(c, _, _) if self.closures.contains(&c) => self.captured_types(c),
+            _ => Vec::new(),
+        };
+        parts.into_iter().all(|p| {
+            let p = self.normalize(p, 1);
+            self.destructs(p, context, depth + 1)
+        })
     }
 
     /// Whether an `impl<A> tr for A` is `const`, matches `t`, and has its

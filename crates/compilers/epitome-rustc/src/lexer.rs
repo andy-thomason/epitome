@@ -253,6 +253,40 @@ fn lex_from<'a>(mut lexer: Lexer<'a>) -> Result<Vec<Token<'a>>, Error<'a>> {
     }
 }
 
+/// The frontmatter of `src` (the byte range from its first fence to the end
+/// of its closing line), looking from `from` (after any shebang).
+pub fn frontmatter_span(src: &str, from: usize) -> Option<(usize, usize)> {
+    let mut at = from;
+    let mut lines = src[at..].split_inclusive('\n');
+    let fence = loop {
+        let line = lines.next()?;
+        if line.trim().is_empty() {
+            at += line.len();
+            continue;
+        }
+        let dashes = line.len() - line.trim_start_matches('-').len();
+        if dashes < 3 {
+            return None;
+        }
+        break &line[..dashes];
+    };
+    let mut end = at;
+    for (i, line) in src[at..].split_inclusive('\n').enumerate() {
+        end += line.len();
+        if i > 0 && line.trim_end() == fence {
+            return Some((at, end));
+        }
+    }
+    None
+}
+
+/// The frontmatter of a whole file, after any shebang.
+pub fn file_frontmatter(src: &str) -> Option<(usize, usize)> {
+    let mut lexer = Lexer { src, pos: 0, prev: [Token(""), Token("")] };
+    lexer.skip_shebang();
+    frontmatter_span(src, lexer.pos)
+}
+
 /// Reads tokens from `src`, one at a time.
 pub struct Lexer<'a> {
     src: &'a str,
@@ -300,27 +334,8 @@ impl<'a> Lexer<'a> {
     /// of the same fence (trailing white space allowed). Without the
     /// closing fence nothing is skipped, and the dashes are tokens.
     fn skip_frontmatter(&mut self) {
-        let mut at = self.pos;
-        let mut lines = self.src[at..].split_inclusive('\n');
-        let fence = loop {
-            let Some(line) = lines.next() else { return };
-            if line.trim().is_empty() {
-                at += line.len();
-                continue;
-            }
-            let dashes = line.len() - line.trim_start_matches('-').len();
-            if dashes < 3 {
-                return;
-            }
-            break &line[..dashes];
-        };
-        let mut end = at;
-        for (i, line) in self.src[at..].split_inclusive('\n').enumerate() {
-            end += line.len();
-            if i > 0 && line.trim_end() == fence {
-                self.pos = end;
-                return;
-            }
+        if let Some((_, end)) = frontmatter_span(self.src, self.pos) {
+            self.pos = end;
         }
     }
 

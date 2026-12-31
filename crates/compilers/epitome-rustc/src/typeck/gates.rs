@@ -3,6 +3,8 @@
 
 use super::TypeckResults;
 use crate::ast::{Ast, Kind, NodeId};
+use crate::lexer::Token;
+use crate::parse::{Fragment, parse_fragment};
 use crate::borrowck::Diagnostic;
 use crate::error::ErrorKind;
 use crate::hash::{FastMap, FastSet};
@@ -258,7 +260,7 @@ fn syntax(ast: &Ast, n: NodeId, parent: Kind, constant: bool, need: &mut Vec<&'s
 }
 
 /// Reports what `syntax` finds under `n`.
-fn forms(session: &Session, ast: &Ast, k: u32, n: NodeId, parent: Kind, constant: bool, enabled: &FastSet<&str>, out: &mut Vec<Diagnostic>) {
+fn forms(session: &Session, ast: &Ast, k: u32, n: NodeId, parent: Kind, constant: bool, enabled: &FastSet<&str>, edition: crate::lexer::Edition, depth: u32, out: &mut Vec<Diagnostic>) {
     let kind = ast.kind(n);
     if matches!(kind, Kind::MacroRules | Kind::TokenTree) {
         return;
@@ -285,7 +287,26 @@ fn forms(session: &Session, ast: &Ast, k: u32, n: NodeId, parent: Kind, constant
     }
     let constant = matches!(kind, Kind::Const | Kind::Static) || constant && kind != Kind::Fn;
     for &c in ast.children(n) {
-        forms(session, ast, k, c, kind, constant, enabled, out);
+        forms(session, ast, k, c, kind, constant, enabled, edition, depth, out);
+    }
+    // The arguments of a macro are parsed (as items, a type or an expression)
+    // whatever the macro does with them, so what they use is gated too:
+    // `discard! { const C<T>: () = (); }`.
+    if matches!(kind, Kind::MacroCall) && depth < 4 && let Some(tt) = ast.child(n, Kind::TokenTree) {
+        let all = ast.tokens_of(tt);
+        // (Not text that is no syntax of Rust: `#(#items)*`, a repetition of
+        // a quoting macro.)
+        let quoting = all.windows(2).any(|w| w[0].0 == "#" && !matches!(w[1].0, "[" | "!"));
+        if all.len() > 2 && !quoting {
+            let toks = &all[1..all.len() - 1];
+            let eof = Token(&all[all.len() - 1].0[..0]);
+            for what in [Fragment::Items, Fragment::Type, Fragment::Expr] {
+                if let Ok(frag) = parse_fragment(toks.to_vec(), eof, edition, what) {
+                    forms(session, &frag, k, frag.root, Kind::Mod, false, enabled, edition, depth + 1, out);
+                    break;
+                }
+            }
+        }
     }
 }
 
@@ -363,6 +384,31 @@ impl Walk<'_, '_> {
         }
     }
 
+    /// Whether the type `t` (through the aliases written in this crate) is a
+    /// reference, a slice or `str`.
+    fn unsized_param_type(&self, ast: &Ast, t: NodeId, depth: u32) -> bool {
+        match ast.kind(t) {
+            Kind::RefType | Kind::SliceType => true,
+            Kind::PathType if depth < 6 => {
+                let Some(p) = ast.child(t, Kind::Path) else { return false };
+                if ast.text(p) == "str" {
+                    return true;
+                }
+                match self.r.res_of(self.k as usize, self.f as usize, p) {
+                    Some(&Res::Def(d)) if self.r.defs[d.0 as usize].kind == DefKind::TypeAlias && self.r.defs[d.0 as usize].krate == self.k => {
+                        let def = &self.r.defs[d.0 as usize];
+                        if def.file != self.f {
+                            return false;
+                        }
+                        ast.children(def.node).iter().copied().find(|&c| crate::lower::is_type(ast.kind(c))).is_some_and(|a| self.unsized_param_type(ast, a, depth + 1))
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
     fn walk(&mut self, n: NodeId, parent: Kind) {
         let own = own_unstable(&self.crates[self.k as usize].files[self.f as usize].ast, n);
         let pushed = own.is_some();
@@ -399,6 +445,17 @@ impl Walk<'_, '_> {
         if kind == Kind::AttrExpr && matches!(parent, Kind::ArrayType | Kind::MatchArm | Kind::LetStmt) && ast.is_original(n) && !self.enabled.contains("stmt_expr_attributes") {
             let d = self.session.diagnostic_at(ast, n, self.k, ErrorKind::Unstable);
             self.out.push(d);
+        }
+        // A const parameter of a type that is a reference, slice or `str`
+        // (as `adt_const_params` allows) needs `unsized_const_params`.
+        if kind == Kind::ConstParam
+            && ast.is_original(n)
+            && self.enabled.contains("adt_const_params")
+            && !self.enabled.contains("unsized_const_params")
+            && let Some(t) = ast.children(n).iter().copied().find(|&c| crate::lower::is_type(ast.kind(c)))
+            && self.unsized_param_type(ast, t, 0)
+        {
+            self.out.push(self.session.diagnostic_at(ast, t, self.k, ErrorKind::Unstable));
         }
         // `macro_rules!` with `attr` or `derive` rules.
         if kind == Kind::MacroRules && ast.is_original(n) {
@@ -440,7 +497,9 @@ impl Walk<'_, '_> {
             Kind::Attribute | Kind::InnerAttribute => {
                 if let Some(path) = ast.child(n, Kind::Path) {
                     let name = ast.text(path);
-                    if (name.starts_with("rustc_") && name != "rustc_on_unimplemented" || name == "rustc_on_unimplemented") && !(self.enabled.contains("staged_api") && matches!(name.as_str(), "rustc_const_stable" | "rustc_const_unstable" | "rustc_allowed_through_unstable_modules" | "rustc_default_body_unstable" | "rustc_promotable")) {
+                    if name == "rustc_splat" {
+                        want("splat");
+                    } else if (name.starts_with("rustc_") && name != "rustc_on_unimplemented" || name == "rustc_on_unimplemented") && !(self.enabled.contains("staged_api") && matches!(name.as_str(), "rustc_const_stable" | "rustc_const_unstable" | "rustc_allowed_through_unstable_modules" | "rustc_default_body_unstable" | "rustc_promotable")) {
                         want("rustc_attrs");
                     }
                     if let Some(&(_, f)) = ATTRIBUTES.iter().find(|a| a.0 == name) {
@@ -645,6 +704,12 @@ impl Session {
                     }
                 }
             }
+            // (A feature the library says another one implies: `implied_by`.)
+            for (feature, implied) in [("unsized_const_params", "const_param_ty_trait"), ("adt_const_params", "min_adt_const_params")] {
+                if enabled.contains(feature) {
+                    enabled.insert(implied);
+                }
+            }
             // (The library's own crates play by other rules.)
             if enabled.contains("staged_api") && matches!(crates[k as usize].name.as_str(), "core" | "alloc" | "std" | "proc_macro" | "test" | "panic_unwind" | "panic_abort" | "unwind") {
                 continue;
@@ -656,7 +721,7 @@ impl Session {
             }
             for file in crates[k as usize].files.iter().filter(|_| !enabled.contains("staged_api")) {
                 if let Ok(written) = crate::parse::parse_str(&file.source.text, crates[k as usize].edition) {
-                    forms(self, &written, k, written.root, Kind::Mod, false, &enabled, &mut out);
+                    forms(self, &written, k, written.root, Kind::Mod, false, &enabled, crates[k as usize].edition, 0, &mut out);
                 }
             }
             // Conditions on names only a feature allows: `cfg!(x)`, `#[cfg(x)]`
@@ -724,6 +789,17 @@ impl Session {
                     };
                     if !enabled.contains(feature)
                         && let Some(at) = self.sources.find(at).map(|s| s.locate(at))
+                    {
+                        let kind = ErrorKind::Unstable;
+                        out.push(Diagnostic { krate: k, file: at.name, line: at.line, col: at.col, code: kind.code().expect("a diagnostic has a code"), kind });
+                    }
+                }
+            }
+            // Frontmatter (`---cargo`) is skipped by the lexer; it is a gate.
+            if !enabled.contains("frontmatter") && !enabled.contains("staged_api") {
+                for file in &crates[k as usize].files {
+                    if let Some((a, b)) = crate::lexer::file_frontmatter(&file.source.text)
+                        && let Some(at) = self.sources.find(&file.source.text[a..b]).map(|s| s.locate(&file.source.text[a..b]))
                     {
                         let kind = ErrorKind::Unstable;
                         out.push(Diagnostic { krate: k, file: at.name, line: at.line, col: at.col, code: kind.code().expect("a diagnostic has a code"), kind });

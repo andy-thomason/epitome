@@ -100,6 +100,44 @@ impl FnCtxt<'_, '_> {
         for (ty, tr, args) in bounds_at(self.tcx, d, &self.tcx.all_params(d), args) {
             self.require(at, ty, tr, args);
         }
+        if let Some(neg) = self.tcx.neg_predicates.get(&d) {
+            let (params, args) = (self.tcx.all_params(d), args);
+            if params.len() == args.len() {
+                for &(t, tr) in neg {
+                    self.neg_needed.push((at, subst(self.tcx, t, &params, args), tr));
+                }
+            }
+        }
+    }
+
+    /// E0277: `T: !Trait` needs a negative impl, or the same bound in scope
+    /// (`!Sized` also holds of what is unsized).
+    pub(super) fn check_negative(&mut self) {
+        let tcx = self.tcx;
+        for (at, ty, tr) in std::mem::take(&mut self.neg_needed) {
+            let ty = self.norm(ty);
+            let ty = self.infer.resolve(ty);
+            if tcx.has_infer(ty) || tcx.has_error(ty) {
+                continue;
+            }
+            let mut d = Some(self.owner);
+            let mut in_scope = false;
+            while let Some(x) = d {
+                in_scope |= tcx.neg_predicates.get(&x).is_some_and(|v| v.iter().any(|&(t, r)| t == ty && r == tr));
+                d = tcx.generics[x.0 as usize].parent;
+            }
+            let holds = in_scope
+                || (tcx.lang.get("sized") == Some(&tr) && matches!(tcx.kind(ty), TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(_)))
+                || self.index.negative_impls.get(&tr).cloned().unwrap_or_default().into_iter().any(|i| {
+                    let s = self.probe();
+                    let m = self.can_use(tcx.impls[i].def) && self.impl_matches(i, ty, &[], 1).is_some();
+                    self.rollback(s);
+                    m
+                });
+            if !holds {
+                self.located.push((at, ErrorKind::TraitNotImplemented));
+            }
+        }
     }
 
     /// Before numbers fall back: a bound only one impl fits says what
@@ -163,7 +201,17 @@ impl FnCtxt<'_, '_> {
         for r in std::mem::take(&mut self.needed) {
             // (Compared as they simplify: `<T as X>::U: Clone` may be
             // `str: Clone`.)
-            let Some((ty, args)) = self.unmet_bound(r.ty, r.tr, &r.args) else { continue };
+            let Some((ty, args)) = self.unmet_bound(r.ty, r.tr, &r.args) else {
+                // An `impl Trait` has an auto trait if what it hides does: judged
+                // once the bodies that define it are done.
+                if self.tcx.traits.get(&r.tr).is_some_and(|x| x.is_auto) && r.why == ErrorKind::TraitNotImplemented {
+                    let t = self.infer.resolve(r.ty);
+                    if !self.tcx.has_infer(t) && super::check::has_opaque(self.tcx, t) {
+                        self.deferred_auto.push((r.at, t, r.tr));
+                    }
+                }
+                continue;
+            };
             if !failed.iter().any(|f| (f.0, f.1, f.2, &f.3, &f.4) == (r.at, ty, r.tr, &args, &r.why)) {
                 failed.push((r.at, ty, r.tr, args, r.why));
             }
@@ -193,6 +241,47 @@ impl FnCtxt<'_, '_> {
             {
                 failed.push((at, ty, tr, args, ErrorKind::TraitNotImplemented));
             }
+        }
+        // What the body that defines a type alias's `impl Trait` hides is well formed only if the
+        // bounds it relies on (the function's, for a closure) are the alias's own.
+        for (at, v, alias, aargs) in std::mem::take(&mut self.alias_wf) {
+            let tcx = self.tcx;
+            let hv = self.infer.resolve(v);
+            let wanted: Vec<(Ty, DefId, Vec<Ty>)> = match tcx.kind(hv) {
+                TyKind::Closure(..) | TyKind::AsyncBlock(..) => {
+                    let mut w = bounds_at(tcx, self.owner, &tcx.all_params(self.owner), &tcx.tys(tcx.identity_args(self.owner)).to_vec());
+                    if let Some(p) = tcx.generics[self.owner.0 as usize].parent {
+                        w.extend(bounds_at(tcx, p, &tcx.all_params(p), &tcx.tys(tcx.identity_args(p)).to_vec()));
+                    }
+                    w
+                }
+                TyKind::Adt(d, l) => bounds_at(tcx, d, &tcx.all_params(d), &tcx.tys(l).to_vec()),
+                TyKind::FnDef(d, l) => bounds_at(tcx, d, &tcx.all_params(d), &tcx.tys(l).to_vec()),
+                _ => continue,
+            };
+            let params = tcx.all_params(alias);
+            let mut env = Vec::new();
+            if params.len() == aargs.len() {
+                for p in tcx.predicates[alias.0 as usize].clone() {
+                    if let crate::ty::Pred::Trait(t, r) = p {
+                        let t = crate::ty::collect::subst(tcx, t, &params, &aargs);
+                        let r = super::traits::subst_trait_ref(tcx, &r, &params, &aargs);
+                        self.elaborate(t, &r, &mut env);
+                    }
+                }
+            }
+            let saved = std::mem::replace(&mut self.env_preds, env);
+            for (ty, tr, targs) in wanted {
+                if !ty_has_param(tcx, ty) {
+                    continue;
+                }
+                if let Some((ty, args)) = self.unmet_bound(ty, tr, &targs)
+                    && !failed.iter().any(|f| (f.0, f.1, f.2, &f.3) == (at, ty, tr, &args))
+                {
+                    failed.push((at, ty, tr, args, ErrorKind::TraitNotImplemented));
+                }
+            }
+            self.env_preds = saved;
         }
         let mut said: FastMap<NodeId, u32> = FastMap::default();
         for (at, ty, tr, _, why) in &failed {
@@ -251,6 +340,7 @@ impl FnCtxt<'_, '_> {
                     TyKind::Adt(d, _) => Some((0, d.0)),
                     TyKind::Slice(_) => Some((4, 0)),
                     TyKind::Array(..) => Some((5, 0)),
+                    TyKind::Closure(..) => Some((12, 0)),
                     _ => None,
                 })
             {
@@ -268,6 +358,7 @@ impl FnCtxt<'_, '_> {
                         TyKind::Int(_) => (9, 0),
                         TyKind::Uint(_) => (10, 0),
                         TyKind::Float(_) => (11, 0),
+                        TyKind::Closure(..) => (12, 0),
                         _ => return None,
                     })
                 };
@@ -426,5 +517,15 @@ impl FnCtxt<'_, '_> {
             TyKind::Infer(_) | TyKind::Error => false,
             _ => true,
         }
+    }
+}
+
+/// Whether a type is, or holds, a generic parameter (only those are met from a where clause).
+fn ty_has_param(tcx: &TyCtxt, t: Ty) -> bool {
+    match tcx.kind(t) {
+        TyKind::Param(_) => true,
+        TyKind::Tuple(l) | TyKind::Adt(_, l) | TyKind::Projection(_, l) => tcx.tys(l).into_iter().any(|x| ty_has_param(tcx, x)),
+        TyKind::Ref(_, x) | TyKind::Ptr(_, x) | TyKind::Slice(x) | TyKind::Array(x, _) => ty_has_param(tcx, x),
+        _ => false,
     }
 }

@@ -146,7 +146,8 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
             Kind::ImplTraitType if let Some(&p) = self.tcx.param_at.get(&(self.k, self.file, n)) => self.tcx.mk(TyKind::Param(p)),
             Kind::ImplTraitType => {
                 let bounds = kids.first().map(|&b| self.bounds(b)).unwrap_or_default();
-                let id = self.tcx.new_opaque(OpaqueDef { owner: self.owner, bounds });
+                let neg_bounds = kids.first().map(|&b| self.neg_bounds(b).into_iter().map(|t| t.def).collect()).unwrap_or_default();
+                let id = self.tcx.new_opaque(OpaqueDef { owner: self.owner, bounds, neg_bounds });
                 self.tcx.mk(TyKind::Opaque(id, self.tcx.identity_args(self.owner)))
             }
             Kind::DynTraitType => {
@@ -188,6 +189,29 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
         }
     }
 
+    /// Whether `e` is `<P as Trait>::NAME` for a primitive `P` that no impl
+    /// of the (local) trait could cover.
+    fn unimplemented_qualified(&mut self, e: NodeId) -> bool {
+        let ast = self.ast();
+        let Some(path) = ast.children(e).first().copied().filter(|&p| ast.kind(p) == Kind::Path) else { return false };
+        let Some(q) = ast.child(path, Kind::QSelf) else { return false };
+        let qk = ast.children(q).to_vec();
+        let Some(&tr) = qk.get(1) else { return false };
+        let Some(&tp) = ast.children(tr).first() else { return false };
+        let self_ty = self.ty(qk[0]);
+        if !matches!(self.tcx.kind(self_ty), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Bool | TyKind::Char | TyKind::Float(_) | TyKind::Str) {
+            return false;
+        }
+        let Some(t) = self.trait_ref(tp) else { return false };
+        let tcx = self.tcx;
+        self.env.r.defs[t.def.0 as usize].kind == DefKind::Trait
+            && tcx.impls.iter().all(|i| {
+                i.trait_ref.as_ref().is_none_or(|r| r.def != t.def)
+                    || !matches!(tcx.kind(i.self_ty), TyKind::Param(_) | TyKind::Projection(..) | TyKind::Opaque(..) | TyKind::Error)
+                        && i.self_ty != self_ty
+            })
+    }
+
     /// A constant in a type: an array length.
     pub fn konst(&mut self, e: NodeId) -> super::ConstId {
         let ast = self.ast();
@@ -212,6 +236,9 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                 // (A float is no length.)
                 v.filter(|_| !t.contains('.')).map_or(Const::Expr(self.k, self.file, e), Const::Value)
             }
+            // `<i32 as Foo>::ID` where nothing could implement `Foo` for
+            // `i32`: no constant, and no more errors from what uses it.
+            Kind::PathExpr if self.unimplemented_qualified(e) => Const::Error,
             Kind::PathExpr => match ast.children(e).first().and_then(|&p| self.res(p)) {
                 Some(Res::Generic(n)) => match self.tcx.param_at.get(&(self.k, self.file, *n)) {
                     Some(&p) => Const::Param(p),
@@ -933,6 +960,22 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
         out
     }
 
+    /// The negative bounds (`!Copy`) in a `Bounds` node.
+    pub fn neg_bounds(&mut self, b: NodeId) -> Vec<TraitRef> {
+        let ast = self.ast();
+        let mut out = Vec::new();
+        for &tb in ast.children(b) {
+            if ast.kind(tb) == Kind::TraitBound
+                && ast.children(tb).iter().any(|&c| ast.kind(c) == Kind::Op && ast.token(c).0 == "!")
+                && let Some(path) = ast.child(tb, Kind::Path)
+                && let Some(t) = self.trait_ref(path)
+            {
+                out.push(t);
+            }
+        }
+        out
+    }
+
     /// The trait bounds in a `Bounds` node (lifetimes, `?Sized` and
     /// `use<..>` are not kept).
     pub fn bounds(&mut self, b: NodeId) -> Vec<TraitRef> {
@@ -942,7 +985,7 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
             if ast.kind(tb) != Kind::TraitBound {
                 continue;
             }
-            if ast.children(tb).iter().any(|&c| ast.kind(c) == Kind::Op && ast.token(c).0 == "?") {
+            if ast.children(tb).iter().any(|&c| ast.kind(c) == Kind::Op && matches!(ast.token(c).0, "?" | "!")) {
                 continue;
             }
             let Some(path) = ast.child(tb, Kind::Path) else { continue };

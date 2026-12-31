@@ -222,6 +222,9 @@ pub struct Resolver<'s> {
     /// The text of every macro body (`macro_rules!` and macro 2.0), sorted:
     /// a token's syntax context for local variables is the body it is in.
     pub macro_bodies: Vec<(usize, usize)>,
+    /// Names defined twice in a module, as an opaque macro's item and a
+    /// call's of the same name are: they cannot be told apart by name.
+    pub dup_names: crate::hash::FastSet<(ModId, &'s str, Ns)>,
     /// The bodies of opaque macros 2.0 (`macro m`, not marked transparent
     /// or semi-opaque), sorted: their generic parameters are hygienic
     /// too, not just their locals.
@@ -409,7 +412,20 @@ impl<'s> Resolver<'s> {
 
     fn lookup_in(&self, m: ModId, name: &str, ns: Ns, from: ModId, seen: &mut Vec<ModId>) -> Option<Res> {
         let module = &self.modules[m.0 as usize];
-        if let Some(b) = module.names.get(&(name, ns)) {
+        if let Some((key, b)) = module.names.get_key_value(&(name, ns)) {
+            // An item an opaque macro 2.0 defines, by a name written in its
+            // body, is not seen by names written outside any macro (the
+            // call's arguments, the code around it).
+            if ns != Ns::Macro
+                && !self.opaque_bodies.is_empty()
+                && self.in_opaque_body(key.0)
+                && self.ctx_of(name) == 0
+                && !self.dup_names.contains(&(m, key.0, ns))
+                // (A module of the same name may be one of the call's own.)
+                && !matches!(&b.res, Res::Def(d) if self.defs[d.0 as usize].kind == DefKind::Mod)
+            {
+                return None;
+            }
             // A name of its own shadows its globs' even where it cannot be
             // seen (a private `use` hiding a glob re-export's name).
             return self.visible(b.vis, from).then(|| b.res.clone());

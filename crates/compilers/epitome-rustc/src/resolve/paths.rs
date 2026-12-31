@@ -41,6 +41,7 @@ pub(super) fn resolve_paths<'s>(session: &Session, r: &mut Resolver<'s>, crates:
             module: rr.file_modules[k][i],
             ribs: Vec::new(),
             out: vec![None; f.ast.nodes.len()],
+            fallback: false,
         };
         w.walk(f.ast.root);
         out.lock().unwrap().push((k, i, w.out));
@@ -70,6 +71,9 @@ struct Walker<'w, 's> {
     /// What each path (or identifier pattern naming a constant) resolved
     /// to, by node; `None` for a path that did not resolve.
     out: Vec<Option<Res>>,
+    /// Resolving a macro 2.0's path where it was called, after not finding
+    /// it where the macro is: the call site's prelude is not the macro's.
+    fallback: bool,
 }
 
 /// One segment of a path: its name.
@@ -163,6 +167,7 @@ impl<'w, 's> Walker<'w, 's> {
             return Some(Res::Def(r.modules[root.0 as usize].def.unwrap()));
         }
         if let Some(p) = r.preludes[self.krate as usize]
+            && !self.fallback
             && !r.without_prelude(self.module)
             && let Some(res) = r.lookup(p, name, ns, self.module)
         {
@@ -286,7 +291,9 @@ impl<'w, 's> Walker<'w, 's> {
         // hygiene would see), where it was called.
         let saved = self.module;
         let mut res = None;
+        let mut tried = false;
         if let Some(m) = self.r.def_site_module(self.ast.token(path).0) {
+            tried = true;
             // (Its `crate` is the macro's crate.)
             let saved_krate = self.krate;
             self.module = m;
@@ -295,7 +302,9 @@ impl<'w, 's> Walker<'w, 's> {
             self.module = saved;
             self.krate = saved_krate;
         }
+        self.fallback = tried && res.is_none();
         let res = res.or_else(|| self.resolve_path(path, ns));
+        self.fallback = false;
         if let Some(res) = res {
             self.out[path.0 as usize] = Some(res);
         }
@@ -474,7 +483,15 @@ impl<'w, 's> Walker<'w, 's> {
                 Kind::Path => self.path(c, Ns::Value),
                 // `Tr::{a, b}`: each a function of `Tr`.
                 Kind::UseGroup => {
-                    let module = prefix.and_then(|p| self.out[p.0 as usize].clone()).and_then(|r| self.r.module_of_res(&r));
+                    // (`<T as Tr>::{..}`: the functions of `Tr`.)
+                    let traits = prefix
+                        .and_then(|p| self.ast.child(p, Kind::QSelf))
+                        .and_then(|q| self.ast.children(q).get(1).copied())
+                        .and_then(|t| self.ast.children(t).first().copied())
+                        .and_then(|tp| self.out[tp.0 as usize].clone());
+                    let module = traits
+                        .or_else(|| prefix.and_then(|p| self.out[p.0 as usize].clone()))
+                        .and_then(|r| self.r.module_of_res(&r));
                     for &t in self.ast.children(c) {
                         let Some(p) = self.ast.child(t, Kind::Path) else { continue };
                         let name = self.ast.children(p).iter().find_map(|&s| self.ast.child(s, Kind::Name));

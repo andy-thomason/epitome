@@ -81,6 +81,23 @@ impl<'s> Check<'_, 's> {
             if name.0 == "_" {
                 continue;
             }
+            // `#[eii(name)]` (or the item's name) defines a macro of that name.
+            if matches!(ast.kind(c), Kind::Fn | Kind::Static)
+                && let Some(a) = ast.children(c).iter().copied().find(|&a| ast.kind(a) == Kind::Attribute && {
+                    let t = ast.text(a);
+                    t.starts_with("#[eii(") || t.trim() == "#[eii]"
+                })
+            {
+                let t = ast.text(a).to_string();
+                let given = t.strip_prefix("#[eii(").map(|x| x.split(|ch: char| ch == ')' || ch == ',').next().unwrap_or("").trim());
+                let mac: &'s str = match given {
+                    Some(g) if !g.is_empty() && g.chars().all(|ch| ch.is_alphanumeric() || ch == '_') => Box::leak(g.to_string().into_boxed_str()),
+                    _ => name.0,
+                };
+                if !seen.insert(((mac, u32::MAX - 1), false)) {
+                    self.report(a, ErrorKind::DefinedTwice);
+                }
+            }
             for &value in namespaces {
                 if !seen.insert((name, value)) {
                     // (An item is said from its visibility on.)

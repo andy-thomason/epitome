@@ -104,7 +104,18 @@ pub(super) fn collect<'s>(crates: &[ParsedCrate<'s>], r: &Resolver<'s>) -> TyCtx
             _ => continue,
         };
         let Some(path) = path else { continue };
-        let Some(crate::resolve::Res::Def(target)) = r.res_of(at.0 as usize, at.1 as usize, path).cloned() else { continue };
+        let mut resolved = r.res_of(at.0 as usize, at.1 as usize, path).cloned();
+        // `<T as Trait>::f`: the trait's function of that name.
+        if let Some(q) = ast.child(path, Kind::QSelf)
+            && let Some(&tp) = ast.children(q).get(1)
+            && let Some(tpath) = ast.children(tp).first()
+            && let Some(crate::resolve::Res::Def(td)) = r.res_of(at.0 as usize, at.1 as usize, *tpath).cloned()
+            && let Some(tm) = r.defs[td.0 as usize].module
+            && let Some(name) = ast.children(path).iter().rev().find(|&&c| ast.kind(c) == Kind::Segment).and_then(|&sg| ast.child(sg, Kind::Name))
+        {
+            resolved = r.lookup(tm, ast.token(name).ident_name(), crate::resolve::Ns::Value, tm);
+        }
+        let Some(crate::resolve::Res::Def(target)) = resolved else { continue };
         if tcx.fn_sig[target.0 as usize].is_none() {
             continue;
         }

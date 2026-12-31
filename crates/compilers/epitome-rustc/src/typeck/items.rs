@@ -314,7 +314,17 @@ impl<'s> Check<'_, 's> {
                 let args = ast.children(g);
                 let lifetimes = args.iter().filter(|&&a| ast.kind(a) == Kind::Lifetime).count();
                 let others = args.iter().filter(|&&a| !matches!(ast.kind(a), Kind::Lifetime | Kind::AssocConstraint)).count();
-                ((lifetimes != 0 || assoc) && lifetimes != c.lifetimes && !deleg_trait, !deleg && (others > c.total || others < c.required && (in_type || others > 0)))
+                // (`Foo<N = 3>` for a `const N` of the trait: said to be a constraint only, E0229.)
+                let named = args.iter().any(|&a| {
+                    ast.kind(a) == Kind::AssocConstraint
+                        && ast.child(a, Kind::Name).is_some_and(|nm| {
+                            let (def, dast) = (&self.r.defs[d.0 as usize], self.ast_of(d));
+                            dast.child(def.node, Kind::Generics).is_some_and(|gg| {
+                                dast.children(gg).iter().any(|&p| dast.kind(p) == Kind::ConstParam && dast.child(p, Kind::Name).is_some_and(|pn| dast.text(pn) == ast.text(nm)))
+                            })
+                        })
+                });
+                ((lifetimes != 0 || assoc) && lifetimes != c.lifetimes && !deleg_trait, !deleg && (others > c.total || others < c.required && (in_type || others > 0) && !named))
             }
         };
         // A type where a constant is wanted, or the other way round (E0747).

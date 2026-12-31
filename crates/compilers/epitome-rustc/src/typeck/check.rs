@@ -1425,12 +1425,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             match tcx.const_of(c) {
                 Const::Bin(op, a, b) => {
                     if let (Const::Value(x), Const::Value(y)) = (tcx.const_of(a), tcx.const_of(b)) {
-                        return match op {
-                            b'+' => x.checked_add(y),
-                            b'-' => x.checked_sub(y),
-                            _ => x.checked_mul(y),
-                        }
-                        .is_none();
+                        return crate::ty::collect::bin_value(op, x, y).is_none();
                     }
                     overflows(tcx, a) || overflows(tcx, b)
                 }

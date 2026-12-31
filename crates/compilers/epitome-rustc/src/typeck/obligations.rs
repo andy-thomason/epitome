@@ -234,8 +234,12 @@ impl FnCtxt<'_, '_> {
                 }
                 continue;
             };
-            if !failed.iter().any(|f| (f.0, f.1, f.2, &f.3, &f.4) == (r.at, ty, r.tr, &args, &r.why)) {
-                failed.push((r.at, ty, r.tr, args, r.why));
+            // A trait with the one impl, which holds for other constants only
+            // (`Is<false>: True` of `impl True for Is<true>`): the
+            // constants are what is mismatched.
+            let why = if r.why == ErrorKind::TraitNotImplemented && only_constants_differ(self.tcx, self.infer.resolve(ty), r.tr) { ErrorKind::MismatchedTypes } else { r.why };
+            if !failed.iter().any(|f| (f.0, f.1, f.2, &f.3, &f.4) == (r.at, ty, r.tr, &args, &why)) {
+                failed.push((r.at, ty, r.tr, args, why));
             }
         }
         // A type alias's `impl Trait` is met from the alias's own where clauses only.
@@ -638,3 +642,38 @@ fn ty_has_param(tcx: &TyCtxt, t: Ty) -> bool {
         _ => false,
     }
 }
+
+/// Whether `ty: tr` has one impl, whose self type is `ty` but for
+/// constant arguments of other values.
+pub(super) fn only_constants_differ(tcx: &TyCtxt, ty: Ty, tr: DefId) -> bool {
+    fn value(tcx: &TyCtxt, c: crate::ty::ConstId) -> Option<u128> {
+        match tcx.const_of(c) {
+            Const::Value(v) => Some(v),
+            Const::Unev(i, _) => value(tcx, i),
+            _ => None,
+        }
+    }
+    let TyKind::Adt(d, l) = tcx.kind(ty) else { return false };
+    let mut impls = tcx.impls.iter().filter(|i| i.trait_ref.as_ref().is_some_and(|x| x.def == tr));
+    let (Some(i), None) = (impls.next(), impls.next()) else { return false };
+    if i.negative {
+        return false;
+    }
+    let TyKind::Adt(d2, l2) = tcx.kind(i.self_ty) else { return false };
+    if d != d2 {
+        return false;
+    }
+    let (xs, ys) = (tcx.tys(l), tcx.tys(l2));
+    let mut differ = false;
+    for (&a, &b) in xs.iter().zip(ys.iter()) {
+        if a == b {
+            continue;
+        }
+        match (tcx.kind(a), tcx.kind(b)) {
+            (TyKind::ConstArg(c), TyKind::ConstArg(e)) if let (Some(x), Some(y)) = (value(tcx, c), value(tcx, e)) && x != y => differ = true,
+            _ => return false,
+        }
+    }
+    differ
+}
+

@@ -283,6 +283,15 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
             // `core` makes by macro) is a value, so that impls for other
             // lengths do not match.
             Kind::Paren | Kind::Binary if let Some(v) = self.fold(e) => Const::Value(v),
+            Kind::Paren if ast.children(e).len() == 1 => return self.konst(ast.children(e)[0]),
+            // `N + 1`: arithmetic on a parameter, compared by structure.
+            Kind::Binary if ast.children(e).len() == 3 && matches!(ast.text(ast.children(e)[1]).as_str(), "+" | "-" | "*") => {
+                let kids = ast.children(e).to_vec();
+                let op = ast.text(kids[1]).as_bytes()[0];
+                let (a, b) = (self.konst(kids[0]), self.konst(kids[2]));
+                let ok = |c| matches!(self.tcx.const_of(c), Const::Value(_) | Const::Param(_) | Const::Bin(..));
+                if ok(a) && ok(b) { Const::Bin(op, a, b) } else { Const::Expr(self.k, self.file, e) }
+            }
             // `size_of::<T>()` (`mem::size_of`, the intrinsic).
             Kind::Call if let Some(t) = self.size_of_arg(e) => Const::SizeOf(t),
             _ if let Some(h) = literal_hash(&ast.text(e)) => Const::Lit(h),

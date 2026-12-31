@@ -301,21 +301,40 @@ impl<'a, 's> Cx<'a, 's> {
                 named_types(ast, c, out);
             }
         }
-        fn written<'a>(ast: &crate::ast::Ast<'a>, n: NodeId, out: &mut Vec<&'a str>) {
-            if ast.kind(n) == Kind::Path && ast.child(n, Kind::QSelf).is_some() {
+        fn written<'a>(ast: &crate::ast::Ast<'a>, n: NodeId, out: &mut Vec<&'a str>, skip: &FastSet<NodeId>) {
+            if ast.kind(n) == Kind::Path && ast.child(n, Kind::QSelf).is_some() || skip.contains(&n) {
                 return;
             }
             if ast.children(n).is_empty() {
                 out.push(ast.token(n).0);
             }
             for &c in ast.children(n) {
-                written(ast, c, out);
+                written(ast, c, out, skip);
+            }
+        }
+        // (What the arguments of a `type Alias = impl Trait` name constrain nothing: the opaque type is no function of them.)
+        let mut opaque_args: FastSet<NodeId> = FastSet::default();
+        {
+            let mut stack: Vec<NodeId> = ast.children(item).iter().copied().filter(|&c| crate::lower::is_type(ast.kind(c))).collect();
+            while let Some(x) = stack.pop() {
+                if ast.kind(x) == Kind::Path
+                    && let Some(&Res::Def(d)) = self.r.res_of(ik, jf, x)
+                    && self.r.defs[d.0 as usize].kind == crate::resolve::DefKind::TypeAlias
+                    && tcx.type_of(d).is_some_and(|t| matches!(tcx.kind(t), crate::ty::TyKind::Opaque(..)))
+                {
+                    let mut inner = ast.children(x).to_vec();
+                    while let Some(y) = inner.pop() {
+                        opaque_args.insert(y);
+                        inner.extend(ast.children(y).iter().copied());
+                    }
+                }
+                stack.extend(ast.children(x).iter().copied());
             }
         }
         let mut header: Vec<&str> = Vec::new();
         for &c in ast.children(item) {
             if crate::lower::is_type(ast.kind(c)) || ast.kind(c) == Kind::ImplTrait {
-                written(ast, c, &mut header);
+                written(ast, c, &mut header, &opaque_args);
             }
         }
         let mut in_assoc: Vec<&str> = ast

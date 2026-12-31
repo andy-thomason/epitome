@@ -536,6 +536,8 @@ pub(super) struct FnCtxt<'a, 's> {
     /// The variable standing for each opaque type this body defines (its
     /// hidden type), one for all its uses, and the opaque type.
     defined: FastMap<crate::ty::OpaqueId, (Ty, Ty)>,
+    /// Further uses of a defined opaque type with other arguments: the variable and the type.
+    defined_more: Vec<(Ty, Ty)>,
     /// Variables a `!` was coerced to: unknown at the end, they are `!`
     /// (2024) or `()` (before), as for rustc's diverging variables.
     diverging: Vec<Ty>,
@@ -688,6 +690,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             try_blocks: Vec::new(),
             ret_failed: None,
             defined: FastMap::default(),
+            defined_more: Vec::new(),
             loops: Vec::new(),
             errors: FastMap::default(),
             located: Vec::new(),
@@ -1276,7 +1279,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let (_, _, node) = self.env.at_of(self.owner);
         let written = self.ast.child(node, Kind::RetType).and_then(|r| self.ast.children(r).last().copied());
         if let Some(at) = written {
-            let defined: Vec<(Ty, Ty)> = self.defined.values().copied().collect();
+            let defined: Vec<(Ty, Ty)> = self.defined.values().copied().chain(self.defined_more.iter().copied()).collect();
             for (v, t) in defined {
                 let TyKind::Opaque(o, l) = self.tcx.kind(t) else { continue };
                 let def = self.tcx.opaque(o);
@@ -2931,7 +2934,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let tcx = self.tcx;
         match tcx.kind(t) {
             TyKind::Opaque(o, l) => {
-                if defining && let Some(&(v, _)) = self.defined.get(&o) {
+                // (Another use with other arguments, `X<A, B>` and `X<B, A>`, has a type of its own to meet the bounds.)
+                let again = defining && self.defined.get(&o).is_some_and(|&(_, t0)| t0 != t && !self.tcx.has_infer(t0) && !self.tcx.has_infer(t));
+                if defining && !again && let Some(&(v, _)) = self.defined.get(&o) {
                     return v;
                 }
                 // A type alias `impl Trait` this body does not define stays as it is.
@@ -2970,9 +2975,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         self.sized_written.push((at, v));
                     }
                 }
-                if defining {
+                if defining && !again {
                     self.hidden.push((o, v));
                     self.defined.insert(o, (v, t));
+                } else if defining {
+                    self.defined_more.push((v, t));
                 }
                 v
             }

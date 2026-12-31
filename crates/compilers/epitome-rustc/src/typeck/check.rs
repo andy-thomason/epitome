@@ -1691,6 +1691,20 @@ impl<'a, 's> FnCtxt<'a, 's> {
         if self.tcx.has_infer(revealed) || has_opaque(self.tcx, revealed) {
             return revealed;
         }
+        // A projection whose trait the type does not implement is an error
+        // type (said once, at the written type): nothing is mismatched with it.
+        if let TyKind::Projection(a, l) = self.tcx.kind(revealed)
+            && let Some(tr) = self.trait_of(a)
+        {
+            let args = self.tcx.tys(l);
+            if args.len() == self.tcx.all_params(tr).len()
+                && !args.is_empty()
+                && args.iter().all(|&x| !self.tcx.has_infer(self.infer.resolve(x)) && !has_opaque(self.tcx, x))
+                && matches!(self.select(args[0], tr, &args[1..], 0), super::traits::Select::No)
+            {
+                return self.infer.fresh();
+            }
+        }
         let normalized = self.normalize(revealed, 1);
         if has_opaque(self.tcx, normalized) { revealed } else { normalized }
     }

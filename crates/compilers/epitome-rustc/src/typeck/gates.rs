@@ -161,7 +161,11 @@ fn syntax(ast: &Ast, n: NodeId, parent: Kind, constant: bool, need: &mut Vec<&'s
                     if any("From") {
                         want("derive_from");
                     }
+                    if any("Reborrow") || any("CoerceShared") {
+                        want("reborrow");
+                    }
                 }
+                n if n.starts_with("rustc_") && !matches!(n, "rustc_on_unimplemented") && parent != Kind::Mod => want("rustc_attrs"),
                 _ if name.contains("contracts::") => want("contracts"),
                 _ => {}
             }
@@ -234,7 +238,8 @@ fn syntax(ast: &Ast, n: NodeId, parent: Kind, constant: bool, need: &mut Vec<&'s
         Kind::WherePredicate if has(Kind::Attribute) => want("where_clause_attrs"),
         Kind::Const if has(Kind::Generics) || has(Kind::WhereClause) => want("generic_const_items"),
         Kind::Trait | Kind::Impl if keyword(ast, n, "const") => want("const_trait_impl"),
-        Kind::TraitBound if keyword(ast, n, "const") => want("const_trait_impl"),
+        Kind::TraitBound if keyword(ast, n, "const") || words(ast, n).take(2).eq(["[", "const"]) => want("const_trait_impl"),
+        Kind::MacroDef if !has(Kind::Attribute) => want("decl_macro"),
         Kind::TupleField => {
             // (Before the type: `*mut ()` is not one.)
             if words(ast, n).skip_while(|&w| w == "pub").take(2).eq(["mut", "("]) {
@@ -246,6 +251,28 @@ fn syntax(ast: &Ast, n: NodeId, parent: Kind, constant: bool, need: &mut Vec<&'s
             if words(ast, n).take(3).collect::<Vec<_>>().starts_with(&["self", ":", "*"]) =>
         {
             want("arbitrary_self_types_pointers")
+        }
+        // `self: Ptr<Self>`: a receiver that is not `Self` behind `&`, `Box`, `Rc`, `Arc` or `Pin`.
+        Kind::SelfParam | Kind::Param if words(ast, n).take(2).eq(["self", ":"]) => {
+            let all: Vec<&str> = words(ast, n).skip(2).collect();
+            let mut i = 0;
+            let mut ours = true;
+            while i < all.len() {
+                match all[i] {
+                    "&" | "mut" | "(" | ")" => i += 1,
+                    w if w.starts_with('\'') => i += 1,
+                    w if all.get(i + 1) == Some(&"::") && !w.is_empty() => i += 2,
+                    "Box" | "Rc" | "Arc" | "Pin" if all.get(i + 1) == Some(&"<") => i += 2,
+                    "Self" => break,
+                    _ => {
+                        ours = !all[i..].iter().any(|&w| w == "Self") || all.get(i + 1) != Some(&"<");
+                        break;
+                    }
+                }
+            }
+            if !ours {
+                want("arbitrary_self_types")
+            }
         }
         Kind::Fn if attribute("naked") => {
             let abi = ast.child(n, Kind::Abi).map(|a| ast.text(a));
@@ -259,6 +286,11 @@ fn syntax(ast: &Ast, n: NodeId, parent: Kind, constant: bool, need: &mut Vec<&'s
     }
 }
 
+/// Whether `n` has a `#[cfg(..)]` on it.
+fn kids_cfg(ast: &Ast, n: NodeId) -> bool {
+    ast.children(n).iter().any(|&c| ast.kind(c) == Kind::Attribute && ast.child(c, Kind::Path).is_some_and(|p| ast.text(p) == "cfg"))
+}
+
 /// Reports what `syntax` finds under `n`.
 fn forms(session: &Session, ast: &Ast, k: u32, n: NodeId, parent: Kind, constant: bool, enabled: &FastSet<&str>, edition: crate::lexer::Edition, depth: u32, out: &mut Vec<Diagnostic>) {
     let kind = ast.kind(n);
@@ -268,7 +300,7 @@ fn forms(session: &Session, ast: &Ast, k: u32, n: NodeId, parent: Kind, constant
     let mut need = Vec::new();
     syntax(ast, n, parent, constant, &mut need);
     // (`arbitrary_self_types` allows pointers too; `unsized` ones aside.)
-    if need.iter().any(|&f| !enabled.contains(f) && !(f == "arbitrary_self_types_pointers" && enabled.contains("arbitrary_self_types"))) {
+    if need.iter().any(|&f| !enabled.contains(f)) {
         // At the item, not an attribute on it; a generic constant, at what
         // makes it one.
         let at = match kind {
@@ -280,6 +312,10 @@ fn forms(session: &Session, ast: &Ast, k: u32, n: NodeId, parent: Kind, constant
             _ => None,
         };
         out.push(session.diagnostic_at(ast, at.unwrap_or(n), k, ErrorKind::Unstable));
+        // `derive(Reborrow, CoerceShared)`: one error for each.
+        if kind == Kind::Attribute && !enabled.contains("reborrow") && words(ast, n).any(|w| w == "Reborrow") && words(ast, n).any(|w| w == "CoerceShared") {
+            out.push(session.diagnostic_at(ast, n, k, ErrorKind::UnstableAgain));
+        }
         // `type const` is two errors: its syntax, and where it is (top-level, associated).
         if kind == Kind::Const && keyword(ast, n, "type") && !enabled.contains("min_generic_const_args") {
             out.push(session.diagnostic_at(ast, at.unwrap_or(n), k, ErrorKind::UnstableAgain));
@@ -292,7 +328,7 @@ fn forms(session: &Session, ast: &Ast, k: u32, n: NodeId, parent: Kind, constant
     // The arguments of a macro are parsed (as items, a type or an expression)
     // whatever the macro does with them, so what they use is gated too:
     // `discard! { const C<T>: () = (); }`.
-    if matches!(kind, Kind::MacroCall) && depth < 4 && let Some(tt) = ast.child(n, Kind::TokenTree) {
+    if matches!(kind, Kind::MacroCall) && depth < 4 && !kids_cfg(ast, n) && let Some(tt) = ast.child(n, Kind::TokenTree) {
         let all = ast.tokens_of(tt);
         // (Not text that is no syntax of Rust: `#(#items)*`, a repetition of
         // a quoting macro.)
@@ -300,10 +336,33 @@ fn forms(session: &Session, ast: &Ast, k: u32, n: NodeId, parent: Kind, constant
         if all.len() > 2 && !quoting {
             let toks = &all[1..all.len() - 1];
             let eof = Token(&all[all.len() - 1].0[..0]);
+            let mut parsed = false;
             for what in [Fragment::Items, Fragment::Type, Fragment::Expr] {
                 if let Ok(frag) = parse_fragment(toks.to_vec(), eof, edition, what) {
                     forms(session, &frag, k, frag.root, Kind::Mod, false, enabled, edition, depth + 1, out);
+                    parsed = true;
                     break;
+                }
+            }
+            // `println!("{}", a, b)`: each argument by itself.
+            if !parsed {
+                let mut level = 0i32;
+                let mut start = 0;
+                for i in 0..=toks.len() {
+                    let end = i == toks.len();
+                    if !end {
+                        match toks[i].0 {
+                            "(" | "[" | "{" => level += 1,
+                            ")" | "]" | "}" => level -= 1,
+                            _ => {}
+                        }
+                    }
+                    if end || toks[i].0 == "," && level == 0 {
+                        if i > start && let Ok(frag) = parse_fragment(toks[start..i].to_vec(), eof, edition, Fragment::Expr) {
+                            forms(session, &frag, k, frag.root, Kind::Mod, false, enabled, edition, depth + 1, out);
+                        }
+                        start = i + 1;
+                    }
                 }
             }
         }
@@ -439,6 +498,17 @@ impl Walk<'_, '_> {
                     self.out.push(d);
                 }
             }
+        }
+        // A tool attribute (`#[rustfmt::skip]`) on a block statement.
+        if kind == Kind::AttrExpr
+            && parent == Kind::Block
+            && ast.is_original(n)
+            && !self.enabled.contains("stmt_expr_attributes")
+            && ast.children(n).last().is_some_and(|&c| ast.kind(c) == Kind::Block)
+            && ast.children(n).iter().any(|&c| ast.kind(c) == Kind::Attribute && ast.child(c, Kind::Path).is_some_and(|p| ast.children(p).len() > 1))
+        {
+            let d = self.session.diagnostic_at(ast, n, self.k, ErrorKind::Unstable);
+            self.out.push(d);
         }
         // An attribute on an expression in an array length, a match arm's
         // body or a `let`'s value.
@@ -795,6 +865,38 @@ impl Session {
                     }
                 }
             }
+            // `#[allow_internal_unsafe]` and `#[allow_internal_unstable]` written
+            // inside the rules of a macro.
+            for file in &crates[k as usize].files {
+                if enabled.contains("staged_api") {
+                    break;
+                }
+                let ast = &file.ast;
+                let mut stack = vec![ast.root];
+                while let Some(n) = stack.pop() {
+                    if ast.kind(n) != Kind::MacroRules {
+                        stack.extend_from_slice(ast.children(n));
+                        continue;
+                    }
+                    if !ast.is_original(n) {
+                        continue;
+                    }
+                    let all = ast.tokens_of(n);
+                    for (i, t) in all.iter().enumerate() {
+                        let feature = match (t.0, all.get(i + 1).map(|x| x.0), all.get(i + 2).map(|x| x.0)) {
+                            ("#", Some("["), Some("allow_internal_unsafe")) => "allow_internal_unsafe",
+                            ("#", Some("["), Some("allow_internal_unstable")) => "allow_internal_unstable",
+                            _ => continue,
+                        };
+                        if !enabled.contains(feature)
+                            && let Some(at) = self.sources.find(t.0).map(|s| s.locate(t.0))
+                        {
+                            let kind = ErrorKind::Unstable;
+                            out.push(Diagnostic { krate: k, file: at.name, line: at.line, col: at.col, code: kind.code().expect("a diagnostic has a code"), kind });
+                        }
+                    }
+                }
+            }
             // Frontmatter (`---cargo`) is skipped by the lexer; it is a gate.
             if !enabled.contains("frontmatter") && !enabled.contains("staged_api") {
                 for file in &crates[k as usize].files {
@@ -820,13 +922,51 @@ impl Session {
                 {
                     names.push(n);
                 }
-                let Some((mut at, used)) = r.path_start(&names, imp.rooted, imp.module, k, imp.edition) else { continue };
+                let Some((mut at, mut used)) = r.path_start(&names, imp.rooted, imp.module, k, imp.edition).or_else(|| (!imp.rooted && imp.edition >= crate::lexer::Edition::E2018).then_some((imp.module, 0))) else { continue };
+                // A trait is a module to the resolver; its path starts here.
+                if used == 1
+                    && !matches!(names[0], "crate" | "self" | "super")
+                    && let Some(Res::Def(d)) = r.lookup(imp.module, names[0], Ns::Type, imp.module)
+                    && r.defs[d.0 as usize].kind == DefKind::Trait
+                {
+                    (at, used) = (imp.module, 0);
+                }
                 for (at_name, &name) in names.iter().enumerate().skip(used) {
-                    let Some(res) = [Ns::Type, Ns::Value, Ns::Macro].iter().find_map(|&ns| r.lookup(at, name, ns, imp.module)) else { break };
+                    let Some(res) = [Ns::Type, Ns::Value, Ns::Macro].iter().find_map(|&ns| r.lookup(at, name, ns, imp.module)) else {
+                        // A built-in attribute only a feature allows: `use bench as _;`.
+                        if names.len() == 1
+                            && let Some(&(_, f)) = ATTRIBUTES.iter().find(|a| a.0 == name && matches!(a.0, "bench" | "test_case"))
+                            && !enabled.contains(f)
+                            && paths.insert((imp.file, imp.node))
+                        {
+                            out.push(self.diagnostic_at(ast, imp.node, k, ErrorKind::Unstable));
+                        }
+                        break;
+                    };
                     if let Res::Def(d) = res {
                         let mut w = Walk { session: self, tcx, r, crates, res: types, enabled: &enabled, unstable: &mut unstable, local: Vec::new(), k, f: imp.file, out: Vec::new() };
                         if w.waits(d).is_some_and(|f| !enabled.contains(f.as_str()) && own_unstable(ast, imp.node).as_deref() != Some(f.as_str())) && paths.insert((imp.file, imp.node)) {
                             out.push(self.diagnostic_at(ast, imp.node, k, ErrorKind::Unstable));
+                        }
+                    }
+                    // The same name in another namespace that is unstable too (a
+                    // trait and its derive macro): an error of its own.
+                    if at_name + 1 == names.len()
+                        && !matches!(imp.kind, crate::resolve::ImportKind::Glob)
+                        && let Res::Def(first) = res
+                    {
+                        for ns in [Ns::Type, Ns::Value, Ns::Macro] {
+                            if let Some(Res::Def(d2)) = r.lookup(at, name, ns, imp.module)
+                                && d2 != first
+                                && r.defs[d2.0 as usize].krate != k
+                            {
+                                let mut w = Walk { session: self, tcx, r, crates, res: types, enabled: &enabled, unstable: &mut unstable, local: Vec::new(), k, f: imp.file, out: Vec::new() };
+                                let on = |d: DefId, w: &mut Walk| w.waits(d).is_some_and(|f| !enabled.contains(f.as_str()));
+                                if on(d2, &mut w) && on(first, &mut w) {
+                                    out.push(self.diagnostic_at(ast, imp.node, k, ErrorKind::UnstableAgain));
+                                    break;
+                                }
+                            }
                         }
                     }
                     // (Or the library re-exports it as unstable.)

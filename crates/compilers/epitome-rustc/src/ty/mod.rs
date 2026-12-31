@@ -382,6 +382,8 @@ pub struct TyCtxt<'s> {
     pub lang: FastMap<&'s str, DefId>,
     pub impl_index: FastMap<DefId, usize>,
     opaques: std::sync::Mutex<Vec<OpaqueDef>>,
+    /// The `impl Trait` an alias is worked out to be, while its bounds are lowered (they may name the alias): its id and the node.
+    pending_opaque: std::sync::Mutex<std::collections::HashMap<DefId, (OpaqueId, NodeId)>>,
     /// Why types came out as errors, with counts.
     errors: std::sync::Mutex<FastMap<ErrorKind, usize>>,
     /// Associated types named that no trait has, where they are written.
@@ -424,6 +426,7 @@ impl<'s> TyCtxt<'s> {
             lang: FastMap::default(),
             impl_index: FastMap::default(),
             opaques: std::sync::Mutex::new(Vec::new()),
+            pending_opaque: std::sync::Mutex::new(std::collections::HashMap::new()),
             errors: std::sync::Mutex::new(FastMap::default()),
             unfound: Default::default(),
             evaluated: Default::default(),
@@ -445,6 +448,25 @@ impl<'s> TyCtxt<'s> {
 
     pub fn opaque(&self, o: OpaqueId) -> OpaqueDef {
         self.opaques.lock().unwrap()[o.0 as usize].clone()
+    }
+
+    /// An id for the `impl Trait` at `node`, the whole of alias `owner`, before its bounds are known.
+    pub(crate) fn reserve_opaque(&self, owner: DefId, node: NodeId) -> OpaqueId {
+        let id = self.new_opaque(OpaqueDef { owner, bounds: Vec::new(), neg_bounds: Vec::new(), maybe_sized: false, const_bounds: Vec::new() });
+        self.pending_opaque.lock().unwrap().insert(owner, (id, node));
+        id
+    }
+
+    pub(crate) fn pending_opaque(&self, owner: DefId) -> Option<(OpaqueId, NodeId)> {
+        self.pending_opaque.lock().unwrap().get(&owner).copied()
+    }
+
+    pub(crate) fn finish_opaque(&self, owner: DefId) {
+        self.pending_opaque.lock().unwrap().remove(&owner);
+    }
+
+    pub(crate) fn fill_opaque(&self, id: OpaqueId, o: OpaqueDef) {
+        self.opaques.lock().unwrap()[id.0 as usize] = o;
     }
 
     pub(crate) fn new_opaque(&self, o: OpaqueDef) -> OpaqueId {

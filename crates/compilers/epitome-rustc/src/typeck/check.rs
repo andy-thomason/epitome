@@ -849,6 +849,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let mut awaits: Vec<(u32, u32)> = Vec::new();
         let mut pats: Vec<(NodeId, NodeId, bool)> = Vec::new();
         let mut uses: Vec<(NodeId, u32)> = Vec::new();
+        // Places assigned to (`x = v`, `x.0 = v`): the local and where the place starts.
+        let mut assigned: Vec<(NodeId, u32)> = Vec::new();
         // (node, innermost scope, in a parameter)
         let mut stack = vec![(node, node, false)];
         while let Some((n, scope, param)) = stack.pop() {
@@ -868,6 +870,18 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         && let Some(&Res::Local(l)) = self.res(p)
                     {
                         uses.push((l, ast.node(n).first));
+                    }
+                }
+                Kind::Binary if ast.children(n).get(1).is_some_and(|&o| ast.text(o) == "=") => {
+                    let mut lhs = ast.children(n)[0];
+                    while ast.kind(lhs) == Kind::Field && let Some(&x) = ast.children(lhs).first() {
+                        lhs = x;
+                    }
+                    if ast.kind(lhs) == Kind::PathExpr
+                        && let Some(&p) = ast.children(lhs).first()
+                        && let Some(&Res::Local(l)) = self.res(p)
+                    {
+                        assigned.push((l, ast.node(lhs).first));
                     }
                 }
                 _ => {}
@@ -894,7 +908,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     }
                     let after = uses.iter().any(|&(l, at)| l == pat && at >= a1);
                     let before = uses.iter().any(|&(l, at)| l == pat && at >= decl_end && at < a0);
-                    after || !before && copy.is_some_and(|cp| !self.select(t, cp, &[], 0).holds())
+                    // (The last use before the `.await` being an assignment: whatever was moved out is put back.)
+                    let last = uses.iter().filter(|&&(l, at)| l == pat && at >= decl_end && at < a0).map(|x| x.1).max();
+                    let reinit = last.is_some_and(|at| assigned.contains(&(pat, at)));
+                    after || (!before || reinit) && copy.is_some_and(|cp| !self.select(t, cp, &[], 0).holds())
                 });
             if held {
                 out.push(pat);
@@ -1354,6 +1371,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // need be, and the bounds of the types it names met.
         for (n, t) in std::mem::take(&mut self.written) {
             let t = self.infer.resolve(t);
+            // (`[str; _]`: the element is no matter what the length is.)
+            if (self.tcx.has_infer(t) || self.tcx.has_error(t)) && matches!(self.tcx.kind(t), TyKind::Array(x, _) if !self.tcx.has_infer(x) && !self.tcx.has_error(x)) && super::wf::violations(self.tcx, &self.env, self.owner, t) > 0 {
+                self.err(n, ErrorKind::TraitNotImplemented);
+                continue;
+            }
             if self.tcx.has_infer(t) || self.tcx.has_error(t) {
                 continue;
             }
@@ -1397,6 +1419,23 @@ impl<'a, 's> FnCtxt<'a, 's> {
             let t = self.infer.resolve(v);
             if !self.tcx.has_infer(t) && super::wf::is_unsized(self.tcx, &self.env, self.owner, t, 0) {
                 self.err(at, ErrorKind::TraitNotImplemented);
+            }
+        }
+        // A closure holds what it captures by value: that must have a size.
+        for c in self.closures.clone() {
+            let (_, _, node) = self.tcx.closure_at(c);
+            if self.ast.kind(node) != Kind::Closure {
+                continue;
+            }
+            for cap in self.captures(c) {
+                if cap.by_value && cap.whole
+                    && let Some(&t) = self.types.get(&cap.local)
+                {
+                    let t = self.infer.resolve(t);
+                    if !self.tcx.has_infer(t) && matches!(self.tcx.kind(t), TyKind::Dyn(_) | TyKind::Slice(_) | TyKind::Str) {
+                        self.err(node, ErrorKind::TraitNotImplemented);
+                    }
+                }
             }
         }
         let mut bound: Vec<NodeId> = self.bindings.iter().filter(|(_, m)| matches!(m, BindingMode::Value)).map(|(&n, _)| n).collect();

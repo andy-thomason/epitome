@@ -252,6 +252,13 @@ impl FnCtxt<'_, '_> {
                     let mut w = bounds_at(tcx, self.owner, &tcx.all_params(self.owner), &tcx.tys(tcx.identity_args(self.owner)).to_vec());
                     if let Some(p) = tcx.generics[self.owner.0 as usize].parent {
                         w.extend(bounds_at(tcx, p, &tcx.all_params(p), &tcx.tys(tcx.identity_args(p)).to_vec()));
+                        // A trait's method has `Self: Trait` for what its body uses.
+                        if self.r.defs[p.0 as usize].kind == DefKind::Trait {
+                            let ids = tcx.tys(tcx.identity_args(p)).to_vec();
+                            if let Some((&me, rest)) = ids.split_first() {
+                                w.push((me, p, rest.to_vec()));
+                            }
+                        }
                     }
                     w
                 }

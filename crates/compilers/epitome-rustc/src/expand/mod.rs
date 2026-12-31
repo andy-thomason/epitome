@@ -288,7 +288,7 @@ impl Session {
             let defs = before.get(&(k, f.pos.clone())).is_none_or(|x| x.0 != revision).then(|| {
                 let mut defs = Vec::new();
                 let mut scope = f.scope.clone();
-                collect_defs(&f.ast, f.ast.root, (f, k, i, crates[k].edition), &mut scope, &mut defs, &mut errors);
+                collect_defs(&f.ast, f.ast.root, (f, k, i, crates[k].edition, self), &mut scope, &mut defs, &mut errors);
                 defs
             });
             found.lock().unwrap().push((k, i, revision, defs, errors));
@@ -443,12 +443,12 @@ fn effective_scope(scope: &[ScopeStep]) -> Vec<ScopeName> {
 fn collect_defs<'s>(
     ast: &Ast<'s>,
     id: NodeId,
-    at: (&ParsedFile<'s>, usize, u32, Edition),
+    at: (&ParsedFile<'s>, usize, u32, Edition, &Session),
     scope: &mut Vec<ScopeStep>,
     out: &mut Vec<MacroDef<'s>>,
     errors: &mut Vec<Error<'s>>,
 ) {
-    let (file, krate, file_index, edition) = at;
+    let (file, krate, file_index, crate_edition, session) = at;
     for &k in ast.children(id) {
         match ast.kind(k) {
             Kind::MacroRules | Kind::MacroDef => {
@@ -473,6 +473,13 @@ fn collect_defs<'s>(
                 } else {
                     let tts: Vec<NodeId> =
                         ast.children(k).iter().copied().filter(|&c| ast.kind(c) == Kind::TokenTree).collect();
+                    // A macro a procedural macro wrote is in that macro's
+                    // crate's edition.
+                    let edition = tts
+                        .first()
+                        .and_then(|&t| ast.tokens_of(t).first().copied())
+                        .and_then(|t| session.proc_edition_of(t.0))
+                        .unwrap_or(crate_edition);
                     let compiled = match tts.as_slice() {
                         // `macro_rules! m { rules }` and `macro m { rules }`.
                         [body] => Rules::compile(inner(ast, *body), edition),
@@ -939,6 +946,14 @@ impl<'x, 's> Expander<'x, 's> {
         match result {
             Ok((text, spans)) => match lex_text(self.session, &format!("<{name}!>"), text) {
                 Ok(mut t) => {
+                    // What the macro wrote is in its crate's edition.
+                    let pm_crate = self.macros.defs.iter().find(|d| matches!(&d.kind, MacroKind::Proc(l, _) if l == lib)).map(|d| d.krate);
+                    if let (Some(k), Some(first)) = (pm_crate, t.first()) {
+                        let text = self.session.sources.find(first.0).map(|s| &s.text[..]);
+                        if let Some(text) = text {
+                            self.session.add_proc_edition(text, self.editions[k]);
+                        }
+                    }
                     if let Some(spans) = spans
                         && spans.len() == t.len()
                     {

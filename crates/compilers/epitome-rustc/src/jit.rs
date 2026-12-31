@@ -60,7 +60,7 @@ impl JitHost {
                 std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
                 let main = work.join("host_main.rs");
                 let pm = crate::proc_macro::write_proc_macro_crate(&work)?;
-                std::fs::write(&main, host_source_with(name, &macros, false)).map_err(|e| e.to_string())?;
+                std::fs::write(&main, host_source_with(name, &macros, false, edition)).map_err(|e| e.to_string())?;
                 let result = compile(&pm, src, &main, name, edition);
                 let _ = std::fs::remove_dir_all(&work);
                 let object = result?;

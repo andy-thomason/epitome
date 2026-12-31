@@ -241,6 +241,8 @@ pub struct Session {
     /// their start and end addresses, and the number of the expansion that
     /// made them, the syntax context they share for local variables.
     pub proc_hygiene: Mutex<Vec<(usize, usize, u32)>>,
+    /// The text a procedural macro gave, and the edition of the macro's crate.
+    pub proc_editions: Mutex<Vec<(usize, usize, crate::lexer::Edition)>>,
     proc_ctxs: std::sync::atomic::AtomicU32,
     /// Each crate's configuration where it has its own
     /// (`CrateRoot::cfg`), by index in `parse_crates`.
@@ -292,6 +294,7 @@ impl Session {
             format_texts: Mutex::new(Vec::new()),
             builtin_texts: Mutex::new(Vec::new()),
             proc_hygiene: Mutex::new(Vec::new()),
+            proc_editions: Mutex::new(Vec::new()),
             proc_ctxs: std::sync::atomic::AtomicU32::new(0),
             crate_cfgs: Mutex::new(Vec::new()),
             session_cfg,
@@ -312,6 +315,18 @@ impl Session {
     /// hygienic names (see `proc_hygiene`).
     pub(crate) fn next_proc_ctx(&self) -> u32 {
         self.proc_ctxs.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Notes that the text `t` was written by a macro of a crate of `edition`.
+    pub(crate) fn add_proc_edition(&self, t: &str, edition: crate::lexer::Edition) {
+        let start = t.as_ptr() as usize;
+        self.proc_editions.lock().unwrap().push((start, start + t.len(), edition));
+    }
+
+    /// The edition of the procedural macro that wrote the text `t` is in.
+    pub(crate) fn proc_edition_of(&self, t: &str) -> Option<crate::lexer::Edition> {
+        let at = t.as_ptr() as usize;
+        self.proc_editions.lock().unwrap().iter().find(|&&(a, b, _)| a <= at && at < b).map(|x| x.2)
     }
 
     pub(crate) fn add_proc_hygiene(&self, t: &str, id: u32) {

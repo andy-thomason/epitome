@@ -227,21 +227,23 @@ pub fn scan_macros(src: &str) -> Vec<HostMacro> {
 /// `name<TAB>kind` lines; `host NAME RESULT` reads from stdin the length
 /// of the attribute arguments' buffer (a `u32`), that buffer, and the
 /// item's, and writes the output's buffer to the file `RESULT`.
-pub fn host_source(krate: &str, macros: &[HostMacro]) -> String {
-    host_source_with(krate, macros, true)
+pub fn host_source(krate: &str, macros: &[HostMacro], edition: &str) -> String {
+    host_source_with(krate, macros, true, edition)
 }
 
 /// `host_source`, without the `main` that runs as an executable (for a host
 /// loaded into the compiler, which has no `lang_start` to run it).
-pub fn host_source_with(krate: &str, macros: &[HostMacro], with_main: bool) -> String {
+pub fn host_source_with(krate: &str, macros: &[HostMacro], with_main: bool, edition: &str) -> String {
     let mut s = String::from(
         "use proc_macro::TokenStream;\nuse std::io::Read;\n\n\
          pub fn expand(name: &str, attr: &[u8], body: &[u8]) -> Vec<u8> {\n\
          \x20   proc_macro::__wire::begin();\n\
+         \x20   proc_macro::__wire::set_edition(@YEAR@);\n\
          \x20   let attr: TokenStream = proc_macro::__wire::decode(attr);\n\
          \x20   let body: TokenStream = proc_macro::__wire::decode(body);\n\
          \x20   let out = ",
-    );
+    )
+    .replace("@YEAR@", edition);
     for m in macros {
         let call = match m.kind {
             ProcMacroKind::Attr => format!("{krate}::{}(attr.clone(), body.clone())", m.func),
@@ -688,7 +690,7 @@ pub fn build_host(compiler: &Path, src: &Path, name: &str, edition: &str, cwd: O
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make `{}`: {e}", dir.display()))?;
     let pm = write_proc_macro_crate(&dir)?;
     let main = dir.join("host_main.rs");
-    std::fs::write(&main, host_source(name, &macros)).map_err(|e| e.to_string())?;
+    std::fs::write(&main, host_source(name, &macros, edition)).map_err(|e| e.to_string())?;
     // Built under another name and renamed, so that a host seen is a whole one.
     let tmp = dir.join(format!("host.{}.tmp", std::process::id()));
     let mut cmd = Command::new(compiler);

@@ -1948,6 +1948,8 @@ impl fmt::Debug for Literal {
 }
 
 /// Source text to trees, every token at the call site.
+static PRE_2021: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 struct Lexer {
     chars: Vec<char>,
     at: usize,
@@ -2103,6 +2105,10 @@ impl Lexer {
     /// `r"`, `r#"`, `b"`, `b'`, `br"`, `c"`, `cr"`: a literal's prefix.
     fn starts_prefixed_literal(&self) -> bool {
         let mut n = 0;
+        let pre_2021 = PRE_2021.load(std::sync::atomic::Ordering::Relaxed);
+        if self.peek(0) == Some('c') && pre_2021 {
+            return false;
+        }
         if matches!(self.peek(0), Some('b' | 'c')) {
             n = 1;
         }
@@ -2226,6 +2232,12 @@ impl Lexer {
 #[doc(hidden)]
 pub mod __wire {
     use super::*;
+
+    /// The edition of the macro crate: tokens it lexes follow its rules
+    /// (before 2021, `c"x"` is a name then a string).
+    pub fn set_edition(year: u32) {
+        PRE_2021.store(year < 2021, std::sync::atomic::Ordering::Relaxed);
+    }
 
     /// Forgets what the last macro knew; a host calls this before decoding.
     pub fn begin() {

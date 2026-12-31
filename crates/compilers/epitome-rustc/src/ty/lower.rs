@@ -511,7 +511,19 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                         let c = self.tcx.konst(Const::Expr(self.k, self.file, path));
                         self.tcx.mk(TyKind::ConstArg(c))
                     }
-                    DefKind::AssocType => self.err(ErrorKind::AssocTypeWithoutSelf),
+                    DefKind::AssocType => {
+                        // `Self::A` in an impl whose own type was already
+                        // reported (`impl<T> Local {`) says nothing more.
+                        let first = ast.children(path).iter().find(|&&s| ast.kind(s) == Kind::Segment).map_or("", |&s| ast.token(s).0);
+                        let imp = self.tcx.generics.get(self.owner.0 as usize).and_then(|g| g.parent).unwrap_or(self.owner);
+                        let bad_self = first == "Self" && self.tcx.impls.iter().any(|i| i.def == imp && self.tcx.has_error(i.self_ty));
+                        if bad_self {
+                            self.failed = true;
+                            self.tcx.error()
+                        } else {
+                            self.err(ErrorKind::AssocTypeWithoutSelf)
+                        }
+                    }
                     other => self.err(ErrorKind::PathKindInType(format!("{other:?}"))),
                 }
             }

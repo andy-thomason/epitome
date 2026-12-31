@@ -536,6 +536,14 @@ impl Walk<'_, '_> {
                 }
             }
         }
+        // `deref!(p)`: a placeholder syntax of `deref_patterns`.
+        if kind == Kind::BuiltinPat
+            && !self.enabled.contains("deref_patterns")
+            && ast.children(n).first().is_some_and(|&c| ast.token(c).0 == "deref")
+        {
+            let d = self.session.diagnostic_at(ast, n, self.k, ErrorKind::Unstable);
+            self.out.push(d);
+        }
         // A tool attribute (`#[rustfmt::skip]`) on a block statement.
         if kind == Kind::AttrExpr
             && parent == Kind::Block

@@ -5388,6 +5388,20 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
     }
 
+    /// A pointer (`&`, `Box`) to a `dyn`, slice or `str`.
+    fn unsized_pointee(&self, t: Ty) -> bool {
+        let tcx = self.tcx;
+        let inner = match tcx.kind(self.infer.shallow(t)) {
+            TyKind::Ref(_, i) => i,
+            TyKind::Adt(_, a) => match tcx.tys(a).first() {
+                Some(&i) => i,
+                None => return false,
+            },
+            _ => return false,
+        };
+        matches!(tcx.kind(self.infer.shallow(inner)), TyKind::Dyn(_) | TyKind::Slice(_) | TyKind::Str)
+    }
+
     fn check_each_arg(&mut self, args: &[NodeId], inputs: &[Ty], hints: Option<&[Ty]>) {
         // Closures last, so that the other arguments settle what they take.
         let mut order: Vec<usize> = (0..args.len()).filter(|&i| self.ast.kind(args[i]) != Kind::Closure).collect();
@@ -5462,6 +5476,23 @@ impl<'a, 's> FnCtxt<'a, 's> {
                             self.infer.unify(want, hint);
                             continue;
                         }
+                        self.rollback(p);
+                    }
+                    // The result's expectation reaches the argument as the type
+                    // it is first coerced to (`Box<dyn Send>` into `id(Box::new(1))`
+                    // makes the argument a `Box<dyn Send>`, and the parameter's
+                    // `T` the `dyn Send`, which is not `Sized`).
+                    if let Some(h) = hints.and_then(|h| h.get(i)).copied()
+                        && h != want
+                        && self.tcx.has_infer(self.infer.resolve(want))
+                        && self.unsized_pointee(h)
+                    {
+                        let p = self.probe();
+                        let before = self.located.len();
+                        if self.coerce(a, t, h) && self.located.len() == before && self.infer.unify(want, h) {
+                            continue;
+                        }
+                        self.located.truncate(before);
                         self.rollback(p);
                     }
                     self.coerce(a, t, want);

@@ -1351,7 +1351,9 @@ impl<'s> Walk<'_, 's> {
                     self.lifetimes(c, &mut elided, &mut FastSet::default());
                 }
                 if let Some(&first) = elided.first() {
-                    self.report(first, ErrorKind::MissingLifetime);
+                    // (In an inherent impl, a reference there is E0637.)
+                    let inherent = self.above.last().is_some_and(|&a| ast.kind(a) == Kind::Impl && ast.child(a, Kind::ImplTrait).is_none());
+                    self.report(first, if inherent { ErrorKind::AnonymousHere } else { ErrorKind::MissingLifetime });
                 }
             }
             Kind::Struct | Kind::Enum | Kind::Union => self.unused_parameters(n),

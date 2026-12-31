@@ -592,6 +592,8 @@ pub(super) struct FnCtxt<'a, 's> {
     /// variables (`NonNull<u8>: From<Unique<?T>>`): selecting the impl
     /// once only one matches says what the variables are.
     pub(super) pending_traits: Vec<(Ty, DefId, crate::ty::List)>,
+    /// Obligations judged only at the end of the body (a repeated element's `Copy`).
+    late_traits: Vec<(Ty, DefId, crate::ty::List)>,
     pub(super) scope_cache: FastMap<DefId, bool>,
 }
 
@@ -695,6 +697,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             negated: Vec::new(),
             pending: Vec::new(),
             pending_traits: Vec::new(),
+            late_traits: Vec::new(),
             cur_expr: None,
             const_uses: Vec::new(),
             in_const_block: 0,
@@ -1453,6 +1456,18 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
     }
 
+    /// Whether `t` is, or has among its parts, a variable that anything may
+    /// be (not a number's).
+    fn general_var_in(&self, t: Ty, depth: u32) -> bool {
+        let t = self.infer.shallow(t);
+        match self.tcx.kind(t) {
+            TyKind::Infer(_) => self.infer.var_kind(t) == Some(VarKind::General),
+            TyKind::Tuple(l) | TyKind::Adt(_, l) if depth < 4 => self.tcx.tys(l).into_iter().any(|x| self.general_var_in(x, depth + 1)),
+            TyKind::Ref(_, x) | TyKind::Slice(x) | TyKind::Array(x, _) if depth < 4 => self.general_var_in(x, depth + 1),
+            _ => false,
+        }
+    }
+
     fn finish(mut self) -> BodyResult {
         self.process_pending();
         // An opaque type this body could define but did not settle: a use
@@ -1496,6 +1511,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 self.infer.unify(v, t);
             }
         }
+        self.process_pending();
+        let late = std::mem::take(&mut self.late_traits);
+        self.pending_traits.extend(late);
         self.process_pending();
         for (x, y) in std::mem::take(&mut self.pointer_casts) {
             if self.infer.var_kind(self.infer.shallow(x)) == Some(VarKind::General) {
@@ -1574,7 +1592,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let n = self.tcx.generics[d.0 as usize].own.len();
                 args.len() > n + 1
                     && self.trait_of(*d).is_some()
-                    && args[1..args.len() - n].iter().any(|&a| self.infer.var_kind(self.infer.shallow(a)) == Some(VarKind::General))
+                    && args[1..args.len() - n].iter().any(|&a| self.general_var_in(a, 0))
             });
         if (unknown_nodes > 0 || unknown_method_trait_args) && error_nodes == 0 && self.located.is_empty() {
             let unknown = |&&(_, t): &&(NodeId, Ty)| self.tcx.has_infer(t);
@@ -2864,9 +2882,26 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
             }
         };
+        let mut bad_count = false;
+        // `S::<'a, 'b, T>(..)`: as many lifetimes as the struct has (or none), and no more types than it has.
+        if self.r.defs[d.0 as usize].kind == DefKind::Struct && !last.is_empty() {
+            let def = &self.r.defs[d.0 as usize];
+            let dast = self.env.ast(def.krate, def.file);
+            let declared = dast.child(def.node, Kind::Generics).map_or(0, |g| dast.children(g).iter().filter(|&&p| dast.kind(p) == Kind::LifetimeParam).count());
+            let lifetimes = last.iter().filter(|&&a| ast.kind(a) == Kind::Lifetime).count();
+            let types = last.len() - lifetimes;
+            if lifetimes != 0 && lifetimes != declared || types > own {
+                self.err(path, ErrorKind::GenericCount);
+                bad_count = true;
+            }
+        }
         put(self, if variant { 0 } else { own_start }, last);
         put(self, if in_trait { 1 } else { 0 }, parent);
         self.const_param_types(&all, &args, &marks);
+        // (What is written wrongly is of no type.)
+        if bad_count {
+            args = args.iter().map(|_| tcx.error()).collect();
+        }
         args
     }
 
@@ -3828,7 +3863,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     && tcx.has_infer(self.infer.resolve(elem))
                     && let Some(copy) = self.lang("copy")
                 {
-                    self.pending_traits.push((elem, copy, tcx.list(vec![])));
+                    self.late_traits.push((elem, copy, tcx.list(vec![])));
                 }
                 self.mk(TyKind::Array(elem, c))
             }
@@ -4138,7 +4173,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         // types: what it dereferences is not judged.)
                         let after = self.located.split_off(before);
                         for (at, why) in after {
-                            if why != ErrorKind::DerefNotDeref {
+                            if !matches!(why, ErrorKind::DerefNotDeref | ErrorKind::DerefOfUnknown) {
                                 self.located.push((at, why));
                             } else {
                                 self.reported.remove(&at);
@@ -4641,6 +4676,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         }
                         x
                     }
+                    // (A type not known yet is not one that cannot be dereferenced.)
+                    None if self.infer.var_kind(self.infer.shallow(s)) == Some(VarKind::General) => self.err(n, ErrorKind::DerefOfUnknown),
                     None => self.err(n, ErrorKind::DerefNotDeref),
                 },
             },

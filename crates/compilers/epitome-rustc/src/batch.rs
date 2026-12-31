@@ -311,10 +311,18 @@ pub fn select_one(path: &Path, name: String, directives: &[(&str, &str)], rev: O
     // Auxiliary crates, as (name, file).
     // Auxiliary crates: name, file, and whether `//@ proc-macro` made it one.
     let mut aux_files: Vec<(String, String, bool)> = Vec::new();
+    // Crates given `--extern noprelude:name`: not in the extern prelude.
+    let mut noprelude: Vec<String> = Vec::new();
     for &(name, value) in directives {
         match name {
             "aux-build" | "aux-crate" | "proc-macro" => match aux_spec(name, value) {
                 Some((n, f)) => {
+                    if name == "aux-crate"
+                        && let Some((opts, _)) = value.split_once('=')
+                        && opts.split([':', ',']).any(|o| o.trim() == "noprelude")
+                    {
+                        noprelude.push(n.clone());
+                    }
                     // `#![crate_name = "Vec"]` names an `aux-build` crate.
                     let n = match name {
                         "aux-build" => crate_name_attr(&path.parent().unwrap().join("auxiliary").join(&f)).unwrap_or(n),
@@ -420,6 +428,18 @@ pub fn select_one(path: &Path, name: String, directives: &[(&str, &str)], rev: O
         }
         cfg.retain(|c| !c.starts_with("rustc:"));
     }
+    // (`--extern name` as well puts it back.)
+    for &(name, value) in directives {
+        if name == "compile-flags" {
+            let words: Vec<&str> = value.split_whitespace().collect();
+            for w in words.windows(2).filter(|w| w[0] == "--extern") {
+                let n = w[1].split('=').next().unwrap_or("").rsplit(':').next().unwrap_or("");
+                if !w[1].split('=').next().is_some_and(|o| o.contains("noprelude")) {
+                    noprelude.retain(|x| x != n);
+                }
+            }
+        }
+    }
     let aux_dir = path.parent().unwrap().join("auxiliary");
     let mut aux = Vec::new();
     let mut pm = Vec::new();
@@ -435,7 +455,7 @@ pub fn select_one(path: &Path, name: String, directives: &[(&str, &str)], rev: O
         Selected::LeftOut(why)
     } else {
         let deps =
-            aux_files.into_iter().filter(|a| !pm.iter().any(|p: &(String, PathBuf)| p.0 == a.0)).map(|a| a.0).collect();
+            aux_files.into_iter().filter(|a| !pm.iter().any(|p: &(String, PathBuf)| p.0 == a.0) && !noprelude.contains(&a.0)).map(|a| a.0).collect();
         let lang = std::fs::read_to_string(path).is_ok_and(|t| defines_lang_items(&t));
         let alone = lang || aux.iter().any(|a| a.lang);
         Selected::Run(Test { rel: name.clone(), path: path.to_path_buf(), edition, cfg, deps, aux, pm, alone })

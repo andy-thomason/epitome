@@ -1286,6 +1286,12 @@ pub fn quiet_ambiguity(session: &Session, crates: &[ParsedCrate<'_>], only: &[u3
         if d.code != E0282 {
             return true;
         }
+        // A type found unknown where it must be known (a field, an index, a
+        // pattern, a dereference of it) is said when it is met, whatever
+        // else is wrong in the body; the ambiguity left at its end is not.
+        if matches!(d.kind, ErrorKind::FieldOfUnknown | ErrorKind::IndexOfUnknown | ErrorKind::TupleRestOfUnknown | ErrorKind::DerefOfUnknown) {
+            return !named.contains(&d.krate);
+        }
         let inner = spans.get(&(d.krate, d.file.clone())).and_then(|v| v.iter().filter(|s| s.0 <= d.line && d.line <= s.1).min_by_key(|s| s.1 - s.0));
         match inner {
             Some(&(a, b)) => {

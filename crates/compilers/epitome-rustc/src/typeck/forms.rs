@@ -629,7 +629,17 @@ impl<'s> Walk<'_, 's> {
         let numbers = ast.tokens_of(n).iter().any(|t| t.0.starts_with(|c: char| c.is_ascii_digit()));
         // (An end that is not found is said already.)
         let lost = ast.children(n).iter().any(|&c| ast.kind(c) == Kind::PathPat && ast.children(c).first().is_some_and(|&p| self.r.res_of(self.k as usize, self.f as usize, p).is_none()));
-        if !numbers && !lost && !matches!(self.tcx.kind(t), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Char | TyKind::Float(_) | TyKind::Error | TyKind::Infer(_) | TyKind::Param(_)) {
+        // (An end that is a constant of a number type: what is wrong is that the range is not of the type matched, a mismatch said by the pattern.)
+        let ordered_end = ast.children(n).iter().any(|&c| {
+            ast.kind(c) == Kind::PathPat
+                && ast.children(c).first().is_some_and(|&p| match self.r.res_of(self.k as usize, self.f as usize, p) {
+                    Some(&Res::Def(d)) if self.r.defs[d.0 as usize].kind == DefKind::Const => {
+                        self.tcx.type_of(d).is_some_and(|ct| matches!(self.tcx.kind(ct), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Char | TyKind::Float(_)))
+                    }
+                    _ => false,
+                })
+        });
+        if !numbers && !lost && !ordered_end && !matches!(self.tcx.kind(t), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Char | TyKind::Float(_) | TyKind::Error | TyKind::Infer(_) | TyKind::Param(_)) {
             self.report(n, ErrorKind::RangeNotOrdered);
             return;
         }

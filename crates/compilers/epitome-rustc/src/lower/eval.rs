@@ -261,11 +261,39 @@ impl Session {
     fn static_self_access(&self, crates: &[ParsedCrate], r: &Resolver, only: &[u32]) -> Vec<Diagnostic> {
         let mut out = Vec::new();
         for (i, def) in r.defs.iter().enumerate() {
-            if def.kind != DefKind::Static || !only.contains(&def.krate) {
+            if !matches!(def.kind, DefKind::Static | DefKind::Const) || !only.contains(&def.krate) {
                 continue;
             }
             let ast = &crates[def.krate as usize].files[def.file as usize].ast;
             let Some(init) = ast.children(def.node).iter().rev().copied().find(|&x| super::pat::is_expr(ast.kind(x))) else { continue };
+            // A dereference of an integer written as an address.
+            {
+                let mut st = vec![init];
+                while let Some(n) = st.pop() {
+                    let kind = ast.kind(n);
+                    if matches!(kind, Kind::Fn | Kind::Closure) {
+                        continue;
+                    }
+                    let kids: Vec<NodeId> = ast.children(n).iter().copied().collect();
+                    if kind == Kind::Unary && kids.len() == 2 && ast.text(kids[0]).trim() == "*" {
+                        let mut o = kids[1];
+                        while ast.kind(o) == Kind::Paren && ast.children(o).len() == 1 {
+                            o = ast.children(o)[0];
+                        }
+                        let ok = ast.kind(o) == Kind::Cast && {
+                            let c: Vec<NodeId> = ast.children(o).iter().copied().collect();
+                            c.len() == 2 && ast.kind(c[0]) == Kind::Literal && ast.text(c[1]).trim_start().starts_with('*') && crate::consteval::literal(ast.token(c[0]).0).is_some()
+                        };
+                        if ok {
+                            out.push(self.diagnostic_at(ast, n, def.krate, ErrorKind::ConstPanic("memory access failed: dangling pointer".into())));
+                        }
+                    }
+                    st.extend(kids);
+                }
+            }
+            if def.kind != DefKind::Static {
+                continue;
+            }
             let mut stack = vec![(init, Kind::Block, false)];
             while let Some((n, parent, lhs)) = stack.pop() {
                 let kind = ast.kind(n);
@@ -383,6 +411,19 @@ impl Session {
             self.typeck_owners(crates, r, tcx, index, &items.iter().map(|c| c.1).collect::<Vec<_>>(), res);
             // Not those with something wrong in them.
             items.retain(|(_, d, t)| !spoilt(crates, res, t.k, t.f, r.defs[d.0 as usize].node));
+            // A value too big to be made at compile time.
+            items.retain(|(_, d, t)| {
+                if !only.contains(&r.defs[d.0 as usize].krate) {
+                    return true;
+                }
+                match lcx.layout_of(t.ty) {
+                    Ok(l) if l.size >= 1 << 47 => {
+                        diags.push(self.const_error(crates, t, "values of the type are too big for the target architecture".into(), None));
+                        false
+                    }
+                    _ => true,
+                }
+            });
             // Those plain enough to read off need no lowering.
             items.retain(|(item, _, t)| {
                 let Some(img) = direct(r, tcx, crates, &lcx, t) else { return true };

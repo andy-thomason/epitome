@@ -23,6 +23,8 @@ struct Check<'a, 's> {
     /// In the return type of an `async fn` or one with `impl Trait`: lowered twice, so what is wrong there is said twice.
     twice: bool,
     fn_twice: bool,
+    /// Inside a `reuse`: the generics a path leaves out are inferred.
+    deleg: u32,
     /// The lifetimes of the items around that the one being walked does not see.
     around: Vec<&'s str>,
 }
@@ -191,6 +193,11 @@ impl<'s> Check<'_, 's> {
         }
     }
 
+    fn ast_of(&self, d: DefId) -> &Ast<'s> {
+        let def = &self.r.defs[d.0 as usize];
+        &self.crates[def.krate as usize].files[def.file as usize].ast
+    }
+
     fn counts(&self, d: DefId) -> Option<Counts> {
         let def = &self.r.defs[d.0 as usize];
         if !matches!(def.kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Trait | DefKind::TypeAlias | DefKind::Fn | DefKind::AssocType) {
@@ -228,6 +235,10 @@ impl<'s> Check<'_, 's> {
             },
             _ => return,
         };
+        // (A function a `reuse` defines has the generics of its target.)
+        if matches!(self.ast_of(d).kind(self.r.defs[d.0 as usize].node), Kind::Delegation | Kind::UseTree) {
+            return;
+        }
         let Some(c) = self.counts(d) else { return };
         let assoc = self.r.defs[d.0 as usize].kind == DefKind::AssocType;
         let Some(&last) = segments.len().checked_sub(left + 1).and_then(|i| segments.get(i)) else { return };
@@ -244,7 +255,7 @@ impl<'s> Check<'_, 's> {
         // (The lifetimes and the types and constants are counted, and said, apart.)
         let (lifetimes_wrong, types_wrong) = match ast.child(last, Kind::GenericArgs) {
             // (An associated type's lifetimes are not elided.)
-            None => (in_type && assoc && c.lifetimes > 0, in_type && c.required > 0),
+            None => (in_type && assoc && c.lifetimes > 0, in_type && c.required > 0 && self.deleg == 0),
             Some(g) => {
                 let args = ast.children(g);
                 let lifetimes = args.iter().filter(|&&a| ast.kind(a) == Kind::Lifetime).count();
@@ -406,9 +417,11 @@ impl<'s> Check<'_, 's> {
         if kind == Kind::RetType {
             self.twice = self.fn_twice;
         }
+        self.deleg += (kind == Kind::Delegation) as u32;
         for &c in ast.children(n) {
             self.walk(c, kind, lifetimes, &inner);
         }
+        self.deleg -= (kind == Kind::Delegation) as u32;
         (self.twice, self.fn_twice) = saved;
         self.around.truncate(around);
         if item && !member {
@@ -715,7 +728,7 @@ impl Session {
         let mut out = Vec::new();
         for &k in only {
             for (f, file) in crates[k as usize].files.iter().enumerate() {
-                let mut c = Check { session: self, r, crates, ast: &file.ast, k, f: f as u32, out: Vec::new(), twice: false, fn_twice: false, around: Vec::new() };
+                let mut c = Check { session: self, r, crates, ast: &file.ast, k, f: f as u32, out: Vec::new(), twice: false, fn_twice: false, deleg: 0, around: Vec::new() };
                 c.walk(file.ast.root, Kind::Mod, &mut Vec::new(), &[]);
                 out.append(&mut c.out);
             }
@@ -757,7 +770,7 @@ impl Session {
                 }
             }
         }
-        let check = |k: u32, f: u32| Check { session: self, r, crates, ast: &crates[k as usize].files[f as usize].ast, k, f, out: Vec::new(), twice: false, fn_twice: false, around: Vec::new() };
+        let check = |k: u32, f: u32| Check { session: self, r, crates, ast: &crates[k as usize].files[f as usize].ast, k, f, out: Vec::new(), twice: false, fn_twice: false, deleg: 0, around: Vec::new() };
         for i in &tcx.impls {
             let def = &r.defs[i.def.0 as usize];
             if let Some(t) = &i.trait_ref

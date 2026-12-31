@@ -87,16 +87,6 @@ impl<'s> Index<'s> {
                         negative_impls.entry(t.def).or_default().push(i);
                         continue;
                     }
-                    // (A blanket impl that gives none of the associated types its trait has is wrong, and not a way through.)
-                    if matches!(tcx.kind(imp.self_ty), TyKind::Param(_))
-                        && let Some(im) = r.defs[imp.def.0 as usize].module
-                        && r.modules[im.0 as usize].names.is_empty()
-                        && r.defs[t.def.0 as usize].module.is_some_and(|tm| {
-                            r.modules[tm.0 as usize].names.values().any(|b| matches!(&b.res, Res::Def(d) if r.defs[d.0 as usize].kind == DefKind::AssocType && !tcx.type_of(*d).is_some_and(|t| !tcx.has_error(t) && !matches!(tcx.kind(t), TyKind::Projection(a, _) if a == *d))))
-                        })
-                    {
-                        continue;
-                    }
                     let e = trait_impls.entry(t.def).or_default();
                     e.all.push(i);
                     match head(tcx, imp.self_ty) {
@@ -3270,7 +3260,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
     fn inherent_item(&mut self, t: Ty, name: &str, ns: Ns) -> Option<(DefId, Vec<Ty>)> {
         let tcx = self.tcx;
         let h = head(tcx, t)?;
-        let impls = self.index.inherent.get(&h)?.clone();
+        let impls = self.visible_impls(self.index.inherent.get(&h)?.clone());
         for i in impls {
             let imp = &tcx.impls[i];
             let Some(m) = self.r.defs[imp.def.0 as usize].module else { continue };

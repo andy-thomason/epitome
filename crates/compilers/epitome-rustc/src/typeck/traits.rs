@@ -924,6 +924,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             None if var.is_some() => ti.all.clone(),
             None => ti.blanket.clone(),
         };
+        let cands = self.visible_impls(cands);
         // One candidate is matched once: trying it first would double the
         // work at each level of an impl that requires itself.
         if let [i] = cands[..] {
@@ -968,6 +969,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             Some(h) => ti.by_head.get(&h).into_iter().flatten().chain(&ti.blanket).copied().collect(),
             None => return false,
         };
+        let cands = self.visible_impls(cands);
         let mut agreed: Option<Vec<Ty>> = None;
         for i in cands {
             let s = self.probe();
@@ -998,6 +1000,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             Some(h) => ti.by_head.get(&h).into_iter().flatten().chain(&ti.blanket).copied().collect(),
             None => ti.blanket.clone(),
         };
+        let cands = self.visible_impls(cands);
         let matching: Vec<usize> = cands
             .into_iter()
             .filter(|&i| {
@@ -1510,10 +1513,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// The impls of `tr` that could apply to `t`, by its head.
     fn head_impls(&self, tr: DefId, t: Ty) -> Vec<usize> {
         let Some(ti) = self.index.trait_impls.get(&tr) else { return Vec::new() };
-        match head(self.tcx, t) {
+        let v: Vec<usize> = match head(self.tcx, t) {
             Some(h) => ti.by_head.get(&h).into_iter().flatten().chain(&ti.blanket).copied().collect(),
             None => ti.blanket.clone(),
-        }
+        };
+        self.visible_impls(v)
     }
 
     /// Whether impl `i` is in a crate that has specialization on.
@@ -3113,6 +3117,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
 
     /// Whether the body's crate may use `d`: it is its own, or of a crate
     /// it depends on (`CrateRoot::deps`).
+    /// The impls among `v` that the body's crate can see: the tests of one
+    /// session share an index, and a test's impls are not another's.
+    pub(super) fn visible_impls(&self, mut v: Vec<usize>) -> Vec<usize> {
+        let tcx = self.tcx;
+        v.retain(|&i| self.can_use(tcx.impls[i].def));
+        v
+    }
+
     pub(super) fn can_use(&self, d: DefId) -> bool {
         let crates = self.env.crates;
         let c = self.r.defs[d.0 as usize].krate;

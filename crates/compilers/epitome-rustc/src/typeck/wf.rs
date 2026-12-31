@@ -397,6 +397,45 @@ fn impl_bounds(tcx: &TyCtxt, env: &Env, out: &mut Vec<Bound>) {
             out.push(Bound { at: (k, f, n), owner: i.def, ty, tr, args: a, why: ErrorKind::TraitNotImplemented, bare: false });
         }
         let s = |t: Ty| subst(tcx, t, &params, &args);
+        // `Reborrow` of a struct: each field is `&mut`, `Copy`, or itself `Reborrow`.
+        if tcx.lang.get("reborrow") == Some(&tr.def)
+            && let TyKind::Adt(d, l) = tcx.kind(i.self_ty)
+            && let Some(adt) = tcx.adts.get(&d)
+            && let Some(&copy) = tcx.lang.get("copy")
+        {
+            let dp = tcx.all_params(d);
+            let da = tcx.tys(l);
+            if dp.len() == da.len() {
+                let (dk, df, dn) = env.at_of(d);
+                let dast = env.ast(dk, df);
+                let nodes: Vec<NodeId> = if env.r.defs[d.0 as usize].kind == DefKind::Enum {
+                    dast.children(dn).iter().copied().filter(|&c| dast.kind(c) == Kind::Variant).collect()
+                } else {
+                    vec![dn]
+                };
+                let fnodes: Vec<NodeId> = nodes
+                    .iter()
+                    .flat_map(|&v| dast.children(v).iter().copied().filter(|&c| matches!(dast.kind(c), Kind::NamedFields | Kind::TupleFields)).collect::<Vec<_>>())
+                    .flat_map(|x| dast.children(x).iter().copied().filter(|&c| matches!(dast.kind(c), Kind::FieldDef | Kind::TupleField)).collect::<Vec<_>>())
+                    .collect();
+                let total = adt.variants.iter().map(|v| v.fields.len()).sum::<usize>();
+                for (fi, fld) in adt.variants.iter().flat_map(|v| &v.fields).enumerate() {
+                    let ft = subst(tcx, fld.ty, &dp, &da);
+                    let ok = match tcx.kind(ft) {
+                        TyKind::Ref(m, _) => m == crate::ty::Mutbl::Mut,
+                        TyKind::Adt(fd, _) => tcx.impls.iter().any(|x| !x.negative && x.trait_ref.as_ref().is_some_and(|y| y.def == tr.def) && matches!(tcx.kind(x.self_ty), TyKind::Adt(z, _) if z == fd)),
+                        TyKind::Param(_) | TyKind::Projection(..) | TyKind::Error | TyKind::Infer(_) | TyKind::Opaque(..) => true,
+                        _ => false,
+                    };
+                    // (An `Adt` with no `Reborrow` impl may still be `Copy`: the bound is judged.)
+                    if ok {
+                        continue;
+                    }
+                    let at = if fnodes.len() == total && dk == k && df == f { (dk, df, fnodes[fi]) } else { (k, f, n) };
+                    out.push(Bound { at, owner: i.def, ty: ft, tr: copy, args: Vec::new(), why: ErrorKind::TraitNotImplemented, bare: false });
+                }
+            }
+        }
         // The type this impl gives each associated type, and where.
         let given: Vec<(DefId, Ty, (u32, u32, NodeId))> = assoc_types
             .get(&tr.def)
@@ -855,6 +894,58 @@ fn default_bounds(tcx: &TyCtxt, env: &Env, out: &mut Vec<Bound>) {
     }
 }
 
+/// A default for a parameter that must be `Sized` (`P = [Self]`) is itself sized.
+fn default_sized(tcx: &TyCtxt, env: &Env, out: &mut Vec<(u32, u32, NodeId, ErrorKind)>) {
+    for (i, def) in env.r.defs.iter().enumerate() {
+        let d = DefId(i as u32);
+        if def.parent.is_none() || !matches!(def.kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Trait | DefKind::TypeAlias) {
+            continue;
+        }
+        let generics = &tcx.generics[i];
+        let (k, f, node) = env.at_of(d);
+        let ast = env.ast(k, f);
+        let Some(g) = ast.child(node, Kind::Generics) else { continue };
+        let written = kids(ast, g, |k| matches!(k, Kind::TypeParam | Kind::ConstParam));
+        if written.len() != generics.own.len() || generics.defaults.len() != generics.own.len() {
+            continue;
+        }
+        for (j, &p) in generics.own.iter().enumerate() {
+            let Some(dt) = generics.defaults[j] else { continue };
+            if tcx.params[p.0 as usize].is_const || relaxed(tcx, env, p) {
+                continue;
+            }
+            if matches!(tcx.kind(dt), TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(_))
+                && let Some(at) = kids(ast, written[j], is_type).pop()
+            {
+                out.push((k, f, at, ErrorKind::TraitNotImplemented));
+            }
+        }
+    }
+}
+
+/// An impl's trait reference, with a default filled in (`impl Tsized for ()` of `P = [Self]`), gives each
+/// parameter a type of the size it asks for.
+fn impl_trait_sizes(tcx: &TyCtxt, env: &Env, out: &mut Vec<(u32, u32, NodeId, ErrorKind)>) {
+    for i in &tcx.impls {
+        let Some(tr) = i.trait_ref.as_ref().filter(|_| !i.negative) else { continue };
+        let params = tcx.all_params(tr.def);
+        let mut args = vec![i.self_ty];
+        args.extend(tcx.tys(tr.args));
+        if params.len() != args.len() {
+            continue;
+        }
+        for (&p, &a) in params.iter().zip(&args).skip(1) {
+            if matches!(tcx.kind(a), TyKind::Slice(_) | TyKind::Str | TyKind::Dyn(_)) && bad_argument(tcx, env, i.def, p, a) {
+                let (k, f, node) = env.at_of(i.def);
+                let ast = env.ast(k, f);
+                if let Some(n) = kids(ast, node, is_type).pop() {
+                    out.push((k, f, n, ErrorKind::TraitNotImplemented));
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn check_items<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index<'s>) -> Vec<(u32, u32, NodeId, ErrorKind)> {
     let mut out = Vec::new();
     let mut bounds = Vec::new();
@@ -862,6 +953,8 @@ pub(super) fn check_items<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index
     impl_headers(tcx, env, &mut out);
     handler_signatures(env, &mut out);
     clauses(tcx, env, &mut out);
+    default_sized(tcx, env, &mut out);
+    impl_trait_sizes(tcx, env, &mut out);
     written_bounds(tcx, env, &mut bounds);
     // `S::<String>::X`, `Ty::Pr<Vec<()>>`: the bounds of an inherent associated type's impl and of the type.
     for (&at, (owner, a, imp, args)) in tcx.iat_uses.lock().unwrap().iter() {
@@ -1113,7 +1206,7 @@ pub(super) fn check_derives<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Ind
         if !derived || !["Clone", "Debug", "Default", "Eq", "Hash", "Ord", "PartialEq", "PartialOrd"].contains(&name) {
             continue;
         }
-        let Some(adt) = tcx.adts.get(&d).filter(|a| a.kind != AdtKind::Union) else { continue };
+        let Some(adt) = tcx.adts.get(&d).filter(|a| a.kind != AdtKind::Union || name == "Eq") else { continue };
         if name == "Default" && adt.kind != AdtKind::Struct {
             continue;
         }

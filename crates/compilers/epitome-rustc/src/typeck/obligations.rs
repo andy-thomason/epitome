@@ -11,6 +11,7 @@ use crate::ty::collect::subst;
 use crate::ty::{Const, ParamId, Pred, Ty, TyCtxt, TyKind};
 use super::check::FnCtxt;
 use super::has_param;
+use super::infer::VarKind;
 
 /// A bound a body needs, and what to say at `at` if it does not hold.
 pub(super) struct Required {
@@ -493,6 +494,37 @@ impl FnCtxt<'_, '_> {
                 && !self.tcx.has_error(rt)
             {
                 return Some((rt, args.to_vec()));
+            }
+        }
+        // A number not yet fixed (`{integer}`, `{float}`) meets a trait of this crate with no impl for any
+        // number (nor a blanket one): `{integer}: Scalar` of an impl for `f64` is not so.
+        {
+            let rt = self.infer.shallow(t);
+            let tcx = self.tcx;
+            if let TyKind::Infer(_) = tcx.kind(rt)
+                && let Some(vk) = self.infer.var_kind(rt)
+                && matches!(vk, VarKind::Int | VarKind::Float)
+                && !auto
+                && args.is_empty()
+                && self.located.is_empty()
+                && self.r.defs[tr.0 as usize].krate == self.k
+                && self.r.defs[tr.0 as usize].kind == DefKind::Trait
+                && !self.assumed(rt, tr, args)
+            {
+                let int = matches!(vk, VarKind::Int);
+                let possible = tcx.impls.iter().any(|i| {
+                    i.trait_ref.as_ref().is_some_and(|x| x.def == tr)
+                        && !i.negative
+                        && match tcx.kind(i.self_ty) {
+                            TyKind::Int(_) | TyKind::Uint(_) => int,
+                            TyKind::Float(_) => !int,
+                            TyKind::Param(_) | TyKind::Infer(_) | TyKind::Projection(..) | TyKind::Error => true,
+                            _ => false,
+                        }
+                });
+                if !possible {
+                    return Some((rt, Vec::new()));
+                }
             }
         }
         let t = match settled(self, t) {

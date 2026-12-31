@@ -1383,7 +1383,7 @@ pub fn quiet_ambiguity(session: &Session, crates: &[ParsedCrate<'_>], only: &[u3
                     && !impls.get(&(o.krate, o.file.clone())).is_some_and(|v| v.contains(&o.line));
                 !diags_before.iter().any(in_item)
                 && !others.iter().any(|o| o.0 == d.krate && o.1 == d.file && a <= o.2 && o.2 <= b)
-                    && !diags_before.iter().any(|o| o.krate == d.krate && o.file == d.file && o.line <= d.line && !(a <= o.line && o.line <= b) && !(by_name(o.code) || o.code == E0308 || o.code == E0282 || o.code == E0658))
+                    && !diags_before.iter().any(|o| o.krate == d.krate && o.file == d.file && o.line <= d.line && !(a <= o.line && o.line <= b) && !(by_name(o.code) || o.code == E0308 || o.code == E0282 || o.code == E0658 || o.code == E0029))
             }
             None => !named.contains(&d.krate) && !others.iter().any(|o| o.0 == d.krate && o.1 == d.file && o.2 <= d.line),
         }

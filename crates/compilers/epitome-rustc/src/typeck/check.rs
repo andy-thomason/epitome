@@ -477,6 +477,8 @@ pub(super) struct FnCtxt<'a, 's> {
     yeet_expr: bool,
     /// The `impl Trait`s written in bindings that must be sized.
     sized_written: Vec<(NodeId, Ty)>,
+    /// The hidden types of a function's `impl Trait` return: judged only where they are plainly unsized.
+    sized_returned: Vec<(NodeId, Ty)>,
     /// While an `impl Trait` written in a binding is made a variable: where its bounds are required.
     require_opaque_at: Option<NodeId>,
     impl_trait_in_bindings: bool,
@@ -656,6 +658,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             deref_patterns: features.deref_patterns,
             yeet_expr: features.yeet_expr,
             sized_written: Vec::new(),
+            sized_returned: Vec::new(),
             require_opaque_at: None,
             impl_trait_in_bindings: features.impl_trait_in_bindings,
             pin_peeled: None,
@@ -1608,6 +1611,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
     }
 
     fn check_sized_locals(&mut self) {
+        for (at, v) in std::mem::take(&mut self.sized_returned) {
+            let t = self.infer.resolve(v);
+            if matches!(self.tcx.kind(t), TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(_)) {
+                self.err(at, ErrorKind::TraitNotImplemented);
+            }
+        }
         for (at, v) in std::mem::take(&mut self.sized_written) {
             let t = self.infer.resolve(v);
             if !self.tcx.has_infer(t) && super::wf::is_unsized(self.tcx, &self.env, self.owner, t, 0) {
@@ -3136,6 +3145,16 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     }
                 }
                 if defining && !again {
+                    // The hidden type of a function's `impl Trait` return is `Sized` (said at the written type).
+                    if !def.maybe_sized && self.require_opaque_at.is_none() {
+                        let node = self.r.defs[self.owner.0 as usize].node;
+                        if self.ast.kind(node) == Kind::Fn
+                            && let Some(rt) = self.ast.child(node, Kind::RetType)
+                            && let Some(&at) = self.ast.children(rt).iter().find(|&&c| self.ast.kind(c) == Kind::ImplTraitType)
+                        {
+                            self.sized_returned.push((at, v));
+                        }
+                    }
                     self.hidden.push((o, v));
                     self.defined.insert(o, (v, t));
                 } else if defining {

@@ -695,6 +695,17 @@ impl<'s> Check<'_, 's> {
             };
             self.report(m, why);
         }
+        // What `reuse` defines, whether or not it is right: `reuse a::b as c`, `reuse a::b`, `reuse a::*`.
+        for &d in ast.children(imp).iter().filter(|&&d| ast.kind(d) == Kind::Delegation) {
+            let toks: Vec<&str> = ast.tokens_of(d).iter().map(|t| t.0).take_while(|&t| t != "{" && t != ";").collect();
+            if toks.contains(&"*") {
+                for t in theirs.iter().filter(|t| t.1 == Kind::Fn) {
+                    mine_names.push((t.0, Kind::Fn));
+                }
+            } else if let Some(&last) = toks.iter().rev().find(|&&t| t.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_') && t != "reuse" && t != "as") {
+                mine_names.push((last, Kind::Fn));
+            }
+        }
         let missing_one = !one_of.is_empty() && !one_of.iter().any(|n| mine.iter().any(|m| m.0 == n.as_str()));
         if missing_one || theirs.iter().any(|t| t.2 && !mine_names.iter().any(|m| same(t.0, m.0) && m.1 == t.1)) {
             let at = ast.children(imp).iter().copied().find(|&c| !matches!(ast.kind(c), Kind::Attribute | Kind::DocComment)).unwrap_or(imp);

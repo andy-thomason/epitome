@@ -365,7 +365,8 @@ impl Session {
                     };
                     let parent = ast.kind(parents[&n]);
                     // A pattern: `x::Y` and `Y(..)` name what is there, or nothing.
-                    let pattern = matches!(parent, Kind::PathPat | Kind::TupleStructPat);
+                    // (The end of a range is a value, not a constructor.)
+                    let pattern = matches!(parent, Kind::PathPat | Kind::TupleStructPat) && !(parent == Kind::PathPat && parents.get(&parents[&n]).is_some_and(|&g| ast.kind(g) == Kind::RangePat));
                     let kind = match kind {
                         ErrorKind::UnresolvedPath | ErrorKind::TypeAsValue if pattern && names.len() == 1 && names[0] != "self" => {
                             let prelude = super::imports::prelude_module(r, k as usize).filter(|_| !r.without_prelude(module));

@@ -160,6 +160,7 @@ fn main() -> ExitCode {
     let mut pending_name: Option<String> = None;
     let mut crate_editions: Vec<(String, Edition)> = Vec::new();
     let mut proc_macro_crate = false;
+    let mut target_flag: Option<String> = None;
     let mut crate_names: std::collections::HashMap<PathBuf, String> = std::collections::HashMap::new();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -314,12 +315,40 @@ fn main() -> ExitCode {
             }
             _ if arg.starts_with("--crate-type") => {
                 let v = value("--crate-type").unwrap_or_default();
-                if v != "proc-macro" {
-                    eprintln!("error: `--crate-type` is only `proc-macro` (a host executable, with `-o`), not `{v}`");
-                    return ExitCode::FAILURE;
+                match v.as_str() {
+                    "proc-macro" => proc_macro_crate = true,
+                    // Kinds of output that change nothing in checking.
+                    "lib" | "rlib" | "bin" | "dylib" | "cdylib" | "staticlib" => {}
+                    _ => {
+                        eprintln!("error: unknown crate type `{v}`");
+                        return ExitCode::FAILURE;
+                    }
                 }
-                proc_macro_crate = true;
             }
+            _ if arg.starts_with("--target") && !arg.starts_with("--target-") => {
+                let t = value("--target").unwrap_or_default();
+                target_flag = Some(t);
+            }
+            _ if arg.starts_with("-Z") => {
+                let v = if arg == "-Z" { args.next().unwrap_or_default() } else { arg[2..].to_string() };
+                match v.split('=').next().unwrap_or("") {
+                    "unleash-the-miri-inside-of-you" => {
+                        cfg.set("epitome_unleash");
+                    }
+                    "extra-const-ub-checks" => {
+                        cfg.set("epitome_extra_const_ub");
+                    }
+                    // Everything else (`validate-mir`, `mir-opt-level`, `inline-mir`,
+                    // `verbose-internals`, `write-long-types-to-disk`, `threads`, ..)
+                    // changes nothing here.
+                    _ => {}
+                }
+            }
+            "--diagnostic-width" | "--error-format" | "--color" | "--cap-lints" | "--emit" | "--out-dir" | "--sysroot" | "--print" | "--check-cfg" | "-A" | "-W" | "-D" | "-F" => {
+                let _ = args.next();
+            }
+            "-O" | "-g" | "--verbose" | "-v" => {}
+            _ if ["--diagnostic-width=", "--error-format=", "--color=", "--cap-lints=", "--emit=", "--out-dir=", "--sysroot=", "--print=", "--check-cfg=", "--json=", "-Aunused", "-Wunused"].iter().any(|p| arg.starts_with(p)) || (arg.len() > 2 && matches!(&arg[..2], "-A" | "-W" | "-D" | "-F")) => {}
             _ if arg.starts_with("--extern-host") => {
                 let v = value("--extern-host").unwrap_or_default();
                 let Some((name, path)) = v.split_once('=') else {
@@ -364,6 +393,25 @@ fn main() -> ExitCode {
         return print_tokens(&files);
     }
 
+    // `--target T`: the configuration rustc prints for it.
+    if let Some(t) = &target_flag {
+        let printed = std::process::Command::new("rustc").args(["--print", "cfg", "--target", t]).output().ok().filter(|o| o.status.success());
+        match printed {
+            Some(o) => {
+                let mut c = CfgSet::from_print_cfg(&String::from_utf8_lossy(&o.stdout));
+                for n in ["epitome_unleash", "epitome_extra_const_ub"] {
+                    if cfg.is_set(n) {
+                        c.set(n);
+                    }
+                }
+                cfg = c;
+            }
+            None => {
+                eprintln!("error: rustc does not know the target `{t}`");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
     // `std` and its crates first, as rust-src has them.
     let mut std_roots = Vec::new();
     if with_std {

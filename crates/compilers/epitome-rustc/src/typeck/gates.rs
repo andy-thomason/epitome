@@ -299,6 +299,23 @@ fn forms(session: &Session, ast: &Ast, k: u32, n: NodeId, parent: Kind, constant
     }
     let mut need = Vec::new();
     syntax(ast, n, parent, constant, &mut need);
+    // Inline assembly on an architecture it is not stable for, and a register
+    // class that is only a clobber there.
+    if kind == Kind::MacroCall
+        && matches!(ast.child(n, Kind::Path).map(|p| ast.text(p)).as_deref(), Some("asm" | "global_asm" | "naked_asm" | "std::arch::asm" | "core::arch::asm"))
+        && let Some(cfg) = session.cfg_of(k as usize)
+    {
+        const EXPERIMENTAL: &[&str] = &["mips", "mips32r6", "mips64", "mips64r6", "sparc", "sparc64", "powerpc", "powerpc64", "hexagon", "m68k", "csky", "avr", "msp430", "nvptx64", "bpf", "xtensa"];
+        if EXPERIMENTAL.iter().any(|a| cfg.has_value("target_arch", a)) {
+            need.push("asm_experimental_arch");
+        }
+        if cfg.has_value("target_arch", "loongarch64") || cfg.has_value("target_arch", "loongarch32") {
+            let all: Vec<&str> = words(ast, n).collect();
+            if all.windows(5).any(|w| w[0] == "vreg" && w[1] == ")" && w[2] != "_") || all.windows(4).any(|w| w[0] == "vreg" && w[1] == ")" && w[2] != "_") {
+                need.push("asm_experimental_reg");
+            }
+        }
+    }
     // (`arbitrary_self_types` allows pointers too; `unsized` ones aside.)
     if need.iter().any(|&f| !enabled.contains(f)) {
         // At the item, not an attribute on it; a generic constant, at what

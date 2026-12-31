@@ -2584,6 +2584,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             match self.r.defs[item.0 as usize].kind {
                 DefKind::AssocFn => {
                     self.const_uses.push((n, item, args.clone()));
+                    // (`A::from(x)`: `A: From<?T>` is judged once `x` has settled `?T`.)
                     return Some(self.mk(TyKind::FnDef(item, tcx.list(args))));
                 }
                 DefKind::AssocConst => {

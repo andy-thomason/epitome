@@ -881,6 +881,75 @@ impl<'a, 's> FnCtxt<'a, 's> {
         false
     }
 
+    /// A reference to something unsized, or to a type with unsized arguments (it may coerce).
+    fn unsizable_pointee(&self, t: Ty) -> bool {
+        let tcx = self.tcx;
+        let TyKind::Ref(_, x) = tcx.kind(t) else { return false };
+        let unsized_ = |y: Ty| matches!(tcx.kind(y), TyKind::Slice(_) | TyKind::Str | TyKind::Dyn(_) | TyKind::Array(..));
+        unsized_(x) || matches!(tcx.kind(x), TyKind::Adt(_, l) if tcx.tys(l).into_iter().any(unsized_))
+    }
+
+    /// `where for<T> T: Trait`: holds of every `T` only through a blanket impl
+    /// of the trait that asks nothing of `T`.
+    fn binder_bounds(&mut self, n: NodeId, d: DefId) {
+        if !matches!(self.r.defs[d.0 as usize].kind, DefKind::Fn | DefKind::AssocFn) {
+            return;
+        }
+        let (k, f, node) = self.env.at_of(d);
+        let ast = self.env.ast(k, f);
+        let Some(w) = ast.child(node, Kind::WhereClause) else { return };
+        for &pred in ast.children(w) {
+            if ast.kind(pred) != Kind::WherePredicate {
+                continue;
+            }
+            let Some(g) = ast.child(pred, Kind::ForLifetimes) else { continue };
+            let names: Vec<String> = ast
+                .children(g)
+                .iter()
+                .filter(|&&c| ast.kind(c) == Kind::TypeParam)
+                .map(|&c| ast.text(c).split([':', '=']).next().unwrap_or("").trim().to_string())
+                .collect();
+            if names.is_empty() {
+                continue;
+            }
+            let bounded = ast.children(pred).iter().copied().find(|&c| crate::lower::is_type(ast.kind(c)));
+            if !bounded.is_some_and(|b| names.iter().any(|x| x.as_str() == ast.text(b).trim())) {
+                continue;
+            }
+            let mut bounds = Vec::new();
+            let mut stack: Vec<NodeId> = ast.children(pred).iter().copied().filter(|&c| ast.kind(c) != Kind::ForLifetimes).collect();
+            while let Some(c) = stack.pop() {
+                if ast.kind(c) == Kind::TraitBound {
+                    bounds.push(c);
+                } else {
+                    stack.extend(ast.children(c).iter().copied());
+                }
+            }
+            for b in bounds {
+                let text = ast.text(b).trim().to_string();
+                if text.starts_with('?') || text.starts_with("for") {
+                    continue;
+                }
+                let name = text.split(['<', '(']).next().unwrap_or("").rsplit("::").next().unwrap_or("").trim();
+                let traits: Vec<DefId> = (0..self.r.defs.len()).map(|i| DefId(i as u32)).filter(|&t| self.r.defs[t.0 as usize].kind == DefKind::Trait && self.r.defs[t.0 as usize].name == name).collect();
+                if traits.is_empty() {
+                    continue;
+                }
+                let holds = traits.iter().any(|t| {
+                    self.index.trait_impls.get(t).is_some_and(|e| {
+                        e.blanket.iter().any(|&i| {
+                            let imp = &self.tcx.impls[i];
+                            !imp.negative && self.tcx.predicates[imp.def.0 as usize].iter().all(|p| matches!(p, Pred::Trait(_, b) if self.tcx.lang.get("sized") == Some(&b.def)))
+                        })
+                    })
+                });
+                if !holds {
+                    self.err(n, ErrorKind::TraitNotImplemented);
+                }
+            }
+        }
+    }
+
     /// E0277: the bounds of the generic functions used (and, for a
     /// trait's method, the trait itself of its `Self`) that no impl or
     /// assumption satisfies. Only predicates wholly known are judged.
@@ -897,6 +966,18 @@ impl<'a, 's> FnCtxt<'a, 's> {
         for (n, d, args) in std::mem::take(&mut self.const_uses) {
             if tcx.all_params(d).len() == args.len() && !skip.contains(&n) && self.called_paths.contains(&n) {
                 self.check_const(n, d, &args);
+                // (`A::from(x)` of a concrete type: `A: From<?T>`, once `x` settled `?T`; not through references, which coerce.)
+                let plain = args.iter().all(|&a| {
+                    let r = self.infer.resolve(a);
+                    !tcx.has_infer(r) && !self.unsizable_pointee(r) && !matches!(tcx.kind(r), TyKind::Ptr(..) | TyKind::Param(_) | TyKind::Projection(..) | TyKind::Opaque(..) | TyKind::Error)
+                });
+                if plain && self.trait_of(d).is_some() {
+                    self.require_item(n, d, &args);
+                    if let Some(tr) = self.trait_of(d) {
+                        let targs = args[1..tcx.all_params(tr).len()].to_vec();
+                        self.require(n, args[0], tr, targs);
+                    }
+                }
             }
         }
         for (i, (n, d, args)) in wanted.into_iter().enumerate() {
@@ -906,6 +987,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
             self.check_const(n, d, &args);
             self.require_item(n, d, &args);
+            self.binder_bounds(n, d);
             // A projection in a parameter's type (`x: T::A`) is a bound of its own.
             if matches!(self.r.defs[d.0 as usize].kind, DefKind::Fn | DefKind::AssocFn)
                 && let Some(Some(sid)) = tcx.fn_sig.get(d.0 as usize)

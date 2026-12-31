@@ -347,6 +347,17 @@ fn impl_bounds(tcx: &TyCtxt, env: &Env, out: &mut Vec<Bound>) {
         for (ty, tr, a) in projected {
             out.push(Bound { at: (k, f, n), owner: i.def, ty, tr, args: a, why: ErrorKind::TraitNotImplemented });
         }
+        // A projection a `where` clause of the impl names needs its trait too.
+        let mut clause_projected = Vec::new();
+        for p in &tcx.predicates[i.def.0 as usize] {
+            if let Pred::Trait(t, b) = p {
+                projections(tcx, env, *t, &mut clause_projected);
+                tcx.tys(b.args).into_iter().for_each(|a| projections(tcx, env, a, &mut clause_projected));
+            }
+        }
+        for (ty, tr, a) in clause_projected {
+            out.push(Bound { at: (k, f, n), owner: i.def, ty, tr, args: a, why: ErrorKind::TraitNotImplemented });
+        }
         let s = |t: Ty| subst(tcx, t, &params, &args);
         // The type this impl gives each associated type, and where.
         let given: Vec<(DefId, Ty, (u32, u32, NodeId))> = assoc_types

@@ -470,6 +470,7 @@ pub(super) struct FnCtxt<'a, 's> {
     adjustments: FastMap<NodeId, Vec<Adjust>>,
     pat_derefs: FastMap<NodeId, u32>,
     pat_eats: Vec<NodeId>,
+    pat_smart: Vec<NodeId>,
     /// `#![feature(deref_patterns)]`: a pattern of what a `Box` holds matches the `Box`.
     deref_patterns: bool,
     /// `#![feature(yeet_expr)]`: without it `do yeet` is only the gate's error.
@@ -597,6 +598,8 @@ pub(super) struct FnCtxt<'a, 's> {
     pub(super) cur_expr: Option<NodeId>,
     /// Trait functions used by path (`T::func`), for the `const` checks.
     pub(super) const_uses: Vec<(NodeId, DefId, Vec<Ty>)>,
+    /// Whether a `const` impl's own `[const]` bounds are asked of what it was given (the check of `const impl`s).
+    pub(super) const_deep: bool,
     /// How many `const { }` blocks the expression being checked is in.
     pub(super) in_const_block: u32,
     /// The callee expressions of calls.
@@ -645,6 +648,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             adjustments: FastMap::default(),
             pat_derefs: FastMap::default(),
             pat_eats: Vec::new(),
+            pat_smart: Vec::new(),
             deref_patterns: features.deref_patterns,
             yeet_expr: features.yeet_expr,
             sized_written: Vec::new(),
@@ -717,6 +721,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             late_traits: Vec::new(),
             cur_expr: None,
             const_uses: Vec::new(),
+            const_deep: false,
             in_const_block: 0,
             called_paths: FastSet::default(),
             const_block_nodes: FastSet::default(),
@@ -1906,6 +1911,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let mut pat_derefs: Vec<(NodeId, u32)> = std::mem::take(&mut self.pat_derefs).into_iter().collect();
         pat_derefs.sort_by_key(|x| x.0);
         let pat_eats = std::mem::take(&mut self.pat_eats);
+        let pat_smart = std::mem::take(&mut self.pat_smart);
         let mut bindings: Vec<(NodeId, BindingMode)> = std::mem::take(&mut self.bindings).into_iter().collect();
         bindings.sort_by_key(|x| x.0);
         let fin = |cx: &mut Self, t: Ty| {
@@ -1948,6 +1954,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             adjustments,
             pat_derefs,
             pat_eats,
+            pat_smart,
             bindings,
             adjusted,
             opaque_written,
@@ -3497,6 +3504,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     };
                     at
                 };
+                let at = self.with_gat_args(at, segs[segs.len() - 2]);
                 let at = self.norm(at);
                 if let Some((item, impl_args)) = self.inherent_item(at, name, Ns::Value) {
                     let own = tcx.generics[item.0 as usize].own.len();
@@ -3526,6 +3534,28 @@ impl<'a, 's> FnCtxt<'a, 's> {
             Res::Partial(..) => self.err(n, ErrorKind::PathThroughAssocItem),
             Res::PrimTy(_) => self.err(n, ErrorKind::TypeAsValue),
         }
+    }
+
+    /// `T::Assoc::<U>` of a generic associated type: its own arguments, from the segment.
+    fn with_gat_args(&mut self, at: Ty, seg: NodeId) -> Ty {
+        let tcx = self.tcx;
+        let TyKind::Projection(a, l) = tcx.kind(at) else { return at };
+        let own = tcx.generics[a.0 as usize].own.len();
+        let ast = self.ast;
+        let Some(g) = ast.child(seg, Kind::GenericArgs) else { return at };
+        let mut args = tcx.tys(l).to_vec();
+        if own == 0 || args.len() + own != tcx.all_params(a).len() {
+            return at;
+        }
+        let written: Vec<NodeId> = ast.children(g).iter().copied().filter(|&x| is_generic_arg(ast.kind(x)) && ast.kind(x) != Kind::Lifetime).collect();
+        if written.len() != own {
+            return at;
+        }
+        for x in written {
+            let w = self.written_arg(x);
+            args.push(w);
+        }
+        self.mk(TyKind::Projection(a, tcx.list(args)))
     }
 
     /// `Type::f::<A, B>` and `T::f::<A, B>`: the arguments written on the
@@ -4517,6 +4547,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             Kind::Field => {
                 let base = self.expr(kids[0], None);
                 let name = ast.token(kids[1]).0;
+                self.extern_tail_offset(n, base, name);
                 self.field(n, kids[0], base, name)
             }
             Kind::Index => {
@@ -7014,6 +7045,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                             self.require(p, s, dm, Vec::new());
                         }
                     }
+                    self.pat_smart.push(p);
                     return self.pat(p, x, bm, by_ref);
                 }
             }
@@ -7354,14 +7386,18 @@ impl<'a, 's> FnCtxt<'a, 's> {
                             // A string literal is a reference: it is matched
                             // against the one reference that was looked
                             // through, not more (`&&str`) or fewer (`String`).
+                            let derefs = self.pat_derefs.get(&p).copied().unwrap_or(0);
+                            // (A reference looked through to a type not yet known: the literal meets what is behind it.)
+                            let unknown = matches!(tcx.kind(shallow), TyKind::Infer(_));
                             if let TyKind::Ref(_, inner) = tcx.kind(lt)
-                                && !matches!(tcx.kind(shallow), TyKind::Infer(_))
+                                && (!unknown || derefs >= 1 && !self.deref_patterns)
                             {
-                                let derefs = self.pat_derefs.get(&p).copied().unwrap_or(0);
                                 let bytes = ast.text(k).starts_with('b');
                                 // (A byte string is a shared reference: it does not meet the `&mut` a pattern looked through.)
-                                let through_mut = bytes && by_ref && bm == Mutbl::Mut;
-                                let fits = if let (true, TyKind::Slice(se), TyKind::Array(ae, _)) = (bytes, tcx.kind(shallow), tcx.kind(self.infer.shallow(inner))) {
+                                let through_mut = (bytes || unknown) && by_ref && bm == Mutbl::Mut;
+                                let fits = if through_mut && unknown {
+                                    false
+                                } else if let (true, TyKind::Slice(se), TyKind::Array(ae, _)) = (bytes, tcx.kind(shallow), tcx.kind(self.infer.shallow(inner))) {
                                     self.infer.unify(se, ae)
                                 } else {
                                     self.infer.unify(inner, t)

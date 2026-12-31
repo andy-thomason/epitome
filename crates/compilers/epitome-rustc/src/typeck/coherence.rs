@@ -54,6 +54,8 @@ impl<'a, 's> Cx<'a, 's> {
     /// How many traits `d` names: one for a trait, those of its bounds for a trait alias.
     fn trait_count(&self, d: DefId, depth: usize) -> usize {
         match self.r.defs[d.0 as usize].kind {
+            // (`PointeeSized` bounds no object.)
+            DefKind::Trait if self.tcx.lang.get("pointee_sized") == Some(&d) => 0,
             DefKind::Trait => 1,
             DefKind::TraitAlias if depth < 8 => {
                 let (other, item) = self.ast(d);
@@ -160,9 +162,19 @@ impl<'a, 's> Cx<'a, 's> {
         }
     }
 
+    /// Whether crate `k` has a `use` of the name of trait `tr` that failed.
+    fn failed_use(&self, tr: DefId, k: u32) -> bool {
+        let tname = self.r.defs[tr.0 as usize].name.to_string();
+        self.r.failed_imports.iter().any(|&i| self.r.imports[i].krate == k && matches!(self.r.imports[i].kind, crate::resolve::ImportKind::Single(n) if n == tname))
+    }
+
     fn orphan(&mut self, imp: &ImplDef, k: u32) {
         let Some(tr) = &imp.trait_ref else { return };
         if self.r.defs[tr.def.0 as usize].krate == k {
+            return;
+        }
+        // (A trait whose `use` failed is no trait to judge: the name stands for what was not found.)
+        if self.failed_use(tr.def, k) {
             return;
         }
         let mut inputs = vec![imp.self_ty];
@@ -1083,7 +1095,7 @@ impl Session {
                     // (A `#[marker]` trait's impls may overlap.)
                     let (of, written) = cx.ast(tr.def);
                     let marker = of.children(written).iter().any(|&c| of.kind(c) == Kind::Attribute && of.text(c).starts_with("#[marker"));
-                    if orphaned || marker || tcx.has_error(imp.self_ty) || tcx.tys(tr.args).iter().any(|&a| tcx.has_error(a)) {
+                    if orphaned || marker || cx.failed_use(tr.def, k) || tcx.has_error(imp.self_ty) || tcx.tys(tr.args).iter().any(|&a| tcx.has_error(a)) {
                         continue;
                     }
                     let negative: Vec<usize> = index.negative_impls.get(&tr.def).cloned().unwrap_or_default();

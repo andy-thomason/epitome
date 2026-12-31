@@ -166,6 +166,8 @@ pub struct Tables {
     pub pat_derefs: FastMap<NodeId, u32>,
     /// The `&` patterns that ate an inherited reference (`ref_pat_eat_one_layer_2024`).
     pub pat_eats: FastSet<NodeId>,
+    /// The patterns that matched through a smart pointer (`deref_patterns`).
+    pub pat_smart: FastSet<NodeId>,
     /// How each binding pattern binds.
     pub bindings: FastMap<NodeId, BindingMode>,
     /// The type of an adjusted expression after its adjustments (an
@@ -210,6 +212,7 @@ struct BodyResult {
     adjustments: Vec<(NodeId, Vec<Adjust>)>,
     pat_derefs: Vec<(NodeId, u32)>,
     pat_eats: Vec<NodeId>,
+    pat_smart: Vec<NodeId>,
     bindings: Vec<(NodeId, BindingMode)>,
     adjusted: Vec<(NodeId, Ty)>,
     opaque_written: Vec<(NodeId, Ty)>,
@@ -919,6 +922,7 @@ impl TypeckResults {
         t.adjustments.extend(res.adjustments);
         t.pat_derefs.extend(res.pat_derefs);
         t.pat_eats.extend(res.pat_eats);
+        t.pat_smart.extend(res.pat_smart);
         t.bindings.extend(res.bindings);
         t.adjusted.extend(res.adjusted);
         t.opaque_written.extend(res.opaque_written);

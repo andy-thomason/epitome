@@ -840,6 +840,39 @@ impl Walk<'_, '_> {
                 self.out.push(self.session.diagnostic_at(ast, t, self.k, ErrorKind::Unstable));
             }
         }
+        // `[const] Tr`, `const impl Tr for T`: the trait's const stability, `#[rustc_const_unstable]`.
+        {
+            let mut named: Vec<NodeId> = Vec::new();
+            if kind == Kind::Bounds {
+                for &b in kids {
+                    if keyword(ast, b, "[const]") || keyword(ast, b, "~const") || keyword(ast, b, "const") {
+                        named.extend(ast.child(b, Kind::Path));
+                    }
+                }
+            } else if kind == Kind::Impl
+                && keyword(ast, n, "const")
+                && let Some(it) = ast.child(n, Kind::ImplTrait)
+            {
+                named.extend(ast.child(it, Kind::Path).or_else(|| ast.children(it).first().and_then(|&c| ast.child(c, Kind::Path))));
+            }
+            for p in named {
+                if let Some(Res::Def(d)) = self.r.res_of(k, f, p)
+                    && self.r.defs[d.0 as usize].krate != self.k
+                    && self.r.defs[d.0 as usize].kind == DefKind::Trait
+                    && !self.r.failed_imports.iter().any(|&i| self.r.imports[i].krate == self.k && matches!(self.r.imports[i].kind, crate::resolve::ImportKind::Single(nm) if nm == self.r.defs[d.0 as usize].name))
+                {
+                    let def = &self.r.defs[d.0 as usize];
+                    let dast = &self.crates[def.krate as usize].files[def.file as usize].ast;
+                    if let Some((_, a)) = attributes(dast, def.node).find(|(nm, _)| nm == "rustc_const_unstable")
+                        && let Some(feature) = words(dast, a).skip_while(|&w| w != "feature").nth(2).map(|w| w.trim_matches('"').to_string())
+                        && !self.enabled.contains(feature.as_str())
+                        && !self.local.contains(&feature)
+                    {
+                        self.out.push(self.session.diagnostic_at(ast, p, self.k, ErrorKind::Unstable));
+                    }
+                }
+            }
+        }
         let inherent = kind == Kind::Impl && ast.child(n, Kind::ImplTrait).is_none();
         for &c in kids {
             if inherent && ast.kind(c) == Kind::TypeAlias && !self.enabled.contains("inherent_associated_types") {

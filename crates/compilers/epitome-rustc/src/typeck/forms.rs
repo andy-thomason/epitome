@@ -409,7 +409,12 @@ impl<'s> Walk<'_, 's> {
                 if ast.child(path, Kind::QSelf).is_none()
                     && ast.children(path).len() == 2
                     && !self.features.contains("inherent_associated_types")
-                    && matches!(**base, Res::SelfTy(f, node) if f == self.f && ast.kind(node) == Kind::Impl && ast.child(node, Kind::ImplTrait).is_none()) =>
+                    && matches!(**base, Res::SelfTy(f, node) if f == self.f && ast.kind(node) == Kind::Impl && ast.child(node, Kind::ImplTrait).is_none()
+                        // (An impl whose own type was reported, `impl<T> Local {`, says nothing more.)
+                        && !self.tcx.impls.iter().any(|i| {
+                            let d = &self.r.defs[i.def.0 as usize];
+                            d.krate == self.k && d.file == self.f && d.node == node && self.tcx.has_error(i.self_ty)
+                        })) =>
             {
                 self.report(n, ErrorKind::AmbiguousAssoc);
             }

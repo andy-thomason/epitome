@@ -87,6 +87,16 @@ impl<'s> Index<'s> {
                         negative_impls.entry(t.def).or_default().push(i);
                         continue;
                     }
+                    // (A blanket impl that gives none of the associated types its trait has is wrong, and not a way through.)
+                    if matches!(tcx.kind(imp.self_ty), TyKind::Param(_))
+                        && let Some(im) = r.defs[imp.def.0 as usize].module
+                        && r.modules[im.0 as usize].names.is_empty()
+                        && r.defs[t.def.0 as usize].module.is_some_and(|tm| {
+                            r.modules[tm.0 as usize].names.values().any(|b| matches!(&b.res, Res::Def(d) if r.defs[d.0 as usize].kind == DefKind::AssocType && !tcx.type_of(*d).is_some_and(|t| !tcx.has_error(t) && !matches!(tcx.kind(t), TyKind::Projection(a, _) if a == *d))))
+                        })
+                    {
+                        continue;
+                    }
                     let e = trait_impls.entry(t.def).or_default();
                     e.all.push(i);
                     match head(tcx, imp.self_ty) {
@@ -447,6 +457,8 @@ pub(super) struct FnCtxt<'a, 's> {
     pub(super) proj_nest: u32,
     /// The next `select` leaves out the bounds the body assumes.
     pub(super) skip_assumed: bool,
+    /// Whether a `default type` is what it says (an impl's own bounds are met by it).
+    pub(super) reveal_defaults: bool,
     /// Types of expressions and patterns, unresolved until the end.
     pub(super) types: FastMap<NodeId, Ty>,
     /// What each method call (or overloaded operator) calls, and the
@@ -652,6 +664,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             projecting: false,
             proj_nest: 0,
             skip_assumed: false,
+            reveal_defaults: false,
             ret: tcx.unit(),
             coroutine: None,
             coroutine_attr: false,
@@ -5299,7 +5312,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     return tcx.error();
                 }
                 // A call of what never returns: its type is not known to be a function.
-                if matches!(tcx.kind(s), TyKind::Never) {
+                if matches!(tcx.kind(s), TyKind::Never) && self.ast.kind(kids[0]) == Kind::Block {
                     return self.err(n, ErrorKind::TypeLeftUnknown);
                 }
                 self.err(n, ErrorKind::CallNotFunction)
@@ -6306,7 +6319,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // `pin_ergonomics`: a constructor pattern of a `#[pin_v2]` type
         // matches through a `Pin<&mut T>` to the `T`, its bindings `Pin`s.
         if self.pin_ergonomics
-            && matches!(kind, Kind::TupleStructPat | Kind::StructPat)
+            && matches!(kind, Kind::TupleStructPat | Kind::StructPat | Kind::TuplePat | Kind::SlicePat)
             && let TyKind::Adt(a, l) = tcx.kind(self.infer.shallow(t))
             && Some(a) == self.lang("pin")
             && let TyKind::Ref(m, inner) = tcx.kind(self.infer.shallow(tcx.tys(l)[0]))
@@ -6320,7 +6333,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 },
                 _ => None,
             };
-            if head.is_some_and(|h| h != a) {
+            if matches!(kind, Kind::TuplePat | Kind::SlicePat) || head.is_some_and(|h| h != a) {
                 let was = self.pin_peeled.replace(m);
                 self.pat(p, inner, m, true);
                 self.pin_peeled = was;
@@ -6506,6 +6519,16 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         }
                         _ => {}
                     }
+                }
+                // (Under a `Pin<&mut _>` peeled, `&mut p` for a `&mut` field keeps the pin: its bindings are `Pin`s.)
+                if self.pin_peeled == Some(m)
+                    && by_ref
+                    && !keyword("pin")
+                    && let TyKind::Ref(tm, x) = tcx.kind(self.infer.shallow(t))
+                    && tm == m
+                {
+                    self.pat(inner, x, m, true);
+                    return;
                 }
                 let it = self.infer.fresh();
                 let rt = self.mk(TyKind::Ref(m, it));

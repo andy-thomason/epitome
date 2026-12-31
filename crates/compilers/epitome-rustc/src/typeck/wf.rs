@@ -447,6 +447,7 @@ fn check_bounds<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index<'s>, mut 
             solver = Some((b.owner, Solver::for_owner(tcx, env.r, env.crates, index, b.owner)));
         }
         let Some((_, s)) = &mut solver else { continue };
+        s.cx.reveal_defaults = true;
         let t = s.normalize(b.ty);
         let args: Vec<Ty> = b.args.iter().map(|&a| s.normalize(a)).collect();
         if s.cx.fails(t, b.tr, &args) {

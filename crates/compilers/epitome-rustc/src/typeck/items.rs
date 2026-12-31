@@ -930,7 +930,7 @@ impl Session {
         let mut provided: FastSet<(DefId, String)> = FastSet::default();
         for i in tcx.impls.iter() {
             // (A blanket impl's items are inherited by what specialises it.)
-            let whole = is_default(i.def) || matches!(tcx.kind(i.self_ty), TyKind::Param(_)) && {
+            let whole = is_default(i.def) || matches!(tcx.kind(i.self_ty), TyKind::Param(_)) && only.contains(&r.defs[i.def.0 as usize].krate) && {
                 let d = &r.defs[i.def.0 as usize];
                 let a = &crates[d.krate as usize].files[0].ast;
                 a.children(a.root).iter().any(|&c| a.kind(c) == Kind::InnerAttribute && a.text(c).contains("specialization"))

@@ -251,6 +251,7 @@ impl<'s> Walk<'_, 's> {
         {
             let (other, item) = self.def_ast(d);
             let params: Vec<Kind> = other.child(item, Kind::Generics).map(|g| other.children(g).iter().map(|&p| other.kind(p)).filter(|&k| k != Kind::LifetimeParam).collect()).unwrap_or_default();
+            let required = other.child(item, Kind::Generics).map_or(0, |g| other.children(g).iter().filter(|&&p| other.kind(p) != Kind::LifetimeParam && !other.tokens_of(p).iter().any(|w| w.0 == "=")).count());
             let written = ast.children(g).iter().filter(|&&a| !matches!(ast.kind(a), Kind::Lifetime | Kind::AssocConstraint)).count();
             let wrong: Vec<NodeId> = ast
                 .children(g)
@@ -263,7 +264,7 @@ impl<'s> Walk<'_, 's> {
                     p == Kind::ConstParam && params.len() == written && matches!(ast.kind(a), Kind::ArrayType | Kind::TupleType | Kind::RefType | Kind::SliceType | Kind::PtrType | Kind::FnPtrType | Kind::NeverType)
                         || p == Kind::TypeParam
                         // (Too few arguments is said alone.)
-                        && written >= params.len()
+                        && written >= required
                         && (matches!(ast.kind(a), Kind::Literal | Kind::Block | Kind::Unary)
                             // A constant parameter, or a function, named as a type.
                             || ast.kind(a) == Kind::PathType

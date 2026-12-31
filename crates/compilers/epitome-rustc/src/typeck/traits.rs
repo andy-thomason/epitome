@@ -1776,6 +1776,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 {
                     let d = &self.r.defs[item.0 as usize];
                     if self.impl_specializing(i)
+                        && !self.reveal_defaults
                         && !matches!(self.crates[d.krate as usize].name.as_str(), "core" | "alloc" | "std")
                         && {
                             let a = &self.crates[d.krate as usize].files[d.file as usize].ast;

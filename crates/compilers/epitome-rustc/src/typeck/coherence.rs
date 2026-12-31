@@ -230,8 +230,22 @@ impl<'a, 's> Cx<'a, 's> {
         let mut named: Vec<&str> = Vec::new();
         for &c in ast.children(item) {
             if crate::lower::is_type(ast.kind(c)) || ast.kind(c) == Kind::ImplTrait {
-                written(ast, c, &mut named);
+                named_types(ast, c, &mut named);
             }
+        }
+        // (A type alias in the header is expanded: what it names is no more named than its expansion does.)
+        let idef = &self.r.defs[imp.def.0 as usize];
+        let (ik, jf) = (idef.krate as usize, idef.file as usize);
+        let mut stack: Vec<NodeId> = ast.children(item).iter().copied().filter(|&c| crate::lower::is_type(ast.kind(c))).collect();
+        let mut aliased = false;
+        while let Some(x) = stack.pop() {
+            if ast.kind(x) == Kind::Path && let Some(&Res::Def(d)) = self.r.res_of(ik, jf, x) && self.r.defs[d.0 as usize].kind == crate::resolve::DefKind::TypeAlias {
+                aliased = true;
+            }
+            stack.extend(ast.children(x).iter().copied());
+        }
+        if aliased {
+            named.clear();
         }
         let mut done: Vec<&str> = Vec::new();
         for &p in ast.children(generics) {
@@ -255,6 +269,19 @@ impl<'a, 's> Cx<'a, 's> {
         }
         // A lifetime the header does not name, that an associated type does.
         // (Not what a projection, `<T as Tr<'a>>::A`, names: it constrains none.)
+        // (`P::Assoc` is a projection: it does not name `P`.)
+        fn named_types<'a>(ast: &crate::ast::Ast<'a>, n: NodeId, out: &mut Vec<&'a str>) {
+            if ast.kind(n) == Kind::Path && ast.child(n, Kind::QSelf).is_some() {
+                return;
+            }
+            if ast.children(n).is_empty() {
+                out.push(ast.token(n).0);
+            }
+            let skip = usize::from(ast.kind(n) == Kind::Path && ast.children(n).len() > 1);
+            for &c in ast.children(n).iter().skip(skip) {
+                named_types(ast, c, out);
+            }
+        }
         fn written<'a>(ast: &crate::ast::Ast<'a>, n: NodeId, out: &mut Vec<&'a str>) {
             if ast.kind(n) == Kind::Path && ast.child(n, Kind::QSelf).is_some() {
                 return;
@@ -847,9 +874,8 @@ impl<'a, 's> Cx<'a, 's> {
                                 })
                         })
                     });
-                    if gat_bare {
-                        break;
-                    }
+                    // (Of a signature, the count said instead is all that is; in a body both are: see `quiet_ambiguity`.)
+                    let _ = gat_bare;
                     let found = self.session.diagnostic_at(ast, n, k, ErrorKind::NotDynCompatible);
                     self.once(found);
                     break;

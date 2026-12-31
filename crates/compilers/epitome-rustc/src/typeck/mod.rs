@@ -1268,7 +1268,10 @@ pub fn quiet_ambiguity(session: &Session, crates: &[ParsedCrate<'_>], only: &[u3
         let inner = spans.get(&(d.krate, d.file.clone())).and_then(|v| v.iter().filter(|s| s.0 <= d.line && d.line <= s.1).min_by_key(|s| s.1 - s.0));
         match inner {
             Some(&(a, b)) => {
-                !others.iter().any(|o| o.0 == d.krate && o.1 == d.file && a <= o.2 && o.2 <= b)
+                // (A name that is not found in an item's signature, before the body, leaves an error type in it.)
+                let in_item = |o: &crate::borrowck::Diagnostic| by_name(o.code) && o.krate == d.krate && o.file == d.file && o.line <= d.line && !spans.get(&(o.krate, o.file.clone())).is_some_and(|v| v.iter().any(|s| s.0 <= o.line && o.line <= s.1));
+                !diags_before.iter().any(in_item)
+                && !others.iter().any(|o| o.0 == d.krate && o.1 == d.file && a <= o.2 && o.2 <= b)
                     && !diags_before.iter().any(|o| o.krate == d.krate && o.file == d.file && o.line <= d.line && !(a <= o.line && o.line <= b) && !(by_name(o.code) || o.code == E0308 || o.code == E0282 || o.code == E0658))
             }
             None => !named.contains(&d.krate) && !others.iter().any(|o| o.0 == d.krate && o.1 == d.file && o.2 <= d.line),

@@ -41,7 +41,7 @@ fn host_built_by_epitome_expands_like_the_server() {
     // The host's `main`, made from the macros the crate defines.
     let src = std::fs::read_to_string(dir.join("hello.rs")).unwrap();
     let host_rs = out.join("host.rs");
-    std::fs::write(&host_rs, host_source("hello", &scan_macros(&src))).unwrap();
+    std::fs::write(&host_rs, host_source("hello", &scan_macros(&src), "2024")).unwrap();
 
     // Epitome builds proc_macro, the macro crate and the host's main.
     let exe = out.join("hello-host");
@@ -92,7 +92,7 @@ fn build_noisy(out: &Path) -> Option<std::path::PathBuf> {
     std::fs::create_dir_all(out).unwrap();
     let src = std::fs::read_to_string(dir.join("noisy.rs")).unwrap();
     let host_rs = out.join("host.rs");
-    std::fs::write(&host_rs, host_source("noisy", &scan_macros(&src))).unwrap();
+    std::fs::write(&host_rs, host_source("noisy", &scan_macros(&src), "2024")).unwrap();
     let exe = out.join("noisy-host");
     let status = Command::new(env!("CARGO_BIN_EXE_epitome-rustc"))
         .current_dir(manifest)

@@ -705,6 +705,31 @@ fn written_bounds(tcx: &TyCtxt, env: &Env, out: &mut Vec<Bound>) {
     }
 }
 
+/// A type alias that is, or holds, an `impl Trait` is well formed by its own where clauses
+/// (`type Foo<T: Debug> = (impl Debug, Struct<T>)` needs `T` to meet `Struct`'s bounds).
+fn alias_opaque_bounds(tcx: &TyCtxt, env: &Env, out: &mut Vec<Bound>) {
+    for (i, def) in env.r.defs.iter().enumerate() {
+        let d = DefId(i as u32);
+        if def.parent.is_none() || def.kind != DefKind::TypeAlias {
+            continue;
+        }
+        let Some(value) = tcx.type_of(d) else { continue };
+        let mut aliased = Vec::new();
+        alias_uses(tcx, env, value, &mut aliased);
+        if !aliased.iter().any(|(a, _)| *a == d) {
+            continue;
+        }
+        let (k, f, node) = env.at_of(d);
+        let ast = env.ast(k, f);
+        let Some(n) = kids(ast, node, is_type).first().copied() else { continue };
+        let mut types = Vec::new();
+        named(tcx, value, &mut types);
+        for (x, xargs) in types {
+            bounds_of(tcx, (k, f, n), d, x, &xargs, out);
+        }
+    }
+}
+
 /// A parameter's default (`struct S<T: Copy = String>`) must be well
 /// formed, and meet the bounds the parameter has.
 fn default_bounds(tcx: &TyCtxt, env: &Env, out: &mut Vec<Bound>) {
@@ -755,6 +780,7 @@ pub(super) fn check_items<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index
     clauses(tcx, env, &mut out);
     written_bounds(tcx, env, &mut bounds);
     default_bounds(tcx, env, &mut bounds);
+    alias_opaque_bounds(tcx, env, &mut bounds);
     let allowed: Vec<bool> = (0..env.crates.len() as u32).map(|k| unsized_locals_allowed(env, k)).collect();
     for (i, def) in env.r.defs.iter().enumerate() {
         let d = DefId(i as u32);

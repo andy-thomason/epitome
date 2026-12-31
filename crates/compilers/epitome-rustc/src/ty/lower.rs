@@ -178,7 +178,14 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                         }
                     }
                 }
-                let id = self.tcx.new_opaque(OpaqueDef { owner: self.owner, bounds, neg_bounds, maybe_sized, const_bounds });
+                let def = OpaqueDef { owner: self.owner, bounds, neg_bounds, maybe_sized, const_bounds };
+                let id = match self.tcx.pending_opaque(self.owner) {
+                    Some((id, at)) if at == n => {
+                        self.tcx.fill_opaque(id, def);
+                        id
+                    }
+                    _ => self.tcx.new_opaque(def),
+                };
                 self.tcx.mk(TyKind::Opaque(id, self.tcx.identity_args(self.owner)))
             }
             Kind::DynTraitType => {

@@ -763,11 +763,22 @@ pub(crate) fn alias_ty<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, expanding: &mut 
         return t;
     }
     if !expanding.insert(d) {
+        // An alias that is `impl Trait` may name itself in its bounds: it is that opaque type.
+        if let Some((id, _)) = tcx.pending_opaque(d) {
+            return tcx.mk(TyKind::Opaque(id, tcx.identity_args(d)));
+        }
         tcx.note_error(ErrorKind::RecursiveTypeAlias);
         return tcx.error();
     }
     let (at, ast) = node_of(env, d);
     let value = ast.children(at.2).iter().copied().find(|&c| is_type(ast.kind(c)));
+    if let Some(v) = value
+        && ast.kind(v) == Kind::ImplTraitType
+        && env.r.defs[d.0 as usize].kind == DefKind::TypeAlias
+        && !tcx.param_at.contains_key(&(at.0, at.1, v))
+    {
+        tcx.reserve_opaque(d, v);
+    }
     let t = match value {
         Some(v) => {
             let mut l = Lower { tcx, env, expanding: std::mem::take(expanding), impl_self: None, holes: false, k: at.0, file: at.1, owner: d, failed: false };
@@ -788,6 +799,7 @@ pub(crate) fn alias_ty<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, expanding: &mut 
         }
     };
     expanding.remove(&d);
+    tcx.finish_opaque(d);
     tcx.set_type_of(d, t)
 }
 

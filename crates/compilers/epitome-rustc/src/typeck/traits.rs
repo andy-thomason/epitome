@@ -687,6 +687,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
             {
                 return !self.assumed(t, tr, &[]);
             }
+            // A `dyn` has the auto traits it names, or a trait it names has as a supertrait.
+            TyKind::Dyn(_) => return !self.type_bounds(t).iter().any(|p| matches!(p, Pred::Trait(_, b) if b.def == tr)),
             // An associated type of a parameter, that nothing says has it.
             TyKind::Projection(_, l) if tcx.tys(l).first().is_some_and(|&x| matches!(tcx.kind(self.infer.shallow(x)), TyKind::Param(_))) => return !self.assumed(t, tr, &[]),
             _ => return false,

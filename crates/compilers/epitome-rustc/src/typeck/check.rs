@@ -5416,8 +5416,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
             self.rollback(p);
             if one && !self.several_impls(sa, tr) {
                 if bare {
-                    self.err(kids[2], ErrorKind::TraitNotImplemented);
-                    return a;
+                    // (Both are said: the bound at the left side, so that the mismatch of the right, later on the line, is not taken to explain it.)
+                    self.err(kids[0], ErrorKind::TraitNotImplemented);
+                    return self.err(kids[2], ErrorKind::MismatchedTypes);
                 }
                 return self.err(kids[2], ErrorKind::MismatchedTypes);
             }

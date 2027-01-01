@@ -63,7 +63,7 @@ impl Select {
 }
 
 /// How deep impls' `where` clauses are checked, and projections followed.
-const MAX_DEPTH: u32 = 4;
+const MAX_DEPTH: u32 = 6;
 /// How deep an associated type that is another projection is followed.
 const MAX_PROJ_NEST: u32 = 64;
 

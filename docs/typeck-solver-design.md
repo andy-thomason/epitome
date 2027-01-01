@@ -411,13 +411,13 @@ Net: the checker loses about 7,500 lines and the solver adds about 7,500, so
 the crate stays about the same size, but with one entry point, one algorithm
 and unit tests for the solver on its own.
 
-## 12. Data structures
+## 11. Data structures
 
 Types (`Ty`), lists (`List`) and predicates (`Pred`) are the existing interned
 handles from `ty/`. New structures are small, `Copy` where possible, and keyed
 by interned ids so they hash cheaply (`FastMap`/`FastSet`).
 
-### 12.1 Goals and responses
+### 11.1 Goals and responses
 
 ```rust
 #[derive(Copy, Clone, Eq, Hash)]
@@ -446,7 +446,7 @@ pub struct Solution {
 `EnvId` interns a sorted, elaborated list of clauses (supertraits expanded), so
 two goals with the same environment compare equal by one integer.
 
-### 12.2 Canonical forms
+### 11.2 Canonical forms
 
 ```rust
 pub struct CanonicalGoal { goal: Goal, vars: CanonicalVarInfos /* kind + universe */ }
@@ -460,7 +460,7 @@ Existential variables become `Bound(index)` in a canonical value; placeholders
 stay universal. All regions in an input become distinct existentials in the
 highest universe. `CanonicalGoal` is the **cache key**: it hashes by structure.
 
-### 12.3 The search graph
+### 11.3 The search graph
 
 ```rust
 pub struct SearchGraph {
@@ -481,7 +481,7 @@ struct CacheEntry { resp: CanonicalResponse, reached_depth: u32,
 Only cycle roots are written to `global_cache`. A root's entry is usable only if
 none of its `participants` is currently on `stack`.
 
-### 12.4 Evaluation state
+### 11.4 Evaluation state
 
 ```rust
 pub struct EvalCtxt<'a, D> {
@@ -502,7 +502,7 @@ pub enum CandidateSource {
 `candidates: SmallVec<[Candidate; 4]>` is built per goal; `prefer.rs` reduces it
 and `merge` yields the response or `Maybe`.
 
-### 12.5 Normalization and opaques
+### 11.5 Normalization and opaques
 
 ```rust
 pub enum AliasState { Rigid, Ambiguous, Unnormalized }      // per alias occurrence
@@ -511,7 +511,7 @@ pub struct OpaqueStorage { defined: FastMap<OpaqueKey /*def + args*/, Ty /*hidde
                            member_constraints: Vec<MemberConstraint> }
 ```
 
-### 12.6 Proof tree and diagnostics
+### 11.6 Proof tree and diagnostics
 
 ```rust
 pub struct ProofTree { nodes: Vec<Node> }                   // arena
@@ -524,7 +524,7 @@ pub struct Obligation { goal: Goal, cause: NodeId /*AST node*/, why: ErrorKind,
 `report.rs` walks the tree from a failed `Obligation` to the **deepest failing
 leaf** (for the note) and maps the root result to a code.
 
-### 12.7 Policy
+### 11.7 Policy
 
 ```rust
 pub struct SolverPolicy {
@@ -540,7 +540,7 @@ pub struct SolverPolicy {
 Plain data with no behaviour, read at the decision points in `prefer.rs`,
 `graph.rs`, `normalize.rs` and `opaque.rs`.
 
-### 12.8 The inference delegate
+### 11.8 The inference delegate
 
 ```rust
 pub trait InferDelegate {
@@ -556,7 +556,7 @@ pub trait InferDelegate {
 `typeck/infer.rs` implements it over the existing variable tables; a
 `FakeInfer` in `solve/tests` implements it for unit tests.
 
-## 13. Sources
+## 12. Sources
 
 Rust compiler developer guide (rustc-dev-guide.rust-lang.org), read for this
 document:

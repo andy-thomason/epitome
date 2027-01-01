@@ -1,0 +1,209 @@
+//! What the solver needs from inference, and a fake for tests.
+//! (Not used by the checker yet: `typeck/infer.rs` does not implement it.)
+//!
+//! The design (11.8) also has region methods; `ty/` has no regions, so they
+//! are left out until there is something to record.
+
+use super::goal::Goal;
+use crate::ty::{Ty, TyCtxt, TyKind};
+
+/// Unification failed: the types cannot be equal.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct NoSolution;
+
+/// A universe of variables: placeholders of an outer binder are in a lower one.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub struct Universe(pub u32);
+
+/// A point to roll back to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Snap(pub u32);
+
+pub trait InferDelegate {
+    /// A new type variable.
+    fn fresh_ty(&mut self, u: Universe) -> Ty;
+    /// Makes `a` and `b` equal, giving the goals that follow (alias
+    /// equalities left for the solver); changes nothing on failure.
+    fn unify(&mut self, a: Ty, b: Ty) -> Result<Vec<Goal>, NoSolution>;
+    fn snapshot(&mut self) -> Snap;
+    fn rollback(&mut self, s: Snap);
+    fn commit(&mut self, s: Snap);
+    /// `t` with every variable known replaced, throughout.
+    fn resolve(&self, t: Ty) -> Ty;
+    /// `t` with its head variable, if it is one, replaced.
+    fn shallow(&self, t: Ty) -> Ty;
+    fn enter_universe(&mut self) -> Universe;
+    /// The variable's number if `t` is an unbound one.
+    fn var_of(&self, t: Ty) -> Option<u32>;
+}
+
+/// The children of a type, in order (the types inside, not the constants).
+pub fn children(tcx: &TyCtxt, k: TyKind) -> Vec<Ty> {
+    match k {
+        TyKind::Tuple(l) | TyKind::Adt(_, l) | TyKind::FnDef(_, l) | TyKind::Projection(_, l) => tcx.tys(l).to_vec(),
+        TyKind::Ref(_, t) | TyKind::Ptr(_, t) | TyKind::Slice(t) | TyKind::Array(t, _) => vec![t],
+        _ => Vec::new(),
+    }
+}
+
+/// `k` with its children replaced by `cs` (as many as `children` gave).
+pub fn with_children(tcx: &TyCtxt, k: TyKind, cs: &[Ty]) -> TyKind {
+    match k {
+        TyKind::Tuple(_) => TyKind::Tuple(tcx.list(cs.to_vec())),
+        TyKind::Adt(d, _) => TyKind::Adt(d, tcx.list(cs.to_vec())),
+        TyKind::FnDef(d, _) => TyKind::FnDef(d, tcx.list(cs.to_vec())),
+        TyKind::Projection(d, _) => TyKind::Projection(d, tcx.list(cs.to_vec())),
+        TyKind::Ref(m, _) => TyKind::Ref(m, cs[0]),
+        TyKind::Ptr(m, _) => TyKind::Ptr(m, cs[0]),
+        TyKind::Slice(_) => TyKind::Slice(cs[0]),
+        TyKind::Array(_, n) => TyKind::Array(cs[0], n),
+        k => k,
+    }
+}
+
+/// The pairs of children to equate if `a` and `b` have the same head
+/// (constructor and everything that is not a child), else `None`.
+pub fn zip_children(tcx: &TyCtxt, a: Ty, b: Ty) -> Option<Vec<(Ty, Ty)>> {
+    let (ka, kb) = (tcx.kind(a), tcx.kind(b));
+    let (ca, cb) = (children(tcx, ka), children(tcx, kb));
+    if ca.len() != cb.len() {
+        return None;
+    }
+    let blank = vec![Ty(0); ca.len()];
+    if with_children(tcx, ka, &blank) != with_children(tcx, kb, &blank) {
+        return None;
+    }
+    Some(ca.into_iter().zip(cb).collect())
+}
+
+/// A test double: variables, unification by structural equality with
+/// variable binding, and snapshots.
+pub struct FakeInfer<'a> {
+    tcx: &'a TyCtxt<'a>,
+    /// `bound[n]` is what variable `n` is, once it is.
+    bound: Vec<Option<Ty>>,
+    /// Variables bound, in order, for rollback.
+    log: Vec<u32>,
+    /// `log` lengths of the open snapshots (and how many variables existed).
+    snaps: Vec<(usize, usize)>,
+    universes: u32,
+}
+
+impl<'a> FakeInfer<'a> {
+    pub fn new(tcx: &'a TyCtxt<'a>) -> Self {
+        FakeInfer { tcx, bound: Vec::new(), log: Vec::new(), snaps: Vec::new(), universes: 0 }
+    }
+
+    fn occurs(&self, v: u32, t: Ty) -> bool {
+        let t = self.shallow(t);
+        if self.var_of(t) == Some(v) {
+            return true;
+        }
+        children(self.tcx, self.tcx.kind(t)).into_iter().any(|c| self.occurs(v, c))
+    }
+
+    fn unify_in(&mut self, a: Ty, b: Ty) -> bool {
+        let (a, b) = (self.shallow(a), self.shallow(b));
+        if a == b {
+            return true;
+        }
+        match (self.var_of(a), self.var_of(b)) {
+            (Some(x), Some(_)) => {
+                self.bind(x, b);
+                true
+            }
+            (Some(x), None) => {
+                if self.occurs(x, b) {
+                    return false;
+                }
+                self.bind(x, b);
+                true
+            }
+            (None, Some(y)) => {
+                if self.occurs(y, a) {
+                    return false;
+                }
+                self.bind(y, a);
+                true
+            }
+            (None, None) => match zip_children(self.tcx, a, b) {
+                Some(pairs) => pairs.into_iter().all(|(x, y)| self.unify_in(x, y)),
+                None => false,
+            },
+        }
+    }
+
+    fn bind(&mut self, v: u32, t: Ty) {
+        self.bound[v as usize] = Some(t);
+        self.log.push(v);
+    }
+}
+
+impl InferDelegate for FakeInfer<'_> {
+    fn fresh_ty(&mut self, _u: Universe) -> Ty {
+        self.bound.push(None);
+        self.tcx.mk(TyKind::Infer(self.bound.len() as u32 - 1))
+    }
+
+    fn unify(&mut self, a: Ty, b: Ty) -> Result<Vec<Goal>, NoSolution> {
+        let s = self.snapshot();
+        if self.unify_in(a, b) {
+            self.commit(s);
+            Ok(Vec::new())
+        } else {
+            self.rollback(s);
+            Err(NoSolution)
+        }
+    }
+
+    fn snapshot(&mut self) -> Snap {
+        self.snaps.push((self.log.len(), self.bound.len()));
+        Snap(self.snaps.len() as u32 - 1)
+    }
+
+    fn rollback(&mut self, s: Snap) {
+        let (at, _) = self.snaps[s.0 as usize];
+        self.snaps.truncate(s.0 as usize);
+        while self.log.len() > at {
+            let v = self.log.pop().unwrap();
+            self.bound[v as usize] = None;
+        }
+    }
+
+    fn commit(&mut self, s: Snap) {
+        self.snaps.truncate(s.0 as usize);
+    }
+
+    fn resolve(&self, t: Ty) -> Ty {
+        let t = self.shallow(t);
+        let k = self.tcx.kind(t);
+        let cs = children(self.tcx, k);
+        if cs.is_empty() {
+            return t;
+        }
+        let cs: Vec<Ty> = cs.into_iter().map(|c| self.resolve(c)).collect();
+        self.tcx.mk(with_children(self.tcx, k, &cs))
+    }
+
+    fn shallow(&self, mut t: Ty) -> Ty {
+        while let TyKind::Infer(v) = self.tcx.kind(t) {
+            match self.bound.get(v as usize).copied().flatten() {
+                Some(b) => t = b,
+                None => break,
+            }
+        }
+        t
+    }
+
+    fn enter_universe(&mut self) -> Universe {
+        self.universes += 1;
+        Universe(self.universes)
+    }
+
+    fn var_of(&self, t: Ty) -> Option<u32> {
+        match self.tcx.kind(self.shallow(t)) {
+            TyKind::Infer(v) => Some(v),
+            _ => None,
+        }
+    }
+}

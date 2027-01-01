@@ -426,7 +426,7 @@ pub struct TyCtxt<'s> {
 }
 
 impl<'s> TyCtxt<'s> {
-    fn new(defs: usize) -> Self {
+    pub(crate) fn new(defs: usize) -> Self {
         TyCtxt {
             types: Interner::default(),
             lists: Interner::default(),

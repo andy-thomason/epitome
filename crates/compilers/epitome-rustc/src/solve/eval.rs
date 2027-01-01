@@ -1,0 +1,176 @@
+//! The one real evaluator so far: `Trait` goals with `ParamEnv` and `Impl`
+//! candidates only, over a toy environment of impls given by the test.
+//! (Not used by the checker yet.)
+//!
+//! It shows the shape the full solver has (assemble candidates in a probe,
+//! reduce them, commit the winner, answer `Yes`, `Maybe` or `No`) without
+//! canonicalization, a search graph, projections or builtin traits.
+
+use super::goal::{Goal, PredKind};
+use super::infer_api::{InferDelegate, Snap, Universe, children, with_children};
+use super::response::{Certainty, MaybeCause, Response, Solution};
+use super::EnvInterner;
+use crate::resolve::DefId;
+use crate::ty::{Pred, Ty, TyCtxt, TyKind, ParamId};
+
+/// `impl<P0..Pn> tr<args> for self_ty where clauses`, its parameters
+/// written as `TyKind::Param(ParamId(i))`.
+#[derive(Clone, Debug)]
+pub struct ToyImpl {
+    pub params: u32,
+    pub self_ty: Ty,
+    pub tr: DefId,
+    pub args: Vec<Ty>,
+    /// `(type, trait, args)` bounds.
+    pub wheres: Vec<(Ty, DefId, Vec<Ty>)>,
+}
+
+/// The nesting of impls a proof may go through.
+pub const MAX_DEPTH: u32 = 16;
+
+pub struct Evaluator<'a, D: InferDelegate> {
+    pub tcx: &'a TyCtxt<'a>,
+    pub delegate: &'a mut D,
+    pub envs: &'a EnvInterner,
+    pub impls: &'a [ToyImpl],
+}
+
+enum Source {
+    Env(usize),
+    Impl(usize),
+}
+
+impl<'a, D: InferDelegate> Evaluator<'a, D> {
+    pub fn new(tcx: &'a TyCtxt<'a>, delegate: &'a mut D, envs: &'a EnvInterner, impls: &'a [ToyImpl]) -> Self {
+        Evaluator { tcx, delegate, envs, impls }
+    }
+
+    /// Proves `goal`. Anything but a `Trait` goal is `Maybe(Ambiguity)`.
+    pub fn evaluate(&mut self, goal: Goal) -> Response {
+        self.eval(goal, 0)
+    }
+
+    fn eval(&mut self, goal: Goal, depth: u32) -> Response {
+        if depth > MAX_DEPTH {
+            return Response::maybe(MaybeCause::Overflow);
+        }
+        let PredKind::Trait { self_ty, tr, args } = goal.pred else {
+            return Response::maybe(MaybeCause::Ambiguity);
+        };
+        let mut all = vec![self_ty];
+        all.extend(self.tcx.tys(args).iter().copied());
+        // A goal whose self type is unknown floundered.
+        if self.delegate.var_of(all[0]).is_some() {
+            return Response::maybe(MaybeCause::Ambiguity);
+        }
+        let mut cands: Vec<(Source, Response)> = Vec::new();
+        let n_env = self.envs.clauses(goal.env).len();
+        for i in 0..n_env {
+            if let Some(r) = self.probe(goal, &all, tr, Source::Env(i), depth) {
+                cands.push((Source::Env(i), r));
+            }
+        }
+        for i in 0..self.impls.len() {
+            if self.impls[i].tr == tr
+                && let Some(r) = self.probe(goal, &all, tr, Source::Impl(i), depth)
+            {
+                cands.push((Source::Impl(i), r));
+            }
+        }
+        // Candidates that hold or may hold.
+        cands.retain(|c| !c.1.is_no());
+        if cands.is_empty() {
+            return Response::No;
+        }
+        // An assumption beats an impl.
+        let env_yes = cands.iter().position(|c| matches!(c.0, Source::Env(_)) && c.1.is_yes());
+        let pick = match env_yes {
+            Some(i) => Some(i),
+            None if cands.len() == 1 => Some(0),
+            None => None,
+        };
+        let Some(i) = pick else {
+            return Response::maybe(MaybeCause::Ambiguity);
+        };
+        // Again for real: what unifying said stays.
+        let (src, _) = cands.swap_remove(i);
+        self.run(goal, &all, tr, &src, depth, true).unwrap_or(Response::No)
+    }
+
+    fn probe(&mut self, goal: Goal, all: &[Ty], tr: DefId, src: Source, depth: u32) -> Option<Response> {
+        let s: Snap = self.delegate.snapshot();
+        let r = self.run(goal, all, tr, &src, depth, false);
+        self.delegate.rollback(s);
+        r
+    }
+
+    /// The candidate's answer, its unifications made (`commit`) or not
+    /// (the caller rolls back); `None` if its header does not fit.
+    fn run(&mut self, goal: Goal, all: &[Ty], tr: DefId, src: &Source, depth: u32, commit: bool) -> Option<Response> {
+        let s = self.delegate.snapshot();
+        let out = self.run_in(goal, all, tr, src, depth);
+        match (&out, commit) {
+            (Some(r), true) if !r.is_no() => self.delegate.commit(s),
+            _ => self.delegate.rollback(s),
+        }
+        out
+    }
+
+    fn run_in(&mut self, goal: Goal, all: &[Ty], tr: DefId, src: &Source, depth: u32) -> Option<Response> {
+        match *src {
+            Source::Env(i) => {
+                let Pred::Trait(t, r) = self.envs.clauses(goal.env)[i].clone() else { return None };
+                if r.def != tr {
+                    return None;
+                }
+                let mut header = vec![t];
+                header.extend(self.tcx.tys(r.args).iter().copied());
+                if header.len() != all.len() {
+                    return None;
+                }
+                for (&a, &b) in all.iter().zip(&header) {
+                    self.delegate.unify(a, b).ok()?;
+                }
+                Some(Response::yes())
+            }
+            Source::Impl(i) => {
+                let imp = self.impls[i].clone();
+                let vars: Vec<Ty> = (0..imp.params).map(|_| self.delegate.fresh_ty(Universe(0))).collect();
+                let mut header = vec![self.subst(imp.self_ty, &vars)];
+                header.extend(imp.args.iter().map(|&a| self.subst(a, &vars)));
+                if header.len() != all.len() {
+                    return None;
+                }
+                for (&a, &b) in all.iter().zip(&header) {
+                    self.delegate.unify(a, b).ok()?;
+                }
+                let mut certainty = Certainty::Yes;
+                for (t, wtr, wargs) in &imp.wheres {
+                    let t = self.subst(*t, &vars);
+                    let wargs: Vec<Ty> = wargs.iter().map(|&a| self.subst(a, &vars)).collect();
+                    let list = self.tcx.list(wargs);
+                    let nested = Goal::trait_goal(goal.env, t, *wtr, list);
+                    match self.eval(nested, depth + 1) {
+                        Response::No => return Some(Response::No),
+                        Response::Ok(s) => certainty = certainty.and(s.certainty),
+                    }
+                }
+                Some(Response::Ok(Solution { certainty, var_values: Vec::new(), nested: Vec::new() }))
+            }
+        }
+    }
+
+    /// `t` with parameter `i` replaced by `vars[i]`.
+    fn subst(&self, t: Ty, vars: &[Ty]) -> Ty {
+        let k = self.tcx.kind(t);
+        if let TyKind::Param(ParamId(i)) = k {
+            return vars.get(i as usize).copied().unwrap_or(t);
+        }
+        let cs = children(self.tcx, k);
+        if cs.is_empty() {
+            return t;
+        }
+        let cs: Vec<Ty> = cs.into_iter().map(|c| self.subst(c, vars)).collect();
+        self.tcx.mk(with_children(self.tcx, k, &cs))
+    }
+}

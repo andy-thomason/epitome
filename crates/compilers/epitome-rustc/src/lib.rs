@@ -33,6 +33,7 @@ pub mod resolve;
 pub mod session;
 pub mod source;
 pub mod unicode;
+pub mod solve;
 pub mod sysroot;
 pub mod testmain;
 pub mod ty;

@@ -1,0 +1,344 @@
+# A from-scratch trait solver for Epitome
+
+Status: proposal. Written after the typeck UI push (1,060 of 1,337 failing tests
+fixed; about 275 remain, 217 runs of valid programs still get false errors).
+Sources: the Rust compiler developer guide (public documentation, see
+"Sources" at the end), our own code, and the `tests/ui` expectations. No
+compiler source was read: the clean-room rule in `CLAUDE.md` stands.
+
+## 1. Why
+
+What we have is not a solver but a set of rules that grew around `select`:
+
+| Piece | File | Lines |
+|---|---|---|
+| selection, projection, candidates, pending obligations, overlap, auto traits, unsizing | `typeck/traits.rs` | 3,932 |
+| judging required bounds at the end of a body/item | `typeck/obligations.rs` | 762 |
+| inference variables, unification | `typeck/infer.rs` | 465 |
+| bound checking of items (WF), higher-ranked text checks, coherence | `wf.rs`, `hr.rs`, `coherence.rs` | 3,617 |
+| 47 post-hoc diagnostic filters | `typeck/mod.rs` | (in 1,633) |
+
+Symptoms, all traced to the same cause in the last day:
+
+* `unmet_bound` only reports a failure for types it "trusts" (a head table, a
+  `located.is_empty()` test). Everything else is silently accepted: about 76
+  todo lines miss E0277.
+* Widening a rule to catch one case reports on valid programs: 217 runs of
+  `//@ check-pass` programs still get an error code from typeck.
+* `select` is depth-limited (`MAX_DEPTH = 6`, 200,000 fuel, a cycle stack) and
+  gives `Ambiguous`, which the final judge treats as "fine".
+* Errors in one item suppress errors elsewhere by file or by line
+  (`quiet_ambiguity`, `with_name_diagnostics`), and most regressions in the
+  push came from those filters.
+
+The test suite also asks for two behaviours. Of 21,241 UI tests, 463 have both
+an old-solver revision (`current`/`old`) and a `#next` revision, 14 have only
+`#next`, 858 mention `-Znext-solver`; the other ~20,000 expect the default
+(old) solver's output. Of the 275 remaining todo tests, 139 use a nightly
+feature or `-Z` flag and 136 look like stable Rust.
+
+## 2. Goals and non-goals
+
+Goals
+
+1. One algorithm for every obligation: trait goals, projection/normalization,
+   well-formedness, outlives (recorded, not solved), auto traits, `Unsize`,
+   coherence overlap, const-trait bounds. The design follows the next solver.
+2. Ambiguity, overflow and cycles are ordinary results, not special cases.
+3. Old-solver behaviours that the tests require are **named policies** on top of
+   the same machinery (section 7), not a second implementation.
+4. Precise "no": the solver never says `Yes` unsoundly, and a definite `No`
+   is reported as E0277; only a goal that is still ambiguous at the end of a
+   body is an inference error. This removes the "trusted types" table.
+5. Errors are computed lazily from a record of the proof search, so the happy
+   path does not pay for diagnostics and diagnostics do not change results.
+6. Every step measured against three guards: the todo (expected errors), the
+   std typeck guard, and a new guard over valid programs (section 9).
+
+Non-goals: regions solving (borrowck and `hr.rs` stay separate; the solver
+records region constraints and does the leak check); a second, Chalk-style
+engine; specialization beyond `default` items; the full `-Znext-solver` surface
+on day one.
+
+## 3. Vocabulary (from the developer guide)
+
+* **Goal** = predicate + `ParamEnv` (the assumed where-clauses). Predicates
+  include trait predicates (`Vec<T>: Clone`), projection equalities,
+  `NormalizesTo`, `AliasRelate`, WF, outlives.
+* **Candidate**: one way to prove a goal. Sources: `Impl`, `ParamEnv`,
+  `AliasBound`, `BuiltinImpl(..)`, plus coinductive/auto trait sources.
+* **Response**: `Yes` (with inference and region constraints), `Maybe`
+  (ambiguity, with constraints, and an overflow flavour), or `No`.
+* **Canonical goal**: a goal with inference variables and placeholders replaced by
+  bound variables, so it can be cached and solved in isolation.
+* **Probe**: evaluating one candidate in a snapshot so constraints do not leak
+  to other candidates.
+* **Provisional result / cycle head**: how a cycle is resolved by fixpoint.
+* **Rigid / ambiguous / unnormalized alias**: the three states of a projection.
+
+## 4. Architecture
+
+### 4.1 Data
+
+```text
+struct Goal { param_env: EnvId, pred: Pred }
+enum Pred { Trait(Ty, TraitRef), Projection(..), NormalizesTo(Alias, Term),
+            AliasRelate(Term, Term, Dir), WellFormed(..), Outlives(..),
+            ConstEvaluatable(..), Subtype(..), ... }
+enum Certainty { Yes, Maybe(Cause) }        // Cause = Ambiguity | Overflow
+enum Response  { Ok { certainty, var_values, region_constraints, opaques }, No }
+```
+
+`Pred` reuses the existing `ty::Pred`, extended; `EnvId` interns a normalised
+list of assumed clauses (our `tcx.predicates` already elaborates supertraits).
+
+### 4.2 Evaluation (`solve/eval.rs`)
+
+* `evaluate_root(goal) -> Response` sets up a root `EvalCtxt`.
+* `evaluate_goal(goal)`: canonicalize, consult the **search graph**, and if
+  missing, create a nested `EvalCtxt` with its own `InferCtxt`, then call
+  `compute_goal`, which matches the predicate kind and delegates.
+* `compute_trait_goal`: assemble candidates, evaluate each in a probe, merge.
+* `add_goal`: nested goals are *added*, not computed, and proven together in
+  a loop to a fixpoint (`evaluate_added_goals`), so a later goal can constrain an
+  earlier one (`?x: Debug` ambiguous until `(): Constrain<?x>` fixes `?x = u8`).
+* Higher-ranked goals instantiate bound regions with placeholders
+  (`for<'a> F: FnOnce(&'a ())` becomes `F: FnOnce(&'!a ())`), in a new universe.
+
+### 4.3 Candidates (`solve/assemble.rs`)
+
+Assembled per goal kind:
+
+* `Impl`: unify the impl header with the goal (only self type and trait args
+  at first, nested goals from the impl's where clauses).
+* `ParamEnv`: matching clauses of the environment (and elaborated supertraits).
+* `AliasBound`: item bounds of a rigid alias self type.
+* `BuiltinImpl`: `Sized`/`MetaSized`/`PointeeSized`, `Copy`/`Clone` for builtin
+  types, `Fn*` for closures and fn pointers, `Tuple`, `Unsize`/`CoerceUnsized`,
+  `Drop`, `Send`/`Sync`/`Unpin` (auto traits), `TransmuteFrom`, `Pointee`,
+  `Field`, `TryAsDynCompatible`, and the `[const]` const-trait rules.
+* Normalising the self type one level before matching
+  (`assemble_candidates_after_normalizing_self_ty`), because types may hold
+  unnormalised aliases.
+
+Preference (`solve/prefer.rs`), as in the guide:
+
+1. trivial builtin impls (`Sized`, `MetaSized`) first;
+2. once at least one non-global `ParamEnv` candidate exists, prefer all
+   `ParamEnv` candidates over impls, alias bounds and builtin impls;
+   global where-bounds (not higher-ranked, no generic parameters) get no
+   preference but still weaken inference guidance;
+3. alias bounds over impls;
+4. otherwise merge: equal responses are fine, different ones are `Maybe`
+   (the guide's `flounder`).
+
+For `NormalizesTo`: always consider alias bounds; prefer a where-bound that
+specifies the associated type; where-bounds shadow impls once the trait goal
+was proven via the environment.
+
+### 4.4 Canonicalization (`solve/canon.rs`)
+
+Input: inference variables become existential bound variables, placeholders
+universal ones, all regions uniquified into fresh existentials in the highest
+universe. Output: a `Response` over bound variables; the caller instantiates it
+with fresh variables and equates it with its originals. This is what makes the
+cache key stable and what allows candidate responses to be merged.
+
+### 4.5 Search graph, cycles, overflow (`solve/graph.rs`)
+
+* Stack of canonical goals with their depth and `available_depth`.
+* Overflow does not abort: it returns `Maybe(Overflow)`; a cache entry is
+  usable only if its `reached_depth` fits `available_depth`.
+* A cycle is a goal equal (canonically) to one on the stack. The goal on the
+  stack is the **cycle head**. Heads are iterated to a fixpoint: first
+  provisional result `Yes` (coinductive) or overflow (inductive); recompute and
+  compare until stable. Only **cycle roots** are cached globally; participants
+  are cached only while their head is not on the stack.
+* Which goals are coinductive: auto traits, `Sized`-family, WF. Everything else
+  inductive.
+
+### 4.6 Normalization (`solve/normalize.rs`)
+
+* An alias is **rigid**, **ambiguous** (depends on an unresolved variable) or
+  **unnormalized**. Types may contain unnormalised aliases anywhere; every match
+  on a type kind first structurally normalises (`try_normalize_ty`).
+* `AliasRelate(a, b)` defers alias equality until normalisable; `NormalizesTo`
+  is a function: the expected term is replaced by a fresh unconstrained
+  variable before the search, so it cannot influence the result.
+* A projection in a bound is a goal, not a pass over the type: this removes
+  `project` (318 lines today) and the separate `normalize(t, depth)` calls.
+* Free and inherent aliases cannot be rigid; diverging aliases are detected
+  best-effort (cycle) and are an error only if all goals must hold.
+
+### 4.7 Opaque types (`solve/opaque.rs`)
+
+Opaques are aliases. Typing modes: `Coherence` (ambiguous), `Analysis`
+(defining scope: args must be placeholders; first use stores the hidden type,
+later uses unify with it; item bounds are checked), `PostAnalysis` (reveal).
+Defining uses can occur anywhere in the scope, removing today's ordering
+problems (TAIT/RPITIT: `own_opaque`, `defines`, the `late_traits` list).
+
+### 4.8 Higher-ranked and regions
+
+Placeholders and universes as above; the leak check rejects a placeholder
+related to a region that pre-existed the match. Region constraints are returned
+in the response and collected for the existing region pass (`hr.rs` shrinks to
+the checks that are not goals). Goals must not depend on lifetimes being equal
+or different (guide invariants).
+
+### 4.9 Coherence
+
+Overlap is the same machinery in a `Coherence` mode: the implicit-negative
+check asks whether the intersection has an impossible obligation; the explicit
+check uses negative impls. Opaque types are aliases in this mode and ambiguity
+means "may overlap". The specialization graph is built from overlap results.
+
+### 4.10 Diagnostics
+
+Every evaluation records a compact proof tree (goal, candidate, nested goals,
+result). Errors are produced from the tree lazily:
+
+* a goal whose result is `No`: E0277 at the obligation's node, with the leaf
+  that failed as the note;
+* a goal still `Maybe` at the end of the body: the inference errors. The guide
+  does not say how ambiguity maps to E0282/E0283/E0284. We derive the rule
+  from the `.stderr` files (an unresolved variable as the self type is E0282,
+  a trait needing an annotation E0283, a projection E0284) and record it in
+  `solve/report.rs` with the tests as its specification.
+* an error type (`TyKind::Error`) unifies with anything and makes any goal that
+  mentions it `Yes` with no constraints, so follow-on errors are silent where
+  they arise. This replaces the 47 post-hoc filters one by one.
+
+## 5. Interface to the existing checker
+
+`FnCtxt` gets an `ObligationCtxt`:
+
+```text
+register(cause: NodeId, goal: Goal)
+select_where_possible()          // run the fixpoint; apply var values
+select_all_or_error() -> Vec<Error>   // at the end of the body
+```
+
+* `check.rs` stops calling `select`/`unmet`/`process_pending` directly; every
+  place that today pushes to `pending`, `late_traits` or `required` registers a
+  goal instead. `coerce` registers `Unsize`/`CoerceUnsized` goals.
+* Items (`wf.rs`) register their WF goals with the item's `ParamEnv` and run to
+  completion.
+* `infer.rs` keeps unification; `solve` takes snapshots through it
+  (probes), and the canonicaliser reads its variable tables.
+* `settle_by_only_impl` disappears: a single applicable candidate is simply
+  the result of assembly and merge.
+
+## 6. The next solver and the classic solver
+
+One engine, two **policies**. A policy is a struct of named switches, chosen per
+crate from `-Znext-solver` (default classic, as the tests expect):
+
+```text
+struct SolverPolicy {
+    normalize: Lazy | Eager,                 // next | classic
+    alias_eq: AliasRelate | Structural,
+    inductive_cycle: Overflow | Error,
+    overflow: Maybe | Error,
+    param_env_over_impl: Always | NonGlobalOnly,
+    opaque_mode_in_body: Define | Infer,
+    ...
+}
+```
+
+Each old-solver quirk that a test demands is one field with a comment naming
+the tests, so "implement old solver features if so directed" means adding a
+switch with its tests, not a fork. The table below is the starting list; each
+row comes from the guide's description of the differences or from a failing
+`#current`/`#next` pair in the todo.
+
+| Behaviour | next | classic | tests that distinguish |
+|---|---|---|---|
+| alias equality | `AliasRelate` goal | equate generic args, assuming rigid | `traits/next-solver/*` |
+| normalization | lazy, in the search | eager, before selection | `normalize-param-env-*`, `issue-54108#next` |
+| nested goals | always fixpoint | fixpoint only in fulfillment | order-dependent inference |
+| overflow | `Maybe` | error | `overflow-discards-constraints` |
+| cycles | fixpoint | stack, auto traits coinductive | `coinductive-cycle` tests |
+| opaque types | defined anywhere in scope | fixed pass order | `opaques/*`, `#next` E0282 |
+| leak check | placeholders and universes | post-hoc leak check | `higher-ranked/leak-check/*` |
+| ambiguous errors | `Maybe` at end | E0282/E0283/E0284 per `.stderr` | inference tests |
+
+## 7. Staged plan
+
+Each stage ends with: std typeck, std borrowck, check-pass, the typeck bless,
+variances, borrowck bless, and the valid-program guard. No stage merges with a
+new regression.
+
+0. **Guard for valid programs.** A test that runs typeck over every
+   `//@ check-pass` program and fails on an unexpected code, with a todo file
+   (about 217 runs today). Without it the solver cannot be measured.
+1. **`solve/` skeleton behind a flag.** Types (`Goal`, `Response`), canonicalizer,
+   `EvalCtxt`, search graph with cycle heads, trait goals for `Impl` and
+   `ParamEnv` candidates only; a unit test harness that parses small
+   `Goal`s from text (so the solver has tests that do not go through the whole
+   compiler). Old code untouched.
+2. **Builtin candidates**: `Sized`-family, `Copy`/`Clone`, `Fn*`, tuples, arrays,
+   auto traits (coinductive), `Unsize`/`CoerceUnsized`, `Drop`. Differential
+   mode: on every `select` call of the old code, also evaluate with the new solver
+   and log disagreements (a `--solver-diff` flag); run over the whole UI suite.
+3. **Projections**: `NormalizesTo`, `AliasRelate`, alias bounds, GATs, RPITIT.
+   Differential again.
+4. **Body integration**: `ObligationCtxt` in `FnCtxt`; end-of-body
+   `select_all_or_error`; E0277/E0282-4 from proof trees. Remove `unmet_bound`'s
+   head table, `settle_by_only_impl`, `process_pending`, `late_traits`. Flip the
+   default; keep the old path one release behind `-Zclassic-solver` until the
+   guards are green.
+5. **Items and coherence**: WF through goals; overlap and orphan in
+   `Coherence` mode; delete the duplicated logic in `wf.rs` and `coherence.rs`.
+6. **Opaques and higher-ranked**: typing modes; placeholder universes and the
+   leak check replace the text checks in `hr.rs`; `#next` revisions.
+7. **Error type**: poison goals that mention `TyKind::Error`; delete filters from
+   `quiet_ambiguity` one at a time, each removal a commit proven by the guards.
+8. **Policies**: move each classic/next difference behind `SolverPolicy`;
+   for each `traits/next-solver/*` todo line add the switch and its test.
+
+Rough size: the new module is of the order 5,000-7,000 lines and removes of the
+order 6,000 from `traits.rs`, `obligations.rs` and the filters, after stage 7.
+
+## 8. Risks
+
+* **Big bang.** Mitigated by stage 2-3 differential mode and by the valid-program
+  guard; no stage changes behaviour until it agrees with the old code on the
+  whole suite.
+* **Performance.** The next solver canonicalizes and caches; std typeck is about
+  6-10 s today. Budget: no more than 2x. Caching by canonical goal is essential.
+* **Incompleteness the guide admits** (method selection, opaque inference,
+  type-outlives, preferring `ParamEnv`): reproducing rustc's behaviour exactly
+  means reproducing these on purpose; they become policy switches with tests.
+* **Parts the guide marks TODO** (provisional cache details, canonicalization
+  internals): we design these ourselves and let the tests decide; the design
+  here is the minimum (section 4.5).
+* **Ambiguity error codes** are not in the guide (section 4.10); inferred from
+  `.stderr`.
+
+## 9. Testing
+
+1. `solve/` unit tests on textual goals (no compiler driver).
+2. `--solver-diff`: a mode that logs every difference between old and new over a
+   file list; the UI suite is the corpus.
+3. The four existing guards plus the valid-program guard (stage 0).
+4. The `#current` and `#next` revisions pair up: each policy switch lists the
+   tests it flips, and the harness reports per revision.
+
+## 10. Sources
+
+Rust compiler developer guide (rustc-dev-guide.rust-lang.org), read for this
+document:
+
+* Solve: trait-solving (overview), invariants, the-solver, candidate-preference,
+  canonicalization, coinduction, caching, significant-changes, opaque-types.
+* Aliases and normalization (`normalization.html`).
+* Traits: resolution (old solver), goals-and-clauses, canonical-queries,
+  specialization, implied-bounds, hrtb, caching, unsize.
+* Type inference (`type-inference.html`) and coherence.
+
+Page not found or not covering what we need: `/solve/normalization.html` (404;
+the content is at `/normalization.html`), `/traits/associated-types.html` (404),
+fulfillment internals and E0282/E0283/E0284 (not in the pages read; section 4.10
+says how we cover that gap). The guide marks the provisional cache and part of
+canonicalization as TODO.

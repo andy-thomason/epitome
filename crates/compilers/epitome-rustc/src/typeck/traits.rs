@@ -579,6 +579,26 @@ impl<'a, 's> FnCtxt<'a, 's> {
         {
             return true;
         }
+        // `Field` of a field representing type: of a sized struct or tuple that is not packed.
+        if is("field")
+            && let TyKind::Adt(d, l) = tcx.kind(self.infer.shallow(t))
+            && tcx.lang.get("field_representing_type") == Some(&d)
+        {
+            let base = self.infer.shallow(tcx.tys(l)[0]);
+            let sized = !super::wf::is_unsized(tcx, &self.env, self.owner, base, 0);
+            return sized
+                && match tcx.kind(base) {
+                    TyKind::Tuple(_) => true,
+                    TyKind::Adt(bd, _) => {
+                        tcx.adts.get(&bd).is_some_and(|a| a.kind == crate::ty::AdtKind::Struct) && {
+                            let def = &self.r.defs[bd.0 as usize];
+                            let ast = &self.env.crates[def.krate as usize].files[def.file as usize].ast;
+                            !crate::session::attributes(ast, def.node).any(|(n, a)| n == "repr" && ast.tokens_of(a).iter().any(|t| t.0 == "packed"))
+                        }
+                    }
+                    _ => false,
+                };
+        }
         match tcx.kind(t) {
             TyKind::Tuple(_) if is("tuple_trait") => true,
             TyKind::FnPtr(_) if is("fn_ptr_trait") => true,
@@ -1879,6 +1899,37 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
         if tcx.lang.get("discriminant_type") == Some(&assoc) {
             return self.discriminant_type(t);
+        }
+        // `<FieldRepresentingType<T, V, F> as Field>::{Base, Type}`, which the compiler implements.
+        if let Some(&ftr) = tcx.lang.get("field")
+            && self.trait_of(assoc) == Some(ftr)
+            && let TyKind::Adt(d, l) = tcx.kind(self.infer.shallow(t))
+            && tcx.lang.get("field_representing_type") == Some(&d)
+        {
+            let args = tcx.tys(l);
+            let base = self.infer.shallow(args[0]);
+            match self.r.defs[assoc.0 as usize].name {
+                "Base" => return Some(base),
+                "Type" => {
+                    let num = |x: Ty| match tcx.kind(self.infer.shallow(x)) {
+                        TyKind::ConstArg(k) => match tcx.const_of(k) {
+                            crate::ty::Const::Value(v) => Some(v as usize),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    let (v, f) = (num(args[1])?, num(args[2])?);
+                    return match tcx.kind(base) {
+                        TyKind::Tuple(tl) => tcx.tys(tl).get(f).copied(),
+                        TyKind::Adt(bd, bl) => {
+                            let field = tcx.adts.get(&bd)?.variants.get(v)?.fields.get(f)?;
+                            Some(subst(tcx, field.ty, &tcx.all_params(bd), &tcx.tys(bl)))
+                        }
+                        _ => None,
+                    };
+                }
+                _ => {}
+            }
         }
         let tr = self.trait_of(assoc)?;
         // A `where` clause naming this type by a projection of its own

@@ -1098,7 +1098,7 @@ impl<'s> Walk<'_, 's> {
             let ImportKind::Single(_) = imp.kind else { continue };
             // (One in a macro 2.0's body is checked, where the macro is.)
             let site = imp.path.first().and_then(|&p| r.def_site_module(p)).filter(|_| !ast.is_original(imp.node));
-            if !(ast.is_original(imp.node) || site.is_some()) || imp.vis == Vis::Restricted(imp.module) {
+            if !(ast.is_original(imp.node) || site.is_some() || r.proc_output(ast.token(imp.node).0)) || imp.vis == Vis::Restricted(imp.module) {
                 continue;
             }
             let imp_module = site.unwrap_or(imp.module);
@@ -1295,7 +1295,21 @@ impl<'s> Walk<'_, 's> {
         let text = ast.text(path);
         let mut names = text.split("::");
         let (Some(first), Some(_)) = (names.next(), names.next()) else { return };
-        if first.is_empty() || matches!(first, "rustfmt" | "clippy" | "diagnostic" | "rust_analyzer" | "miri" | "core" | "std" | "crate" | "self" | "super") || self.features.contains("register_tool") || !ast.is_original(path) {
+        if first.is_empty() || matches!(first, "rustfmt" | "clippy" | "diagnostic" | "rust_analyzer" | "miri" | "core" | "std" | "crate" | "self" | "super") || !ast.is_original(path) {
+            return;
+        }
+        if self.features.contains("register_tool") {
+            // A tool the crate registered is shadowed by an `extern crate` of the same name: that crate's macro is wanted.
+            let root = self.r.file_modules[self.k as usize][0];
+            if let Some(res) = self.r.lookup(root, first, Ns::Type, root)
+                && let Some(m) = self.r.module_of_res(&res)
+                && self.r.modules[m.0 as usize].krate != self.k
+            {
+                let second = text.split("::").nth(1).unwrap_or("");
+                if [Ns::Macro, Ns::Type, Ns::Value].iter().all(|&ns| self.r.lookup(m, second, ns, root).is_none()) {
+                    self.report(path, ErrorKind::MacroPathNotFound);
+                }
+            }
             return;
         }
         let module = self.above.iter().rev().find_map(|&a| self.r.module_of.get(&(self.k, self.f, a)).copied()).unwrap_or(self.r.file_modules[self.k as usize][self.f as usize]);

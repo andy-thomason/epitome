@@ -33,6 +33,30 @@ impl Session {
         lines
     }
 
+    /// The files with a `reuse Tr::*` in an inherent impl, which defines functions
+    /// the resolver does not list (so a call of one is not missed).
+    pub fn glob_reuse_files(&self, crates: &[ParsedCrate<'_>], only: &[u32]) -> FastSet<(u32, String)> {
+        let mut out = FastSet::default();
+        for &k in only {
+            for file in &crates[k as usize].files {
+                let ast = &file.ast;
+                let mut stack = vec![ast.root];
+                while let Some(n) = stack.pop() {
+                    stack.extend_from_slice(ast.children(n));
+                    if ast.kind(n) != Kind::Delegation || !ast.children(n).iter().any(|&c| ast.kind(c) == Kind::UseGlob) {
+                        continue;
+                    }
+                    if let Some(a) = ast.tokens_of(n).first()
+                        && let Some(x) = self.sources.find(a.0).map(|s| s.locate(a.0))
+                    {
+                        out.insert((k, x.name));
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// The line spans of the functions written in each file of crates `only`
     /// (an error in another function does not spoil a body's inference).
     pub fn fn_spans(&self, crates: &[ParsedCrate<'_>], only: &[u32]) -> FastMap<(u32, String), Vec<(usize, usize)>> {
@@ -541,6 +565,10 @@ impl Session {
                         ErrorKind::UnresolvedPath if value && names.len() > 1 && crates[k as usize].edition < Edition::E2021 => dyn_path(r, crates, module, &names).unwrap_or(kind),
                         _ => kind,
                     };
+                    if kind == ErrorKind::PrivateName && value && ast.kind(parents[&n]) == Kind::PathExpr && names.len() > 1 && only_in_type_space(r, k, module, rooted, &names, crates[k as usize].edition) {
+                        let d = self.diagnostic_at(ast, n, k, ErrorKind::TypeAsValue);
+                        if r.ctx_of(ast.token(n).0) != 0 { expanded.push(d) } else { out.push(d) }
+                    }
                     let d = self.diagnostic_at(ast, n, k, kind);
                     if r.ctx_of(ast.token(n).0) != 0 { expanded.push(d) } else { out.push(d) }
                 }
@@ -686,6 +714,34 @@ fn private(r: &Resolver, k: u32, module: ModId, rooted: bool, names: &[&str], ed
     hidden
 }
 
+/// Whether the last name of a path is only a type or module, however private
+/// (`core::future::async_drop(..)`: a module, no function): a value wanted
+/// is said so besides what is private.
+fn only_in_type_space(r: &Resolver, k: u32, module: ModId, rooted: bool, names: &[&str], edition: Edition) -> bool {
+    let start = if rooted || matches!(names.first(), Some(&("crate" | "self" | "super"))) {
+        r.path_start(names, rooted, module, k, edition)
+    } else {
+        let mut m = Some(module);
+        let mut found = None;
+        while let (Some(id), None) = (m, &found) {
+            found = names.first().and_then(|n| r.lookup(id, n, Ns::Type, module)).and_then(|res| r.module_of_res(&res));
+            m = r.modules[id.0 as usize].parent;
+        }
+        found.map(|m| (m, 1)).or_else(|| r.path_start(names, rooted, module, k, edition))
+    };
+    let Some((mut cur, used)) = start else { return false };
+    for (i, &name) in names.iter().enumerate().skip(used) {
+        if i + 1 == names.len() {
+            return r.lookup(cur, name, Ns::Type, cur).is_some() && r.lookup(cur, name, Ns::Value, cur).is_none();
+        }
+        match r.lookup(cur, name, Ns::Type, cur).and_then(|res| r.module_of_res(&res)) {
+            Some(m) => cur = m,
+            None => return false,
+        }
+    }
+    false
+}
+
 /// What a name not found is if something around it has it: a generic
 /// parameter or local of an outer item, or a local used in a constant.
 fn outer(ast: &Ast, parents: &FastMap<NodeId, NodeId>, n: NodeId, name: &str) -> Option<ErrorKind> {
@@ -704,7 +760,7 @@ fn outer(ast: &Ast, parents: &FastMap<NodeId, NodeId>, n: NodeId, name: &str) ->
             return Some(ErrorKind::TypeAsValue);
         }
         let member = parents.get(&up).is_some_and(|&g| matches!(ast.kind(g), Kind::Impl | Kind::Trait));
-        item |= matches!(kind, Kind::Struct | Kind::Enum | Kind::Union | Kind::Impl | Kind::Trait) || matches!(kind, Kind::Fn | Kind::Const | Kind::Static | Kind::TypeAlias) && !member;
+        item |= matches!(kind, Kind::Struct | Kind::Enum | Kind::Union | Kind::Impl | Kind::Trait) || matches!(kind, Kind::Fn | Kind::Const | Kind::Static | Kind::TypeAlias | Kind::Delegation) && !member;
         if let Some(why) = crossed.clone() {
             // A `let` earlier in a block, or a parameter.
             let binds = |p: NodeId| {
@@ -728,6 +784,8 @@ fn outer(ast: &Ast, parents: &FastMap<NodeId, NodeId>, n: NodeId, name: &str) ->
         }
         match kind {
             Kind::Fn => crossed = crossed.or(Some(ErrorKind::OuterLocal)),
+            // The block of a `reuse` is the body of an item.
+            Kind::Delegation if ast.kind(at) == Kind::Block => crossed = crossed.or(Some(ErrorKind::OuterLocal)),
             Kind::Const | Kind::Static | Kind::ConstBlock => crossed = crossed.or(Some(ErrorKind::LocalInConstant)),
             // `Bar = foo`: a discriminant is a constant.
             Kind::Variant if crate::lower::is_expr(ast.kind(at)) => crossed = crossed.or(Some(ErrorKind::LocalInConstant)),

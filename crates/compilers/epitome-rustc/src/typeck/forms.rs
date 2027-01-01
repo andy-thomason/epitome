@@ -503,6 +503,9 @@ impl<'s> Walk<'_, 's> {
             (Int(_) | Uint(_) | Ptr(..) | Adt(..), Ref(..)) => Some(ErrorKind::NonPrimitiveCast),
             (f, FnPtr(_)) if plain(f) || compound(f) || matches!(f, Ref(..) | Ptr(..)) => Some(ErrorKind::NonPrimitiveCast),
             (_, Never) => Some(ErrorKind::NonPrimitiveCast),
+            // A cast of pointers cannot change the metadata: the principal
+            // of a trait object, with its arguments, must stay.
+            (Ptr(_, x), Ptr(_, y)) if self.dyn_metadata_differs(x, y) => Some(ErrorKind::InvalidCast),
             // A reference casts to a pointer to what it refers to, or to an
             // array's elements.
             (Ref(_, x), Ptr(_, y)) if x != y && written(tcx, x) && written(tcx, y) => {
@@ -514,6 +517,56 @@ impl<'s> Walk<'_, 's> {
         if let Some(why) = why {
             self.report(n, why);
         }
+    }
+
+    /// The trait object at the tail of `t`, through last struct fields.
+    fn tail_dyn(&self, t: Ty, depth: u32) -> Option<Ty> {
+        match self.tcx.kind(t) {
+            TyKind::Dyn(_) => Some(t),
+            TyKind::Adt(d, l) if depth < 4 => {
+                let f = self.tcx.adts.get(&d).filter(|a| a.kind == AdtKind::Struct).and_then(|a| a.variants.first()?.fields.last())?;
+                self.tail_dyn(crate::ty::collect::subst(self.tcx, f.ty, &self.tcx.all_params(d), &self.tcx.tys(l)), depth + 1)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether casting a pointer to `x` into one to `y` would have to change
+    /// the pointer metadata of a trait object (`dyn A` to `dyn B` where
+    /// `B` is no supertrait of `A`, other arguments, or a wrapped object).
+    fn dyn_metadata_differs(&self, x: Ty, y: Ty) -> bool {
+        let tcx = self.tcx;
+        let (Some(fx), Some(fy)) = (self.tail_dyn(x, 0), self.tail_dyn(y, 0)) else { return false };
+        if fx == fy {
+            return false;
+        }
+        let (TyKind::Dyn(a), TyKind::Dyn(b)) = (tcx.kind(fx), tcx.kind(fy)) else { return false };
+        let (a, b) = (tcx.dyn_of(a), tcx.dyn_of(b));
+        let principal = |d: &crate::ty::DynData| d.traits.iter().find(|t| !tcx.traits.get(&t.def).is_some_and(|x| x.is_auto)).cloned();
+        let (pa, pb) = (principal(&a), principal(&b));
+        if tcx.has_infer(fx) || tcx.has_error(fx) || tcx.has_infer(fy) || tcx.has_error(fy) {
+            return false;
+        }
+        // Not yet normalized: judged no further.
+        let projected = |d: &Option<crate::ty::TraitRef>| {
+            d.as_ref().is_some_and(|t| tcx.tys(t.args).iter().chain(t.bindings.iter().map(|b| &b.1)).any(|&a| matches!(tcx.kind(a), TyKind::Projection(..))))
+        };
+        if projected(&pa) || projected(&pb) {
+            return false;
+        }
+        if x != fx || y != fy {
+            // A wrapper of an object keeps the object's metadata as it is.
+            return true;
+        }
+        match (pa, pb) {
+            (Some(pa), Some(pb)) if pa.def == pb.def => pa.args != pb.args || pa.bindings != pb.bindings,
+            (Some(pa), Some(pb)) => !self.super_of(pa.def, pb.def, 0),
+            _ => false,
+        }
+    }
+
+    fn super_of(&self, tr: DefId, of: DefId, depth: u32) -> bool {
+        depth < 8 && self.tcx.traits.get(&tr).is_some_and(|t| t.supertraits.iter().any(|s| s.def == of || self.super_of(s.def, of, depth + 1)))
     }
 
     /// Whether values of `t` have no one size, as far as its shape says.
@@ -637,9 +690,17 @@ impl<'s> Walk<'_, 's> {
     fn pattern_fields(&mut self, n: NodeId) {
         let ast = self.ast;
         let Some(t) = self.res.types[self.k as usize][self.f as usize][n.0 as usize] else { return };
-        let TyKind::Adt(d, _) = self.tcx.kind(t) else { return };
-        let Some(adt) = self.tcx.adts.get(&d) else { return };
         let kids = ast.children(n);
+        let d = match self.tcx.kind(t) {
+            TyKind::Adt(d, _) => d,
+            // (What was matched is in error: the pattern still names its struct.)
+            _ if self.tcx.has_error(t) => match kids.first().and_then(|&p| self.r.res_of(self.k as usize, self.f as usize, p)) {
+                Some(&Res::Def(s)) if self.r.defs[s.0 as usize].kind == DefKind::Struct => s,
+                _ => return,
+            },
+            _ => return,
+        };
+        let Some(adt) = self.tcx.adts.get(&d) else { return };
         if kids.iter().any(|&c| ast.kind(c) == Kind::RestPat) || adt.kind == AdtKind::Union {
             return;
         }
@@ -769,6 +830,31 @@ impl<'s> Walk<'_, 's> {
         }
     }
 
+    /// Whether lifetime `lt` is written in the fields of `n` somewhere other than as an argument
+    /// of a path (a reference, a `dyn` bound, a function pointer).
+    fn lifetime_used_directly(&self, n: NodeId, lt: &str) -> bool {
+        let ast = self.ast;
+        let mut stack: Vec<NodeId> = ast.children(n).iter().copied().filter(|&c| matches!(ast.kind(c), Kind::NamedFields | Kind::TupleFields | Kind::Variant)).collect();
+        while let Some(c) = stack.pop() {
+            if !matches!(ast.kind(c), Kind::Path | Kind::GenericArgs) && ast.children(c).iter().any(|&x| ast.kind(x) == Kind::Lifetime && ast.token(x).0 == lt) {
+                return true;
+            }
+            stack.extend_from_slice(ast.children(c));
+        }
+        false
+    }
+
+    /// Whether the computed variance of lifetime `lt` of item `n` is "unused".
+    fn bivariant_by_computation(&self, n: NodeId, lt: &str) -> bool {
+        let Some(i) = self.r.defs.iter().position(|d| d.krate == self.k && d.file == self.f && d.node == n) else { return false };
+        // A path that is not there in this file may be what leaves the argument of another item unused.
+        if (0..self.ast.nodes.len() as u32).any(|i| self.ast.kind(NodeId(i)) == Kind::Path && self.r.res_of(self.k as usize, self.f as usize, NodeId(i)).is_none()) {
+            return false;
+        }
+        let v = self.session.variances(self.crates, self.r, self.tcx);
+        v.of(DefId(i as u32)).is_some_and(|ps| ps.iter().any(|p| p.name == lt && p.variance == crate::regions::variance::Variance::Bi))
+    }
+
     fn unused_parameters(&mut self, n: NodeId) {
         let ast = self.ast;
         let Some(g) = ast.child(n, Kind::Generics) else { return };
@@ -844,6 +930,13 @@ impl<'s> Walk<'_, 's> {
             if let Some(name) = name
                 && !used.contains(ast.token(name).0)
             {
+                self.report(name, ErrorKind::UnusedParameter);
+            } else if let Some(name) = name
+                && ast.kind(p) == Kind::LifetimeParam
+                && !self.lifetime_used_directly(n, ast.token(name).0)
+                && self.bivariant_by_computation(n, ast.token(name).0)
+            {
+                // Used only as an argument of a type that does not use it in turn.
                 self.report(name, ErrorKind::UnusedParameter);
             }
         }
@@ -1070,6 +1163,23 @@ impl<'s> Walk<'_, 's> {
                     if !ty {
                         self.report(n, if val { ErrorKind::NotAType } else { ErrorKind::UnresolvedPath });
                     }
+                }
+            }
+        }
+        // `#[bench]` takes one `&mut Bencher`; an intrinsic of a known
+        // result is declared with it.
+        if ast.is_original(n) && toks.len() == 4 && toks[0] == "#" && self.parent(1) == Some(Kind::Fn) {
+            let f = self.above[self.above.len() - 1];
+            if toks[2] == "bench" && self.session.cfg_of(self.k as usize).is_some_and(|c| c.is_set("test")) {
+                let params = ast.child(f, Kind::Params).map(|p| ast.children(p).to_vec()).unwrap_or_default();
+                let ok = params.len() == 1 && ast.tokens_of(params[0]).iter().any(|t| t.0 == "Bencher");
+                if !ok {
+                    self.report(f, ErrorKind::MismatchedTypes);
+                }
+            } else if toks[2] == "rustc_intrinsic" && ast.child(f, Kind::Block).is_none() && ast.child(f, Kind::RetType).is_none() {
+                let name = ast.child(f, Kind::Name).map(|x| ast.text(x)).unwrap_or_default();
+                if matches!(name.as_str(), "size_of" | "min_align_of" | "align_of" | "needs_drop" | "type_name" | "type_id") {
+                    self.report(f, ErrorKind::MismatchedTypes);
                 }
             }
         }

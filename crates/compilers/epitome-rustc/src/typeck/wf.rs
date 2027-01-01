@@ -870,11 +870,13 @@ fn alias_opaque_bounds(tcx: &TyCtxt, env: &Env, out: &mut Vec<Bound>) {
         let Some(value) = tcx.type_of(d) else { continue };
         let mut aliased = Vec::new();
         alias_uses(tcx, env, value, &mut aliased);
-        if !aliased.iter().any(|(a, _)| *a == d) {
-            continue;
-        }
         let (k, f, node) = env.at_of(d);
         let ast = env.ast(k, f);
+        // (`#[rustc_dump_layout]` asks for the layout of the alias, so the alias must be well formed.)
+        let dumped = kids(ast, node, |k| k == Kind::Attribute).iter().any(|&a| ast.text(a).contains("rustc_dump_layout"));
+        if !dumped && !aliased.iter().any(|(a, _)| *a == d) {
+            continue;
+        }
         let Some(n) = kids(ast, node, is_type).first().copied() else { continue };
         let mut types = Vec::new();
         named(tcx, value, &mut types);
@@ -940,12 +942,15 @@ fn default_sized(tcx: &TyCtxt, env: &Env, out: &mut Vec<(u32, u32, NodeId, Error
         let ast = env.ast(k, f);
         let Some(g) = ast.child(node, Kind::Generics) else { continue };
         let written = kids(ast, g, |k| matches!(k, Kind::TypeParam | Kind::ConstParam));
-        if written.len() != generics.own.len() || generics.defaults.len() != generics.own.len() {
+        // (A trait's own parameters start with its `Self`, which is not written.)
+        let off = usize::from(matches!(def.kind, DefKind::Trait));
+        if written.len() + off != generics.own.len() || generics.defaults.len() != generics.own.len() {
             continue;
         }
-        for (j, &p) in generics.own.iter().enumerate() {
+        for (j, &p) in generics.own.iter().enumerate().skip(off) {
             let Some(dt) = generics.defaults[j] else { continue };
-            if tcx.params[p.0 as usize].is_const || relaxed(tcx, env, p) {
+            let j = j - off;
+            if tcx.params[p.0 as usize].is_const || relaxed(tcx, env, p) || crate::mono::has_param_or_infer(tcx, dt) {
                 continue;
             }
             if matches!(tcx.kind(dt), TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(_))
@@ -965,6 +970,12 @@ fn impl_trait_sizes(tcx: &TyCtxt, env: &Env, out: &mut Vec<(u32, u32, NodeId, Er
         let params = tcx.all_params(tr.def);
         let mut args = vec![i.self_ty];
         args.extend(tcx.tys(tr.args));
+        // (A default not written is filled in: `impl Tsized for ()` of `P = [Self]`.)
+        while args.len() < params.len() {
+            let Some(d) = tcx.generics[tr.def.0 as usize].defaults.get(args.len()).copied().flatten() else { break };
+            let d = subst(tcx, d, &params[..args.len()], &args);
+            args.push(d);
+        }
         if params.len() != args.len() {
             continue;
         }
@@ -1016,12 +1027,18 @@ pub(super) fn check_items<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index
             bounds_of(tcx, at, *owner, *a, args, &mut bounds);
         }
     }
+    // What an `unsafe<> T` binds is `Copy`.
+    if let Some(&copy) = tcx.lang.get("copy") {
+        for (&at, &(owner, inner)) in tcx.binder_uses.lock().unwrap().iter() {
+            bounds.push(Bound { at, owner, ty: inner, tr: copy, args: Vec::new(), why: ErrorKind::TraitNotImplemented, bare: false });
+        }
+    }
     default_bounds(tcx, env, &mut bounds);
     alias_opaque_bounds(tcx, env, &mut bounds);
     let allowed: Vec<bool> = (0..env.crates.len() as u32).map(|k| unsized_locals_allowed(env, k)).collect();
     for (i, def) in env.r.defs.iter().enumerate() {
         let d = DefId(i as u32);
-        if def.parent.is_none() || !matches!(def.kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Static | DefKind::ForeignStatic | DefKind::Const | DefKind::Fn | DefKind::AssocFn | DefKind::AssocType) {
+        if def.parent.is_none() || !matches!(def.kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Static | DefKind::ForeignStatic | DefKind::Const | DefKind::Fn | DefKind::ForeignFn | DefKind::AssocFn | DefKind::AssocType) {
             continue;
         }
         let (k, f, node) = env.at_of(d);

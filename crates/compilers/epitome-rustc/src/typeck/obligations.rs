@@ -506,7 +506,7 @@ impl FnCtxt<'_, '_> {
                 && matches!(vk, VarKind::Int | VarKind::Float)
                 && !auto
                 && args.is_empty()
-                && self.located.is_empty()
+                && self.located.iter().all(|l| l.1 == ErrorKind::MismatchedTypes)
                 && self.r.defs[tr.0 as usize].krate == self.k
                 && self.r.defs[tr.0 as usize].kind == DefKind::Trait
                 && !self.assumed(rt, tr, args)

@@ -131,7 +131,11 @@ pub(super) fn collect<'s>(crates: &[ParsedCrate<'s>], r: &Resolver<'s>) -> TyCtx
         // (A target that is missing leaves the function `fn()`, so its uses are still checked.)
         let target = match resolved {
             Some(crate::resolve::Res::Def(t)) if tcx.fn_sig[t.0 as usize].is_some() => t,
-            None if ast.kind(at.2) == Kind::Delegation && ast.child(at.2, Kind::Block).is_some() && tcx.fn_sig[d.0 as usize].is_none() => {
+            None if ast.kind(at.2) == Kind::Delegation
+                && ast.child(at.2, Kind::Block).is_some()
+                && ast.child(path, Kind::QSelf).is_none()
+                && !ast.children(at.2).iter().any(|&c| matches!(ast.kind(c), Kind::UseGroup | Kind::UseGlob))
+                && tcx.fn_sig[d.0 as usize].is_none() => {
                 let inputs = tcx.list(Vec::new());
                 let output = tcx.unit();
                 tcx.fn_sig[d.0 as usize] = Some(tcx.sig(FnSig { inputs, output, unsafety: false, variadic: false, abi: Abi::Rust, splat: None }));

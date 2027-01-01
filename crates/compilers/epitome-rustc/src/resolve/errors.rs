@@ -541,6 +541,10 @@ impl Session {
                         ErrorKind::UnresolvedPath if value && names.len() > 1 && crates[k as usize].edition < Edition::E2021 => dyn_path(r, crates, module, &names).unwrap_or(kind),
                         _ => kind,
                     };
+                    if kind == ErrorKind::PrivateName && value && ast.kind(parents[&n]) == Kind::PathExpr && names.len() > 1 && only_in_type_space(r, k, module, rooted, &names, crates[k as usize].edition) {
+                        let d = self.diagnostic_at(ast, n, k, ErrorKind::TypeAsValue);
+                        if r.ctx_of(ast.token(n).0) != 0 { expanded.push(d) } else { out.push(d) }
+                    }
                     let d = self.diagnostic_at(ast, n, k, kind);
                     if r.ctx_of(ast.token(n).0) != 0 { expanded.push(d) } else { out.push(d) }
                 }
@@ -684,6 +688,34 @@ fn private(r: &Resolver, k: u32, module: ModId, rooted: bool, names: &[&str], ed
         }
     }
     hidden
+}
+
+/// Whether the last name of a path is only a type or module, however private
+/// (`core::future::async_drop(..)`: a module, no function): a value wanted
+/// is said so besides what is private.
+fn only_in_type_space(r: &Resolver, k: u32, module: ModId, rooted: bool, names: &[&str], edition: Edition) -> bool {
+    let start = if rooted || matches!(names.first(), Some(&("crate" | "self" | "super"))) {
+        r.path_start(names, rooted, module, k, edition)
+    } else {
+        let mut m = Some(module);
+        let mut found = None;
+        while let (Some(id), None) = (m, &found) {
+            found = names.first().and_then(|n| r.lookup(id, n, Ns::Type, module)).and_then(|res| r.module_of_res(&res));
+            m = r.modules[id.0 as usize].parent;
+        }
+        found.map(|m| (m, 1)).or_else(|| r.path_start(names, rooted, module, k, edition))
+    };
+    let Some((mut cur, used)) = start else { return false };
+    for (i, &name) in names.iter().enumerate().skip(used) {
+        if i + 1 == names.len() {
+            return r.lookup(cur, name, Ns::Type, cur).is_some() && r.lookup(cur, name, Ns::Value, cur).is_none();
+        }
+        match r.lookup(cur, name, Ns::Type, cur).and_then(|res| r.module_of_res(&res)) {
+            Some(m) => cur = m,
+            None => return false,
+        }
+    }
+    false
 }
 
 /// What a name not found is if something around it has it: a generic

@@ -821,14 +821,36 @@ define void @J(ptr "label" %dest) "enc"="j20:s1=dest>>20 j10:10=(dest>>1)&1023 j
   indirectbr ptr %dest, []
 }
 
-define void @CALL(ptr "sym" %s) "enc"="j20:s1=s>>20 j10:10=(s>>1)&1023 j11:1=(s>>11)&1 j19:8=(s>>12)&255 00001 1101111" "asm"="jal ra, {s}" "reloc"="jal" "role"="call" "nomatch" {
+; Calls and tail calls of a symbol: auipc and jalr, which reach 2GB either
+; way, as one instruction with the one relocation the psABI gives the pair
+; (a jal reaches 1MB, and the linker cannot make it reach further). A tail
+; call goes through t1, as the assemblers' `tail` does.
+define void @CALL(ptr "sym" %s) "enc"="hi:s20=(s+2048)>>12 00001 0010111 | lo:12=s&4095 00001 000 00001 1100111" "asm"="call {s}" "reloc"="call_plt" "role"="call" "nomatch" "nodecode" {
   ret void
 }
 
-define void @TAIL(ptr "sym" %s) "enc"="j20:s1=s>>20 j10:10=(s>>1)&1023 j11:1=(s>>11)&1 j19:8=(s>>12)&255 00000 1101111" "asm"="jal zero, {s}" "reloc"="jal" "role"="tailcall" "nomatch" "nodecode" {
+define void @TAIL(ptr "sym" %s) "enc"="hi:s20=(s+2048)>>12 00110 0010111 | lo:12=s&4095 00110 000 00000 1100111" "asm"="tail {s}" "reloc"="call_plt" "role"="tailcall" "nomatch" "nodecode" {
   ret void
 }
 
+; The same to a place whose distance is known. The low part is signed, so
+; where its top bit is set the high part is one more.
+define void @CALLl(ptr "label" %dest) "enc"="{ if((dest&4095)<2048) hi:s20=dest>>12 00001 0010111 | lo:12=dest&4095 00001 000 00001 1100111 ; if((dest&4095)>=2048) hi:s20=(dest>>12)+1 00001 0010111 | lo:12=dest&4095 00001 000 00001 1100111 }" "asm"="call {dest}" "asmonly" {
+  ret void
+}
+
+define void @TAILl(ptr "label" %dest) "enc"="{ if((dest&4095)<2048) hi:s20=dest>>12 00110 0010111 | lo:12=dest&4095 00110 000 00000 1100111 ; if((dest&4095)>=2048) hi:s20=(dest>>12)+1 00110 0010111 | lo:12=dest&4095 00110 000 00000 1100111 }" "asm"="tail {dest}" "asmonly" {
+  ret void
+}
+
+; A jal to a symbol, where assembly asks for one.
+define void @JALs(ptr "sym" %s) "enc"="j20:s1=s>>20 j10:10=(s>>1)&1023 j11:1=(s>>11)&1 j19:8=(s>>12)&255 00001 1101111" "asm"="jal ra, {s}" "reloc"="jal" "asmonly" "nodecode" {
+  ret void
+}
+
+define void @Js(ptr "sym" %s) "enc"="j20:s1=s>>20 j10:10=(s>>1)&1023 j11:1=(s>>11)&1 j19:8=(s>>12)&255 00000 1101111" "asm"="jal zero, {s}" "reloc"="jal" "asmonly" "nodecode" {
+  ret void
+}
 
 define void @CALLR(ptr "reg"="x" %n) "enc"="000000000000 n:5 000 00001 1100111" "asm"="jalr ra, 0({n})" "role"="callr" "nomatch" {
   ret void

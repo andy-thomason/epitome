@@ -381,6 +381,14 @@ fn reaches(t: &Target, inst: &MInst, pc: i64, target: i64) -> bool {
 #[allow(clippy::needless_range_loop)]
 pub fn relax(t: &Target, f: &mut MFunc) {
     let b_op = t.by_role("jump");
+    // (Sizes are not set yet: the longest its encoding may be, as RISC-V's
+    // call is two words.)
+    let bytes = |f: &MFunc, i: &MInst| match i.op {
+        Opcode::Instr(k) if i.size == 0 => {
+            t.instrs[k].enc.alts.iter().map(|a| a.len as i64).max().unwrap_or_else(|| f.bytes(i))
+        }
+        _ => f.bytes(i),
+    };
     // Each change moves what follows, and may add a block: the positions
     // are found again after each. (Each makes one branch reach further,
     // so this ends.)
@@ -396,7 +404,7 @@ pub fn relax(t: &Target, f: &mut MFunc) {
                     .iter()
                     .map(|i| {
                         let here = n;
-                        n += f.bytes(i);
+                        n += bytes(f, i);
                         here
                     })
                     .collect(),

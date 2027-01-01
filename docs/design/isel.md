@@ -651,7 +651,7 @@ A call marked `tail` (or `musttail`) is a tail call when every argument is
 in a register and the function returns its result. That holds when the
 next instruction returns it, or when it branches to a block that only
 returns it through a phi. The frame is torn down first, and the call is a
-jump (role `tailcall`: `b sym`, `jal zero, sym`). A `musttail` call that
+jump (role `tailcall`: `b sym`, RISC-V's `tail sym`). A `musttail` call that
 cannot be one is an error.
 
 Not yet: `byval` arguments, homogeneous floating-point aggregates and

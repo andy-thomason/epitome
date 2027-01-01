@@ -325,7 +325,93 @@ order 6,000 from `traits.rs`, `obligations.rs` and the filters, after stage 7.
 4. The `#current` and `#next` revisions pair up: each policy switch lists the
    tests it flips, and the harness reports per revision.
 
-## 10. Sources
+## 10. Code layout
+
+New module `crates/compilers/epitome-rustc/src/solve/` (no dependency on
+`typeck/`; it depends on `ty/`, `resolve/` and a small `InferDelegate` trait
+that `typeck/infer.rs` implements, so the solver can be unit-tested with a fake).
+
+```text
+src/solve/
+  mod.rs          ~150   public API: Goal, Response, Certainty, SolverPolicy,
+                         re-exports; the only file other modules import
+  goal.rs         ~250   Goal, Pred, EnvId (interned param envs), Cause
+  response.rs     ~200   Response, Certainty::{Yes, Maybe(Ambiguity|Overflow)},
+                         var_values, region_constraints, opaque_uses
+  infer_api.rs    ~200   trait InferDelegate { fresh vars, unify, snapshot,
+                         probe, universes, region obligations }
+  canon.rs        ~500   canonicalize goal / response; instantiate response
+  graph.rs        ~700   SearchGraph: stack, global cache, provisional results,
+                         cycle heads/roots, depth and overflow
+  eval.rs         ~700   EvalCtxt: evaluate_goal, compute_goal, add_goal,
+                         evaluate_added_goals (fixpoint), probes, flounder
+  assemble.rs     ~900   candidate assembly per goal kind (impl, param env,
+                         alias bound, builtin dispatch)
+  prefer.rs       ~300   candidate preference and merge (the guide's rules)
+  builtin/
+    sized.rs      ~250   Sized, MetaSized, PointeeSized
+    copy_clone.rs ~250   Copy, Clone for builtin types
+    fn_traits.rs  ~350   Fn/FnMut/FnOnce for closures, fn items, fn pointers
+    auto.rs       ~400   Send, Sync, Unpin, UnwindSafe (coinductive), negative
+    unsize.rs     ~500   Unsize, CoerceUnsized, upcasting
+    misc.rs       ~500   Tuple, Drop, Pointee, Field, Destruct,
+                         TryAsDynCompatible, transmutability hook
+    transmute.rs  ~530   moved from typeck/transmute.rs (engine unchanged)
+    const_traits.rs ~400 [const] bounds (from typeck/constness.rs)
+  normalize.rs    ~600   NormalizesTo, AliasRelate, structural normalisation,
+                         rigid/ambiguous/unnormalised states
+  opaque.rs       ~400   typing modes, define/reveal, storage of hidden types
+  coherence.rs    ~500   overlap (implicit/explicit negative), orphan hooks
+  policy.rs       ~250   SolverPolicy and the table of classic/next switches
+  proof_tree.rs   ~400   recorded proof tree and its visitor
+  report.rs       ~500   Response -> diagnostics: E0277, E0282/3/4, notes,
+                         error-type poisoning rules
+  tests/                 unit tests on textual goals (~1,500 lines)
+```
+
+Estimated total: about 9,000 lines including the moved transmute and const-trait
+code (about 930), or 7,500 new. Tests add about 1,500.
+
+### Public API (`solve/mod.rs`)
+
+```rust
+pub struct Solver<'a, D: InferDelegate> { /* tcx, policy, graph, cache */ }
+
+impl Solver {
+    pub fn evaluate(&mut self, goal: Goal) -> Response;            // one goal
+    pub fn evaluate_all(&mut self, goals: &[Goal]) -> Vec<Response>;
+    pub fn structurally_normalize(&mut self, env: EnvId, ty: Ty) -> Ty;
+    pub fn proof_tree(&self, id: ProofId) -> &ProofTree;           // for report.rs
+}
+
+// What the checker uses (typeck/obligations.rs becomes this thin layer):
+pub struct ObligationCtxt { pending: Vec<Obligation> /* goal + cause node */ }
+impl ObligationCtxt {
+    pub fn register(&mut self, cause: NodeId, goal: Goal);
+    pub fn select_where_possible(&mut self, cx: &mut FnCtxt) -> Vec<Progress>;
+    pub fn select_all_or_error(&mut self, cx: &mut FnCtxt) -> Vec<ErrorKind>;
+}
+```
+
+### What changes elsewhere
+
+| File | Today | After |
+|---|---|---|
+| `typeck/traits.rs` | 3,932 | about 300: the `InferDelegate` impl and helpers for method probing |
+| `typeck/obligations.rs` | 762 | about 250: `ObligationCtxt` glue, const-argument checks |
+| `typeck/check.rs` | 8,592 | about 8,000: `pending`, `late_traits`, `required` and the 60 `select` call sites replaced by `register(..)` |
+| `typeck/wf.rs` | 1,374 | about 700: item WF registers goals, bound checking logic removed |
+| `typeck/coherence.rs` | 1,219 | about 700: overlap and orphan call `solve::coherence` |
+| `typeck/hr.rs` | 1,024 | about 400: higher-ranked checks that are not goals |
+| `typeck/transmute.rs`, `constness.rs` | 993 | moved into `solve/builtin/` |
+| `typeck/mod.rs` | 1,633 | about 900: `quiet_ambiguity` filters deleted as the error-type rule lands |
+| `typeck/infer.rs` | 465 | about 600: adds the `InferDelegate` impl, universes |
+
+Net: the checker loses about 7,500 lines and the solver adds about 7,500, so
+the crate stays about the same size, but with one entry point, one algorithm
+and unit tests for the solver on its own.
+
+## 11. Sources
 
 Rust compiler developer guide (rustc-dev-guide.rust-lang.org), read for this
 document:

@@ -181,6 +181,10 @@ What each target can do:
   instructions, control flow, a memory export and a vertex fetch.
 - **AMD gfx1151** (RDNA 3.5): assembly and disassembly only, of everything
   but images. It agrees with llvm-mc 22 on 34,597 lines.
+- **AMD gfx950** (CDNA4, MI355X): assembly and disassembly, and an emulator
+  (`crates/emu`) that runs the kernels of a Rust program, each written as an
+  `asm!` (`#[epitome::target("gfx950")]`); DistilBERT runs on it
+  (`crates/distilbert-gpu`). Nothing is compiled to it yet.
 
 Optimisations in `epitome-opt` (each call-graph SCC bottom-up, on many
 threads; `crates/opt/src/pipeline.rs`):
@@ -490,6 +494,6 @@ Where Epitome stands against clang and LLVM, from the measurements in
 6. **Targets.**
    - RISC-V: compressed instructions and V in the code generator,
      thread-locals, and position-independent code.
-   - R600 and gfx1151: instruction selection, which needs the
+   - R600, gfx1151 and gfx950: instruction selection, which needs the
      partial-machine work (`docs/design/partial-machines.md`).
    - x86-64: the APX, XOP and VSIB encodings.

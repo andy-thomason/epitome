@@ -67,6 +67,11 @@ $B --std -C debug-assertions=off -o prog prog.rs   # prog without debug_assertio
 $B --std --fn-crates prog.crates -o prog prog.rs  # also list each function's symbol and crate
 $B --std -o prog prog.rs                     # #[epitome::target("riscv64")] fns: compiled for RV64, launched from the host
                                              # (see tests/kernels/riscv_kernels.rs)
+$B --std -o prog prog.rs                     # #[epitome::target("gfx950")] fns (written as asm!): assembled for the MI355X
+                                             # and run on the emulator, libepitome_emu_launch, which `cargo build --release
+                                             # -p epitome-emu-launch` makes beside the compiler (or EPITOME_EMU_LIB_DIR)
+                                             # launched with epitome_gpu::launch!(k(args), grid = G, block = B)
+                                             # (see tests/kernels/gfx950_kernels.rs)
 
 # The statistics for each stage, on the standard library.
 $B --edition 2024 --expand-stats --resolve-stats --types-stats --typeck-stats \

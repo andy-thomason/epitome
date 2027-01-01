@@ -20,6 +20,9 @@ members = [
     "crates/compilers/epitome-rustc",
     "crates/compilers/sv",
     "crates/spec-tests/c23",
+    "crates/emu",
+    "crates/emu-launch",
+    "crates/distilbert",
 ]
 
 # The SystemVerilog front end and interpreter are only useful optimised,

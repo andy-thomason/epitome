@@ -664,7 +664,7 @@ impl FnCtxt<'_, '_> {
             }
         }
         // (Traits the compiler implements itself are not judged.)
-        if ["sized", "meta_sized", "pointee_sized", "destruct", "freeze", "unsize", "tuple_trait", "discriminant_kind", "pointee_trait", "async_fn", "async_fn_mut", "async_fn_once"]
+        if ["sized", "meta_sized", "pointee_sized", "destruct", "freeze", "unsize", "tuple_trait", "discriminant_kind", "pointee_trait", "async_fn", "async_fn_mut", "async_fn_once", "try_as_dyn"]
                 .iter()
                 .any(|l| tcx.lang.get(l) == Some(&tr))
             // (`Tuple` of a number, a struct or a reference is plainly unmet.)

@@ -23,6 +23,10 @@ E0220 13, E0195 11, E0392 10.
 | traits/issue-40085 | `S[bar]` of `Index<fn()>`: a function item coerces to the impl's pointer type |
 | repeat-expr/dont-require-copy-on-infer | `[String::new(); _]`: `Copy` not judged while the length is a hole |
 | inference/untyped-primitives | `f32::from(3.14)`: an impl bound to a feature the crate does not enable (`From<f16> for f32`) takes no part beside another that fits |
+| tuple/coercion-never | a `!` field of a tuple with nothing expected is a diverging variable, not `!` |
+| const-generics/arg-in-pat-2, -3, pattern/usefulness/const-pat-ice, issue-71930 | `match todo!() { pat => .. }` with a pattern of a type: the scrutinee `!` is a diverging variable (not where every arm is a plain binding: `match loop {} { y => y.m() }`) |
+
+Runs with a code: 331 after these (from 354).
 
 ## Open (by cause, from the run)
 

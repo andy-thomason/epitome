@@ -4308,6 +4308,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         && (self.coerce(e, t, w) || wrong_field)
                     {
                         tys.push(w);
+                    } else if w.is_none() && tcx.kind(self.infer.shallow(t)) == TyKind::Never {
+                        // A `!` field is a variable it was coerced to (`let x = (loop {},); let _: ((),) = x;`).
+                        let v = self.infer.fresh();
+                        self.diverges_into(v);
+                        tys.push(v);
                     } else {
                         tys.push(t);
                     }
@@ -4895,7 +4900,18 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 self.mk(TyKind::Bool)
             }
             Kind::Match => {
-                let scrut = self.expr(kids[0], None);
+                let mut scrut = self.expr(kids[0], None);
+                // A scrutinee that is `!` (`match todo!() { S::<0>::V => .. }`) is the variable it was coerced to.
+                let binding_only = kids[1..].iter().filter(|&&a| ast.kind(a) == Kind::MatchArm).all(|&a| {
+                    let t = ast.children(a).first().map(|&pn| ast.text(pn)).unwrap_or_default();
+                    let t = t.trim();
+                    t == "_" || t.chars().all(|c| c.is_alphanumeric() || c == '_') && t.chars().next().is_some_and(|c| c.is_lowercase() || c == '_') && t != "true" && t != "false"
+                });
+                if kids.len() > 1 && !binding_only && tcx.kind(self.infer.shallow(scrut)) == TyKind::Never {
+                    let v = self.infer.fresh();
+                    self.diverges_into(v);
+                    scrut = v;
+                }
                 let mut result: Option<Ty> = None;
                 let mut arm_failed = false;
                 // Every arm's pattern first, then guards and bodies, as

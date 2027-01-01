@@ -3228,8 +3228,19 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 bad_count = true;
             }
         }
+        // `S::<T>(..)` of `struct S<T, A = Heap>`: those not written take their defaults.
+        let written_types = last.iter().filter(|&&a| ast.kind(a) != Kind::Lifetime).count();
+        let fill_from = if written_types != 0 && self.r.defs[d.0 as usize].kind == DefKind::Struct && !bad_count { Some(own_start + written_types) } else { None };
         put(self, if variant { 0 } else { own_start }, last);
         put(self, if in_trait { 1 } else { 0 }, parent);
+        if let Some(from) = fill_from {
+            let defaults = tcx.generics[d.0 as usize].defaults.clone();
+            for i in from..args.len() {
+                if let Some(Some(t)) = defaults.get(i - own_start) {
+                    args[i] = subst(tcx, *t, &all, &args);
+                }
+            }
+        }
         self.const_param_types(&all, &args, &marks);
         // (What is written wrongly is of no type.)
         if bad_count {
@@ -4493,7 +4504,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     self.err(n, ErrorKind::NonPrimitiveCast);
                 }
                 // (A `fn` pointer's parameters are values: they have a size.)
-                if let TyKind::FnPtr(sig) = tcx.kind(self.infer.shallow(target)) {
+                if let TyKind::FnPtr(sig) = tcx.kind(self.infer.shallow(target)) 
+                    // (A function may take them where the crate allows; a constructor may not.)
+                    && !(super::wf::unsized_locals_allowed(&self.env, self.k) && matches!(tcx.kind(src_norm), TyKind::FnDef(d, _) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Fn | DefKind::AssocFn)))
+                {
                     let inputs = tcx.tys(tcx.sig_of(sig).inputs);
                     if inputs.into_iter().any(|t| {
                         let t = self.infer.resolve(t);

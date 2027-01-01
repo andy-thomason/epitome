@@ -826,6 +826,10 @@ fn written_bounds(tcx: &TyCtxt, env: &Env, out: &mut Vec<Bound>) {
             }
             // (`Self` bounds are the supertraits, judged of each impl.)
             let own = tcx.mk(TyKind::Param(params[0]));
+            // (A trait alias's other clauses are not asked of a bound that names it.)
+            if env.r.defs[tr.def.0 as usize].kind == DefKind::TraitAlias {
+                continue;
+            }
             for q in &tcx.predicates[tr.def.0 as usize] {
                 let Pred::Trait(s, b) = q else { continue };
                 if *s == own || !matches!(tcx.kind(*s), TyKind::Param(_)) || tcx.lang.get("sized") == Some(&b.def) {
@@ -896,10 +900,13 @@ fn default_bounds(tcx: &TyCtxt, env: &Env, out: &mut Vec<Bound>) {
             for (a, args) in types {
                 bounds_of(tcx, at, d, a, &args, out);
             }
+            // (Clauses with lifetimes are not checked.)
+            let lifetimes = ast.text(written[j]).contains('\'');
             let given: Vec<Ty> = all.iter().zip(&identity).map(|(&q, &t)| if q == p { dt } else { t }).collect();
             let before = bounds_at(tcx, d, &all, &identity);
             for (b, a) in bounds_at(tcx, d, &all, &given).into_iter().zip(before) {
-                if b != a {
+                // (Clauses that name other parameters, or depend on them, are not checked.)
+                if b != a && !lifetimes && !crate::mono::has_param_or_infer(tcx, b.0) && !crate::mono::has_param_or_infer_list(tcx, &b.2) {
                     out.push(Bound { at, owner: d, ty: b.0, tr: b.1, args: b.2, why: ErrorKind::TraitNotImplemented, bare: false });
                 }
             }

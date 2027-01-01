@@ -75,10 +75,18 @@ impl Session {
             let e = first.entry((d.krate, d.file.as_str(), d.line)).or_insert(usize::MAX);
             *e = (*e).min(d.col as usize);
         }
+        // (What is said before a name, and not of a type or path that holds it: only an
+        // `=` or `;` lies between, as in `static S: Sync = Name::new();`.)
+        let apart = |crates: &[ParsedCrate<'_>], d: &Diagnostic, f: usize| -> bool {
+            let Some(file) = crates[d.krate as usize].files.iter().find(|x| x.path.to_string_lossy() == d.file.as_str()) else { return true };
+            let Some(line) = file.source.text.lines().nth(d.line.saturating_sub(1) as usize) else { return true };
+            let (a, b) = (d.col as usize - 1, f.saturating_sub(1));
+            line.get(a..b.min(line.len())).is_none_or(|mid| mid.contains(['=', ';']) && !mid.contains(['<', '[', '(', ',']))
+        };
         // (And it is the resolver that says what does not resolve.)
         found.retain(|d| {
             d.kind != ErrorKind::UnresolvedPath
-                && last.get(&(d.krate, d.file.as_str(), d.line)).is_none_or(|&c| d.code == crate::error::Code::E0061 || d.kind == ErrorKind::CondNotBool || d.code == crate::error::Code::E0308 && d.col as usize > c + 3 || d.code == crate::error::Code::E0599 && d.col as usize > c || d.code == crate::error::Code::E0277 && first.get(&(d.krate, d.file.as_str(), d.line)).is_some_and(|&f| (d.col as usize) < f))
+                && last.get(&(d.krate, d.file.as_str(), d.line)).is_none_or(|&c| d.code == crate::error::Code::E0061 || d.kind == ErrorKind::CondNotBool || d.code == crate::error::Code::E0308 && d.col as usize > c + 3 || d.code == crate::error::Code::E0599 && d.col as usize > c || d.code == crate::error::Code::E0277 && first.get(&(d.krate, d.file.as_str(), d.line)).is_some_and(|&f| (d.col as usize) < f && apart(crates, d, f)))
         });
         let named: FastSet<u32> = names.iter().map(|d| d.krate).collect();
         found.extend(names);

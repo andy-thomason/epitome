@@ -233,7 +233,7 @@ impl FnCtxt<'_, '_> {
                     continue;
                 }
                 // (Only numbers open: anything else is not this's to guess.)
-                if !all.clone().all(|x| self.only_numeric_infer(x)) {
+                if !all.clone().all(|x| self.only_numeric_or_alias_infer(x)) {
                     i += 1;
                     continue;
                 }
@@ -662,6 +662,13 @@ impl FnCtxt<'_, '_> {
                     }
                 }
             }
+        }
+        // `TryAsDynCompatible` is for every `dyn Trait` without bounds on associated types.
+        if tcx.lang.get("try_as_dyn") == Some(&tr)
+            && let TyKind::Dyn(d) = tcx.kind(t)
+            && tcx.dyn_of(d).traits.iter().any(|o| !o.bindings.is_empty())
+        {
+            return true;
         }
         // (Traits the compiler implements itself are not judged.)
         if ["sized", "meta_sized", "pointee_sized", "destruct", "freeze", "unsize", "tuple_trait", "discriminant_kind", "pointee_trait", "async_fn", "async_fn_mut", "async_fn_once", "try_as_dyn"]

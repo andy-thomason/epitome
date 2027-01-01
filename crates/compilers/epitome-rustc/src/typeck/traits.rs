@@ -1012,6 +1012,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     Some(h) if matches!(tcx.kind(t), TyKind::FnDef(..)) => crate::mono::reveal(tcx, h, output),
                     _ => output,
                 };
+                // (What this body is defining is, in it, the type it gets: `define::<'a>` in `fn define() -> impl Sized`.)
+                let output = match tcx.kind(output) {
+                    TyKind::Opaque(o, _) if self.defined.get(&o).is_some_and(|d| d.1 == output) => self.defined[&o].0,
+                    _ => output,
+                };
                 let tuple = self.mk(TyKind::Tuple(tcx.list(inputs)));
                 return match targs.first() {
                     Some(&a) if self.infer.unify(a, tuple) => Select::Yes(Source::Builtin(Some(output))),
@@ -2575,6 +2580,18 @@ impl<'a, 's> FnCtxt<'a, 's> {
     }
 
     /// Whether the only unknowns in `t` are integer or float variables.
+    /// As `only_numeric_infer`, and unknowns that are only arguments of an associated type (`T::Assoc<_>`) count too.
+    pub(super) fn only_numeric_or_alias_infer(&self, t: Ty) -> bool {
+        let tcx = self.tcx;
+        let t = self.infer.shallow(t);
+        match tcx.kind(t) {
+            TyKind::Projection(..) => true,
+            TyKind::Tuple(l) | TyKind::Adt(_, l) => tcx.tys(l).into_iter().all(|x| self.only_numeric_or_alias_infer(x)),
+            TyKind::Ref(_, x) | TyKind::Slice(x) | TyKind::Array(x, _) => self.only_numeric_or_alias_infer(x),
+            _ => self.only_numeric_infer(t),
+        }
+    }
+
     pub(super) fn only_numeric_infer(&self, t: Ty) -> bool {
         let tcx = self.tcx;
         let t = self.infer.shallow(t);

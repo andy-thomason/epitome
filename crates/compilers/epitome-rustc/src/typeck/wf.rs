@@ -118,6 +118,13 @@ pub(super) fn bad_argument(tcx: &TyCtxt, env: &Env, context: DefId, p: ParamId, 
 fn takes_unsized(tcx: &TyCtxt, env: &Env, p: ParamId, pointee_only: bool) -> bool {
     let (k, f, node) = tcx.params[p.0 as usize].at;
     let ast = env.ast(k, f);
+    // `#![rustc_no_implicit_bounds]`: no parameter is `Sized` unless it says so.
+    if env.crates[k as usize].files.first().is_some_and(|root| {
+        let a = &root.ast;
+        a.children(a.root).iter().any(|&c| a.kind(c) == Kind::InnerAttribute && a.text(c).contains("rustc_no_implicit_bounds"))
+    }) {
+        return true;
+    }
     let weaker = |text: String| ["PointeeSized", "MetaSized"].iter().any(|b| text.contains(b) && (!pointee_only || *b == "PointeeSized"));
     if tcx.params[p.0 as usize].name == "Self" && pointee_only {
         return true;

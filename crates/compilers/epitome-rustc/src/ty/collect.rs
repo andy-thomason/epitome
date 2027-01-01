@@ -128,6 +128,20 @@ pub(super) fn collect<'s>(crates: &[ParsedCrate<'s>], r: &Resolver<'s>) -> TyCtx
         {
             resolved = r.lookup(tm, ast.token(name).ident_name(), crate::resolve::Ns::Value, tm);
         }
+        // `reuse Tr::*`, `reuse <T as Tr>::*`: the trait's function of the name the def has.
+        if ast.kind(at.2) == Kind::Delegation && ast.child(at.2, Kind::UseGlob).is_some() {
+            let tpath = match ast.child(path, Kind::QSelf) {
+                Some(q) => ast.children(q).get(1).and_then(|&tp| ast.children(tp).first().copied()),
+                None => Some(path),
+            };
+            if let Some(tpath) = tpath
+                && let Some(crate::resolve::Res::Def(td)) = r.res_of(at.0 as usize, at.1 as usize, tpath).cloned()
+                && env.r.defs[td.0 as usize].kind == DefKind::Trait
+                && let Some(tm) = r.defs[td.0 as usize].module
+            {
+                resolved = r.lookup(tm, r.defs[d.0 as usize].name, crate::resolve::Ns::Value, tm);
+            }
+        }
         // (A target that is missing leaves the function `fn()`, so its uses are still checked.)
         let target = match resolved {
             Some(crate::resolve::Res::Def(t)) if tcx.fn_sig[t.0 as usize].is_some() => t,

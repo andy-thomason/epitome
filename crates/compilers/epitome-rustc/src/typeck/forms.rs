@@ -506,6 +506,13 @@ impl<'s> Walk<'_, 's> {
             // A cast of pointers cannot change the metadata: the principal
             // of a trait object, with its arguments, must stay.
             (Ptr(_, x), Ptr(_, y)) if self.dyn_metadata_differs(x, y) => Some(ErrorKind::InvalidCast),
+            (Ref(_, x), Ref(_, y)) if self.dyn_metadata_differs(x, y) && matches!((tcx.kind(x), tcx.kind(y)), (Dyn(_), Dyn(_))) => Some(ErrorKind::NonPrimitiveCast),
+            // (Two opaque types, of which one may be unsized: the metadata may differ.)
+            (Ptr(_, x), Ptr(_, y))
+                if x != y && matches!((tcx.kind(x), tcx.kind(y)), (Opaque(a, _), Opaque(b, _)) if a != b && (tcx.opaque(a).maybe_sized || tcx.opaque(b).maybe_sized)) =>
+            {
+                Some(ErrorKind::InvalidCast)
+            }
             // A reference casts to a pointer to what it refers to, or to an
             // array's elements.
             (Ref(_, x), Ptr(_, y)) if x != y && written(tcx, x) && written(tcx, y) => {
@@ -544,6 +551,49 @@ impl<'s> Walk<'_, 's> {
         let (a, b) = (tcx.dyn_of(a), tcx.dyn_of(b));
         let principal = |d: &crate::ty::DynData| d.traits.iter().find(|t| !tcx.traits.get(&t.def).is_some_and(|x| x.is_auto)).cloned();
         let (pa, pb) = (principal(&a), principal(&b));
+        // `&dyn A as &dyn B<_>`: the supertraits `B<..>` of `A` that the arguments fit, one only.
+        if let (Some(pa), Some(pb)) = (&pa, &pb)
+            && pa.def != pb.def
+            && x == fx
+            && y == fy
+            && !tcx.has_error(fx)
+            && !tcx.has_error(fy)
+            && !tcx.has_infer(fx)
+            && self.super_of(pa.def, pb.def, 0)
+            && ![pa, pb].iter().any(|t| tcx.tys(t.args).into_iter().any(|a| super::check::has_projection_ty(tcx, a) || super::check::has_opaque(tcx, a)))
+        {
+            let mut found: Vec<(DefId, Vec<Ty>)> = Vec::new();
+            let mut work: Vec<(DefId, Vec<Ty>)> = vec![(pa.def, tcx.tys(pa.args).into_iter().collect())];
+            while let Some((d, args)) = work.pop() {
+                if found.len() > 16 {
+                    break;
+                }
+                let params = tcx.all_params(d);
+                if params.len() != args.len() + 1 {
+                    return false;
+                }
+                let mut vals = vec![fx];
+                vals.extend(args.iter().copied());
+                for sup in tcx.traits.get(&d).into_iter().flat_map(|t| &t.supertraits) {
+                    let sargs: Vec<Ty> = tcx.tys(sup.args).into_iter().map(|a| crate::ty::collect::subst(tcx, a, &params, &vals)).collect();
+                    if sup.def == pb.def {
+                        found.push((sup.def, sargs.clone()));
+                    }
+                    work.push((sup.def, sargs));
+                }
+            }
+            let want: Vec<Ty> = tcx.tys(pb.args).into_iter().collect();
+            let fragile = |a: Ty| super::check::has_projection_ty(tcx, a) || super::check::has_opaque(tcx, a) || matches!(tcx.kind(a), TyKind::Opaque(..) | TyKind::Projection(..));
+            if want.iter().any(|&a| fragile(a)) || found.iter().any(|(_, v)| v.iter().any(|&a| fragile(a))) {
+                return false;
+            }
+            let wild = want.iter().any(|&a| tcx.has_infer(a));
+            let fits = found
+                .iter()
+                .filter(|(_, a)| a.len() == want.len() && a.iter().zip(&want).all(|(&x, &y)| tcx.has_infer(y) || x == y))
+                .count();
+            return if wild { fits != 1 } else { fits == 0 && !found.is_empty() };
+        }
         if tcx.has_infer(fx) || tcx.has_error(fx) || tcx.has_infer(fy) || tcx.has_error(fy) {
             return false;
         }

@@ -97,7 +97,36 @@ impl Walk<'_, '_> {
         }
         let Some(adt) = self.tcx.adts.get(&d) else { return false };
         let Some(v) = adt.variants.first() else { return false };
-        !v.fields.is_empty() && v.fields.iter().all(|x| x.name.parse::<usize>().is_ok()) && v.fields.iter().any(|x| self.hidden_field(d, &x.name, from))
+        if v.fields.is_empty() || !v.fields.iter().all(|x| x.name.parse::<usize>().is_ok()) {
+            return false;
+        }
+        if v.fields.iter().any(|x| self.hidden_field(d, &x.name, from)) {
+            return true;
+        }
+        // A name the module it is written through has by an import: the
+        // import took no constructor its own scope cannot use.
+        let text = ast.text(path);
+        let names: Vec<&str> = text.split("::").map(str::trim).filter(|s| !s.is_empty()).collect();
+        let normal = |m: ModId| self.r.modules[m.0 as usize].normal;
+        let Some(&first) = names.first() else { return false };
+        if names.len() < 2 {
+            return false;
+        }
+        let mut at = match first {
+            "crate" => Some(self.r.roots[self.k as usize]),
+            "self" => Some(normal(from)),
+            "super" => self.r.modules[normal(from).0 as usize].parent.map(normal),
+            _ => self.r.lookup(from, first, Ns::Type, from).and_then(|x| self.r.module_of_res(&x)),
+        };
+        for &s in &names[1..names.len() - 1] {
+            at = match (at, s) {
+                (Some(m), "super") => self.r.modules[m.0 as usize].parent.map(normal),
+                (Some(m), s) => self.r.lookup(m, s, Ns::Type, from).and_then(|x| self.r.module_of_res(&x)),
+                (None, _) => None,
+            };
+        }
+        let own = self.r.defs[d.0 as usize].parent.map(normal);
+        at.is_some_and(|via| Some(normal(via)) != own && v.fields.iter().any(|x| self.hidden_field(d, &x.name, via)))
     }
 
     fn hidden_item(&self, d: DefId, from: ModId) -> bool {
@@ -132,6 +161,42 @@ impl Walk<'_, '_> {
                     }
                     path.drain(..used);
                     cur = Some(ft);
+                }
+            }
+            // `reuse Tr::f { block }` of a function that returns `Self`: the result is
+            // put in the impl's type, by its (tuple) constructor.
+            Kind::Delegation if ast.child(n, Kind::Block).is_some() => {
+                let block = ast.child(n, Kind::Block).unwrap();
+                let target = ast.child(n, Kind::Path).and_then(|p| self.r.res_of(k, f, p));
+                if let Some(&crate::resolve::Res::Def(d)) = target
+                    && self.r.defs[d.0 as usize].kind == DefKind::AssocFn
+                    && let Some(tr) = self.tcx.generics[d.0 as usize].parent
+                    && self.r.defs[tr.0 as usize].kind == DefKind::Trait
+                    && let Some(sig) = self.tcx.fn_sig[d.0 as usize]
+                    && let TyKind::Param(p) = self.tcx.kind(self.tcx.sig_of(sig).output)
+                    && self.tcx.all_params(tr).first() == Some(&p)
+                    && let Some(me) = types[n.0 as usize].and_then(|t| self.adt(t))
+                    && self.r.defs[me.0 as usize].kind == DefKind::Struct
+                    && self.tcx.adts.get(&me).and_then(|a| a.variants.first()).is_some_and(|v| v.fields.iter().any(|x| self.hidden_field(me, x.name, module)))
+                {
+                    found.push((block, ErrorKind::PrivateFieldNamed));
+                }
+            }
+            // `field_of!(S, a.b)`: each field on the way.
+            Kind::BuiltinType => {
+                let used = self.tcx.field_of_uses.lock().unwrap().get(&(self.k, self.f, n)).cloned();
+                if let Some((mut cur, mut path)) = used {
+                    while !path.is_empty() {
+                        let Some((_, _, ft, used)) = self.tcx.field_step(cur, &path) else { break };
+                        if let TyKind::Adt(d, _) = self.tcx.kind(cur)
+                            && self.hidden_field(d, &path[0], module)
+                        {
+                            found.push((n, ErrorKind::PrivateField));
+                            break;
+                        }
+                        path.drain(..used);
+                        cur = ft;
+                    }
                 }
             }
             // (What a macro wrote is seen from where the macro is.)

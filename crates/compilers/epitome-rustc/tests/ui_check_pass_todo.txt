@@ -1,6 +1,5 @@
 # rust-lang/rust a69a63265cfd9e006d43137f98301b8d274ad4c9 on x86_64-linux
 # The check-pass UI tests that do not pass yet, and why (tests/ui_check_pass.rs).
-attributes/duplicated-attributes.rs: import not resolved: : use test::Bencher (as Bencher)
 attributes/z-crate-attr/cfg-false.rs: left out: flags that change the crate
 check-cfg/values-target-json.rs: left out: a target rustc does not know
 compile-flags/invalid/crate-type-flag.rs#proc_dash_macro: left out: proc-macro crate
@@ -14,7 +13,6 @@ higher-ranked/leak-check/leak-check-in-selection-4-hr-nested.rs#next: type check
 higher-ranked/leak-check/leak-check-in-selection-4-hr-nested.rs#old: type check: type annotations needed
 higher-ranked/leak-check/leak-check-in-selection-5-ambig.rs#next: type check: type annotations needed
 higher-ranked/leak-check/leak-check-in-selection-5-ambig.rs#old: type check: type annotations needed
-hygiene/cross-crate-define-and-use.rs: type check: struct literal of something that is not a struct or variant
 impl-trait/nested-hkl-lifetime.rs: type check: type annotations needed
 impl-trait/non-defining-uses/ambiguous-ops.rs#next: type check: dereference of something that does not implement `Deref`
 proc-macro/edition-imports-2018.rs: import not resolved: __ui_test_240::check: use import::Path (as Path)

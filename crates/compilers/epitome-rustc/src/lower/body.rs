@@ -147,6 +147,8 @@ pub(crate) struct Fx<'c, 'a, 's, 'm> {
     blocks: usize,
     /// What the function traps on where it is reached (see `trap_here`).
     pub traps: Vec<String>,
+    /// A place is being taken for a borrow (`&u.field`): nothing is read of it.
+    pub borrowing: bool,
     /// The `try` blocks around: where each ends, its value's slot, and
     /// how many drop scopes were open outside it.
     tries: Vec<(BlockId, Place, usize)>,
@@ -851,6 +853,7 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             strings: 0,
             blocks: 0,
             traps: Vec::new(),
+            borrowing: false,
             tries: Vec::new(),
             drops: Default::default(),
             env_root: None,
@@ -2211,7 +2214,10 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
             Kind::Borrow => {
                 let t = self.ty(n)?;
                 let e = *kids.last().unwrap();
-                let p = self.place(e)?;
+                let was = std::mem::replace(&mut self.borrowing, true);
+                let p = self.place(e);
+                self.borrowing = was;
+                let p = p?;
                 Ok(Pv::Val(self.addr_of(p, t)?))
             }
             Kind::Cast => {
@@ -2270,12 +2276,19 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
                 // A union's field of an uninhabited type cannot be read: the
                 // bytes there are not a value of it.
                 if self.cx.const_eval
+                    && !self.borrowing
                     && let TyKind::Adt(d, _) = tcx.kind(base.ty)
                     && tcx.adts.get(&d).is_some_and(|a| a.kind == AdtKind::Union)
                     && self.layout(fp.ty).is_ok_and(|l| l.is_uninhabited())
                 {
                     let t = fp.ty;
-                    return Ok(Pv::Val(self.trap_here(t, "a union field of an uninhabited type")));
+                    // (A call the evaluator takes as a panic: an error of the constant.)
+                    let void = self.b.module().types.void();
+                    let f = self.b.module().declare(super::image::UNREACHABLE, void, &[], false);
+                    self.b.call(f, &[]);
+                    self.b.unreachable();
+                    self.dead();
+                    return Ok(Pv::Val(Operand { ty: t, v: Val::Zst }));
                 }
                 Ok(Pv::Place(fp))
             }

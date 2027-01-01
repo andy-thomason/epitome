@@ -54,7 +54,7 @@ impl<'s> Check<'_, 's> {
     fn name(&self, n: NodeId) -> Option<(NodeId, Name<'s>)> {
         let at = name_of(self.ast, n)?;
         let t = self.ast.token(at);
-        Some((at, (t.ident_name(), self.r.ctx_of(t.0))))
+        Some((at, (t.ident_name(), self.r.item_ctx_of(t.0))))
     }
 
     /// Records `name` in `seen`; reports it there already.
@@ -564,6 +564,23 @@ impl<'s> Check<'_, 's> {
         let last_name = |p: NodeId| {
             ast.children(p).iter().rev().find(|&&c| ast.kind(c) == Kind::Segment).and_then(|&s| ast.child(s, Kind::Name))
         };
+        // (A glob does not define what a `reuse` of a name beside it does.)
+        let mut explicit = explicit;
+        for &r in &reuses {
+            if is_reuse_impl || ast.children(r).iter().any(|&c| ast.kind(c) == Kind::UseGlob) {
+                continue;
+            }
+            let entries: Vec<NodeId> = match ast.child(r, Kind::UseGroup) {
+                Some(g) => ast.children(g).to_vec(),
+                None => vec![r],
+            };
+            for t in entries {
+                let name = ast.child(t, Kind::Rename).and_then(|x| ast.child(x, Kind::Name)).or_else(|| ast.child(t, Kind::Path).and_then(last_name));
+                if let Some(n) = name {
+                    explicit.push((ast.token(n).ident_name(), Kind::Fn));
+                }
+            }
+        }
         let mut defined: FastSet<&str> = FastSet::default();
         // The signature of a function, to say what a duplicate lacks.
         let shape = |d: DefId| -> (usize, bool) {

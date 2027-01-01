@@ -16,7 +16,7 @@ fn keyword(ast: &Ast, n: NodeId, word: &str) -> bool {
 }
 
 /// The features `#[target_feature(enable = "a,b")]` on `item` turn on.
-fn target_features(ast: &Ast, item: NodeId) -> Vec<String> {
+pub(super) fn target_features(ast: &Ast, item: NodeId) -> Vec<String> {
     let mut out = Vec::new();
     for (name, a) in attributes(ast, item) {
         if name != "target_feature" {

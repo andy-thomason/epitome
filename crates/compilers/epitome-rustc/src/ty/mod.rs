@@ -418,6 +418,8 @@ pub struct TyCtxt<'s> {
     pub(crate) alias_uses: std::sync::Mutex<FastMap<(u32, u32, NodeId), (DefId, DefId, Vec<Ty>)>>,
     /// `unsafe<> T` written (by its node): the item it is in and the type it binds, which must be `Copy`.
     pub(crate) binder_uses: std::sync::Mutex<FastMap<(u32, u32, NodeId), (DefId, Ty)>>,
+    /// `field_of!(T, a.b)` written: the type and the path, to judge privacy of.
+    pub(crate) field_of_uses: std::sync::Mutex<FastMap<(u32, u32, NodeId), (Ty, Vec<String>)>>,
     /// How many items have a signature, and how many contain an error.
     pub sig_count: usize,
     pub sig_errors: usize,
@@ -457,6 +459,7 @@ impl<'s> TyCtxt<'s> {
             iat_uses: Default::default(),
             alias_uses: Default::default(),
             binder_uses: Default::default(),
+            field_of_uses: Default::default(),
             const_images: Default::default(),
             frame_sizes: Default::default(),
             sig_count: 0,

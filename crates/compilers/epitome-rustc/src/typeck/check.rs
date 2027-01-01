@@ -57,6 +57,9 @@ pub struct Index<'s> {
     pub negative_impls: FastMap<DefId, Vec<usize>>,
     /// Traits' functions and constants by name: (trait, item).
     pub trait_items: FastMap<&'s str, Vec<(DefId, DefId)>>,
+    /// Whether each crate has specialization on (`impl_specializing`): per
+    /// session, so that nothing leaks from one test crate to the next.
+    pub specializing: std::sync::Mutex<FastMap<u32, bool>>,
 }
 
 impl<'s> Index<'s> {
@@ -107,7 +110,7 @@ impl<'s> Index<'s> {
                 trait_items.entry(d.name).or_default().push((t, DefId(i as u32)));
             }
         }
-        Index { inherent, trait_impls, negative_impls, trait_items }
+        Index { inherent, trait_impls, negative_impls, trait_items, specializing: Default::default() }
     }
 }
 

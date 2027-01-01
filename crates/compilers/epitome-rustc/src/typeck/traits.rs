@@ -1902,18 +1902,17 @@ impl<'a, 's> FnCtxt<'a, 's> {
 
     /// Whether impl `i` is in a crate that has specialization on.
     fn impl_specializing(&self, i: usize) -> bool {
-        static CACHE: std::sync::OnceLock<std::sync::Mutex<FastMap<(usize, u32), bool>>> = std::sync::OnceLock::new();
+        // (Per session: a process-wide cache keyed by the address of `crates`
+        // went stale when a later test's `crates` reused the address.)
         let k = self.r.defs[self.tcx.impls[i].def.0 as usize].krate;
-        let key = (self.crates.as_ptr() as usize, k);
-        let cache = CACHE.get_or_init(Default::default);
-        if let Some(&b) = cache.lock().unwrap().get(&key) {
+        if let Some(&b) = self.index.specializing.lock().unwrap().get(&k) {
             return b;
         }
         let b = self.crates[k as usize].files.first().is_some_and(|f| {
             let a = &f.ast;
             a.children(a.root).iter().any(|&c| a.kind(c) == Kind::InnerAttribute && a.text(c).contains("specialization"))
         });
-        cache.lock().unwrap().insert(key, b);
+        self.index.specializing.lock().unwrap().insert(k, b);
         b
     }
 

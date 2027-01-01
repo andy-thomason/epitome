@@ -3035,6 +3035,18 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // Two different functions or non-capturing closures (`if c { f }
         // else { g }`): both as a function pointer.
         let fn_like = |k: TyKind| matches!(k, TyKind::FnDef(..) | TyKind::Closure(..) | TyKind::FnPtr(_));
+        // A pointer with a reference parameter (its lifetime is the pointer's own, for any) is more general than
+        // the one the functions before it make, whose parameter there is not known: the two do not meet.
+        if let (TyKind::FnPtr(x), TyKind::FnPtr(y)) = (self.tcx.kind(sa), self.tcx.kind(sb))
+            && sa != sb
+            && {
+                let (xs, ys) = (self.tcx.tys(self.tcx.sig_of(x).inputs), self.tcx.tys(self.tcx.sig_of(y).inputs));
+                xs.len() == ys.len()
+                    && xs.iter().zip(&ys).any(|(&p, &q)| self.infer.var_kind(self.infer.shallow(p)) == Some(VarKind::General) && matches!(self.tcx.kind(self.infer.shallow(q)), TyKind::Ref(..)))
+            }
+        {
+            return self.err(n, ErrorKind::MismatchedTypes);
+        }
         if fn_like(self.tcx.kind(sa)) && fn_like(self.tcx.kind(sb)) && sa != sb {
             let p = self.probe();
             if !self.infer.unify(sa, sb) {
@@ -4311,6 +4323,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         && (self.coerce(e, t, w) || wrong_field)
                     {
                         tys.push(w);
+                    } else if w.is_none() && tcx.kind(self.infer.shallow(t)) == TyKind::Never {
+                        // A `!` field is a variable it was coerced to (`let x = (loop {},); let _: ((),) = x;`).
+                        let v = self.infer.fresh();
+                        self.diverges_into(v);
+                        tys.push(v);
                     } else {
                         tys.push(t);
                     }
@@ -4365,7 +4382,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let c = hole.unwrap_or_else(|| l.konst(kids[1]));
                 let constant = ast.kind(kids[0]) == Kind::PathExpr
                     && matches!(self.res(kids[0]), Some(Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Const | DefKind::AssocConst));
-                if !matches!(ast.text(kids[1]).trim(), "0" | "1")
+                // (A length left to be inferred may come to be 0 or 1: not judged.)
+                if !matches!(ast.text(kids[1]).trim(), "0" | "1" | "_")
                     && !constant
                     && ast.kind(kids[0]) != Kind::ConstBlock
                     && let Some(copy) = self.lang("copy")
@@ -4506,6 +4524,16 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         // the pointer then coerces.)
                         Some(e) if self.infer.var_kind(e).is_none() => match (tcx.kind(self.infer.shallow(target)), tcx.kind(e)) {
                             (TyKind::Ptr(Mutbl::Mut, x), TyKind::Ptr(Mutbl::Not, y)) => self.infer.unify(x, y),
+                            // (A pointer to take a reference where the one expected has a parameter not known is not the same one: it is more general.)
+                            (TyKind::FnPtr(x), TyKind::FnPtr(y))
+                                if {
+                                    let (xs, ys) = (tcx.tys(tcx.sig_of(x).inputs), tcx.tys(tcx.sig_of(y).inputs));
+                                    xs.len() == ys.len()
+                                        && xs.iter().zip(&ys).any(|(&p, &q)| self.infer.var_kind(self.infer.shallow(q)) == Some(VarKind::General) && matches!(tcx.kind(self.infer.shallow(p)), TyKind::Ref(..)))
+                                } =>
+                            {
+                                false
+                            }
                             _ => self.infer.unify(target, e),
                         },
                         _ => false,
@@ -4897,7 +4925,18 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 self.mk(TyKind::Bool)
             }
             Kind::Match => {
-                let scrut = self.expr(kids[0], None);
+                let mut scrut = self.expr(kids[0], None);
+                // A scrutinee that is `!` (`match todo!() { S::<0>::V => .. }`) is the variable it was coerced to.
+                let binding_only = kids[1..].iter().filter(|&&a| ast.kind(a) == Kind::MatchArm).all(|&a| {
+                    let t = ast.children(a).first().map(|&pn| ast.text(pn)).unwrap_or_default();
+                    let t = t.trim();
+                    t == "_" || t.chars().all(|c| c.is_alphanumeric() || c == '_') && t.chars().next().is_some_and(|c| c.is_lowercase() || c == '_') && t != "true" && t != "false"
+                });
+                if kids.len() > 1 && !binding_only && tcx.kind(self.infer.shallow(scrut)) == TyKind::Never {
+                    let v = self.infer.fresh();
+                    self.diverges_into(v);
+                    scrut = v;
+                }
                 let mut result: Option<Ty> = None;
                 let mut arm_failed = false;
                 // Every arm's pattern first, then guards and bodies, as
@@ -5682,7 +5721,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// (`String: AddAssign<&str>`).
     fn op_rhs_by_coercion(&mut self, rhs: NodeId, tr: DefId, a: Ty, b: Ty) -> Option<Ty> {
         let tcx = self.tcx;
-        if !matches!(tcx.kind(self.norm(b)), TyKind::Ref(..)) {
+        // (A function item or closure is taken for a pointer: `S[bar]` of `Index<fn()>`.)
+        if !matches!(tcx.kind(self.norm(b)), TyKind::Ref(..) | TyKind::FnDef(..) | TyKind::Closure(..)) {
             return None;
         }
         let p = self.probe();
@@ -5694,7 +5734,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 return None;
             }
         };
-        if !matches!(tcx.kind(want), TyKind::Ref(..)) || tcx.has_infer(want) {
+        if !matches!(tcx.kind(want), TyKind::Ref(..) | TyKind::FnPtr(..)) || tcx.has_infer(want) {
             self.rollback(p);
             return None;
         }
@@ -5738,7 +5778,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 .iter()
                 .map(|&t| {
                     let r = self.infer.resolve(t);
-                    if !matches!(tcx.kind(r), TyKind::Dyn(_)) && super::wf::is_unsized(tcx, &self.env, self.owner, r, 0) { t } else { r }
+                    if !matches!(tcx.kind(r), TyKind::Dyn(_)) && super::wf::is_unsized(tcx, &self.env, self.owner, r, 0) || !tcx.has_infer(r) && !tcx.has_error(r) && super::wf::violations(tcx, &self.env, self.owner, r) > 0 { t } else { r }
                 })
                 .collect::<Vec<Ty>>()
         });
@@ -5771,6 +5811,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
             self.err(n, if local || self.splatted { ErrorKind::ClosureArgCount } else { ErrorKind::WrongArgCount });
         }
         self.check_each_arg(args, inputs, hints);
+        // What the arguments say settles the bounds waiting on them, as rustc does before the result is coerced to what is expected
+        // (`Vec::from([foo])`: `Vec<fn() {foo}>`, not what the `let` says).
+        if !self.pending_traits.is_empty() && self.ast.kind(n) == Kind::Call && hints.is_some() {
+            self.process_pending();
+        }
         self.pass_constructors(n, args, inputs);
         // As rustc reports them: with the wrong number of arguments, only
         // that (E0061); two or more arguments of the wrong type, one error
@@ -5866,6 +5911,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         let p = self.probe();
                         let before = self.located.len();
                         if self.coerce(a, t, hint) && self.located.len() == before && self.infer.unify(want, hint) {
+                            continue;
+                        }
+                        // `&(1,)` where `&(dyn Send,)` is said: a tuple is no unsizing, and the expectation is held to.
+                        let tuple_dyn = matches!(self.tcx.kind(self.infer.shallow(hint)), TyKind::Ref(_, x) if matches!(self.tcx.kind(self.infer.shallow(x)), TyKind::Tuple(l) if self.tcx.tys(l).last().is_some_and(|&y| matches!(self.tcx.kind(self.infer.shallow(y)), TyKind::Dyn(_)))));
+                        if tuple_dyn && self.located.len() > before {
+                            self.rollback(p);
+                            self.coerce(a, t, want);
                             continue;
                         }
                         self.located.truncate(before);
@@ -7418,7 +7470,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         // After a statement that diverges, a block with
                         // nothing expected of it is `!` whatever its tail.
                         let free = expect.is_none_or(|e| self.infer.var_kind(self.infer.shallow(e)) == Some(VarKind::General));
-                        if diverges && free {
+                        // (A tail that is a type of its own, a struct, stands: `panic!(); MyStruct` is that.)
+                        let plain = matches!(self.tcx.kind(self.infer.shallow(t)), TyKind::Adt(..));
+                        if diverges && free && !plain {
                             return self.mk(TyKind::Never);
                         }
                         return t;

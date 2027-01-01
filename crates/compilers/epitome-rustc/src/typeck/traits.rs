@@ -579,6 +579,26 @@ impl<'a, 's> FnCtxt<'a, 's> {
         {
             return true;
         }
+        // `Field` of a field representing type: of a sized struct or tuple that is not packed.
+        if is("field")
+            && let TyKind::Adt(d, l) = tcx.kind(self.infer.shallow(t))
+            && tcx.lang.get("field_representing_type") == Some(&d)
+        {
+            let base = self.infer.shallow(tcx.tys(l)[0]);
+            let sized = !super::wf::is_unsized(tcx, &self.env, self.owner, base, 0);
+            return sized
+                && match tcx.kind(base) {
+                    TyKind::Tuple(_) => true,
+                    TyKind::Adt(bd, _) => {
+                        tcx.adts.get(&bd).is_some_and(|a| a.kind == crate::ty::AdtKind::Struct) && {
+                            let def = &self.r.defs[bd.0 as usize];
+                            let ast = &self.env.crates[def.krate as usize].files[def.file as usize].ast;
+                            !crate::session::attributes(ast, def.node).any(|(n, a)| n == "repr" && ast.tokens_of(a).iter().any(|t| t.0 == "packed"))
+                        }
+                    }
+                    _ => false,
+                };
+        }
         match tcx.kind(t) {
             TyKind::Tuple(_) if is("tuple_trait") => true,
             TyKind::FnPtr(_) if is("fn_ptr_trait") => true,
@@ -1031,18 +1051,28 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
             };
         }
-        let mut found: Option<usize> = None;
+        let mut matched: Vec<usize> = Vec::new();
         for i in cands {
             let s = self.probe();
             let ok = self.impl_matches(i, t, targs, depth).is_some();
             self.rollback(s);
             if ok {
-                if found.is_some() {
-                    return Select::Ambiguous;
-                }
-                found = Some(i);
+                matched.push(i);
             }
         }
+        // An impl bound to a feature the crate does not enable takes no part where another fits
+        // (`f32: From<{float}>` has `From<f16>` unstable beside it).
+        if matched.len() > 1 {
+            let enabled: Vec<usize> = matched.iter().copied().filter(|&i| self.impl_feature_on(i)).collect();
+            if !enabled.is_empty() {
+                matched = enabled;
+            }
+        }
+        let found = match matched[..] {
+            [] => None,
+            [i] => Some(i),
+            _ => return Select::Ambiguous,
+        };
         match found {
             Some(i) => match self.impl_matches(i, t, targs, depth) {
                 Some(args) => Select::Yes(Source::Impl(i, args)),
@@ -1959,6 +1989,37 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
         if tcx.lang.get("discriminant_type") == Some(&assoc) {
             return self.discriminant_type(t);
+        }
+        // `<FieldRepresentingType<T, V, F> as Field>::{Base, Type}`, which the compiler implements.
+        if let Some(&ftr) = tcx.lang.get("field")
+            && self.trait_of(assoc) == Some(ftr)
+            && let TyKind::Adt(d, l) = tcx.kind(self.infer.shallow(t))
+            && tcx.lang.get("field_representing_type") == Some(&d)
+        {
+            let args = tcx.tys(l);
+            let base = self.infer.shallow(args[0]);
+            match self.r.defs[assoc.0 as usize].name {
+                "Base" => return Some(base),
+                "Type" => {
+                    let num = |x: Ty| match tcx.kind(self.infer.shallow(x)) {
+                        TyKind::ConstArg(k) => match tcx.const_of(k) {
+                            crate::ty::Const::Value(v) => Some(v as usize),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    let (v, f) = (num(args[1])?, num(args[2])?);
+                    return match tcx.kind(base) {
+                        TyKind::Tuple(tl) => tcx.tys(tl).get(f).copied(),
+                        TyKind::Adt(bd, bl) => {
+                            let field = tcx.adts.get(&bd)?.variants.get(v)?.fields.get(f)?;
+                            Some(subst(tcx, field.ty, &tcx.all_params(bd), &tcx.tys(bl)))
+                        }
+                        _ => None,
+                    };
+                }
+                _ => {}
+            }
         }
         let tr = self.trait_of(assoc)?;
         // A `where` clause naming this type by a projection of its own
@@ -3619,6 +3680,18 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// it depends on (`CrateRoot::deps`).
     /// The impls among `v` that the body's crate can see: the tests of one
     /// session share an index, and a test's impls are not another's.
+    /// Whether the features impl `i` is bound to (`#[unstable_feature_bound]`) are all enabled by this crate.
+    fn impl_feature_on(&self, i: usize) -> bool {
+        let fs = super::gates::impl_features(self.env.crates, self.r, self.tcx.impls[i].def, self.k);
+        if fs.is_empty() {
+            return true;
+        }
+        let Some(root) = self.env.crates[self.k as usize].files.first() else { return true };
+        let a = &root.ast;
+        let inner: Vec<String> = a.children(a.root).iter().filter(|&&c| a.kind(c) == Kind::InnerAttribute).map(|&c| a.text(c)).collect();
+        fs.iter().all(|f| inner.iter().any(|t| t.contains(f.as_str())))
+    }
+
     pub(super) fn visible_impls(&self, mut v: Vec<usize>) -> Vec<usize> {
         let tcx = self.tcx;
         v.retain(|&i| self.can_use(tcx.impls[i].def));

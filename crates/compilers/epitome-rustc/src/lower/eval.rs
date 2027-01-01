@@ -32,7 +32,7 @@ pub(crate) struct Target {
 /// None of these can panic. `None` for any other, which is run.
 fn direct(r: &Resolver, tcx: &TyCtxt, crates: &[ParsedCrate], lcx: &crate::layout::LayoutCx, t: &Target) -> Option<image::Image> {
     let ptr = lcx.target.ptr_size as usize;
-    let image = |bytes: Vec<u8>| Some(image::Image { allocs: vec![image::Alloc { bytes, init: Vec::new(), align: 0, ptrs: Vec::new(), dead: false }] });
+    let image = |bytes: Vec<u8>| Some(image::Image { allocs: vec![image::Alloc { bytes, init: Vec::new(), align: 0, ptrs: Vec::new(), dead: false, tid: Vec::new() }] });
     let word = |v: u64| v.to_le_bytes()[..ptr].to_vec();
     if let Some((d, l)) = t.of
         && r.def_path(d).starts_with("core::mem::SizedTypeProperties::")
@@ -266,7 +266,98 @@ impl Session {
         diags.extend(self.static_self_access(crates, r, tcx, &index, &only));
         diags.retain(|d| !(d.code == Code::E0080 && mismatches.iter().any(|m| m.file == d.file && m.line == d.line)));
         diags.extend(mismatches);
+        diags.extend(self.global_asm_constants(crates, &only));
+        diags.extend(self.field_default_constants(crates, &only));
         diags
+    }
+
+    /// A field default (`x: u8 = 130 + 130`, `= panic!(..)`) of a struct with no parameters is
+    /// a constant: one that panics or plainly overflows is an error of it.
+    fn field_default_constants(&self, crates: &[ParsedCrate], only: &[u32]) -> Vec<Diagnostic> {
+        let mut out = Vec::new();
+        for &k in only {
+            for file in &crates[k as usize].files {
+                let ast = &file.ast;
+                for i in 0..ast.nodes.len() as u32 {
+                    let f = crate::ast::NodeId(i);
+                    if ast.kind(f) != Kind::FieldDef {
+                        continue;
+                    }
+                    let kids = ast.children(f);
+                    let (Some(&ty), Some(&val)) = (kids.iter().find(|&&c| crate::ty::lower::is_type(ast.kind(c))), kids.iter().rev().find(|&&c| crate::lower::is_expr(ast.kind(c)))) else { continue };
+                    let bad = match ast.kind(val) {
+                        Kind::MacroCall => ast.child(val, Kind::Path).is_some_and(|p| ast.text(p) == "panic").then(|| "evaluation panicked".to_string()),
+                        Kind::Binary if ast.children(val).len() == 3 => {
+                            let (a, op, b) = (ast.children(val)[0], ast.text(ast.children(val)[1]), ast.children(val)[2]);
+                            let lit = |n: NodeId| ast.text(n).trim_end_matches(|c: char| c.is_alphabetic() || c == '_' || c.is_ascii_digit() && false).replace('_', "").parse::<u128>().ok();
+                            let bits = match ast.text(ty).as_str() {
+                                "u8" => 8,
+                                "u16" => 16,
+                                "u32" => 32,
+                                "u64" => 64,
+                                _ => 0,
+                            };
+                            match (lit(a), lit(b)) {
+                                _ if matches!(op.as_str(), "/" | "%") && ast.kind(b) == Kind::Literal && lit(b) == Some(0) => Some("attempt to divide by zero".to_string()),
+                                (Some(x), Some(y)) if bits > 0 && ast.kind(a) == Kind::Literal && ast.kind(b) == Kind::Literal => {
+                                    let max = (1u128 << bits) - 1;
+                                    let r = match op.as_str() {
+                                        "+" => x.checked_add(y),
+                                        "*" => x.checked_mul(y),
+                                        "-" => x.checked_sub(y),
+                                        _ => Some(0),
+                                    };
+                                    r.is_none_or(|r| r > max).then(|| "attempt to compute, which would overflow".to_string())
+                                }
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    };
+                    if let Some(why) = bad {
+                        out.push(self.diagnostic_at(ast, val, k, ErrorKind::ConstPanic(why)));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// `global_asm!("..", const 1 << 500)`: the operands are constants of type `i32` (or the
+    /// one named); those that plainly overflow or divide by zero are errors of the constant.
+    fn global_asm_constants(&self, crates: &[ParsedCrate], only: &[u32]) -> Vec<Diagnostic> {
+        let mut out = Vec::new();
+        for &k in only {
+            for file in &crates[k as usize].files {
+                let ast = &file.ast;
+                for i in 0..ast.nodes.len() as u32 {
+                    let n = crate::ast::NodeId(i);
+                    if ast.kind(n) != Kind::MacroCall || !ast.child(n, Kind::Path).is_some_and(|p| ast.text(p) == "global_asm" || ast.text(p).ends_with("::global_asm")) {
+                        continue;
+                    }
+                    let text = ast.text(n);
+                    for part in text.split("const ").skip(1) {
+                        let expr: String = part.chars().take_while(|&c| c != ',' && c != ')').collect();
+                        let toks: Vec<&str> = expr.split_whitespace().collect();
+                        if let [a, op, b] = toks[..]
+                            && a.trim_end_matches(|c: char| c.is_alphabetic() || c == '_').parse::<u128>().is_ok()
+                            && let Ok(b) = b.trim_end_matches(|c: char| c.is_alphabetic() || c == '_').parse::<u128>()
+                        {
+                            let why = match op {
+                                "<<" | ">>" if b >= 32 => Some("attempt to shift with overflow"),
+                                "/" if b == 0 => Some("attempt to divide by zero"),
+                                "%" if b == 0 => Some("attempt to calculate the remainder with a divisor of zero"),
+                                _ => None,
+                            };
+                            if let Some(why) = why {
+                                out.push(self.diagnostic_at(ast, n, k, ErrorKind::ConstPanic(why.into())));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// A static whose initialiser reads (or writes through) itself, or

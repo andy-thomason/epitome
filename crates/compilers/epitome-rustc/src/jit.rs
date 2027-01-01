@@ -11,7 +11,8 @@
 //! `write`, `pthread_*`) it finds in this process.
 
 use std::ffi::c_void;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use epitome_codegen::load::{self, Loaded};
 use epitome_codegen::target::Target;
@@ -181,6 +182,20 @@ fn compile(pm: &Path, src: &Path, main: &Path, name: &str, edition: &str, libs: 
     }
     let mut options = Options { threads: crate::pool::default_threads(), ..Options::default() };
     options.env.extend(crate::sysroot::std_env(std::env::consts::ARCH));
+    // A macro crate may call the macros of another one (`custom_quote!`): those are built first, and
+    // expanded by their own hosts while this one is compiled.
+    let mut nested: Vec<(String, PathBuf)> = Vec::new();
+    if std::env::var_os("EPITOME_JIT_DEBUG").is_some() {
+        eprintln!("jit: libs {:?}", libs);
+    }
+    for l in libs {
+        if std::fs::read_to_string(&l.1).is_ok_and(|t| scan_macros(&t).iter().any(|m| !m.func.is_empty())) {
+            let host = JitHost::build_with(&l.1, &l.0, &l.2, &[])?;
+            let key = PathBuf::from(format!("{}#nested", l.1.display()));
+            options.proc_macro_jit.0.push((key.clone(), Arc::new(host)));
+            nested.push((l.0.clone(), key));
+        }
+    }
     let mut library_cfg = cfg.clone();
     library_cfg.unset("debug_assertions");
     options.cfg = Some(cfg);
@@ -193,7 +208,7 @@ fn compile(pm: &Path, src: &Path, main: &Path, name: &str, edition: &str, libs: 
         ])
         .chain(libs.iter().map(|l| CrateRoot::new(l.0.clone(), l.1.clone()).edition(Edition::parse(&l.2).unwrap_or_default())))
         .chain([
-            CrateRoot::new(name, src).edition(year),
+            nested.iter().fold(CrateRoot::new(name, src).edition(year), |r, (n, k)| r.proc_macro(n.clone(), k.clone())),
             CrateRoot::new("host_main", main).edition(Edition::E2024),
         ])
         .map(|root| if is_library(&root.root) { root.cfg(library_cfg.clone()) } else { root })
@@ -204,7 +219,13 @@ fn compile(pm: &Path, src: &Path, main: &Path, name: &str, edition: &str, libs: 
         let e: Vec<String> = crates.iter().flat_map(|c| &c.errors).map(|e| e.render_in(&session.sources)).collect();
         return Err(e.join(""));
     }
-    session.expand(&mut crates);
+    if std::env::var_os("EPITOME_JIT_DEBUG").is_some() {
+        eprintln!("jit: crates {:?}", crates.iter().map(|c| (c.name.clone(), c.proc_macros.clone())).filter(|x| !x.1.is_empty()).collect::<Vec<_>>());
+    }
+    let stats = session.expand(&mut crates);
+    if std::env::var_os("EPITOME_JIT_DEBUG").is_some() {
+        eprintln!("jit: unresolved macros {:?}, errors {:?}", stats.unresolved, crates.iter().flat_map(|c| c.errors.iter().map(|e| e.render_in(&session.sources))).collect::<Vec<_>>());
+    }
     lap("parsed and expanded");
     let r = session.resolve(&crates);
     let tcx = session.collect_types(&crates, &r);

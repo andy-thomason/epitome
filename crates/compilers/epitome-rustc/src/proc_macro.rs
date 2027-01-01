@@ -199,18 +199,23 @@ pub fn scan_macros(src: &str) -> Vec<HostMacro> {
     let mut out = Vec::new();
     let mut pending: Option<(String, ProcMacroKind)> = None;
     for line in src.lines() {
-        let l = line.trim();
+        let mut l = line.trim();
         if l.starts_with("//") {
             continue;
         }
         if let Some(rest) = l.strip_prefix("#[proc_macro_derive(") {
             let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
             pending = Some((name, ProcMacroKind::Derive));
-        } else if l.starts_with("#[proc_macro_attribute]") {
+            // (The function may follow on the same line.)
+            l = rest.split_once(")]").map_or("", |x| x.1).trim();
+        } else if let Some(rest) = l.strip_prefix("#[proc_macro_attribute]") {
             pending = Some((String::new(), ProcMacroKind::Attr));
-        } else if l.starts_with("#[proc_macro]") {
+            l = rest.trim();
+        } else if let Some(rest) = l.strip_prefix("#[proc_macro]") {
             pending = Some((String::new(), ProcMacroKind::FuncLike));
-        } else if let Some(i) = l.find("fn ")
+            l = rest.trim();
+        }
+        if let Some(i) = l.find("fn ")
             && let Some((name, kind)) = pending.take_if(|_| l.starts_with("pub fn ") || l.starts_with("fn "))
         {
             let func: String = l[i + 3..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
@@ -313,9 +318,25 @@ pub fn to_wire(tokens: &[Token], base: u32, map: Option<&crate::source::SourceMa
     };
     // Whether token `i` has the next one right after it in the source.
     let glued = |i: usize| -> u32 { (tokens.get(i + 1).is_some_and(|n| tokens[i].touches(*n)) as u32) << 8 };
+    let mut skip = 0usize;
     for (i, t) in tokens.iter().enumerate() {
+        if skip > 0 {
+            skip -= 1;
+            continue;
+        }
         let span = base + i as u32;
         let c = t.0.as_bytes()[0];
+        if crate::expand::is_synthetic(*t) && t.0 == ":" && tokens.get(i + 1).is_some_and(|n| crate::expand::is_synthetic(*n) && n.0 == ":") && tokens.get(i + 2).is_some_and(|n| n.is_ident()) {
+            leaf(&mut recs, 2 | glued(i + 2), span, "$crate");
+            skip = 2;
+            continue;
+        }
+        // A `$crate` a macro_rules body wrote is one identifier to a proc macro:
+        // `crate` (this crate's), or `::name` (another's) as expansion made it.
+        if crate::expand::is_synthetic(*t) && t.0 == "crate" {
+            leaf(&mut recs, 2 | glued(i), span, "$crate");
+            continue;
+        }
         if matches!(c, b'(' | b'[' | b'{') && close[i] != usize::MAX {
             let code = match c {
                 b'(' => 1,

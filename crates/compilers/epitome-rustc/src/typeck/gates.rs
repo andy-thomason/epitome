@@ -601,6 +601,18 @@ impl Walk<'_, '_> {
             && ast.kind(t) == Kind::AttrExpr
             && ast.is_original(t)
             && ast.children(t).last().is_some_and(|&c| matches!(ast.kind(c), Kind::Call | Kind::MethodCall | Kind::MacroCall))
+            // Only a macro's attribute is gated so: the built-in ones (lints, `cfg`, ...) and a tool's are not.
+            && ast.children(t).iter().any(|&a| {
+                ast.kind(a) == Kind::Attribute
+                    && ast.child(a, Kind::Path).is_some_and(|p| {
+                        let text = ast.text(p);
+                        !text.contains("::")
+                            && !matches!(
+                                text.as_str(),
+                                "allow" | "warn" | "deny" | "forbid" | "expect" | "cfg" | "cfg_attr" | "inline" | "cold" | "must_use" | "track_caller" | "deprecated" | "doc" | "rustfmt" | "clippy" | "rustc_dummy" | "automatically_derived" | "repr" | "test" | "ignore" | "should_panic" | "no_mangle" | "target_feature" | "coverage" | "debugger_visualizer" | "diagnostic" | "unstable" | "stable"
+                            )
+                    })
+            })
         {
             let d = self.session.diagnostic_at(ast, t, self.k, ErrorKind::Unstable);
             self.out.push(d);

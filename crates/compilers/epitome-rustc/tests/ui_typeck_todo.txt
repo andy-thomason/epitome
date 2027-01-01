@@ -197,7 +197,6 @@ traits/alias/self-in-const-generics.rs: no diagnostics (missing E0038@9)
 traits/associated_type_bound/116464-invalid-assoc-type-suggestion-in-trait-impl.rs: no diagnostics (missing E0207@9)
 traits/associated_type_bound/check-trait-object-bounds-2.rs: no diagnostics (missing E0277@13)
 traits/copy-is-not-modulo-regions.rs#not_static: no diagnostics (missing E0204@13)
-traits/cycle-cache-err-150907.rs: timed out
 traits/dont-match-error-ty-with-calller-supplied-obligation-issue-121941.rs: no diagnostics (missing E0308@2)
 traits/dyn-coerce-unsized-ice.rs: no diagnostics (missing E0277@12)
 traits/error-reporting/leaking-vars-in-cause-code-1.rs: no diagnostics (missing E0277@32)

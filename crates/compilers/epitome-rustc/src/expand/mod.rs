@@ -941,7 +941,18 @@ impl<'x, 's> Expander<'x, 's> {
                 return None;
             }
             None => {
-                self.result.unresolved.push(name);
+                // (A name an import failed to bind is that import's error, said.)
+                let failed = segs.len() == 1
+                    && self.mods.last().is_some_and(|&m| {
+                        let r = self.resolver;
+                        r.failed_imports.iter().any(|&i| {
+                            let imp = &r.imports[i];
+                            imp.krate == self.krate as u32 && r.modules[imp.module.0 as usize].normal == r.modules[m.0 as usize].normal && matches!(imp.kind, crate::resolve::ImportKind::Single(n) if n == name)
+                        })
+                    });
+                if !failed {
+                    self.result.unresolved.push(name);
+                }
                 return None;
             }
         };
@@ -1167,14 +1178,21 @@ impl<'x, 's> Expander<'x, 's> {
                 continue;
             }
             let Some(name) = segments(&file.ast, a).last() else { continue };
-            if crate::expand::builtin::is_builtin(name) || matches!(name, "cfg" | "cfg_attr" | "derive" | "derive_const") {
+            if matches!(name, "cfg" | "cfg_attr" | "derive" | "derive_const") {
                 continue;
             }
+            let built_in = crate::expand::builtin::is_builtin(name);
             let mut segs = std::mem::take(&mut self.segs);
             segs.clear();
             segs.extend(segments(&file.ast, a));
             let found = self.resolve(&segs, None, &[u32::MAX], &[]);
             self.segs = segs;
+            // (A built-in attribute is shadowed only by a procedural macro of the name, `#[macro_use]`d.)
+            let found = if built_in && !found.is_some_and(|d| matches!(self.macros.defs[d].kind, MacroKind::Proc(..))) && segs_len_one(&file.ast, a) {
+                self.macros.by_name[self.krate].get(name).and_then(|v| v.iter().rev().copied().find(|&d| matches!(self.macros.defs[d].kind, MacroKind::Proc(..))))
+            } else {
+                found
+            };
             let Some(d) = found else { continue };
             // A `macro_rules!` attribute of another crate needs `macro_attr` here.
             if matches!(self.macros.defs[d].kind, MacroKind::Rules(_))
@@ -1577,7 +1595,12 @@ impl<'x, 's> Expander<'x, 's> {
     ) -> Option<Vec<Token<'s>>> {
                 let cx = builtin::Context { session: self.session, file, call, crate_name: self.crate_name, krate: self.krate, edition: self.edition, items: matches!(place, Place::Items) };
         match builtin::expand(&cx, name, input) {
-            Ok(Some(t)) => Some(t),
+            Ok(Some(t)) => {
+                if name == "view_type" {
+                    self.check_view(file, call, input);
+                }
+                Some(t)
+            }
             Ok(None) => {
                 self.result.builtins_left += 1;
                 None
@@ -1585,6 +1608,43 @@ impl<'x, 's> Expander<'x, 's> {
             Err(e) => {
                 self.result.errors.push(e);
                 None
+            }
+        }
+    }
+
+    /// `view_type!(S.{ a, b })`: each field it names is one of the struct `S` of this file (E0609).
+    fn check_view(&mut self, file: &ParsedFile<'s>, call: NodeId, input: &[Token<'s>]) {
+        let Some(at) = builtin::view_split(input) else { return };
+        let Some(base) = input[..at].last().map(|t| t.ident_name()) else { return };
+        let ast = &file.ast;
+        let mut stack = vec![ast.root];
+        let mut fields: Option<Vec<&str>> = None;
+        while let Some(n) = stack.pop() {
+            if ast.kind(n) == Kind::Struct && ast.child(n, Kind::Name).is_some_and(|x| ast.token(x).ident_name() == base) {
+                let names: Vec<&str> = ast
+                    .child(n, Kind::NamedFields)
+                    .map(|l| ast.children(l).iter().filter_map(|&f| ast.child(f, Kind::Name).map(|x| ast.token(x).ident_name())).collect())
+                    .unwrap_or_default();
+                fields = Some(names);
+                break;
+            }
+            if n == ast.root || ast.kind(n) == Kind::Mod {
+                stack.extend(ast.children(n).iter().copied());
+            }
+        }
+        let Some(fields) = fields else { return };
+        let inner = &input[at + 2..];
+        let mut depth = 0;
+        for (i, t) in inner.iter().enumerate() {
+            match t.0 {
+                "{" | "(" | "[" => depth += 1,
+                "}" | ")" | "]" => depth -= 1,
+                _ => {}
+            }
+            let starts = i == 0 || inner[i - 1].0 == ",";
+            if depth == 0 && starts && t.is_ident() && !fields.contains(&t.ident_name()) {
+                let at = ast.token(call).0;
+                self.result.emitted.push(Error::new(at, ErrorKind::FieldNotFound));
             }
         }
     }
@@ -1816,4 +1876,9 @@ pub(crate) fn lex_builtin_text<'s>(
     text: String,
 ) -> Result<Vec<Token<'s>>, Error<'s>> {
     lex(session.add_builtin_text(name, text))
+}
+
+/// Whether attribute `a`'s path is one name.
+fn segs_len_one(ast: &Ast<'_>, a: NodeId) -> bool {
+    ast.child(a, Kind::Path).is_some_and(|p| ast.children(p).iter().filter(|&&s| ast.kind(s) == Kind::Segment).count() == 1)
 }

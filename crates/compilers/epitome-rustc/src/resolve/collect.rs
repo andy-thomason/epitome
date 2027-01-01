@@ -520,6 +520,14 @@ impl<'c, 'r, 's> Collector<'c, 'r, 's> {
                     let libs = &mut self.r.crate_proc_macros[self.krate as usize];
                     if libs.iter().any(|p| p == name) {
                         libs.push(bound.to_string());
+                        // It is a crate all the same: a module of no names here, the library's macros
+                        // being the host's.
+                        if bound != "_" {
+                            let sub = self.r.new_module(self.krate, None, false);
+                            let d = self.def(DefKind::Mod, bound, m, item, vis, Some(sub));
+                            self.r.modules[sub.0 as usize].def = Some(d);
+                            self.r.bind(m, bound, Ns::Type, Res::Def(d), vis);
+                        }
                     }
                 }
             }

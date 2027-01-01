@@ -28,6 +28,7 @@ const EXPANDED: &[&str] = &[
     "option_env",
     "compile_error",
     "pattern_type",
+    "view_type",
     "direct_const_arg",
     "assert",
     "core_panic",
@@ -439,6 +440,11 @@ pub fn expand<'s>(cx: &Context<'_, 's>, name: &str, input: &[Token<'s>]) -> Resu
         // `direct_const_arg!(N)` (`min_generic_const_args`): the argument
         // itself, as an expression.
         "direct_const_arg" => Ok(Some(input.to_vec())),
+        // `view_type!(Base.{ a, b })`: the type `Base`, the view's fields checked by the caller.
+        "view_type" => {
+            let Some(at) = view_split(input) else { return Ok(None) };
+            Ok(Some(input[..at].to_vec()))
+        }
         "pattern_type" => {
             let mut out = vec![Token("(")];
             out.extend_from_slice(input);
@@ -585,4 +591,23 @@ fn include<'s>(cx: &Context<'_, 's>, input: &[Token<'s>]) -> Result<Option<Vec<T
     } else {
         super::lex_included_text(cx.session, &path.display().to_string(), text).map(Some)
     }
+}
+
+/// Where `.{` starts the view list of `Base.{ a, b }`, outside any brackets.
+pub(super) fn view_split(input: &[Token<'_>]) -> Option<usize> {
+    let mut depth = 0i32;
+    let mut at = None;
+    for (i, t) in input.iter().enumerate() {
+        match t.0 {
+            "(" | "[" | "{" => {
+                if depth == 0 && t.0 == "{" && i > 0 && input[i - 1].0 == "." {
+                    at = Some(i - 1);
+                }
+                depth += 1;
+            }
+            ")" | "]" | "}" => depth -= 1,
+            _ => {}
+        }
+    }
+    at
 }

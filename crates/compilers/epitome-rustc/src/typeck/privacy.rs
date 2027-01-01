@@ -153,6 +153,23 @@ impl Walk<'_, '_> {
                     found.push((block, ErrorKind::PrivateFieldNamed));
                 }
             }
+            // `field_of!(S, a.b)`: each field on the way.
+            Kind::BuiltinType => {
+                let used = self.tcx.field_of_uses.lock().unwrap().get(&(self.k, self.f, n)).cloned();
+                if let Some((mut cur, mut path)) = used {
+                    while !path.is_empty() {
+                        let Some((_, _, ft, used)) = self.tcx.field_step(cur, &path) else { break };
+                        if let TyKind::Adt(d, _) = self.tcx.kind(cur)
+                            && self.hidden_field(d, &path[0], module)
+                        {
+                            found.push((n, ErrorKind::PrivateField));
+                            break;
+                        }
+                        path.drain(..used);
+                        cur = ft;
+                    }
+                }
+            }
             // (What a macro wrote is seen from where the macro is.)
             _ if self.r.def_site_module(ast.token(n).0).is_some() => {}
             Kind::Field if !callee => {

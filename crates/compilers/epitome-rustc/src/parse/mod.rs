@@ -548,6 +548,8 @@ impl<'a> FragmentParser<'a> {
                 p.expr()
             }
             FragKind::Ty => p.ty(),
+            // (A lone `!` does not begin a `pat` fragment: `!` alone or before `|` is for a rule of its own.)
+            FragKind::Pat | FragKind::PatParam if p.at("!") && !p.at_op("!=") => return None,
             FragKind::Pat => p.pattern(),
             FragKind::PatParam => p.pattern_no_alt(),
             FragKind::Path => p.path(types::PathMode::Type),

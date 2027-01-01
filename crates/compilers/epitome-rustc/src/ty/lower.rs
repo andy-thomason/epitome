@@ -674,7 +674,10 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                 // `Self::Ty` where `Self` is a type with an inherent associated type of that name: that one comes first.
                 if let Res::SelfTy(f, n) = &**base
                     && let Some(st) = self.self_ty_at(&(self.k, *f, *n))
-                    && let TyKind::Adt(d, _) = self.tcx.kind(st)
+                    && let TyKind::Adt(d, sa) = self.tcx.kind(st)
+                    && !self.tcx.has_error(st)
+                    // (Not for a type written with missing generics: `impl<T> Windows`.)
+                    && self.tcx.tys(sa).len() == self.tcx.all_params(d).len()
                     && self.has_feature("inherent_associated_types")
                     && let Some(t) = self.inherent_assoc(st, d, name, last, path)
                 {

@@ -261,6 +261,36 @@ impl<'a, 's, D: InferDelegate> Evaluator<'a, 's, D> {
         Some(self.answer(vars, c))
     }
 
+    /// The inputs, output and whether it is not plain safe Rust to call, of a closure, function item or pointer.
+    fn callable(&self, t: Ty) -> Option<(Vec<Ty>, Ty, bool)> {
+        let tcx = self.tcx;
+        match tcx.kind(t) {
+            TyKind::FnDef(d, l) => callable_sig(tcx, d, l),
+            TyKind::FnPtr(s) | TyKind::Closure(_, s, _) => {
+                let s = tcx.sig_of(s);
+                Some((tcx.tys(s.inputs).to_vec(), s.output, s.unsafety || s.abi != Abi::Rust))
+            }
+            _ => None,
+        }
+    }
+
+    /// `<F as FnOnce<Args>>::Output == term` for a closure, function item or pointer: the signature's output.
+    pub(super) fn norm_fn_output(&mut self, all: &[Ty], own: &[Ty], term: Ty, vars: &[u32], depth: u32) -> Option<Response> {
+        let t = self.delegate.shallow(all[0]);
+        let (inputs, output, odd) = self.callable(t)?;
+        if odd {
+            return None;
+        }
+        let tuple = self.tcx.mk(TyKind::Tuple(self.tcx.list(inputs)));
+        // (A toy trait may declare no parameters: the arguments are then the alias's own.)
+        let args = all.get(1).or(own.first()).copied()?;
+        self.unify_part(args, tuple)?;
+        self.unify_part(term, output)?;
+        let pending = std::mem::take(&mut self.pending);
+        let c = self.prove_all(pending, depth + 1)?;
+        Some(self.answer(vars, c))
+    }
+
     /// `Fn*` (or `AsyncFn*`) of a closure, function item or pointer: its inputs are the arguments.
     fn run_fn(&mut self, goal: Goal, all: &[Ty], t: Ty, asynchronous: bool, vars: &[u32], depth: u32) -> Option<Response> {
         let tcx = self.tcx;
@@ -277,7 +307,7 @@ impl<'a, 's, D: InferDelegate> Evaluator<'a, 's, D> {
         }
         let tuple = tcx.mk(TyKind::Tuple(tcx.list(inputs)));
         self.unify_part(*all.get(1)?, tuple)?;
-        let mut nested = Vec::new();
+        let mut nested = std::mem::take(&mut self.pending);
         if asynchronous {
             let fut = *tcx.lang.get("future_trait")?;
             nested.push(Goal::trait_goal(goal.env, output, fut, tcx.list(Vec::new())));
@@ -328,7 +358,7 @@ impl<'a, 's, D: InferDelegate> Evaluator<'a, 's, D> {
                 continue;
             }
             let s = self.delegate.snapshot();
-            if let Some(resp) = self.run_clause(all, tr, &c, &vars) {
+            if let Some(resp) = self.run_clause(all, tr, &c, &vars, 0) {
                 self.delegate.commit(s);
                 return resp;
             }

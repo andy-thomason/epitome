@@ -24,6 +24,7 @@
 
 use crate::resolve::DefId;
 use crate::solve::*;
+use crate::solve::goal::AliasTy;
 use crate::ty::{ImplDef, Mutbl, ParamDef, ParamId, Pred, TraitDef, TraitRef, Ty, TyCtxt, TyKind, UintTy};
 use std::collections::HashMap;
 
@@ -49,6 +50,13 @@ pub struct Toy {
     pub fuel: Option<u32>,
     auto: Vec<DefId>,
     pub graph: SearchGraph,
+    // ---- stage 3 (projections) ----
+    /// The first parameter of each impl line (real path).
+    impl_bases: Vec<u32>,
+    /// `(impl index, trait's associated type)` to the impl's item.
+    impl_assoc: HashMap<(usize, DefId), DefId>,
+    /// The `Self` parameter of the trait an `assoc A of Tr` belongs to.
+    assoc_self: HashMap<DefId, ParamId>,
 }
 
 struct P<'t> {
@@ -99,10 +107,10 @@ impl Toy {
     fn build(text: &str, real: bool) -> Toy {
         let raw: *mut TyCtxt<'static> = Box::into_raw(Box::new(TyCtxt::new(4096)));
         let tcx: &'static TyCtxt<'static> = unsafe { &*raw };
-        let mut t = Toy { tcx, raw, inf: FakeInfer::new(tcx), envs: EnvInterner::new(), clauses: Vec::new(), impls: Vec::new(), names: HashMap::new(), vars: Vec::new(), real, opaques: HashMap::new(), base: 0, num_vars: HashMap::new(), picked: None, fuel: None, auto: Vec::new(), graph: SearchGraph::default() };
+        let mut t = Toy { tcx, raw, inf: FakeInfer::new(tcx), envs: EnvInterner::new(), clauses: Vec::new(), impls: Vec::new(), names: HashMap::new(), vars: Vec::new(), real, opaques: HashMap::new(), base: 0, num_vars: HashMap::new(), picked: None, fuel: None, auto: Vec::new(), graph: SearchGraph::default(), impl_bases: Vec::new(), impl_assoc: HashMap::new(), assoc_self: HashMap::new() };
         for line in text.lines().filter(|l| !l.trim().is_empty()) {
             let first = line.split_whitespace().next().unwrap_or("");
-            if real && matches!(first, "trait" | "auto" | "lang" | "assoc" | "opaque" | "struct" | "fn" | "unsafe") {
+            if real && matches!(first, "trait" | "auto" | "lang" | "assoc" | "opaque" | "implty" | "deftype" | "struct" | "fn" | "unsafe") {
                 t.decl(line);
                 continue;
             }
@@ -165,6 +173,10 @@ impl Toy {
             "assoc" => {
                 let n = p.ident();
                 let a = self.def(&n);
+                if p.eat("of") {
+                    self.assoc_of(&mut p, a);
+                    return;
+                }
                 let par = self.new_param(a);
                 tcx.generics[a.0 as usize].own = vec![par];
                 tcx.generics[a.0 as usize].defaults = vec![None];
@@ -178,7 +190,8 @@ impl Toy {
                 let owner = self.def(&format!("owner of {n}"));
                 assert!(p.eat(":"));
                 let (tr, args) = self.bound(&mut p);
-                let o = tcx.new_opaque(crate::ty::OpaqueDef { owner, bounds: vec![TraitRef { def: tr, args: self.tcx.list(args), bindings: vec![], assoc_bounds: vec![] }], neg_bounds: vec![], maybe_sized: false, const_bounds: vec![] });
+                let bindings = self.bindings(&mut p);
+                let o = tcx.new_opaque(crate::ty::OpaqueDef { owner, bounds: vec![TraitRef { def: tr, args: self.tcx.list(args), bindings, assoc_bounds: vec![] }], neg_bounds: vec![], maybe_sized: false, const_bounds: vec![] });
                 self.opaques.insert(n, o);
             }
             "struct" => {
@@ -212,6 +225,8 @@ impl Toy {
                 let sig = crate::ty::FnSig { inputs: self.tcx.list(inputs), output, unsafety, variadic: false, abi: crate::ty::Abi::Rust, splat: None };
                 tcx.fn_sig[d.0 as usize] = Some(self.tcx.sig(sig));
             }
+            "implty" => self.decl_implty(&mut p),
+            "deftype" => self.decl_deftype(&mut p),
             _ => panic!("bad declaration {line}"),
         }
     }
@@ -350,7 +365,8 @@ impl Toy {
             }
             "dyn" => {
                 let (d, a) = self.bound(p);
-                let tr = TraitRef { def: d, args: tcx.list(a), bindings: vec![], assoc_bounds: vec![] };
+                let bindings = self.bindings(p);
+                let tr = TraitRef { def: d, args: tcx.list(a), bindings, assoc_bounds: vec![] };
                 return tcx.mk(TyKind::Dyn(tcx.dyn_(crate::ty::DynData { traits: vec![tr] })));
             }
             "opaque" => {
@@ -404,9 +420,18 @@ impl Toy {
         assert_eq!(p.ident(), "for");
         let self_ty = self.ty(&mut p);
         let mut wheres = Vec::new();
+        let mut proj_wheres: Vec<(Ty, Ty)> = Vec::new();
         if p.ident() == "where" {
             loop {
                 let t = self.ty(&mut p);
+                if p.eat("==") {
+                    let rhs = self.ty(&mut p);
+                    proj_wheres.push((t, rhs));
+                    if !p.eat(",") {
+                        break;
+                    }
+                    continue;
+                }
                 assert!(p.eat(":"));
                 let (d, a) = self.bound(&mut p);
                 wheres.push((t, d, a));
@@ -423,6 +448,12 @@ impl Toy {
             m.impl_index.insert(def, m.impls.len());
             m.impls.push(ImplDef { def, self_ty, trait_ref: Some(tref(tr, &args)), negative, partial: false });
             m.predicates[def.0 as usize] = wheres.iter().map(|(t, d, a)| Pred::Trait(*t, tref(*d, a))).collect();
+            self.impl_bases.push(self.base);
+            for (alias, rhs) in proj_wheres {
+                let TyKind::Projection(item, args) = tcx.kind(alias) else { panic!("`==` wants an alias on the left") };
+                let m = self.tcx_mut();
+                m.predicates[def.0 as usize].push(Pred::Projection(tcx.tys(args)[0], item, args, rhs));
+            }
         }
         ToyImpl { params, self_ty, tr, args, wheres }
     }
@@ -489,7 +520,7 @@ impl Toy {
     pub fn eval(&mut self, text: &str) -> Response {
         let goal = self.goal(text);
         if self.real {
-            let scan = ScanImpls(self.tcx);
+            let scan = ToyLookup { scan: ScanImpls(self.tcx), assoc: &self.impl_assoc };
             let mut ev = Evaluator::real(self.tcx, &mut self.inf, &self.envs, &scan);
             if let Some(f) = self.fuel {
                 ev.fuel = f;
@@ -574,6 +605,7 @@ impl Toy {
             TyKind::Ref(_, t) => format!("&{}", self.render(t)),
             TyKind::Slice(t) => format!("[{}]", self.render(t)),
             TyKind::Tuple(l) => format!("({})", join(l)),
+            TyKind::Projection(d, l) => format!("@{}<{}>", d.0, join(l)),
             TyKind::Adt(d, l) => format!("#{}<{}>", d.0, join(l)),
             k => format!("{k:?}"),
         }
@@ -588,5 +620,177 @@ impl Toy {
             }
             p => format!("{p:?}"),
         }
+    }
+}
+
+
+// ---- stage 3 (projections): kept apart from the rest ----
+
+/// `ScanImpls`, and the impls' associated types the text gave (`implty`).
+pub struct ToyLookup<'a> {
+    pub scan: ScanImpls<'a, 'static>,
+    pub assoc: &'a HashMap<(usize, DefId), DefId>,
+}
+
+impl ImplLookup for ToyLookup<'_> {
+    fn impls_of(&self, tr: DefId, self_ty: Ty) -> Vec<usize> {
+        self.scan.impls_of(tr, self_ty)
+    }
+    fn negative_impls_of(&self, tr: DefId, self_ty: Ty) -> Vec<usize> {
+        self.scan.negative_impls_of(tr, self_ty)
+    }
+    fn impl_assoc(&self, imp: usize, assoc: DefId) -> Option<DefId> {
+        self.assoc.get(&(imp, assoc)).copied()
+    }
+}
+
+impl Toy {
+    /// `{A = u8, B = T}`: associated type bindings, if written.
+    fn bindings(&mut self, p: &mut P) -> Vec<(DefId, Ty)> {
+        let mut v = Vec::new();
+        if p.eat("{") {
+            loop {
+                let n = p.ident();
+                let d = self.def(&n);
+                assert!(p.eat("="));
+                v.push((d, self.ty(p)));
+                if !p.eat(",") {
+                    break;
+                }
+            }
+            assert!(p.eat("}"));
+        }
+        v
+    }
+
+    /// `assoc A of Tr [: Bound]`: associated type `A` of trait `Tr` (whose only parameter is `Self`).
+    fn assoc_of(&mut self, p: &mut P, a: DefId) {
+        let tcx = self.tcx_mut();
+        let trn = p.ident();
+        let tr = self.def(&trn);
+        // `Tr<N>`: the trait has `N` parameters besides `Self`.
+        let extra = if p.eat("<") {
+            let n: usize = p.ident().parse().unwrap();
+            assert!(p.eat(">"));
+            n
+        } else {
+            0
+        };
+        let sp = match tcx.generics[tr.0 as usize].own.first() {
+            Some(&sp) => sp,
+            None => {
+                let own: Vec<ParamId> = (0..=extra).map(|_| self.new_param(tr)).collect();
+                tcx.generics[tr.0 as usize].defaults = vec![None; own.len()];
+                tcx.generics[tr.0 as usize].own = own.clone();
+                own[0]
+            }
+        };
+        tcx.generics[a.0 as usize].parent = Some(tr);
+        tcx.generics[a.0 as usize].parent_count = tcx.generics[tr.0 as usize].own.len() as u32;
+        tcx.traits.entry(tr).or_default();
+        self.assoc_self.insert(a, sp);
+        if p.eat(":") {
+            let (btr, bargs) = self.bound(p);
+            let bindings = self.bindings(p);
+            let alias = self.tcx.mk(TyKind::Projection(a, self.tcx.list(vec![self.tcx.mk(TyKind::Param(sp))])));
+            tcx.predicates[a.0 as usize].push(Pred::Trait(alias, TraitRef { def: btr, args: self.tcx.list(bargs), bindings, assoc_bounds: vec![] }));
+        }
+    }
+
+    /// `implty N A = Type`: impl number `N` gives associated type `A` (its parameters `$k`).
+    fn decl_implty(&mut self, p: &mut P) {
+        let n: usize = p.ident().parse().unwrap();
+        let an = p.ident();
+        let a = self.def(&an);
+        assert!(p.eat("="));
+        self.base = self.impl_bases[n];
+        let ty = self.ty(p);
+        let item = DefId(3000 + self.impl_assoc.len() as u32);
+        let imp = self.tcx.impls[n].def;
+        let tcx = self.tcx_mut();
+        tcx.generics[item.0 as usize].parent = Some(imp);
+        tcx.generics[item.0 as usize].parent_count = tcx.generics[imp.0 as usize].own.len() as u32;
+        tcx.set_type_of(item, ty);
+        self.impl_assoc.insert((n, a), item);
+    }
+
+    /// `deftype A = Type`: the trait's default for `A` (`$0` is `Self`).
+    fn decl_deftype(&mut self, p: &mut P) {
+        let an = p.ident();
+        let a = self.def(&an);
+        assert!(p.eat("="));
+        self.base = self.assoc_self[&a].0;
+        let ty = self.ty(p);
+        self.tcx_mut().set_type_of(a, ty);
+    }
+
+    /// Adds the environment clause `<T as Tr>::A == U`, written `@A<T> == U`.
+    pub fn env_proj(&mut self, text: &str) {
+        let mut p = P { s: text.as_bytes(), i: 0 };
+        let alias = self.ty(&mut p);
+        assert!(p.eat("=="));
+        let rhs = self.ty(&mut p);
+        let TyKind::Projection(item, args) = self.tcx.kind(alias) else { panic!("an alias wanted") };
+        self.clauses.push(Pred::Projection(self.tcx.tys(args)[0], item, args, rhs));
+    }
+
+    /// The environment clause `T: Tr`, not elaborated.
+    pub fn env_plain(&mut self, text: &str) {
+        let (t, d, a) = self.goal_parts(text);
+        self.clauses.push(Pred::Trait(t, TraitRef { def: d, args: self.tcx.list(a), bindings: vec![], assoc_bounds: vec![] }));
+    }
+
+    fn run_pred(&mut self, pred: PredKind) -> Response {
+        let env = self.envs.intern(self.clauses.clone());
+        let scan = ToyLookup { scan: ScanImpls(self.tcx), assoc: &self.impl_assoc };
+        let mut ev = Evaluator::real(self.tcx, &mut self.inf, &self.envs, &scan);
+        if let Some(f) = self.fuel {
+            ev.fuel = f;
+        }
+        ev.evaluate(Goal::new(env, pred))
+    }
+
+    fn two(&mut self, text: &str, sep: &str) -> (Ty, Ty) {
+        let mut p = P { s: text.as_bytes(), i: 0 };
+        let a = self.ty(&mut p);
+        assert!(p.eat(sep), "{sep} wanted in {text}");
+        let b = self.ty(&mut p);
+        assert!(p.at_end());
+        (a, b)
+    }
+
+    /// `NormalizesTo`: `@A<T> => U`.
+    pub fn eval_norm(&mut self, text: &str) -> Response {
+        let (a, term) = self.two(text, "=>");
+        let TyKind::Projection(item, args) = self.tcx.kind(a) else { panic!("an alias wanted") };
+        self.run_pred(PredKind::NormalizesTo { alias: AliasTy { item, args }, term })
+    }
+
+    /// `Projection`: `@A<T> == U`.
+    pub fn eval_proj(&mut self, text: &str) -> Response {
+        let (a, term) = self.two(text, "==");
+        let TyKind::Projection(item, args) = self.tcx.kind(a) else { panic!("an alias wanted") };
+        self.run_pred(PredKind::Projection { alias: AliasTy { item, args }, term })
+    }
+
+    /// `AliasRelate`: `T == U`.
+    pub fn eval_rel(&mut self, text: &str) -> Response {
+        let (a, b) = self.two(text, "==");
+        self.run_pred(PredKind::AliasRelate { a, b, dir: Dir::Equate })
+    }
+
+    /// `NormalizesTo` of `item` applied to `args` (types built by hand), into `term`.
+    pub fn eval_norm_alias(&mut self, item: DefId, args: Vec<Ty>, term: Ty) -> Response {
+        let args = self.tcx.list(args);
+        self.run_pred(PredKind::NormalizesTo { alias: AliasTy { item, args }, term })
+    }
+
+    /// The candidate `eval` last picked for a trait goal, with the classic (stage 2) alias rule on or off.
+    pub fn eval_classic(&mut self, text: &str) -> Response {
+        let goal = self.goal(text);
+        let scan = ToyLookup { scan: ScanImpls(self.tcx), assoc: &self.impl_assoc };
+        let mut ev = Evaluator::real(self.tcx, &mut self.inf, &self.envs, &scan);
+        ev.lazy_aliases = false;
+        ev.evaluate(goal)
     }
 }

@@ -17,6 +17,8 @@
 //! * `response`: `Certainty`, `MaybeCause`, `Response`, `Solution`;
 //! * `infer_api`: the `InferDelegate` trait and `FakeInfer`;
 //! * `builtin`: the compiler's own impls (`Sized`, auto traits, `Copy`/`Clone`, `Fn*`, ...) and bounds on variables;
+//! * `normalize`: projection goals (`NormalizesTo`, `Projection`, `AliasRelate`) and the
+//!   alias-aware unification (stage 3);
 //! * `eval`: `Evaluator::evaluate` for `Trait` goals with `ParamEnv` and
 //!   `Impl` candidates only.
 //!
@@ -34,6 +36,7 @@ pub mod eval;
 pub mod goal;
 pub mod graph;
 pub mod infer_api;
+pub mod normalize;
 pub mod prefer;
 pub mod response;
 

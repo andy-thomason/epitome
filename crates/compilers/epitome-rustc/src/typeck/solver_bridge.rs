@@ -41,12 +41,18 @@ impl InferDelegate for CheckerInfer<'_, '_, '_> {
         self.infer.fresh()
     }
 
-    /// (`Infer::unify` leaves what it bound when it fails: undone here.) It
-    /// leaves no goals: an alias is equal only to the same alias.
+    /// An alias against another type is an `AliasRelate` goal left for the solver.
     fn unify(&mut self, a: Ty, b: Ty) -> Result<Vec<crate::solve::Goal>, NoSolution> {
+        let tcx = self.infer.tcx;
+        crate::solve::normalize::relate_aliases(tcx, self, a, b)
+    }
+
+    /// (`Infer::unify` leaves what it bound when it fails: undone here.) An
+    /// alias is equal only to the same alias.
+    fn unify_raw(&mut self, a: Ty, b: Ty) -> Result<(), NoSolution> {
         let s = self.infer.snapshot();
         if self.infer.unify(a, b) {
-            Ok(Vec::new())
+            Ok(())
         } else {
             self.infer.rollback(s);
             Err(NoSolution)
@@ -133,6 +139,14 @@ impl ImplLookup for IndexLookup<'_, '_> {
         let mut v = self.index.negative_impls.get(&tr).cloned().unwrap_or_default();
         v.retain(|&i| self.can_use(self.tcx.impls[i].def));
         v
+    }
+
+    fn impl_assoc(&self, imp: usize, assoc: DefId) -> Option<DefId> {
+        let m = self.r.defs[self.tcx.impls[imp].def.0 as usize].module?;
+        match self.r.modules[m.0 as usize].names.get(&(self.r.defs[assoc.0 as usize].name, crate::resolve::Ns::Type)).map(|b| &b.res) {
+            Some(crate::resolve::Res::Def(d)) => Some(*d),
+            _ => None,
+        }
     }
 }
 
@@ -241,6 +255,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let mut d = CheckerInfer::new(infer).with_extras(bounds, upvars);
                 let goal = Goal::trait_goal(env, t, tr, tcx.list(targs.to_vec()));
                 let mut ev = Evaluator::real(tcx, &mut d, envs, &lookup);
+                ev.lazy_aliases = std::env::var_os("EPITOME_SOLVER_CLASSIC").is_none();
                 let r = ev.evaluate(goal);
                 by_impl = matches!(ev.picked, Some(crate::solve::CandidateSource::Impl(_)));
                 answer_of(&r)

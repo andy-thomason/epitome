@@ -178,3 +178,4 @@ fn other_predicates_are_not_evaluated_yet() {
 }
 
 mod assemble;
+mod normalize;

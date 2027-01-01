@@ -2276,7 +2276,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
         self.hole_map.clear();
         self.wf_projections(t);
         self.written.push((n, t));
-        let revealed = self.reveal_defined(t);
+        let mut revealed = self.reveal_defined(t);
+        // A projection that works out to an `impl Trait` this body defines (`<Bar as Trait>::Assoc`).
+        if revealed == t && matches!(self.tcx.kind(t), TyKind::Projection(..)) && !self.tcx.has_infer(t) {
+            let nt = self.normalize(t, 0);
+            if nt != t && has_opaque(self.tcx, nt) {
+                revealed = self.reveal_defined(nt);
+            }
+        }
         if revealed != t && matches!(self.tcx.kind(t), TyKind::Opaque(..)) {
             self.opaque_written.push((n, t));
         }
@@ -2341,10 +2348,28 @@ impl<'a, 's> FnCtxt<'a, 's> {
             tcx.list(v)
         };
         match tcx.kind(t) {
-            TyKind::Opaque(o, _) if self.defines(o) => self.opaque_vars(t, true),
+            TyKind::Opaque(o, _) if self.defines(o) => {
+                // (Its arguments as they work out: `Tait<<T as Mirror>::Assoc>` is `Tait<T>`.)
+                let t = if has_projection_ty(tcx, t) || tcx.tys(match tcx.kind(t) { TyKind::Opaque(_, l) => l, _ => unreachable!() }).iter().any(|&x| has_projection_ty(tcx, x)) { self.normalize(t, 0) } else { t };
+                self.opaque_vars(t, true)
+            }
             TyKind::Ref(m, x) => {
                 let x = self.reveal_defined(x);
                 self.mk(TyKind::Ref(m, x))
+            }
+            // `fn(Tait<<T as Mirror<'a>>::Assoc>)`: the parts as they work out, then revealed.
+            TyKind::FnPtr(sg) if {
+                let sig = tcx.sig_of(sg);
+                let one = |x: Ty| has_opaque(tcx, x) || has_projection_ty(tcx, x);
+                one(sig.output) || tcx.tys(sig.inputs).into_iter().any(one)
+            } =>
+            {
+                let mut sig = tcx.sig_of(sg);
+                let inputs: Vec<Ty> = tcx.tys(sig.inputs).into_iter().map(|x| { let x = self.normalize(x, 0); self.reveal_defined(x) }).collect();
+                sig.inputs = tcx.list(inputs);
+                let o = self.normalize(sig.output, 0);
+                sig.output = self.reveal_defined(o);
+                self.mk(TyKind::FnPtr(tcx.sig(sig)))
             }
             TyKind::Ptr(m, x) => {
                 let x = self.reveal_defined(x);
@@ -2377,6 +2402,19 @@ impl<'a, 's> FnCtxt<'a, 's> {
         match tcx.kind(t) {
             TyKind::Opaque(o, _) => self.defined.get(&o).map_or(t, |&(v, _)| v),
             TyKind::Ref(m, x) => self.mk(TyKind::Ref(m, self.reveal_own(x))),
+            TyKind::Slice(x) => self.mk(TyKind::Slice(self.reveal_own(x))),
+            TyKind::Array(x, c) => self.mk(TyKind::Array(self.reveal_own(x), c)),
+            TyKind::Dyn(d) if has_opaque(tcx, t) || tcx.dyn_of(d).traits.iter().any(|tr| tcx.tys(tr.args).iter().any(|&x| has_opaque(tcx, x))) => {
+                let mut data = tcx.dyn_of(d);
+                for tr in &mut data.traits {
+                    let v: Vec<Ty> = tcx.tys(tr.args).into_iter().map(|x| self.reveal_own(x)).collect();
+                    tr.args = tcx.list(v);
+                    for b in &mut tr.bindings {
+                        b.1 = self.reveal_own(b.1);
+                    }
+                }
+                self.mk(TyKind::Dyn(tcx.dyn_(data)))
+            }
             TyKind::Adt(d, l) if tcx.tys(l).iter().any(|&x| has_opaque(tcx, x)) => {
                 let v: Vec<Ty> = tcx.tys(l).into_iter().map(|x| self.reveal_own(x)).collect();
                 self.mk(TyKind::Adt(d, tcx.list(v)))
@@ -2394,6 +2432,21 @@ impl<'a, 's> FnCtxt<'a, 's> {
     fn defines(&self, o: crate::ty::OpaqueId) -> bool {
         let alias = self.tcx.opaque(o).owner;
         let a = &self.r.defs[alias.0 as usize];
+        // An impl's associated type `impl Trait`: its impl's own functions define it.
+        if a.kind == DefKind::AssocType {
+            let (pa, pm) = (self.tcx.generics[alias.0 as usize].parent, self.tcx.generics[self.owner.0 as usize].parent);
+            if !(pa.is_some() && pa == pm && pa.is_some_and(|p| self.r.defs[p.0 as usize].kind == DefKind::Impl)) {
+                return false;
+            }
+            // (Only one that its signature mentions: the text before the body.)
+            let me = &self.r.defs[self.owner.0 as usize];
+            let ast = self.ast;
+            let body = ast.children(me.node).iter().find(|&&c| ast.kind(c) == Kind::Block).map(|&c| ast.text(c).len());
+            let text = ast.text(me.node);
+            let cut = body.map_or(text.len(), |b| text.len().saturating_sub(b));
+            let sig = text.get(..cut).unwrap_or(&text);
+            return sig.split(|ch: char| !(ch.is_alphanumeric() || ch == '_')).any(|w| w == a.name);
+        }
         if a.kind != DefKind::TypeAlias {
             return false;
         }
@@ -2560,6 +2613,25 @@ impl<'a, 's> FnCtxt<'a, 's> {
     }
 
     pub(super) fn coerce(&mut self, n: NodeId, got: Ty, want: Ty) -> bool {
+        // A trait method's `impl Trait` result, for a `Self` known by now: what the impl's method returns.
+        let got = {
+            let r = self.infer.resolve(got);
+            if has_opaque(self.tcx, r) { self.normalize(r, 0) } else { got }
+        };
+        // A function pointer with a type-alias `impl Trait` this body defines, in its parts: by its hidden types.
+        let got = {
+            let r = self.infer.resolve(got);
+            if matches!(self.tcx.kind(r), TyKind::FnPtr(_)) && has_opaque_in_fn(self.tcx, r) { self.reveal_defined(r) } else { got }
+        };
+        // `&[impl Sized; 0]` unsized to `&[i32]` in the function whose `impl Trait` that is: by its hidden type (found here, as it is used).
+        let (got, want) = {
+            let (rg, rw) = (self.infer.resolve(got), self.infer.resolve(want));
+            if self.own_opaque(rg) || self.own_opaque(rw) {
+                (if self.own_opaque(rg) { self.opaque_vars(rg, true) } else { got }, if self.own_opaque(rw) { self.opaque_vars(rw, true) } else { want })
+            } else {
+                (got, want)
+            }
+        };
         // What is wanted may be a projection (`Self::Item` of a known type): worked out, so that an array of a length not yet known meets it.
                 let want = if matches!(self.tcx.kind(want), TyKind::Projection(..)) && self.tcx.has_infer(self.infer.resolve(got)) { self.norm(want) } else { want };
         // A result that is a projection not yet worked out (`a.bar()` of
@@ -3246,6 +3318,18 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
     }
 
+    /// Whether `t` has an `impl Trait` of the function this body is, in it.
+    fn own_opaque(&self, t: Ty) -> bool {
+        let tcx = self.tcx;
+        match tcx.kind(t) {
+            TyKind::Opaque(o, _) => tcx.opaque(o).owner == self.owner && !tcx.opaque(o).maybe_sized && self.r.defs[self.owner.0 as usize].kind != DefKind::TypeAlias,
+            TyKind::Ref(_, x) | TyKind::Slice(x) | TyKind::Array(x, _) => self.own_opaque(x),
+            TyKind::Adt(_, l) | TyKind::Tuple(l) => tcx.tys(l).into_iter().any(|x| self.own_opaque(x)),
+            TyKind::Dyn(d) => tcx.dyn_of(d).traits.iter().any(|tr| tcx.tys(tr.args).iter().any(|&x| self.own_opaque(x)) || tr.bindings.iter().any(|b| self.own_opaque(b.1))),
+            _ => false,
+        }
+    }
+
     /// `t` with each `impl Trait` in it (at the top, behind a reference,
     /// or among a type's arguments) replaced by a variable bound by its
     /// bounds. In the body that defines them, the variables are what they
@@ -3317,6 +3401,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let x = self.opaque_vars(x, defining);
                 self.mk(TyKind::Ref(m, x))
             }
+            TyKind::Slice(x) if has_opaque(tcx, x) => {
+                let x = self.opaque_vars(x, defining);
+                self.mk(TyKind::Slice(x))
+            }
+            TyKind::Array(x, c) if has_opaque(tcx, x) => {
+                let x = self.opaque_vars(x, defining);
+                self.mk(TyKind::Array(x, c))
+            }
             // Inside other types too (`Option<impl Write>`).
             TyKind::Adt(d, l) if tcx.tys(l).iter().any(|&x| has_opaque(tcx, x)) => {
                 let args: Vec<Ty> = tcx.tys(l).into_iter().map(|x| self.opaque_vars(x, defining)).collect();
@@ -3330,6 +3422,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
             TyKind::Dyn(d) if has_opaque(tcx, t) => {
                 let mut data = tcx.dyn_of(d);
                 for tr in &mut data.traits {
+                    let v: Vec<Ty> = tcx.tys(tr.args).into_iter().map(|x| self.opaque_vars(x, defining)).collect();
+                    tr.args = tcx.list(v);
                     for b in &mut tr.bindings {
                         b.1 = self.opaque_vars(b.1, defining);
                     }
@@ -8417,8 +8511,9 @@ pub(super) fn has_opaque(tcx: &crate::ty::TyCtxt, t: Ty) -> bool {
     match tcx.kind(t) {
         TyKind::Opaque(..) => true,
         TyKind::Ref(_, x) => has_opaque(tcx, x),
+        TyKind::Slice(x) | TyKind::Array(x, _) => has_opaque(tcx, x),
         TyKind::Adt(_, l) | TyKind::Tuple(l) => tcx.tys(l).into_iter().any(|x| has_opaque(tcx, x)),
-        TyKind::Dyn(d) => tcx.dyn_of(d).traits.iter().any(|tr| tr.bindings.iter().any(|b| has_opaque(tcx, b.1))),
+        TyKind::Dyn(d) => tcx.dyn_of(d).traits.iter().any(|tr| tcx.tys(tr.args).iter().any(|&x| has_opaque(tcx, x)) || tr.bindings.iter().any(|b| has_opaque(tcx, b.1))),
         _ => false,
     }
 }
@@ -8451,4 +8546,15 @@ fn has_dyn(tcx: &TyCtxt, t: Ty) -> bool {
 
 fn tcx_err(c: &FnCtxt<'_, '_>, t: Ty) -> bool {
     c.tcx.has_error(c.infer.resolve(t))
+}
+
+/// Whether a function pointer's signature has an `impl Trait` in it.
+fn has_opaque_in_fn(tcx: &crate::ty::TyCtxt, t: Ty) -> bool {
+    match tcx.kind(t) {
+        TyKind::FnPtr(sg) => {
+            let sig = tcx.sig_of(sg);
+            has_opaque(tcx, sig.output) || tcx.tys(sig.inputs).into_iter().any(|x| has_opaque(tcx, x))
+        }
+        _ => false,
+    }
 }

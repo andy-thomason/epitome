@@ -36,6 +36,10 @@ test), `any/*` (`try_as_dyn`), `traits/const-traits/*`, `traits/next-solver/*`,
 `const-generics/array-impls/*`, E0308 on `associated-inherent-types/*`,
 E0119 on `coherence/*` (30 tests), E0599 on trait-in-scope tests.
 
+## E0308 group (night19-b)
+
+47 to 39 runs. Fixed: a trait method's `impl Trait` result is revealed through the selected impl's method (the part of the impl's return type at the opaque's place; `impl-trait/in-trait/reveal`, most of `foreign`; normalised at the call and again at `coerce`); the hidden type of a function's own `impl Trait` is found where it is first used in its body (`&[impl Sized; 0]` unsized to `&[i32]`, `dyn Trait<impl Sized>` args: `trait_upcasting`, `unsize-cast-validation-rpit`). Also: an impl's associated-type `impl Trait` is defined by the impl's own fns whose signature mentions it (`struct-assignment-validity`); a written projection that works out to a defined opaque is revealed; function-pointer parts are normalised and revealed (`higher_kinded_params2`, `normalize-args-before-defining-use-check`). Still open from this: `foreign.rs` (pattern `&()` on an aux-crate RPITIT with a nested opaque), `specialization-substs-remap` (method left out by the selected impl), the TAIT cases through impl associated types (`struct-assignment-validity`, `higher_kinded_params2`, `normalize-args-before-defining-use-check`), `pattern_types`, `never_patterns/macros`, `typeck/issue-116864`, `generic-typed-nested-closures-59494`. E0282 runs: 13.
+
 ## E0308 group (night18-b)
 
 Runs of all check-pass tests reporting E0308: 78 at the start, 47 now (`--batch LIST --std --typeck --jobs 6`).

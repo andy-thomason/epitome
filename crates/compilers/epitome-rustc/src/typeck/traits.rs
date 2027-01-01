@@ -843,7 +843,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
     }
 
     /// Whether, and how, `t: tr<targs>`.
-    pub(super) fn select(&mut self, t: Ty, tr: DefId, targs: &[Ty], depth: u32) -> Select {
+    pub(super) fn select_old(&mut self, t: Ty, tr: DefId, targs: &[Ty], depth: u32) -> Select {
         // Selecting that normalizes that selects (a projection in a bound
         // restarts the depth): no answer, not a stack overflow.
         if self.select_nesting == 0 {

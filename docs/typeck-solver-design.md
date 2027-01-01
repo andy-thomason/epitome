@@ -305,6 +305,16 @@ new regression.
    auto traits (coinductive), `Unsize`/`CoerceUnsized`, `Drop`. Differential
    mode: on every `select` call of the old code, also evaluate with the new solver
    and log disagreements (a `--solver-diff` flag); run over the whole UI suite.
+   **2A DONE**: `InferDelegate` over the checker (`typeck/solver_bridge.rs`,
+   `CheckerInfer`), candidate assembly for `Impl`, `ParamEnv`, `AliasBound`,
+   `Object` (a `dyn` type's own bounds) and a `Builtin` stub (`solve/assemble.rs`),
+   preference (`solve/prefer.rs`), a recursive evaluation with a depth limit and
+   fuel (`Evaluator::real`), and the differential mode (`solve/diff.rs`,
+   `EPITOME_SOLVER_DIFF=FILE` / `--solver-diff FILE`, outermost `select` calls
+   only; `FnCtxt::select` became a wrapper of `select_old`). Not yet: the
+   `Builtin` answers, projection where clauses (assumed to hold), `T: Sized`
+   where clauses of impls (skipped), obligations on variables as clauses.
+   Correction: `Evaluator` has two lifetimes (`&'a TyCtxt<'s>`) as `TyCtxt` is invariant.
 3. **Projections**: `NormalizesTo`, `AliasRelate`, alias bounds, GATs, RPITIT.
    Differential again.
 4. **Body integration**: `ObligationCtxt` in `FnCtxt`; end-of-body

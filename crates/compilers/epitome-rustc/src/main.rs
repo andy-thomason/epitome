@@ -100,7 +100,7 @@
 //!   toolchain's rust-src, as `sysroot::std_crates` lists them) before
 //!   the crates given, with the feature and environment they expect.
 //! - `--batch LIST [FILE.rs...] [--std] [--typeck|--borrowck|--check-pass] [--edition N]
-//!   [--expect] [--verbose] [--jobs N] [--timeout SECS]`: type check (and
+//!   [--expect] [--verbose] [--jobs N] [--timeout SECS] [--solver-diff FILE]`: type check (and
 //!   with both `--typeck` and `--borrowck`, borrow check; `--borrowck`
 //!   alone checks only borrows; `--typeck` is the default) many test files
 //!   (`--check-pass`: what `tests/ui_check_pass.rs` runs for `check-pass` tests: names, borrows and constants, no type checking)
@@ -123,6 +123,12 @@
 //!   the test at fault alone gets `path: CRASH (..)` or `path: TIMEOUT`
 //!   (and the exit code is 1). The library is `EPITOME_RUST_LIBRARY`, or
 //!   `EPITOME_RUST/library`, or the toolchain's rust-src.
+//!   `--solver-diff FILE` (or `EPITOME_SOLVER_DIFF=FILE`) also asks the new trait
+//!   solver (`src/solve/`) each trait question the checker asks (the outermost
+//!   `select` calls) and appends a line `file:line: goal: old=.. new=..` to FILE
+//!   where the two answers disagree (`Yes`/`No`/`Maybe`; `new=panic` if the new
+//!   solver panicked), and a `# summary` line of counters per process at the end.
+//!   It changes no result; a line already logged is counted, not repeated.
 //! - `--dump-layout`: the layout of every non-generic struct, enum, union
 //!   and type alias of the last crate given.
 //! - `--parse-tree dir`: parse every `.rs` file under `dir` (each on its

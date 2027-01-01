@@ -36,6 +36,13 @@ pub fn main(args: Vec<String>) -> ExitCode {
             "--verbose" | "-v" => verbose = true,
             "--expect" => expect = true,
             "--edition" => edition = it.next().and_then(|e| Edition::parse(&e)).unwrap_or(edition),
+            // The new trait solver is asked beside the old one, its disagreements logged (`solve::diff`).
+            "--solver-diff" => {
+                if let Some(f) = it.next() {
+                    // (Before any thread: the children inherit it.)
+                    unsafe { std::env::set_var("EPITOME_SOLVER_DIFF", f) };
+                }
+            }
             "--jobs" => jobs = it.next().and_then(|n| n.parse().ok()),
             "--timeout" => timeout = it.next().and_then(|n| n.parse().ok()).unwrap_or(timeout),
             "--batch-child" => {
@@ -72,6 +79,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
         // One record a line: a result's own lines are joined with U+001F.
         let text: String = lines.iter().map(|l| l.replace('\n', "\x1f") + "\n").collect();
         std::fs::write(out, text).unwrap();
+        epitome_rustc::solve::diff::finish();
         return ExitCode::SUCCESS;
     }
     // The list: files of paths, `-` for stdin, or test files themselves.

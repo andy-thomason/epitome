@@ -673,6 +673,8 @@ pub(super) struct FnCtxt<'a, 's> {
     /// Obligations judged only at the end of the body (a repeated element's `Copy`).
     pub(super) late_traits: Vec<(Ty, DefId, crate::ty::List)>,
     pub(super) scope_cache: FastMap<DefId, bool>,
+    /// Differential mode (`solve::diff`): the body's environment as the new solver takes it, by how many clauses it had.
+    pub(super) diff_env: Option<(usize, crate::solve::EnvInterner, crate::solve::EnvId)>,
 }
 
 impl<'a, 's> FnCtxt<'a, 's> {
@@ -798,6 +800,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             in_closure: 0,
             pending_at: FastMap::default(),
             scope_cache: FastMap::default(),
+            diff_env: None,
         };
         cx.env_predicates();
         cx

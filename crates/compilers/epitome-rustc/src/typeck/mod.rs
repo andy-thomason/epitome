@@ -18,6 +18,7 @@ mod obligations;
 mod transmute;
 pub mod infer;
 mod traits;
+pub mod solver_bridge;
 mod constness;
 mod coherence;
 mod exhaustive;

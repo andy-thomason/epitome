@@ -90,6 +90,14 @@ impl V<'_, '_, '_> {
                 if uninit(a, off, p) {
                     return Some(NOUNINIT.into());
                 }
+                // A struct whose tail is an `extern type` has no known offset for it.
+                if let TyKind::Adt(d, _) = tcx.kind(x)
+                    && let Some(adt) = tcx.adts.get(&d)
+                    && adt.kind == AdtKind::Struct
+                    && adt.variants.first().is_some_and(|v| v.fields.iter().enumerate().any(|(j, f)| matches!(tcx.kind(f.ty), TyKind::Foreign(_)) && v.fields[..j].iter().any(|e| self.lcx.layout_of(e.ty).ok().is_some_and(|l| l.size > 0))))
+                {
+                    return Some("`extern type` field does not have a known offset".into());
+                }
                 if !pl_sized(self.lcx, x) {
                     if let Some(m) = self.meta(a, off + p, x) {
                         return Some(m);

@@ -410,7 +410,7 @@ impl<'s> Check<'_, 's> {
         for g in [ast.child(n, Kind::Generics), ast.child(n, Kind::ForLifetimes)].into_iter().flatten() {
             for &p in ast.children(g) {
                 if ast.kind(p) == Kind::LifetimeParam {
-                    lifetimes.extend(ast.children(p).iter().filter(|&&c| ast.kind(c) == Kind::Lifetime).map(|&c| ast.token(c).0));
+                    lifetimes.extend(ast.children(p).iter().filter(|&&c| ast.kind(c) == Kind::Lifetime).map(|&c| lifetime_key(ast.token(c).0)));
                 }
             }
         }
@@ -419,7 +419,7 @@ impl<'s> Check<'_, 's> {
         if kind == Kind::WherePredicate || kind == Kind::TraitBound {
             if let Some(g) = ast.child(n, Kind::ForLifetimes) {
                 for &p in ast.children(g) {
-                    lifetimes.extend(ast.children(p).iter().filter(|&&c| ast.kind(c) == Kind::Lifetime).map(|&c| ast.token(c).0));
+                    lifetimes.extend(ast.children(p).iter().filter(|&&c| ast.kind(c) == Kind::Lifetime).map(|&c| lifetime_key(ast.token(c).0)));
                 }
             }
         }
@@ -437,7 +437,7 @@ impl<'s> Check<'_, 's> {
             }
         }
         if kind == Kind::UnsafeBinderType {
-            lifetimes.extend(ast.children(n).iter().filter(|&&c| ast.kind(c) == Kind::Lifetime).map(|&c| ast.token(c).0));
+            lifetimes.extend(ast.children(n).iter().filter(|&&c| ast.kind(c) == Kind::Lifetime).map(|&c| lifetime_key(ast.token(c).0)));
         }
         match kind {
             k if k == ast.kind(ast.root) || k == Kind::Mod || k == Kind::Block => {
@@ -500,8 +500,8 @@ impl<'s> Check<'_, 's> {
             Kind::Lifetime => {
                 let t = ast.token(n).0;
                 let used = !matches!(parent, Kind::Block | Kind::Loop | Kind::While | Kind::For | Kind::Break | Kind::Continue | Kind::LifetimeParam | Kind::UnsafeBinderType);
-                if used && t != "'static" && t != "'_" && !lifetimes.contains(&t) {
-                    let why = if self.around.contains(&t) { ErrorKind::OuterGeneric } else { ErrorKind::UndeclaredLifetime };
+                if used && lifetime_key(t) != "static" && t != "'_" && !lifetimes.contains(&lifetime_key(t)) {
+                    let why = if self.around.contains(&lifetime_key(t)) { ErrorKind::OuterGeneric } else { ErrorKind::UndeclaredLifetime };
                     self.report(n, why);
                 }
             }
@@ -805,7 +805,7 @@ impl<'s> Check<'_, 's> {
                     lts(ast, m) != lts(other, t)
                 } {
                     self.report(m, ErrorKind::LifetimeBindingDiffers);
-                } else if kind == Kind::Fn && lifetime_bindings(ast, m) != lifetime_bindings(other, t) {
+                } else if kind == Kind::Fn && lifetime_bindings(ast, m).iter().filter(|&&e| e).count() != lifetime_bindings(other, t).iter().filter(|&&e| e).count() {
                     self.report(m, ErrorKind::LifetimeBindingDiffers);
                 } else if kind == Kind::Fn && receiver(ast, m) == receiver(other, t) {
                     // (An `impl Trait` argument is a type parameter of its own.)
@@ -1109,7 +1109,37 @@ fn lifetime_bindings(ast: &Ast, f: NodeId) -> Vec<bool> {
         .map(|&p| {
             let name = ast.tokens_of(p).first().map_or("", |t| t.0);
             let own_bounds = ast.tokens_of(p).len() > 1;
-            own_bounds || wh.contains(&name) || params.iter().any(|&q| q != p && ast.tokens_of(q).iter().any(|t| t.0 == name))
+            // (Late-bound: named in the arguments, other than in a projection's own arguments (`Self::Input<'a>`).)
+            let constrained = ast.child(f, Kind::Params).is_some_and(|ps| {
+                let toks: Vec<&str> = ast.tokens_of(ps).iter().map(|t| t.0).collect();
+                toks.iter().enumerate().any(|(i, &t)| {
+                    if t != name {
+                        return false;
+                    }
+                    // Back to the `<` that opens the arguments it is in.
+                    let mut depth = 0i32;
+                    let mut j = i;
+                    while j > 0 {
+                        j -= 1;
+                        match toks[j] {
+                            ">" => depth += 1,
+                            "<" if depth == 0 => return !(j >= 2 && toks[j - 2] == "::" && toks[j - 1].chars().next().is_some_and(|c| c.is_alphabetic() || c == '_')),
+                            "<" => depth -= 1,
+                            "(" | ")" | ":" if depth == 0 && toks[j] != ":" => return true,
+                            _ => {}
+                        }
+                    }
+                    true
+                })
+            });
+            // (Not named in the arguments, but in what is returned (an `async fn` returns a future that holds all): early-bound.)
+            let returned = ast.child(f, Kind::RetType).is_some_and(|r| ast.tokens_of(r).iter().any(|t| t.0 == name)) || ast.tokens_of(f).iter().take_while(|t| t.0 != "fn").any(|t| t.0 == "async");
+            own_bounds || wh.contains(&name) || !constrained && returned || params.iter().any(|&q| q != p && ast.tokens_of(q).iter().any(|t| t.0 == name))
         })
         .collect()
+}
+
+/// A lifetime's name without its quote: `'r#a` is `'a`.
+fn lifetime_key(t: &str) -> &str {
+    t.strip_prefix("'r#").or_else(|| t.strip_prefix('\'')).unwrap_or(t)
 }

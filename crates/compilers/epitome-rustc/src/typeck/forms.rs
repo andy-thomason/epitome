@@ -1608,8 +1608,20 @@ impl<'s> Walk<'_, 's> {
                     }
                     out
                 };
-                let first = kids.first().map(|&p| names(p));
-                if kids.iter().skip(1).any(|&p| Some(names(p)) != first) {
+                // (An alternative with a never pattern binds nothing that matters: `Ok(x) | Err(!)`.)
+                let never = |p: NodeId| {
+                    let mut stack = vec![p];
+                    while let Some(c) = stack.pop() {
+                        if ast.kind(c) == Kind::NeverPat {
+                            return true;
+                        }
+                        stack.extend(ast.children(c).iter().copied());
+                    }
+                    false
+                };
+                let alts: Vec<NodeId> = kids.iter().copied().filter(|&p| !never(p)).collect();
+                let first = alts.first().map(|&p| names(p));
+                if alts.iter().skip(1).any(|&p| Some(names(p)) != first) {
                     self.report(n, ErrorKind::NotInAllPatterns);
                 }
             }

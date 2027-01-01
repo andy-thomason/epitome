@@ -2346,14 +2346,19 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let tcx = self.tcx;
         let cands = self.index.trait_impls.get(&tr)?.all.clone();
         let mut only = None;
+        // (With the `where` clauses checked deeper: a blanket impl through `Into` and `From` does not fit what no impl gives.)
+        let deeper = self.where_depth.max(4);
+        let saved_depth = std::mem::replace(&mut self.where_depth, deeper);
         for i in cands {
             let s = self.probe();
             let fits = self.impl_matches(i, t, args, 1).is_some();
             self.rollback(s);
             if fits && only.replace(i).is_some() {
+                self.where_depth = saved_depth;
                 return None;
             }
         }
+        self.where_depth = saved_depth;
         let i = only?;
         let iargs = self.impl_matches(i, t, args, 1)?;
         let def = tcx.impls[i].def;

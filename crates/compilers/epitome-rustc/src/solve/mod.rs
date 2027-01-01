@@ -25,11 +25,16 @@
 //! environment keeps its clauses in the order given (deduplicated), as
 //! `ty::Pred` has no order to sort by.
 
+pub mod assemble;
+pub mod diff;
 pub mod eval;
 pub mod goal;
 pub mod infer_api;
+pub mod prefer;
 pub mod response;
 
+pub use assemble::{BuiltinKind, Candidate, CandidateSource, ImplLookup, ScanImpls};
+pub use prefer::Reduced;
 pub use eval::{Evaluator, ToyImpl};
 pub use goal::{AliasTy, Dir, EnvId, EnvInterner, Goal, PredKind};
 pub use infer_api::{FakeInfer, InferDelegate, NoSolution, Snap, Universe};

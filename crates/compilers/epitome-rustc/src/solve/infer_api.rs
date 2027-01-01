@@ -35,6 +35,12 @@ pub trait InferDelegate {
     fn enter_universe(&mut self) -> Universe;
     /// The variable's number if `t` is an unbound one.
     fn var_of(&self, t: Ty) -> Option<u32>;
+    /// Whether `t` is an unbound variable known to be an integer or a float
+    /// (from a literal): such a variable is not a flounder, as its
+    /// candidates are still those impls whose self type is a number.
+    fn numeric_var(&self, _t: Ty) -> bool {
+        false
+    }
 }
 
 /// The children of a type, in order (the types inside, not the constants).
@@ -82,6 +88,8 @@ pub struct FakeInfer<'a> {
     tcx: &'a TyCtxt<'a>,
     /// `bound[n]` is what variable `n` is, once it is.
     bound: Vec<Option<Ty>>,
+    /// What each variable may become: 0 any type, 1 an integer, 2 a float.
+    kinds: Vec<u8>,
     /// Variables bound, in order, for rollback.
     log: Vec<u32>,
     /// `log` lengths of the open snapshots (and how many variables existed).
@@ -91,7 +99,7 @@ pub struct FakeInfer<'a> {
 
 impl<'a> FakeInfer<'a> {
     pub fn new(tcx: &'a TyCtxt<'a>) -> Self {
-        FakeInfer { tcx, bound: Vec::new(), log: Vec::new(), snaps: Vec::new(), universes: 0 }
+        FakeInfer { tcx, bound: Vec::new(), kinds: Vec::new(), log: Vec::new(), snaps: Vec::new(), universes: 0 }
     }
 
     fn occurs(&self, v: u32, t: Ty) -> bool {
@@ -102,25 +110,42 @@ impl<'a> FakeInfer<'a> {
         children(self.tcx, self.tcx.kind(t)).into_iter().any(|c| self.occurs(v, c))
     }
 
+    /// Whether variable `v` may become `t` (an integer variable only an integer type).
+    fn kind_ok(&self, v: u32, t: Ty) -> bool {
+        match self.kinds[v as usize] {
+            1 => matches!(self.tcx.kind(t), TyKind::Int(_) | TyKind::Uint(_)),
+            2 => matches!(self.tcx.kind(t), TyKind::Float(_)),
+            _ => true,
+        }
+    }
+
     fn unify_in(&mut self, a: Ty, b: Ty) -> bool {
         let (a, b) = (self.shallow(a), self.shallow(b));
         if a == b {
             return true;
         }
         match (self.var_of(a), self.var_of(b)) {
-            (Some(x), Some(_)) => {
-                self.bind(x, b);
+            // Two variables: the one with no kind goes to the other.
+            (Some(x), Some(y)) => {
+                let (kx, ky) = (self.kinds[x as usize], self.kinds[y as usize]);
+                if kx == 0 {
+                    self.bind(x, b);
+                } else if ky == 0 || kx == ky {
+                    self.bind(y, a);
+                } else {
+                    return false;
+                }
                 true
             }
             (Some(x), None) => {
-                if self.occurs(x, b) {
+                if self.occurs(x, b) || !self.kind_ok(x, b) {
                     return false;
                 }
                 self.bind(x, b);
                 true
             }
             (None, Some(y)) => {
-                if self.occurs(y, a) {
+                if self.occurs(y, a) || !self.kind_ok(y, a) {
                     return false;
                 }
                 self.bind(y, a);
@@ -133,6 +158,14 @@ impl<'a> FakeInfer<'a> {
         }
     }
 
+    /// A new variable that can only become an integer (`float`: a float) type, as a literal's.
+    pub fn fresh_numeric(&mut self, float: bool) -> Ty {
+        let t = self.fresh_ty(Universe(0));
+        let n = self.bound.len() - 1;
+        self.kinds[n] = if float { 2 } else { 1 };
+        t
+    }
+
     fn bind(&mut self, v: u32, t: Ty) {
         self.bound[v as usize] = Some(t);
         self.log.push(v);
@@ -142,6 +175,7 @@ impl<'a> FakeInfer<'a> {
 impl InferDelegate for FakeInfer<'_> {
     fn fresh_ty(&mut self, _u: Universe) -> Ty {
         self.bound.push(None);
+        self.kinds.push(0);
         self.tcx.mk(TyKind::Infer(self.bound.len() as u32 - 1))
     }
 
@@ -205,5 +239,9 @@ impl InferDelegate for FakeInfer<'_> {
             TyKind::Infer(v) => Some(v),
             _ => None,
         }
+    }
+
+    fn numeric_var(&self, t: Ty) -> bool {
+        self.var_of(t).is_some_and(|v| self.kinds[v as usize] != 0)
     }
 }

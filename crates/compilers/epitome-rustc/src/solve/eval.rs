@@ -9,6 +9,7 @@
 use super::goal::{Goal, PredKind};
 use super::infer_api::{InferDelegate, Snap, Universe, children, with_children};
 use super::response::{Certainty, MaybeCause, Response, Solution};
+use super::assemble::{CandidateSource, ImplLookup};
 use super::EnvInterner;
 use crate::resolve::DefId;
 use crate::ty::{Pred, Ty, TyCtxt, TyKind, ParamId};
@@ -28,11 +29,24 @@ pub struct ToyImpl {
 /// The nesting of impls a proof may go through.
 pub const MAX_DEPTH: u32 = 16;
 
-pub struct Evaluator<'a, D: InferDelegate> {
-    pub tcx: &'a TyCtxt<'a>,
+/// How many goals one `evaluate` may try before it gives up (`Overflow`).
+pub const FUEL: u32 = 20_000;
+
+pub struct Evaluator<'a, 's, D: InferDelegate> {
+    pub tcx: &'a TyCtxt<'s>,
     pub delegate: &'a mut D,
     pub envs: &'a EnvInterner,
+    /// The toy impls (`new`); unused on the real path.
     pub impls: &'a [ToyImpl],
+    /// Where the impls of the real tables are found: set, the evaluator uses
+    /// candidate assembly (`assemble.rs`) instead of the toy path.
+    pub lookup: Option<&'a dyn ImplLookup>,
+    /// Goals still allowed (the real path).
+    pub fuel: u32,
+    /// What the last `evaluate` of the real path picked (`None` if it merged or found none).
+    pub picked: Option<CandidateSource>,
+    /// While a candidate runs: a unification failed only where an unnormalized alias is in it.
+    pub(super) alias_doubt: bool,
 }
 
 enum Source {
@@ -40,9 +54,14 @@ enum Source {
     Impl(usize),
 }
 
-impl<'a, D: InferDelegate> Evaluator<'a, D> {
-    pub fn new(tcx: &'a TyCtxt<'a>, delegate: &'a mut D, envs: &'a EnvInterner, impls: &'a [ToyImpl]) -> Self {
-        Evaluator { tcx, delegate, envs, impls }
+impl<'a, 's, D: InferDelegate> Evaluator<'a, 's, D> {
+    pub fn new(tcx: &'a TyCtxt<'s>, delegate: &'a mut D, envs: &'a EnvInterner, impls: &'a [ToyImpl]) -> Self {
+        Evaluator { tcx, delegate, envs, impls, lookup: None, fuel: FUEL, picked: None, alias_doubt: false }
+    }
+
+    /// An evaluator over the real tables of `tcx` (`TyCtxt::impls`, traits, ...): its impls are found by `lookup`.
+    pub fn real(tcx: &'a TyCtxt<'s>, delegate: &'a mut D, envs: &'a EnvInterner, lookup: &'a dyn ImplLookup) -> Self {
+        Evaluator { tcx, delegate, envs, impls: &[], lookup: Some(lookup), fuel: FUEL, picked: None, alias_doubt: false }
     }
 
     /// Proves `goal`. Anything but a `Trait` goal is `Maybe(Ambiguity)`.
@@ -50,7 +69,10 @@ impl<'a, D: InferDelegate> Evaluator<'a, D> {
         self.eval(goal, 0)
     }
 
-    fn eval(&mut self, goal: Goal, depth: u32) -> Response {
+    pub(super) fn eval(&mut self, goal: Goal, depth: u32) -> Response {
+        if self.lookup.is_some() {
+            return self.eval_real(goal, depth);
+        }
         if depth > MAX_DEPTH {
             return Response::maybe(MaybeCause::Overflow);
         }

@@ -172,3 +172,5 @@ fn other_predicates_are_not_evaluated_yet() {
     let r = ev.evaluate(Goal::new(env, PredKind::WellFormed(b)));
     assert_eq!(r.certainty(), Some(Certainty::Maybe(MaybeCause::Ambiguity)));
 }
+
+mod assemble;

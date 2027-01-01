@@ -384,6 +384,8 @@ pub enum ErrorKind {
     ArrayPatternLen,
     ArrayPatternMin,
     MismatchedTypes,
+    /// A const argument written in a path of the wrong type (`S<{}>`).
+    ConstArgMismatch,
     /// An assignment (a destructuring one, with a name wrong in it) where a `bool` is wanted.
     CondNotBool,
     NoSuchPatternField,
@@ -567,7 +569,7 @@ impl ErrorKind {
             DynWithoutTrait => Code::E0224,
             AwaitNotFuture | TryNotTry | NotIntoIterator | TraitNotImplemented | OperandNotImplemented | TraitAlsoNotImplemented(_) | NotTransmutable => Code::E0277,
             FieldOfUnknown | IndexOfUnknown | TupleRestOfUnknown | DerefOfUnknown | TypeLeftUnknown => Code::E0282,
-            MismatchedTypes | CondNotBool | PatternOfOtherType | RefPatternNotRef => Code::E0308,
+            MismatchedTypes | ConstArgMismatch | CondNotBool | PatternOfOtherType | RefPatternNotRef => Code::E0308,
             BinaryOpNotImplemented => Code::E0369,
             RecursiveTypeAlias => Code::E0391,
             BoundNotTrait | ImplOfNonTrait => Code::E0404,
@@ -855,7 +857,7 @@ impl fmt::Display for ErrorKind {
             MethodNotFound => "method not found",
             ArrayPatternLen => "array pattern of another length",
             ArrayPatternMin => "array pattern needs more elements",
-            MismatchedTypes | CondNotBool => "mismatched types",
+            MismatchedTypes | ConstArgMismatch | CondNotBool => "mismatched types",
             NoSuchPatternField => "no such field in pattern",
             NoSuchQualifiedItem => "no such item in the trait of a qualified path",
             NotAnExpression => "not an expression",

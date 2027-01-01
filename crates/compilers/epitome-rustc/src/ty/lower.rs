@@ -1083,6 +1083,9 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                     Kind::Lifetime | Kind::AssocConstraint => {}
                     Kind::Literal | Kind::Unary | Kind::Block | Kind::ConstBlock => {
                         let c = self.konst(a);
+                        if let Some(&p) = self.tcx.generics[d.0 as usize].own.get(tys.len()) {
+                            self.tcx.const_sites.lock().unwrap().insert((self.k, self.file, a), p);
+                        }
                         tys.push(self.tcx.mk(TyKind::ConstArg(c)));
                     }
                     _ => tys.push(self.ty(a)),

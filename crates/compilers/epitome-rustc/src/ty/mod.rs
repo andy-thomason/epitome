@@ -400,6 +400,8 @@ pub struct TyCtxt<'s> {
     errors: std::sync::Mutex<FastMap<ErrorKind, usize>>,
     /// Associated types named that no trait has, where they are written.
     pub(crate) unfound: std::sync::Mutex<Vec<(u32, u32, crate::ast::NodeId, ErrorKind)>>,
+    /// The const arguments written in paths (`S<{}>`), each with the parameter it is for.
+    pub(crate) const_sites: std::sync::Mutex<FastMap<(u32, u32, crate::ast::NodeId), ParamId>>,
     /// The values of constant expressions evaluated by running them
     /// (`lower/eval.rs`), by crate, file and node.
     pub(crate) evaluated: std::sync::Mutex<crate::hash::FastMap<(u32, u32, NodeId), u128>>,
@@ -454,6 +456,7 @@ impl<'s> TyCtxt<'s> {
             pending_opaque: std::sync::Mutex::new(std::collections::HashMap::new()),
             errors: std::sync::Mutex::new(FastMap::default()),
             unfound: Default::default(),
+            const_sites: Default::default(),
             evaluated: Default::default(),
             iat_pending: Default::default(),
             iat_uses: Default::default(),

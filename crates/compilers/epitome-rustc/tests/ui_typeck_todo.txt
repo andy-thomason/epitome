@@ -61,7 +61,6 @@ const-generics/generic_const_exprs/issue-69654.rs: no diagnostics (missing E0599
 const-generics/generic_const_exprs/opaque_type.rs: no diagnostics (missing E0308@11 E0605@11)
 const-generics/generic_const_exprs/size_of-dyn-trait-2.rs: no diagnostics (missing E0277@14 E0308@14)
 const-generics/generic_const_exprs/type-alias-bounds.rs#neg: no diagnostics (missing E0080@29 E0277@23 E0277@32 E0277@40 E0277@58 E0277@66)
-const-generics/ice-unexpected-inference-var-122549.rs: no diagnostics (missing E0046@15 E0308@15)
 const-generics/issues/issue-100313.rs: no diagnostics (missing E0080@18)
 const-generics/issues/issue-79674.rs: no diagnostics (missing E0308@26)
 const-generics/mgca/macro-const-arg-infer.rs: wrong diagnostics (missing E0121@6 E0747@6; extra E0308@19 E0747@14)

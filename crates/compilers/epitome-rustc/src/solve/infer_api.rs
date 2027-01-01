@@ -35,6 +35,10 @@ pub trait InferDelegate {
     fn enter_universe(&mut self) -> Universe;
     /// The variable's number if `t` is an unbound one.
     fn var_of(&self, t: Ty) -> Option<u32>;
+    /// The universe an unbound variable lives in (`Universe(0)` by default).
+    fn universe_of(&self, _t: Ty) -> Universe {
+        Universe(0)
+    }
 }
 
 /// The children of a type, in order (the types inside, not the constants).
@@ -87,11 +91,13 @@ pub struct FakeInfer<'a> {
     /// `log` lengths of the open snapshots (and how many variables existed).
     snaps: Vec<(usize, usize)>,
     universes: u32,
+    /// The universe each variable was made in.
+    var_universes: Vec<Universe>,
 }
 
 impl<'a> FakeInfer<'a> {
     pub fn new(tcx: &'a TyCtxt<'a>) -> Self {
-        FakeInfer { tcx, bound: Vec::new(), log: Vec::new(), snaps: Vec::new(), universes: 0 }
+        FakeInfer { tcx, bound: Vec::new(), log: Vec::new(), snaps: Vec::new(), universes: 0, var_universes: Vec::new() }
     }
 
     fn occurs(&self, v: u32, t: Ty) -> bool {
@@ -140,8 +146,9 @@ impl<'a> FakeInfer<'a> {
 }
 
 impl InferDelegate for FakeInfer<'_> {
-    fn fresh_ty(&mut self, _u: Universe) -> Ty {
+    fn fresh_ty(&mut self, u: Universe) -> Ty {
         self.bound.push(None);
+        self.var_universes.push(u);
         self.tcx.mk(TyKind::Infer(self.bound.len() as u32 - 1))
     }
 
@@ -204,6 +211,13 @@ impl InferDelegate for FakeInfer<'_> {
         match self.tcx.kind(self.shallow(t)) {
             TyKind::Infer(v) => Some(v),
             _ => None,
+        }
+    }
+
+    fn universe_of(&self, t: Ty) -> Universe {
+        match self.var_of(t) {
+            Some(v) => self.var_universes[v as usize],
+            None => Universe(0),
         }
     }
 }

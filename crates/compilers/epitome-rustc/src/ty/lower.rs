@@ -671,6 +671,15 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                         return self.err(ErrorKind::AssocTypeNotFound);
                     }
                 }
+                // `Self::Ty` where `Self` is a type with an inherent associated type of that name: that one comes first.
+                if let Res::SelfTy(f, n) = &**base
+                    && let Some(st) = self.self_ty_at(&(self.k, *f, *n))
+                    && let TyKind::Adt(d, _) = self.tcx.kind(st)
+                    && self.has_feature("inherent_associated_types")
+                    && let Some(t) = self.inherent_assoc(st, d, name, last, path)
+                {
+                    return t;
+                }
                 // (The impl's own has its arguments already: `T::R<'a>`
                 // as `Self::F` is not `R` written without `'a`.)
                 if let Some(t) = self.own_impl_assoc(base, name, last) {

@@ -10800,7 +10800,7 @@ fn e442(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut l3: u64 = 0;
     let mut l4: u64 = 0;
     let mut l5: u64 = 0;
-    let mut l0: u64 = s.ssrc32(o.v[0] as u32, 1) as u64;
+    let mut l0: u64 = (o.v[1] as u64) & 0xffffffffu64;
     l2 = mask(l0, 16);
     l3 = mask(sext(l2, 16), 64);
     l4 = mask(l3, 32);
@@ -10818,7 +10818,7 @@ fn e443(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut l7: u64 = 0;
     let mut l8: u64 = 0;
     let mut l0: u64 = s.sreg(0) & 0x1u64;
-    let mut l1: u64 = s.ssrc32(o.v[0] as u32, 1) as u64;
+    let mut l1: u64 = (o.v[1] as u64) & 0xffffffffu64;
     let mut l2: u64 = s.ssrc32(o.v[0] as u32, 0) as u64;
     l4 = mask(l1, 16);
     l5 = mask(sext(l4, 16), 64);
@@ -11044,7 +11044,7 @@ fn e456(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut l20: u64 = 0;
     let mut l21: u64 = 0;
     let mut l0: u64 = s.ssrc32(o.v[0] as u32, 0) as u64;
-    let mut l1: u64 = s.ssrc32(o.v[0] as u32, 1) as u64;
+    let mut l1: u64 = (o.v[1] as u64) & 0xffffffffu64;
     l3 = mask(l1, 16);
     l4 = mask(sext(l3, 16), 64);
     l5 = mask(l4, 32);
@@ -11078,7 +11078,7 @@ fn e457(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut l6: u64 = 0;
     let mut l7: u64 = 0;
     let mut l0: u64 = s.ssrc32(o.v[0] as u32, 0) as u64;
-    let mut l1: u64 = s.ssrc32(o.v[0] as u32, 1) as u64;
+    let mut l1: u64 = (o.v[1] as u64) & 0xffffffffu64;
     l3 = mask(l1, 16);
     l4 = mask(sext(l3, 16), 64);
     l5 = mask(l4, 32);

@@ -108,6 +108,27 @@ fn carry_and_overflow_set_scc() {
 }
 
 #[test]
+fn sixteen_bit_immediates() {
+    let g = run(
+        "s_movk_i32 s0, 0x7ff\n\
+         s_movk_i32 s1, 0xfffe\n\
+         s_movk_i32 s2, 0x5\n\
+         s_mulk_i32 s2, 0xfffd\n\
+         s_mov_b32 s3, 0x7fffffff\n\
+         s_addk_i32 s3, 0x1\n\
+         s_cmovk_i32 s4, 0x9\n\
+         s_mov_b32 s5, 40\n\
+         s_addk_i32 s5, 0xffff\n\
+         s_cmovk_i32 s6, 0x9\n\
+         s_cmpk_eq_i32 s5, 0x27\n",
+    );
+    assert_eq!(g.wave.sgpr[..3].iter().map(|&x| x as i32).collect::<Vec<_>>(), [0x7ff, -2, -15]);
+    assert_eq!((g.wave.sgpr[3], g.wave.sgpr[4]), (0x8000_0000, 9), "the addition overflowed, which sets SCC");
+    assert_eq!((g.wave.sgpr[5], g.wave.sgpr[6]), (39, 0), "this one did not");
+    assert!(g.wave.scc);
+}
+
+#[test]
 fn sixty_four_bit_logic_of_registers() {
     let (a, b) = (0xffff_0000_1234_5678_u64, 0x0f0f_0f0f_ffff_0000_u64);
     let set = |r: usize, v: u64| format!("s_mov_b32 s{r}, {:#x}\ns_mov_b32 s{}, {:#x}\n", v as u32, r + 1, v >> 32);

@@ -823,7 +823,8 @@ ENTRY = re.compile(
 PARAM = re.compile(r'(?P<ty>i\d+|ptr)\s+(?P<attrs>(?:"[^"]*"(?:="[^"]*")?\s+)*)%(?P<name>\w+)')
 
 # Which entry field each pseudocode name is, by encoding. (s_cmpk: the first
-# source is the register that is also the destination, the second the immediate.)
+# source is the register that is also the destination, the second the immediate. In
+# the others, as s_movk, S0 is the immediate: see `apply`.)
 ROLE_FIELDS = {
     "SOP1": {"S0": "ssrc0", "D0": "sdst"},
     "SOP2": {"S0": "ssrc0", "S1": "ssrc1", "D0": "sdst"},
@@ -923,6 +924,8 @@ def apply(text, pseudo, stats):
             stats[f"unsupported: {res}"] += 1
             return m.group(0)
         _, pkeys, okeys = res
+        if enc == "SOPK" and not base.startswith("S_CMPK"):
+            pkeys = ["SIMM16" if k == "S0" else k for k in pkeys]
         params = {p.group("name") for p in PARAM.finditer(m.group("params"))}
         lits = {int(x) for x in re.findall(r"lit_(\d)", ".".join(parts))}
         try:

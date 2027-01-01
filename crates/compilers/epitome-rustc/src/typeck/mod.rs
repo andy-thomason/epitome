@@ -710,6 +710,26 @@ impl Session {
         self.judge_leaks(crates, r, tcx, index, &mut res);
         res.errors.extend(wf::check_items(tcx, &crate::ty::lower::Env { r, crates }, index));
         check::check_item_consts(tcx, r, crates, index, &mut res.errors);
+        // The blocks of enum discriminants have types too (their patterns are judged).
+        for i in 0..r.defs.len() {
+            let def = &r.defs[i];
+            if def.kind != DefKind::Enum || def.parent.is_none() {
+                continue;
+            }
+            let ast = &crates[def.krate as usize].files[def.file as usize].ast;
+            for &v in ast.children(def.node) {
+                if ast.kind(v) != Kind::Variant {
+                    continue;
+                }
+                if let Some(&e) = ast.children(v).iter().find(|&&c| ast.kind(c) == Kind::Block) {
+                    let t = tcx.mk(crate::ty::TyKind::Int(crate::ty::IntTy::Isize));
+                    let b = check::check_const_expr(tcx, r, crates, index, DefId(i as u32), def.krate, def.file, e, t);
+                    if b.located.is_empty() && b.errors.is_empty() {
+                        res.add(b);
+                    }
+                }
+            }
+        }
         constness::check_const_impls(tcx, r, crates, index, &mut res.errors);
         res.errors.extend(tcx.unfound.lock().unwrap().iter().cloned());
         res.errors.extend(hr::check(self, crates, r, tcx));

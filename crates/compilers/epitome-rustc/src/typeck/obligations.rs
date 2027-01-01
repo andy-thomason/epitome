@@ -65,7 +65,7 @@ impl FnCtxt<'_, '_> {
             };
             let info = &tcx.params[p.0 as usize];
             let (_pk, _pf, _node) = info.at;
-            if !info.is_const || (k, f) != (self.k, self.file) || self.ast.kind(n) != Kind::Block {
+            if !info.is_const || (k, f) != (self.k, self.file) || !matches!(self.ast.kind(n), Kind::Block | Kind::Call) {
                 continue;
             }
             // (Only a literal, a closure, or an aggregate of literals: no generics to be in scope.)
@@ -75,7 +75,13 @@ impl FnCtxt<'_, '_> {
             let closure = inner.starts_with(['|']) || inner.starts_with("async |") || inner.starts_with("async ||") || inner.starts_with("move |");
             let body = self.ast.children(n).first().copied();
             let closed = self.ast.children(n).len() == 1 && body.is_some_and(|b| matches!(self.ast.kind(b), Kind::Array | Kind::ArrayRepeat | Kind::Tuple) && self.closed_expr(b));
-            if !literal && !closure && !closed {
+            // (A call of a function with arguments of literals, where no generics are in scope.)
+            let call_node = if self.ast.kind(n) == Kind::Call { Some(n) } else if self.ast.children(n).len() == 1 { body.filter(|&b| self.ast.kind(b) == Kind::Call) } else { None };
+            let call = call_node.is_some_and(|b| {
+                self.ast.children(b).first().is_some_and(|&c| self.ast.kind(c) == Kind::PathExpr)
+                    && self.ast.children(b).iter().skip(1).all(|&a| self.ast.children(a).iter().all(|&x| self.closed_expr(x)))
+            }) && tcx.all_params(self.owner).is_empty();
+            if !literal && !closure && !closed && !call {
                 continue;
             }
             let Some(&declared) = tcx.const_param_ty.get(&p) else { continue };

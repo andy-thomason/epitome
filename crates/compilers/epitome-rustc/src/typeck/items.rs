@@ -840,7 +840,7 @@ impl<'s> Check<'_, 's> {
                 continue;
             }
             // Named for a member of another sort, or for none.
-            let why = match (theirs.iter().any(|t| same(t.0, name) && (t.1 == Kind::TypeAlias) == (kind == Kind::TypeAlias)), kind) {
+            let why = match (theirs.iter().any(|t| same(t.0, name)), kind) {
                 (true, Kind::Const) => ErrorKind::ConstNotMember,
                 (true, Kind::Fn) => ErrorKind::MethodNotMember,
                 (true, _) => ErrorKind::TypeNotMember,

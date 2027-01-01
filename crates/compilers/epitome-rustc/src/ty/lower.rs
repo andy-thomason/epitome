@@ -215,7 +215,13 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
             }
             Kind::TypeMacro => self.err(ErrorKind::MacroInType),
             // Lifetimes are not kept: the type it binds.
-            Kind::UnsafeBinderType => self.ty(*kids.last().unwrap()),
+            Kind::UnsafeBinderType => {
+                let inner = self.ty(*kids.last().unwrap());
+                if !self.tcx.has_infer(inner) && !self.tcx.has_error(inner) {
+                    self.tcx.binder_uses.lock().unwrap().insert((self.k, self.file, n), (self.owner, inner));
+                }
+                inner
+            }
             Kind::BuiltinType => {
                 // `field_of(T, f)`: `FieldRepresentingType<T, VARIANT, FIELD>`.
                 let t = self.ty(kids[1]);

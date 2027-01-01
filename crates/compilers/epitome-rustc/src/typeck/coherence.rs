@@ -119,6 +119,10 @@ impl<'a, 's> Cx<'a, 's> {
                     work.extend(other.children(x).iter().copied());
                 }
                 all.extend(other.tokens_of(p).iter().map(|t| t.0).filter(|t| !mentions_self.contains(t)));
+                // (`Fn(A) -> R` names its `Output`.)
+                if other.children(p).iter().any(|&x| other.child(x, Kind::FnSugar).is_some()) {
+                    all.push("Output");
+                }
                 if self.unspecified(s, &all, top, depth + 1) {
                     return true;
                 }

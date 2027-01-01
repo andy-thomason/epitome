@@ -4278,7 +4278,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let elem = match expect.map(|e| tcx.kind(self.infer.shallow(e))) {
                     Some(TyKind::Array(t, _) | TyKind::Slice(t)) => {
                         for &e in &kids {
-                            let et = self.expr(e, Some(t));
+                            // (A closure in an array of a type parameter's type is not told its signature by that parameter's bounds.)
+                            let open = ast.kind(e) == Kind::Closure && self.infer.var_kind(self.infer.shallow(t)) == Some(VarKind::General);
+                            let et = self.expr(e, if open { None } else { Some(t) });
                             self.coerce(e, et, t);
                         }
                         t
@@ -4389,6 +4391,34 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
                 let fn_ptr = ast.kind(op) == Kind::Closure && matches!(tcx.kind(target), TyKind::FnPtr(_));
                 let src_expect = (fn_ptr || has_dyn(tcx, target)).then_some(target);
+                // `(a + 1) as usize` with `a` not known: that is said at `a`, as rustc does.
+                {
+                    let mut inner = kids[0];
+                    while ast.kind(inner) == Kind::Paren {
+                        inner = *ast.children(inner).last().unwrap_or(&inner);
+                    }
+                    let parts = ast.children(inner).to_vec();
+                    if ast.kind(inner) == Kind::Binary
+                        && parts.len() == 3
+                        && matches!(ast.text(parts[1]).as_str(), "+" | "-" | "*" | "/" | "%")
+                        && ast.kind(parts[0]) == Kind::PathExpr
+                    {
+                        if !self.pending.is_empty() {
+                            self.process_pending();
+                        }
+                        let lt = self.expr(parts[0], None);
+                        // (Not a closure's parameter: what it is comes from where the closure goes.)
+                        let param_of_closure = match self.res(parts[0]).or_else(|| ast.children(parts[0]).first().and_then(|&c| self.res(c))) {
+                            Some(&Res::Local(pat)) => (0..ast.nodes.len() as u32).map(NodeId).any(|cp| {
+                                ast.kind(cp) == Kind::ClosureParams && ast.node(cp).first <= ast.node(pat).first && ast.node(pat).end <= ast.node(cp).end
+                            }),
+                            _ => true,
+                        };
+                        if !param_of_closure && self.infer.var_kind(self.infer.shallow(lt)) == Some(VarKind::General) {
+                            return self.err(parts[0], ErrorKind::TypeLeftUnknown);
+                        }
+                    }
+                }
                 let src = self.expr(kids[0], src_expect);
                 // A number written in the cast (`-1 as usize`) is of the
                 // type it is cast to, as far as it can be one.

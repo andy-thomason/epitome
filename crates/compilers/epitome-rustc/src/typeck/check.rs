@@ -340,6 +340,7 @@ pub(super) fn check_item_consts<'s>(tcx: &TyCtxt<'s>, r: &Resolver<'s>, crates: 
         }
         // (Each expression, and the type it is to have, if one is.)
         let mut wanted: Vec<(NodeId, Option<Ty>)> = Vec::new();
+        let mut sites: FastSet<NodeId> = FastSet::default();
         // (With an integer `repr`, the discriminants are of that type.)
         let repr_int: Option<Ty> = if def.kind == DefKind::Enum {
             ast.children(def.node).iter().filter(|&&c| ast.kind(c) == Kind::Attribute).find_map(|&c| {
@@ -354,6 +355,17 @@ pub(super) fn check_item_consts<'s>(tcx: &TyCtxt<'s>, r: &Resolver<'s>, crates: 
         };
         let mut stack: Vec<NodeId> = ast.children(def.node).to_vec();
         while let Some(n) = stack.pop() {
+            // A const argument written in a path (`S<{}>`), of a primitive type.
+            let site = tcx.const_sites.lock().unwrap().get(&(k, file, n)).copied();
+            if let Some(p) = site {
+                if let Some(&t) = tcx.const_param_ty.get(&p)
+                    && matches!(tcx.kind(t), TyKind::Bool | TyKind::Char | TyKind::Int(_) | TyKind::Uint(_))
+                {
+                    wanted.push((n, Some(t)));
+                    sites.insert(n);
+                }
+                continue;
+            }
             match ast.kind(n) {
                 // Bodies, and items of their own.
                 Kind::Block | Kind::Fn | Kind::Impl | Kind::Struct | Kind::Enum | Kind::Union | Kind::Trait | Kind::Mod | Kind::MacroCall | Kind::Attribute => continue,
@@ -391,7 +403,8 @@ pub(super) fn check_item_consts<'s>(tcx: &TyCtxt<'s>, r: &Resolver<'s>, crates: 
             if let Some(t) = expected {
                 cx.coerce(e, got, t);
             }
-            out.extend(cx.finish().located.into_iter().map(|(n, why)| (k, file, n, why)));
+            let site = sites.contains(&e);
+            out.extend(cx.finish().located.into_iter().map(|(n, why)| (k, file, n, if site && why == ErrorKind::MismatchedTypes { ErrorKind::ConstArgMismatch } else { why })));
         }
     }
 }

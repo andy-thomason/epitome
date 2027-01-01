@@ -1051,18 +1051,28 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
             };
         }
-        let mut found: Option<usize> = None;
+        let mut matched: Vec<usize> = Vec::new();
         for i in cands {
             let s = self.probe();
             let ok = self.impl_matches(i, t, targs, depth).is_some();
             self.rollback(s);
             if ok {
-                if found.is_some() {
-                    return Select::Ambiguous;
-                }
-                found = Some(i);
+                matched.push(i);
             }
         }
+        // An impl bound to a feature the crate does not enable takes no part where another fits
+        // (`f32: From<{float}>` has `From<f16>` unstable beside it).
+        if matched.len() > 1 {
+            let enabled: Vec<usize> = matched.iter().copied().filter(|&i| self.impl_feature_on(i)).collect();
+            if !enabled.is_empty() {
+                matched = enabled;
+            }
+        }
+        let found = match matched[..] {
+            [] => None,
+            [i] => Some(i),
+            _ => return Select::Ambiguous,
+        };
         match found {
             Some(i) => match self.impl_matches(i, t, targs, depth) {
                 Some(args) => Select::Yes(Source::Impl(i, args)),
@@ -3521,7 +3531,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
                 true
             }
-            _ => false,
+            // `U: Unsize<T>` is given by a bound.
+            _ => tcx.lang.get("unsize").copied().is_some_and(|u| !tcx.has_infer(self.infer.resolve(w)) && self.assumed(t, u, &[w])),
         }
     }
 
@@ -3589,6 +3600,18 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// it depends on (`CrateRoot::deps`).
     /// The impls among `v` that the body's crate can see: the tests of one
     /// session share an index, and a test's impls are not another's.
+    /// Whether the features impl `i` is bound to (`#[unstable_feature_bound]`) are all enabled by this crate.
+    fn impl_feature_on(&self, i: usize) -> bool {
+        let fs = super::gates::impl_features(self.env.crates, self.r, self.tcx.impls[i].def, self.k);
+        if fs.is_empty() {
+            return true;
+        }
+        let Some(root) = self.env.crates[self.k as usize].files.first() else { return true };
+        let a = &root.ast;
+        let inner: Vec<String> = a.children(a.root).iter().filter(|&&c| a.kind(c) == Kind::InnerAttribute).map(|&c| a.text(c)).collect();
+        fs.iter().all(|f| inner.iter().any(|t| t.contains(f.as_str())))
+    }
+
     pub(super) fn visible_impls(&self, mut v: Vec<usize>) -> Vec<usize> {
         let tcx = self.tcx;
         v.retain(|&i| self.can_use(tcx.impls[i].def));

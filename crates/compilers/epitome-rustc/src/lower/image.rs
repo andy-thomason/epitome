@@ -53,6 +53,8 @@ struct Mem {
     dead: bool,
     /// Bytes that are part of a pointer cut in two by a copy.
     frags: Vec<u64>,
+    /// Where a `TypeId` lies (16 bytes from each): not bytes to read as integers.
+    tid: Vec<u64>,
     /// Made by `const_allocate` (1), and once `const_make_global` has been
     /// called on it (2).
     heap: u8,
@@ -76,6 +78,8 @@ pub(crate) struct Alloc {
     pub ptrs: Vec<(u64, Ref, i64)>,
     /// A block of stack memory whose function has returned.
     pub dead: bool,
+    /// Where a `TypeId` lies (16 bytes from each).
+    pub tid: Vec<u64>,
 }
 
 #[derive(Clone)]
@@ -99,6 +103,9 @@ struct Run<'m> {
     mutable: Option<&'m FastSet<GlobalId>>,
     steps: usize,
     depth: usize,
+    /// The variable arguments of each call in progress, and the lists `va_start` made of them (by where the `VaList` is).
+    va_frames: Vec<Vec<V>>,
+    va_lists: Vec<Option<(Vec<V>, usize)>>,
     /// What the run panicked with, if it did.
     panic: Option<String>,
     at: Option<(u64, u32, u32)>,
@@ -143,9 +150,9 @@ pub(crate) fn run(m: &Module, job: Job) -> Result<Image, Stop> {
         return Err(Stop::Unsupported);
     }
     let dl = DataLayout::parse(&String::from_utf8_lossy(m.data_layout.as_deref().unwrap_or_default())).map_err(|_| Stop::Unsupported)?;
-    let mut r = Run { m, dl, mems: Vec::new(), globals: BTreeMap::new(), target: job.target, pending: job.pending, mutable: job.mutable, steps: 0, depth: 0, panic: None, at: None, sites: Vec::new() };
+    let mut r = Run { m, dl, mems: Vec::new(), globals: BTreeMap::new(), target: job.target, pending: job.pending, mutable: job.mutable, steps: 0, depth: 0, va_frames: Vec::new(), va_lists: Vec::new(), panic: None, at: None, sites: Vec::new() };
     let t = r.mems.len();
-    r.mems.push(Mem { bytes: vec![0; job.size as usize], ptrs: BTreeMap::new(), global: Some(job.target), writable: true, init: vec![false; job.size as usize], align: 0, stack: false, dead: false, frags: Vec::new(), heap: 0 });
+    r.mems.push(Mem { bytes: vec![0; job.size as usize], ptrs: BTreeMap::new(), global: Some(job.target), writable: true, init: vec![false; job.size as usize], align: 0, stack: false, dead: false, frags: Vec::new(), tid: Vec::new(), heap: 0 });
     r.globals.insert(job.target, t);
     if r.call(job.init, Vec::new()).is_none() {
         // An error in what the program's own code calls is where its
@@ -197,6 +204,7 @@ impl Run<'_> {
             let mem = &self.mems[blocks[allocs.len()]];
             let mut ptrs = Vec::new();
             for (&off, &(b, add)) in &mem.ptrs {
+                let add = if add & FROZEN != 0 && add > 0 { add & !FROZEN } else { add };
                 let to = match b {
                     Base::Global(g) if g == self.target => Ref::Alloc(0),
                     Base::Global(g) => match portable {
@@ -214,7 +222,7 @@ impl Run<'_> {
                 };
                 ptrs.push((off, to, add));
             }
-            allocs.push(Alloc { bytes: mem.bytes.clone(), init: mem.init.clone(), align: mem.align, ptrs, dead: mem.dead });
+            allocs.push(Alloc { bytes: mem.bytes.clone(), init: mem.init.clone(), align: mem.align, ptrs, dead: mem.dead, tid: mem.tid.clone() });
         }
         Some(Image { allocs })
     }
@@ -365,7 +373,7 @@ impl<'m> Run<'m> {
         }
         let GlobalKind::Variable(v) = &self.m.global(g).kind else { return Some(Base::Global(g)) };
         let size = self.size(v.ty).filter(|&s| s <= LARGEST)? as usize;
-        let mut mem = Mem { bytes: vec![0; size], ptrs: BTreeMap::new(), global: Some(g), writable: false, init: vec![true; size], align: v.align.unwrap_or(0), stack: false, dead: false, frags: Vec::new(), heap: 0 };
+        let mut mem = Mem { bytes: vec![0; size], ptrs: BTreeMap::new(), global: Some(g), writable: false, init: vec![true; size], align: v.align.unwrap_or(0), stack: false, dead: false, frags: Vec::new(), tid: Vec::new(), heap: 0 };
         if let Some(c) = v.init {
             self.serialize(c, &mut mem, 0)?;
         } else {
@@ -674,7 +682,7 @@ impl<'m> Run<'m> {
                     return Err("unsupported".into());
                 }
                 let i = self.mems.len();
-                self.mems.push(Mem { bytes: vec![0; size as usize], ptrs: BTreeMap::new(), global: None, writable: true, init: vec![false; size as usize], align: align.max(1) as u64, stack: false, dead: false, frags: Vec::new(), heap: 1 });
+                self.mems.push(Mem { bytes: vec![0; size as usize], ptrs: BTreeMap::new(), global: None, writable: true, init: vec![false; size as usize], align: align.max(1) as u64, stack: false, dead: false, frags: Vec::new(), tid: Vec::new(), heap: 1 });
                 Ok(Some(V::Ptr(Some(Base::Mem(i)), 0)))
             }
             "const_deallocate" => {
@@ -841,7 +849,12 @@ impl<'m> Run<'m> {
         if !self.mems[i].writable || off + n > self.mems[i].bytes.len() as u64 {
             return None;
         }
+        let is_id = n == 16 && matches!(v, V::Int(x) if TYPE_IDS.lock().unwrap().contains(&x));
         let mem = &mut self.mems[i];
+        mem.tid.retain(|&o| o + 16 <= off || off + n <= o);
+        if is_id {
+            mem.tid.push(off);
+        }
         let stale: Vec<u64> = mem.ptrs.range(off.saturating_sub(7)..off + n).map(|x| *x.0).collect();
         for s in stale {
             mem.ptrs.remove(&s);
@@ -901,7 +914,10 @@ impl<'m> Run<'m> {
                 frags.extend((o.max(soff)..(o + 8).min(soff + n)).map(|b| b - soff));
             }
         }
+        let ids: Vec<u64> = self.mems[si].tid.iter().copied().filter(|&o| o >= soff && o + 16 <= soff + n).map(|o| o - soff + doff).collect();
         let mem = &mut self.mems[di];
+        mem.tid.retain(|&o| o + 16 <= doff || doff + n <= o);
+        mem.tid.extend(ids);
         let stale: Vec<u64> = mem.ptrs.range(doff.saturating_sub(7)..doff + n).map(|x| *x.0).collect();
         for s in stale {
             // What is left of a pointer written over in part is a fragment.
@@ -1080,6 +1096,29 @@ impl<'m> Run<'m> {
     }
 
     /// Calls function `g` with `args`: its result, if it gives one.
+    /// A `VaList` in memory holds the number of the list it is (from 1), where `va_start` wrote it:
+    /// a copy of the bytes is a copy of the handle.
+    fn va_write(&mut self, p: V, id: u64) -> Option<()> {
+        let (i, off) = self.mem_at(p)?;
+        let mem = self.mems.get_mut(i)?;
+        if !mem.writable || off + 8 > mem.bytes.len() as u64 {
+            return None;
+        }
+        mem.bytes[off as usize..off as usize + 8].copy_from_slice(&id.to_le_bytes());
+        mem.init[off as usize..off as usize + 8].fill(true);
+        Some(())
+    }
+
+    fn va_read(&self, p: V) -> Option<u64> {
+        let (i, off) = self.mem_at(p)?;
+        let mem = self.mems.get(i)?;
+        if off + 8 > mem.bytes.len() as u64 || !mem.init[off as usize..off as usize + 8].iter().all(|&b| b) {
+            return None;
+        }
+        let id = u64::from_le_bytes(mem.bytes[off as usize..off as usize + 8].try_into().ok()?);
+        (id != 0).then_some(id)
+    }
+
     fn call(&mut self, g: GlobalId, args: Vec<V>) -> Option<Option<V>> {
         let GlobalKind::Function(f) = &self.m.global(g).kind else { return None };
         if !f.has_body {
@@ -1091,7 +1130,9 @@ impl<'m> Run<'m> {
         }
         self.depth += 1;
         let first = self.mems.len();
+        self.va_frames.push(args.get(f.params.len()..).map(|x| x.to_vec()).unwrap_or_default());
         let r = self.body(f, args);
+        self.va_frames.pop();
         self.depth -= 1;
         for m in &mut self.mems[first..] {
             if m.stack {
@@ -1163,14 +1204,21 @@ impl<'m> Run<'m> {
                         };
                         let size = self.size(*ty)?.checked_mul(n).filter(|&s| s <= LARGEST)?;
                         let i = self.mems.len();
-                        self.mems.push(Mem { bytes: vec![0; size as usize], ptrs: BTreeMap::new(), global: None, writable: true, init: vec![false; size as usize], align: align.map_or(0, |a| a.bytes()), stack: true, dead: false, frags: Vec::new(), heap: 0 });
+                        self.mems.push(Mem { bytes: vec![0; size as usize], ptrs: BTreeMap::new(), global: None, writable: true, init: vec![false; size as usize], align: align.map_or(0, |a| a.bytes()), stack: true, dead: false, frags: Vec::new(), tid: Vec::new(), heap: 0 });
                         Some(V::Ptr(Some(Base::Mem(i)), 0))
                     }
                     Op::Load { ptr, atomic: None, align, .. } => {
-                        let p = val(self, &locals, *ptr)?;
+                        let p = un(val(self, &locals, *ptr)?);
                         if let Some(why) = self.forbidden_static(p, false).or_else(|| self.dangling(p)).or_else(|| self.out_of_bounds(p, rty?)).or_else(|| self.misaligned(p, align.map_or(1, |a| a.bytes()))) {
                             self.panic = Some(why);
                             return None;
+                        }
+                        if let Some((i, off)) = self.mem_at(p) {
+                            let n = self.store_size(rty?)?;
+                            if self.mems[i].tid.iter().any(|&o| off < o + 16 && o < off + n && !(off == o && n == 16)) {
+                                self.panic = Some("unable to turn pointer into integer".to_string());
+                                return None;
+                            }
                         }
                         if let Some(why) = self.partial_pointer(p, rty?) {
                             self.panic = Some(why);
@@ -1184,6 +1232,10 @@ impl<'m> Run<'m> {
                     }
                     Op::Store { value, ptr, atomic: None, align, .. } => {
                         let p = val(self, &locals, *ptr)?;
+                        if tagged(p) {
+                            self.panic = Some("writing through a pointer derived from a shared reference: the memory is immutable".to_string());
+                            return None;
+                        }
                         if let Some(why) = self.forbidden_static(p, true).or_else(|| self.dangling(p)).or_else(|| self.misaligned(p, align.map_or(1, |a| a.bytes()))) {
                             self.panic = Some(why);
                             return None;
@@ -1256,6 +1308,7 @@ impl<'m> Run<'m> {
                             Value::Const(c) => self.m.consts.get(c).ty,
                             Value::Metadata(_) => return None,
                         };
+                        let (a, b) = (un(a), un(b));
                         let r = match (a, b) {
                             (V::Int(a), V::Int(b)) => {
                                 let bits = self.bits(t)?;
@@ -1335,6 +1388,8 @@ impl<'m> Run<'m> {
                     }
                     Op::Cast { op, value, .. } => {
                         let v = val(self, &locals, *value)?;
+                        // (A shared borrow's mark is kept by what only passes it on.)
+                        let v = if matches!(op, CastOp::BitCast | CastOp::AddrSpaceCast) { v } else { un(v) };
                         let from = match *value {
                             Value::Local(l) => f.locals[l.index()].ty,
                             Value::Const(c) => self.m.consts.get(c).ty,
@@ -1374,7 +1429,20 @@ impl<'m> Run<'m> {
                         let Value::Const(c) = call.callee else { return None };
                         let ConstKind::Global(g) = self.m.consts.get(c).kind else { return None };
                         let name = self.m.global(g).name.clone().unwrap_or_default();
-                        let args: Vec<V> = call.args.iter().map(|a| val(self, &locals, a.value)).collect::<Option<_>>()?;
+                        let user_args: Vec<V> = call.args.iter().map(|a| val(self, &locals, a.value)).collect::<Option<_>>()?;
+                        if name == FREEZE {
+                            let V::Ptr(b, off) = *user_args.first()? else { return None };
+                            let v = if off >= 0 && off < FROZEN { V::Ptr(b, off | FROZEN) } else { V::Ptr(b, off) };
+                            if let (Some(r), true) = (inst.result, true) {
+                                locals[r.index()] = Some(v);
+                            }
+                            continue;
+                        }
+                        if (name.starts_with("llvm.memcpy") || name.starts_with("llvm.memmove") || name.starts_with("llvm.memset")) && user_args.first().is_some_and(|&p| tagged(p)) {
+                            self.panic = Some("writing through a pointer derived from a shared reference: the memory is immutable".to_string());
+                            return None;
+                        }
+                        let args: Vec<V> = user_args.iter().map(|&a| un(a)).collect();
                         if let Some(op) = name.strip_prefix(super::body::OVERFLOW) {
                             let (V::Int(a), V::Int(b)) = (*args.first()?, *args.get(1)?) else { return None };
                             let t = match call.args[0].value {
@@ -1462,11 +1530,50 @@ impl<'m> Run<'m> {
                             return None;
                         } else if name.starts_with("llvm.lifetime") || name.starts_with("llvm.assume") || name.starts_with("llvm.dbg") {
                             None
+                        } else if name == "llvm.va_start" || name.starts_with("llvm.va_start.") {
+                            let list = self.va_frames.last().cloned().unwrap_or_default();
+                            self.va_lists.push(Some((list, 0)));
+                            let id = self.va_lists.len() as u64;
+                            self.va_write(*args.first()?, id)?;
+                            None
+                        } else if name.starts_with(VA_ARG) || name == VA_END || name == VA_COPY {
+                            let not_a_list = |at: V| format!("using {} as variable argument list pointer but it does not point to a variable argument list", if matches!(at, V::Ptr(None, _)) { "a null pointer" } else { "ALLOC$ID" });
+                            // (`va_copy(dst, src)` names the list it copies second.)
+                            let of = if name == VA_COPY { *args.get(1)? } else { *args.first()? };
+                            let id = match self.va_read(of) {
+                                Some(id) if self.va_lists.get(id as usize - 1).is_some_and(|l| l.is_some()) => id as usize - 1,
+                                _ => {
+                                    self.panic = Some(not_a_list(of));
+                                    return None;
+                                }
+                            };
+                            if name.starts_with(VA_ARG) {
+                                let (list, pos) = self.va_lists[id].as_mut()?;
+                                match list.get(*pos).copied() {
+                                    Some(v) => {
+                                        *pos += 1;
+                                        Some(v)
+                                    }
+                                    None => {
+                                        self.panic = Some("more C-variadic arguments read than were passed".to_string());
+                                        return None;
+                                    }
+                                }
+                            } else if name == VA_END {
+                                self.va_lists[id] = None;
+                                None
+                            } else {
+                                let copy = self.va_lists[id].clone();
+                                self.va_lists.push(copy);
+                                let new = self.va_lists.len() as u64;
+                                self.va_write(*args.first()?, new)?;
+                                None
+                            }
                         } else if name.starts_with("llvm.") {
                             let t = self.type_of(f, call.args.first()?.value)?;
                             Some(self.intrinsic(&name, t, rty?, &args)?)
                         } else {
-                            self.call(g, args)?
+                            self.call(g, user_args)?
                         }
                     }
                     _ => return None,
@@ -1487,6 +1594,26 @@ impl<'m> Run<'m> {
 
 /// What `intrinsics::unreachable` calls, for the evaluator to see.
 pub(crate) const UNREACHABLE: &str = "epitome.const.unreachable";
+/// What `va_arg`, `va_end` and `va_copy` call in a constant, for the evaluator to see.
+/// What a shared borrow of something with no interior mutability calls in a constant: the pointer it
+/// gives is marked (by a bit of its offset, which every use strips) as not to be written through.
+pub(crate) const FREEZE: &str = "epitome.const.freeze";
+const FROZEN: i64 = 1 << 40;
+
+/// `p` without the mark of a shared borrow.
+fn un(p: V) -> V {
+    match p {
+        V::Ptr(b, off) if off & FROZEN != 0 && off > 0 => V::Ptr(b, off & !FROZEN),
+        p => p,
+    }
+}
+
+fn tagged(p: V) -> bool {
+    matches!(p, V::Ptr(Some(_), off) if off & FROZEN != 0 && off > 0)
+}
+pub(crate) const VA_ARG: &str = "epitome.const.va_arg";
+pub(crate) const VA_END: &str = "epitome.const.va_end";
+pub(crate) const VA_COPY: &str = "epitome.const.va_copy";
 
 /// Whether `name` is a function that only panics.
 fn is_panic(name: &str) -> bool {

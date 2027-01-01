@@ -180,6 +180,71 @@ impl<'s> Resolver<'s> {
         id
     }
 
+    /// The functions an inherent impl's `reuse Tr::*` defines: one for each
+    /// function of `Tr` that the impl does not have by that name.
+    pub(super) fn bind_inherent_globs(&mut self, crates: &[ParsedCrate<'s>]) {
+        let impls: Vec<DefId> = (0..self.defs.len() as u32).map(DefId).filter(|d| self.defs[d.0 as usize].kind == DefKind::Impl).collect();
+        for imp in impls {
+            let def = &self.defs[imp.0 as usize];
+            let (k, f, node, m) = (def.krate, def.file, def.node, def.parent);
+            let Some(sub) = def.module else { continue };
+            let ast = &crates[k as usize].files[f as usize].ast;
+            if ast.kind(node) != Kind::Impl || ast.child(node, Kind::ImplTrait).is_some() {
+                continue;
+            }
+            let Some(m) = m else { continue };
+            for &g in ast.children(node) {
+                if ast.kind(g) != Kind::Delegation || ast.child(g, Kind::UseGlob).is_none() {
+                    continue;
+                }
+                let Some(path) = ast.child(g, Kind::Path) else { continue };
+                // (`<T as Tr>::*`: the trait is the path written after `as`.)
+                let path = match ast.child(path, Kind::QSelf) {
+                    Some(q) => match ast.children(q).get(1).and_then(|&t| ast.children(t).first().copied()) {
+                        Some(tp) => tp,
+                        None => continue,
+                    },
+                    None => path,
+                };
+                let names: Vec<&str> = ast.children(path).iter().filter(|&&c| ast.kind(c) == Kind::Segment).filter_map(|&s| ast.child(s, Kind::Name)).map(|n| ast.token(n).ident_name()).collect();
+                let Some((&first, rest)) = names.split_first() else { continue };
+                // The first name, from the module around the impl outwards.
+                let mut at = Some(m);
+                let mut res = None;
+                while let Some(x) = at {
+                    res = self.lookup(x, first, Ns::Type, m);
+                    if res.is_some() {
+                        break;
+                    }
+                    at = self.modules[x.0 as usize].parent;
+                }
+                let mut res = res;
+                for n in rest {
+                    res = res.and_then(|r| self.module_of_res(&r)).and_then(|mm| self.lookup(mm, n, Ns::Type, m));
+                }
+                let Some(Res::Def(td)) = res else { continue };
+                if self.defs[td.0 as usize].kind != DefKind::Trait {
+                    continue;
+                }
+                let Some(tm) = self.defs[td.0 as usize].module else { continue };
+                let mut fns: Vec<&'s str> = self.modules[tm.0 as usize]
+                    .names
+                    .iter()
+                    .filter(|((_, ns), b)| *ns == Ns::Value && matches!(&b.res, Res::Def(d) if self.defs[d.0 as usize].kind == DefKind::AssocFn))
+                    .map(|((n, _), _)| *n)
+                    .collect();
+                fns.sort();
+                for n in fns {
+                    if self.modules[sub.0 as usize].names.contains_key(&(n, Ns::Value)) {
+                        continue;
+                    }
+                    let d = self.new_def(DefKind::AssocFn, n, k, Some(sub), f, g, Vis::Public, None);
+                    self.bind(sub, n, Ns::Value, Res::Def(d), Vis::Public);
+                }
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn new_def(
         &mut self,

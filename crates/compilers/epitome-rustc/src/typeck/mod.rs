@@ -1383,7 +1383,10 @@ pub fn quiet_ambiguity(session: &Session, crates: &[ParsedCrate<'_>], only: &[u3
                     && !impls.get(&(o.krate, o.file.clone())).is_some_and(|v| v.contains(&o.line));
                 !diags_before.iter().any(in_item)
                 && !others.iter().any(|o| o.0 == d.krate && o.1 == d.file && a <= o.2 && o.2 <= b)
-                    && !diags_before.iter().any(|o| o.krate == d.krate && o.file == d.file && o.line <= d.line && !(a <= o.line && o.line <= b) && !(by_name(o.code) || o.code == E0308 || o.code == E0282 || o.code == E0658 || o.code == E0029 || o.code == E0392))
+                    && !diags_before.iter().any(|o| o.krate == d.krate && o.file == d.file && o.line <= d.line && !(a <= o.line && o.line <= b)
+                        // (What is wrong in another function is not this one's.)
+                        && !(o.code == E0277 && spans.get(&(o.krate, o.file.clone())).is_some_and(|v| v.iter().any(|s| s.0 <= o.line && o.line <= s.1 && !(s.0 <= d.line && d.line <= s.1))))
+                        && !(by_name(o.code) || o.code == E0308 || o.code == E0282 || o.code == E0658 || o.code == E0029 || o.code == E0392))
             }
             None => !named.contains(&d.krate) && !others.iter().any(|o| o.0 == d.krate && o.1 == d.file && o.2 <= d.line),
         }
@@ -1439,8 +1442,6 @@ pub fn quiet_ambiguity(session: &Session, crates: &[ParsedCrate<'_>], only: &[u3
     let many: FastSet<(u32, String, usize)> = diags.iter().filter(|d| matches!(d.kind, ErrorKind::ManyTraits | ErrorKind::DynWithoutTrait)).map(|d| (d.krate, d.file.clone(), d.line)).collect();
     diags.retain(|d| d.kind != ErrorKind::TraitNotImplemented || !many.contains(&(d.krate, d.file.clone(), d.line)));
     // The functions a glob `reuse` defines are not listed: none is missed in its file.
-    let globs = session.glob_reuse_files(crates, only);
-    diags.retain(|d| !matches!(d.kind, ErrorKind::MethodNotFound | ErrorKind::AssocItemNotFound) || !globs.contains(&(d.krate, d.file.clone())));
     // A method of a trait that was not one (`impl Alias for S`) is not missed.
     let not_trait: FastSet<(u32, String)> = diags.iter().filter(|d| d.code == E0404).map(|d| (d.krate, d.file.clone())).collect();
     diags.retain(|d| d.kind != ErrorKind::MethodNotFound || !not_trait.contains(&(d.krate, d.file.clone())));

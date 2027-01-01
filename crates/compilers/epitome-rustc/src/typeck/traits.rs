@@ -3531,7 +3531,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
                 true
             }
-            _ => false,
+            // `U: Unsize<T>` is given by a bound.
+            _ => tcx.lang.get("unsize").copied().is_some_and(|u| !tcx.has_infer(self.infer.resolve(w)) && self.assumed(t, u, &[w])),
         }
     }
 

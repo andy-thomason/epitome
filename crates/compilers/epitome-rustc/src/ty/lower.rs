@@ -196,6 +196,7 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
             Kind::DynTraitType => {
                 let b = kids.iter().copied().find(|&c| ast.kind(c) == Kind::Bounds);
                 let mut traits = b.map(|b| self.bounds(b)).unwrap_or_default();
+                traits = self.expand_aliases(traits, 0);
                 // (`dyn PointeeSized` names no trait an object could have.)
                 let pointee = self.tcx.lang.get("pointee_sized").copied();
                 if traits.is_empty() || pointee.is_some() && traits.iter().all(|t| Some(t.def) == pointee) {
@@ -1263,6 +1264,35 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
 
     /// The trait bounds in a `Bounds` node (lifetimes, `?Sized` and
     /// `use<..>` are not kept).
+    /// A trait alias in `dyn` stands for the traits it names, with its arguments put in.
+    fn expand_aliases(&mut self, traits: Vec<TraitRef>, depth: u32) -> Vec<TraitRef> {
+        let mut out = Vec::new();
+        for t in traits {
+            if self.env.r.defs[t.def.0 as usize].kind != DefKind::TraitAlias || depth > 6 {
+                out.push(t);
+                continue;
+            }
+            let def = &self.env.r.defs[t.def.0 as usize];
+            let (k, f, node) = (def.krate, def.file, def.node);
+            let ast = self.env.ast(k, f);
+            let Some(bounds) = ast.child(node, Kind::Bounds) else { continue };
+            let mut l = Lower { tcx: self.tcx, env: self.env, expanding: FastSet::default(), impl_self: None, holes: false, k, file: f, owner: t.def, failed: false };
+            let inner = l.bounds(bounds);
+            let params = self.tcx.all_params(t.def);
+            let args = self.tcx.tys(t.args);
+            let put = |cx: &Self, x: Ty| super::collect::subst(cx.tcx, x, &params, &args);
+            let inner: Vec<TraitRef> = inner
+                .into_iter()
+                .map(|r| {
+                    let a: Vec<Ty> = self.tcx.tys(r.args).into_iter().map(|x| put(self, x)).collect();
+                    TraitRef { def: r.def, args: self.tcx.list(a), bindings: r.bindings.iter().map(|&(d, x)| (d, put(self, x))).collect(), assoc_bounds: r.assoc_bounds.clone() }
+                })
+                .collect();
+            out.extend(self.expand_aliases(inner, depth + 1));
+        }
+        out
+    }
+
     pub fn bounds(&mut self, b: NodeId) -> Vec<TraitRef> {
         let ast = self.ast();
         let mut out = Vec::new();

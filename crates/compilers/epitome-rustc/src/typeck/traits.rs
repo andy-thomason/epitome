@@ -535,6 +535,35 @@ impl<'a, 's> FnCtxt<'a, 's> {
         self.is_builtin_marker(tr, t)
     }
 
+    /// Of `FieldRepresentingType<T, V, F>` with known `V` and `F`: `T` and the type of that field.
+    fn field_of(&self, t: Ty) -> Option<(Ty, Ty)> {
+        let tcx = self.tcx;
+        let TyKind::Adt(d, l) = tcx.kind(self.infer.resolve(t)) else { return None };
+        if tcx.lang.get("field_representing_type") != Some(&d) {
+            return None;
+        }
+        let a = tcx.tys(l);
+        let num = |x: Ty| match tcx.kind(x) {
+            TyKind::ConstArg(c) => match tcx.const_of(c) {
+                crate::ty::Const::Value(v) => Some(v as usize),
+                _ => None,
+            },
+            _ => None,
+        };
+        let (base, v, f) = (*a.first()?, num(*a.get(1)?)?, num(*a.get(2)?)?);
+        let base = self.infer.resolve(base);
+        let ft = match tcx.kind(base) {
+            TyKind::Tuple(l) => *tcx.tys(l).get(f)?,
+            TyKind::Adt(ad, al) => {
+                let adt = tcx.adts.get(&ad)?;
+                let fd = adt.variants.get(v)?.fields.get(f)?;
+                crate::ty::collect::subst(tcx, fd.ty, &tcx.all_params(ad), &tcx.tys(al))
+            }
+            _ => return None,
+        };
+        Some((base, ft))
+    }
+
     fn is_builtin_marker(&self, tr: DefId, t: Ty) -> bool {
         let tcx = self.tcx;
         let is = |name: &str| tcx.lang.get(name) == Some(&tr);
@@ -860,6 +889,27 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
             }
             return if ambiguous { Select::Ambiguous } else { Select::Yes(Source::Builtin(None)) };
+        }
+        // The compiler's own impl of `Field`, for the type of a field of a sized struct or tuple
+        // that is not packed, whose type is sized.
+        if tcx.lang.get("field") == Some(&tr)
+            && let Some((base, ft)) = self.field_of(t)
+        {
+            let plain = match tcx.kind(base) {
+                TyKind::Tuple(_) => true,
+                TyKind::Adt(d, _) => {
+                    let def = &self.r.defs[d.0 as usize];
+                    let ast = &self.env.crates[def.krate as usize].files[def.file as usize].ast;
+                    tcx.adts.get(&d).is_some_and(|a| a.kind == crate::ty::AdtKind::Struct)
+                        && !ast.children(def.node).iter().any(|&a| ast.kind(a) == Kind::Attribute && ast.text(a).contains("repr") && ast.text(a).contains("packed"))
+                }
+                _ => false,
+            };
+            let (b, f) = (self.infer.resolve(base), self.infer.resolve(ft));
+            if !plain || super::wf::is_unsized(tcx, &self.env, self.owner, b, 0) || super::wf::is_unsized(tcx, &self.env, self.owner, f, 0) {
+                return Select::No;
+            }
+            return Select::Yes(Source::Builtin(None));
         }
         if self.is_builtin_marker(tr, t) {
             return Select::Yes(Source::Builtin(None));
@@ -1800,6 +1850,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
         if tcx.lang.get("metadata_type") == Some(&assoc) {
             return self.pointee_metadata(t, 0);
+        }
+        // `FieldRepresentingType<T, V, F>`: the base, and the field's type.
+        if tcx.lang.get("field_base") == Some(&assoc) {
+            return self.field_of(t).map(|x| x.0);
+        }
+        if tcx.lang.get("field_type") == Some(&assoc) {
+            return self.field_of(t).map(|x| x.1);
         }
         // A `gen` block's `Item`.
         if let TyKind::GenBlock(_, y, _, a) = tcx.kind(t)

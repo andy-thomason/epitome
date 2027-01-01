@@ -23,8 +23,13 @@ pub trait InferDelegate {
     /// A new type variable.
     fn fresh_ty(&mut self, u: Universe) -> Ty;
     /// Makes `a` and `b` equal, giving the goals that follow (alias
-    /// equalities left for the solver); changes nothing on failure.
+    /// equalities left for the solver: `AliasRelate` goals with the
+    /// environment `normalize::NO_ENV`, which the caller fills in); changes
+    /// nothing on failure. An implementation calls `normalize::relate_aliases`.
     fn unify(&mut self, a: Ty, b: Ty) -> Result<Vec<Goal>, NoSolution>;
+    /// Structural unification: an alias is equal only to the same alias (or
+    /// a variable takes it). Changes nothing on failure.
+    fn unify_raw(&mut self, a: Ty, b: Ty) -> Result<(), NoSolution>;
     fn snapshot(&mut self) -> Snap;
     fn rollback(&mut self, s: Snap);
     fn commit(&mut self, s: Snap);
@@ -187,10 +192,15 @@ impl InferDelegate for FakeInfer<'_> {
     }
 
     fn unify(&mut self, a: Ty, b: Ty) -> Result<Vec<Goal>, NoSolution> {
+        let tcx = self.tcx;
+        super::normalize::relate_aliases(tcx, self, a, b)
+    }
+
+    fn unify_raw(&mut self, a: Ty, b: Ty) -> Result<(), NoSolution> {
         let s = self.snapshot();
         if self.unify_in(a, b) {
             self.commit(s);
-            Ok(Vec::new())
+            Ok(())
         } else {
             self.rollback(s);
             Err(NoSolution)

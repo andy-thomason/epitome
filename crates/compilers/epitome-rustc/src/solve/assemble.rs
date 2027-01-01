@@ -34,6 +34,12 @@ use crate::ty::{ParamId, Pred, TraitRef, Ty, TyCtxt, TyKind};
 /// type; `ScanImpls` is every impl of the trait.
 pub trait ImplLookup {
     fn impls_of(&self, tr: DefId, self_ty: Ty) -> Vec<usize>;
+    /// The item of impl `imp` (an index into `TyCtxt::impls`) that gives the
+    /// associated type `assoc` of its trait: `None` if it leaves it out (the
+    /// trait's default is taken) or the lookup cannot tell.
+    fn impl_assoc(&self, _imp: usize, _assoc: DefId) -> Option<DefId> {
+        None
+    }
 }
 
 /// Every impl of the trait that is a real impl (not negative, not a `default impl`,
@@ -313,7 +319,7 @@ pub fn builtin_kind(tcx: &TyCtxt, self_ty: Ty, tr: DefId, numeric_var: bool) -> 
 
 impl<'a, 's, D: InferDelegate> Evaluator<'a, 's, D> {
     /// The goal's types, its self type first, its trait arguments not written filled in.
-    fn goal_types(&mut self, self_ty: Ty, tr: DefId, args: crate::ty::List) -> Vec<Ty> {
+    pub(super) fn goal_types(&mut self, self_ty: Ty, tr: DefId, args: crate::ty::List) -> Vec<Ty> {
         let args = full_args(self.tcx, self.delegate, tr, self_ty, self.tcx.tys(args).to_vec());
         let mut all = vec![self_ty];
         all.extend(args);
@@ -321,7 +327,7 @@ impl<'a, 's, D: InferDelegate> Evaluator<'a, 's, D> {
     }
 
     /// The unbound variables among `all`, once resolved.
-    fn goal_vars(&self, all: &[Ty]) -> Vec<u32> {
+    pub(super) fn goal_vars(&self, all: &[Ty]) -> Vec<u32> {
         fn walk<D: InferDelegate>(tcx: &TyCtxt, d: &D, t: Ty, out: &mut Vec<u32>) {
             if let Some(v) = d.var_of(t) {
                 if !out.contains(&v) {
@@ -342,7 +348,7 @@ impl<'a, 's, D: InferDelegate> Evaluator<'a, 's, D> {
     }
 
     /// What the goal's variables (`vars`) became, with `certainty`.
-    fn answer(&self, vars: &[u32], certainty: Certainty) -> Response {
+    pub(super) fn answer(&self, vars: &[u32], certainty: Certainty) -> Response {
         let mut var_values = Vec::new();
         for &v in vars {
             let x = self.tcx.mk(TyKind::Infer(v));
@@ -392,11 +398,16 @@ impl<'a, 's, D: InferDelegate> Evaluator<'a, 's, D> {
     fn run_candidate(&mut self, goal: Goal, all: &[Ty], tr: DefId, a: &Assembled, vars: &[u32], depth: u32, commit: bool) -> Option<Response> {
         let s = self.delegate.snapshot();
         let saved = std::mem::replace(&mut self.alias_doubt, false);
-        let out = match a.source {
-            CandidateSource::Impl(i) => self.run_impl(goal, all, tr, i, vars, depth),
-            CandidateSource::Builtin(_) => Some(Response::maybe(MaybeCause::Ambiguity)),
-            _ => self.run_clause(all, tr, a.clause.as_ref()?, vars),
+        let saved_pending = std::mem::take(&mut self.pending);
+        let saved_env = std::mem::replace(&mut self.cur_env, goal.env);
+        let out = match (a.source, a.clause.as_ref()) {
+            (CandidateSource::Impl(i), _) => self.run_impl(goal, all, tr, i, vars, depth),
+            (CandidateSource::Builtin(_), _) => Some(Response::maybe(MaybeCause::Ambiguity)),
+            (_, Some(c)) => self.run_clause(all, tr, c, vars, depth),
+            (_, None) => None,
         };
+        self.pending = saved_pending;
+        self.cur_env = saved_env;
         // An alias that may yet be normalized (stage 3) made a difference: not a sure answer.
         let doubt = std::mem::replace(&mut self.alias_doubt, saved);
         let out = match out {
@@ -412,14 +423,21 @@ impl<'a, 's, D: InferDelegate> Evaluator<'a, 's, D> {
 
     /// Unifies a part of a header: `None` if it cannot be. A failure with an alias in either side
     /// is no failure yet (it may be normalized to what fits): the candidate goes on, in doubt.
-    fn unify_part(&mut self, a: Ty, b: Ty) -> Option<()> {
+    pub(super) fn unify_part(&mut self, a: Ty, b: Ty) -> Option<()> {
+        if self.lazy_aliases {
+            // An alias against another type is a goal (`AliasRelate`), proved with the candidate's others.
+            let goals = self.delegate.unify(a, b).ok()?;
+            let env = self.cur_env;
+            self.pending.extend(goals.into_iter().map(|g| Goal::new(env, g.pred)));
+            return Some(());
+        }
         fn has_alias(tcx: &TyCtxt, t: Ty) -> bool {
             match tcx.kind(t) {
                 TyKind::Projection(..) => true,
                 k => children(tcx, k).into_iter().any(|c| has_alias(tcx, c)),
             }
         }
-        if self.delegate.unify(a, b).is_ok() {
+        if self.delegate.unify_raw(a, b).is_ok() {
             return Some(());
         }
         let (ra, rb) = (self.delegate.resolve(a), self.delegate.resolve(b));
@@ -431,7 +449,7 @@ impl<'a, 's, D: InferDelegate> Evaluator<'a, 's, D> {
     }
 
     /// A clause of the environment or an item bound: its self type and arguments unify with the goal's.
-    fn run_clause(&mut self, all: &[Ty], tr: DefId, clause: &Pred, vars: &[u32]) -> Option<Response> {
+    pub(super) fn run_clause(&mut self, all: &[Ty], tr: DefId, clause: &Pred, vars: &[u32], depth: u32) -> Option<Response> {
         let Pred::Trait(t, r) = clause else { return None };
         if r.def != tr {
             return None;
@@ -444,7 +462,9 @@ impl<'a, 's, D: InferDelegate> Evaluator<'a, 's, D> {
         for (&x, &y) in all[1..].iter().zip(&args) {
             self.unify_part(x, y)?;
         }
-        Some(self.answer(vars, Certainty::Yes))
+        let pending = std::mem::take(&mut self.pending);
+        let c = self.prove_all(pending, depth + 1)?;
+        Some(self.answer(vars, c))
     }
 
     /// Impl `i`: its parameters fresh variables, its header unified with the
@@ -469,25 +489,15 @@ impl<'a, 's, D: InferDelegate> Evaluator<'a, 's, D> {
         for (&x, &y) in iargs.iter().zip(&all[1..]) {
             self.unify_part(x, y)?;
         }
-        let mut nested = Vec::new();
-        for p in &tcx.predicates[imp.def.0 as usize] {
-            // (`Projection` predicates are stage 3: assumed to hold.)
-            let Pred::Trait(pt, ptr) = p else { continue };
-            if ["sized", "meta_sized", "pointee_sized"].iter().any(|n| tcx.lang.get(n) == Some(&ptr.def)) {
-                continue;
-            }
-            let pt = subst(tcx, *pt, &params, &fresh);
-            let pa: Vec<Ty> = tcx.tys(ptr.args).iter().map(|&x| subst(tcx, x, &params, &fresh)).collect();
-            let pa = full_args(tcx, self.delegate, ptr.def, pt, pa);
-            nested.push(Goal::trait_goal(goal.env, pt, ptr.def, tcx.list(pa)));
-        }
+        let mut nested = self.impl_nested(goal.env, i, &params, &fresh);
+        nested.extend(std::mem::take(&mut self.pending));
         let c = self.prove_all(nested, depth + 1)?;
         Some(self.answer(vars, c))
     }
 
     /// Proves each goal (again, while some are still ambiguous and the
     /// others have made progress): `None` if one cannot hold, else how sure.
-    fn prove_all(&mut self, mut goals: Vec<Goal>, depth: u32) -> Option<Certainty> {
+    pub(super) fn prove_all(&mut self, mut goals: Vec<Goal>, depth: u32) -> Option<Certainty> {
         let mut last;
         loop {
             let before = goals.len();
@@ -534,8 +544,36 @@ impl<'a, 's, D: InferDelegate> Evaluator<'a, 's, D> {
             return Response::maybe(MaybeCause::Overflow);
         }
         self.fuel -= 1;
-        let PredKind::Trait { self_ty, tr, args } = goal.pred else { return Response::maybe(MaybeCause::Ambiguity) };
-        let self_ty = self.delegate.shallow(self_ty);
+        let (self_ty, tr, args) = match goal.pred {
+            PredKind::Trait { self_ty, tr, args } => (self_ty, tr, args),
+            PredKind::NormalizesTo { alias, term } => return self.eval_normalizes_to(goal, alias, term, depth),
+            PredKind::Projection { alias, term } => {
+                let a = self.tcx.mk(TyKind::Projection(alias.item, alias.args));
+                return self.eval_alias_relate(goal.env, a, term, depth);
+            }
+            PredKind::AliasRelate { a, b, .. } => return self.eval_alias_relate(goal.env, a, b, depth),
+            _ => return Response::maybe(MaybeCause::Ambiguity),
+        };
+        let mut self_ty = self.delegate.shallow(self_ty);
+        // An alias as the self type is normalized first (one step; a rigid one stays).
+        let mut unnormalized = false;
+        if let TyKind::Projection(item, aargs) = self.tcx.kind(self_ty) {
+            if self.lazy_aliases {
+                let v = self.delegate.fresh_ty(Universe(0));
+                match self.normalize_step(goal.env, super::goal::AliasTy { item, args: aargs }, v, depth + 1) {
+                    super::normalize::Norm::To => {
+                        let n = self.delegate.shallow(v);
+                        return self.eval_real(Goal::new(goal.env, PredKind::Trait { self_ty: n, tr, args }), depth + 1);
+                    }
+                    super::normalize::Norm::Rigid => {}
+                    super::normalize::Norm::Maybe(_) => unnormalized = true,
+                    super::normalize::Norm::No => return Response::No,
+                }
+            } else {
+                unnormalized = true;
+            }
+        }
+        self_ty = self.delegate.shallow(self_ty);
         let all = self.goal_types(self_ty, tr, args);
         // A goal whose self type is still unknown floundered (a number is known to be one).
         if self.delegate.var_of(self_ty).is_some() && !self.delegate.numeric_var(self_ty) {
@@ -546,8 +584,7 @@ impl<'a, 's, D: InferDelegate> Evaluator<'a, 's, D> {
         }
         let vars = self.goal_vars(&all);
         let sources = self.assemble(goal, self_ty, tr);
-        // An alias nothing is known of may still be normalized: no answer.
-        let unnormalized = matches!(self.tcx.kind(self_ty), TyKind::Projection(..));
+        // An alias nothing is known of may still be normalized: no answer (`unnormalized`).
         if sources.is_empty() {
             self.picked = None;
             return if unnormalized { Response::maybe(MaybeCause::Ambiguity) } else { Response::No };

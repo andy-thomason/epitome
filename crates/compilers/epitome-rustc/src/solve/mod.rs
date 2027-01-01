@@ -16,6 +16,8 @@
 //! * `goal`: `Goal`, `PredKind`, `EnvId` (an interned param env);
 //! * `response`: `Certainty`, `MaybeCause`, `Response`, `Solution`;
 //! * `infer_api`: the `InferDelegate` trait and `FakeInfer`;
+//! * `normalize`: projection goals (`NormalizesTo`, `Projection`, `AliasRelate`) and the
+//!   alias-aware unification (stage 3);
 //! * `eval`: `Evaluator::evaluate` for `Trait` goals with `ParamEnv` and
 //!   `Impl` candidates only.
 //!
@@ -32,6 +34,7 @@ pub mod eval;
 pub mod goal;
 pub mod graph;
 pub mod infer_api;
+pub mod normalize;
 pub mod prefer;
 pub mod response;
 

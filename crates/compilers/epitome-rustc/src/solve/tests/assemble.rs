@@ -360,8 +360,9 @@ fn an_unnormalized_alias_in_a_trait_argument_is_ambiguous_not_no() {
     // `Filter<I, P>: Iterator` needs `P: FnMut(&I::Item)`: the alias may become what fits.
     let mut t = Toy::real("assoc A: Tr\nimpl Tr2<u8> for u16");
     assert!(t.eval("u16: Tr2<u8>").is_yes());
+    let v = t.ty_of("?0");
     assert_eq!(t.eval("u16: Tr2<@A<u32>>").certainty(), amb());
-    assert_eq!(t.show("?0"), "?0");
+    assert_eq!(t.show("?0"), t.render(v));
 }
 
 #[test]
@@ -422,15 +423,15 @@ fn sized_where_clauses_of_impls_are_left_out() {
 }
 
 #[test]
-fn projection_where_clauses_are_assumed_for_now() {
-    // `impl<I> Tr for W<I> where <I as It>::A == u8`: stage 3 checks it; today it holds.
+fn projection_where_clauses_are_assumed_in_classic_mode() {
+    // `impl<I> Tr for W<I> where <I as It>::A == u8`: the stage-2 rule (`lazy_aliases` off) assumes it; stage 3 proves it (tests/normalize.rs).
     let mut t = Toy::real("assoc A: Tr\nimpl<1> Tr for W<$0>");
     let tcx = t.tcx();
     let a = t.id("A");
     let alias = tcx.mk(TyKind::Projection(a, tcx.list(vec![t.ty_of("u16")])));
     let u8t = t.ty_of("u8");
     t.add_impl_pred(0, Pred::Projection(alias, a, tcx.list(vec![alias]), u8t));
-    assert!(t.eval("W<u16>: Tr").is_yes());
+    assert!(t.eval_classic("W<u16>: Tr").is_yes());
 }
 
 // ---- preference ----

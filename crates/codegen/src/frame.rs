@@ -8,6 +8,9 @@
 //! needs no frame record; with no slots and no saved registers either, it
 //! has no frame at all.
 //!
+//! A variadic function may have the argument registers it saves above all
+//! that, against the caller's stack arguments (`MFunc::va_save`).
+//!
 //! A function with slots of scalable values (SVE's, a vector length each,
 //! whatever the machine's is) has them between the rest and the saves; see
 //! `scalable_frame`.
@@ -56,6 +59,9 @@ pub fn lower(t: &Target, f: &mut MFunc) -> Result<(), String> {
     saved.sort();
     if f.slots.iter().any(|s| s.scalable) {
         drop_lifetimes(f);
+        if f.va_save > 0 {
+            return Err(format!("{}: a variadic function with scalable values is not supported yet", f.name));
+        }
         return scalable_frame(t, f, saved, base);
     }
     // Arguments for calls go at the bottom, where the callee finds them;
@@ -72,13 +78,13 @@ pub fn lower(t: &Target, f: &mut MFunc) -> Result<(), String> {
     let record = if calls && !ra { 16 } else { 0 };
     let align = f.abi.stack_align;
     let size = if !ra {
-        (off + record + align - 1) / align * align
+        (off + record + align - 1) / align * align + f.va_save
     } else if off == 0 && !calls {
         0
     } else {
         (off + 8 + align - 1) / align * align - 8
     };
-    let fp_at = size - 16;
+    let fp_at = size - f.va_save - 16;
     f.frame_size = size;
     // Where the CFA (sp on entry, before the call pushed the return
     // address) is from sp after the frame is made.

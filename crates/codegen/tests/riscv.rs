@@ -18,8 +18,9 @@
 //!    recipes for minimum, maximum and more, and `bits.c` with M off
 //!    (`--mattr=-m`).
 //!
-//! `varargs.c` is left out: its IR's `va_list` is AArch64's. The test is
-//! skipped when `clang` is not installed.
+//! `varargs.c` is left out: its IR's `va_list` is AArch64's (RISC-V's is
+//! tried in `riscv_abi.rs`). The test is skipped when `clang` is not
+//! installed.
 
 #[path = "riscv/emu.rs"]
 mod emu;

@@ -201,7 +201,7 @@ define i32 @NEGW(i32 "reg"="w" %n) "enc"="0100000 n:5 00000 000 d:5 0111011" "as
   ret i32 %r
 }
 
-define i32 @SEXTW(i64 "reg"="x" %n) "enc"="000000000000 n:5 000 d:5 0011011" "asm"="sext.w {d}, {n}" {
+define i32 @SEXTW(i64 "reg"="x" %n) "enc"="000000000000 n:5 000 d:5 0011011" "asm"="sext.w {d}, {n}" "role"="sext.32" {
   %r = trunc i64 %n to i32
   ret i32 %r
 }

@@ -341,6 +341,7 @@ several roles: `"role"="addi,addi12"`.
 | `addr.hi`, `addr.lo`, `got.hi`, `got.lo` | the address of a global: the two halves of its address, and of its GOT entry's | `addr.*`; `got.*` with `external-via-got` |
 | `movz.*`, `movk.*`, `movi.zero` | AArch64's constant building | no: otherwise `lui`/`addi`/`shli` pieces are found from the constants the description allows |
 | `zext.1/8/16`, `sext.1/8/16` | extending `zeroext`/`signext` arguments and results | for the widths a program passes so |
+| `sext.32` | 32-bit values that come from elsewhere (arguments, results, inline assembly's) not marked `signext` | with `narrow-results` = `sign` |
 | `move.<to>.<from>` (`move.d.x`) | copies between register files: floating-point constants, bit-casts | for each floating-point class, from the integer class of its width |
 | `dup.*`, `ins.*` | building vectors | where the machine has vectors |
 | `load.pair.<class>`, `store.pair.<class>` | saving two registers at once | no |
@@ -631,14 +632,29 @@ general, or is driven by a parameter:
 
 All 30 runs pass. The test was also what found the bugs listed above.
 
+Both sides of every call there are ours, so it cannot tell whether they
+keep to the psABI or only agree with each other. `tests/riscv_abi.rs`
+can: it makes 400 functions of mixed prototypes (integers, floating
+point, `__int128`, structs, variable arguments) and calls of them, builds
+each side with clang and with us, links them every way and runs them on
+QEMU. It needs clang's RISC-V back end, `ld.lld` and `qemu-riscv64`, and
+found that:
+
+- floating-point arguments past `fa7` went on the stack, not in the
+  integer registers left;
+- a value of two registers with one left went on the stack whole, not half
+  in each;
+- narrow integers on the stack were stored without being extended to the
+  slot, which clang's callees read whole;
+- a 32-bit value not marked `signext` (clang leaves a struct's `int` so)
+  was taken to arrive sign-extended.
+
 Not yet:
 
 - compressed instructions (C) and vectors (V) in the code generator (the
   assembler and disassembler have them);
-- thread-local variables;
 - position-independent code and the GOT;
-- `varargs.c`, whose IR's `va_list` is AArch64's because clang here has
-  no RISC-V target.
+- `long double` and `_Float16` arguments.
 
 Adding V would mean:
 

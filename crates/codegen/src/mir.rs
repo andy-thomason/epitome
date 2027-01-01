@@ -240,6 +240,10 @@ pub struct MFunc {
     pub frame_size: i64,
     /// Bytes at the bottom of the frame for arguments to calls.
     pub out_size: i64,
+    /// Bytes at the top of the frame, right below the caller's stack
+    /// arguments, for the argument registers a variadic function saves
+    /// (`abi::Variadic::Integer`); at negative `MOp::Incoming` offsets.
+    pub va_save: i64,
     /// `sp` moves (dynamic allocas): the frame is addressed from the
     /// convention's `base` register.
     pub dynamic_stack: bool,

@@ -17,10 +17,15 @@
 ;   frame         the frame pointer and the link register
 ;   stack-args    how arguments past the registers are laid out on the
 ;                 stack: "natural" (each at its own size and alignment,
-;                 packed) or "slots" (each in an 8-byte slot)
+;                 packed) or "slots" (each in an 8-byte slot); also
+;                 "extended": a narrow integer fills its slot, extended as
+;                 it would be in a register
 ;   variadic      where the variable arguments of a variadic call go:
-;                 "stack" (always, in 8-byte slots) or "named" (as named
-;                 arguments are)
+;                 "stack" (always, in 8-byte slots), "named" (as named
+;                 arguments are) or "integer" (so, but floating-point ones
+;                 in the integer registers; the callee saves those left
+;                 right below the stack's arguments, for a va_list that is
+;                 a pointer)
 ;   syntax        the assembler's dialect: "macho" or "elf"
 ;   triples       substrings of a module's target triple that select it
 ;   sret          the register for the address a result is returned at
@@ -28,7 +33,14 @@
 ;   base          a saved register that addresses the frame in a function
 ;                 whose stack pointer moves (dynamic allocas)
 ;   wide-pairs    "even": an integer wider than a register (i128) starts in
-;                 an even register, and at a 16-aligned stack slot
+;                 an even register, and at a 16-aligned stack slot;
+;                 "stack16": only the latter; "variadic-even": a variable
+;                 argument, in an even register (and named ones in any)
+;   overflow      what else an argument does as registers run out: "split":
+;                 one of several registers takes those left, and the stack
+;                 for the rest (else it goes on the stack whole);
+;                 "fp-integer": a floating-point one goes in an integer
+;                 register once its own are taken
 ;   va-list       "aapcs64": a variadic function's va_list is AAPCS64's
 ;                 record of the saved argument registers and the stack
 ;                 (__stack, __gr_top, __vr_top, __gr_offs, __vr_offs);

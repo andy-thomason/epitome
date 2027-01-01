@@ -245,7 +245,20 @@ pub(super) fn check_body<'s>(
                 Some(w) if tailless && ast.kind(item) != Kind::Closure => w,
                 _ => body,
             };
-            cx.coerce(at, got, ret);
+            // A `!` pattern of a parameter is a value that cannot be: the body is never run.
+            let never_param = ast.child(item, Kind::Params).is_some_and(|ps| {
+                let mut stack = ast.children(ps).to_vec();
+                while let Some(c) = stack.pop() {
+                    if ast.kind(c) == Kind::NeverPat {
+                        return true;
+                    }
+                    stack.extend_from_slice(ast.children(c));
+                }
+                false
+            });
+            if !never_param {
+                cx.coerce(at, got, ret);
+            }
         }
         _ => {
             // A constant or static: its value against its type.
@@ -5027,6 +5040,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         });
                     }
                 }
+                // `match x { ! }`: every arm is a value that cannot be.
+                let all_never = kids.len() > 1 && kids[1..].iter().filter(|&&a| ast.kind(a) == Kind::MatchArm).all(|&a| ast.children(a).first().is_some_and(|&pn| ast.kind(pn) == Kind::NeverPat));
+                if all_never {
+                    return self.mk(TyKind::Never);
+                }
                 result.unwrap_or_else(|| self.mk(TyKind::Never))
             }
             Kind::Loop => {
@@ -7481,6 +7499,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         }
                         _ => None,
                     };
+                    // `let ! = value;`: what is never is not made.
+                    if ast.kind(pat) == Kind::NeverPat {
+                        diverges = true;
+                    }
                     let t = match rest.first() {
                         Some(&init) => {
                             self.bare_dyn_if = ty.filter(|&w| ast.kind(init) == Kind::If && matches!(self.tcx.kind(self.infer.shallow(w)), TyKind::Dyn(_))).map(|_| init);
@@ -7538,7 +7560,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     if is_tail {
                         // After a statement that diverges, a block with
                         // nothing expected of it is `!` whatever its tail.
-                        let free = expect.is_none_or(|e| self.infer.var_kind(self.infer.shallow(e)) == Some(VarKind::General));
+                        let free = expect.is_none_or(|e| self.infer.var_kind(self.infer.shallow(e)) == Some(VarKind::General) || self.tcx.kind(self.infer.shallow(e)) == TyKind::Never);
                         // (A tail that is a type of its own, a struct, stands: `panic!(); MyStruct` is that.)
                         let plain = matches!(self.tcx.kind(self.infer.shallow(t)), TyKind::Adt(..));
                         if diverges && free && !plain {

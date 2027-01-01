@@ -1832,6 +1832,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
         self.check_needed();
         self.check_negative();
         self.check_sized_locals();
+        // `let a: dyn Trait = <wrong value>`: what is wrong in the value is said, not also the binding's size.
+        if self.located.iter().any(|l| l.1 == ErrorKind::MismatchedTypes) {
+            let dynamic: Vec<NodeId> = self.located.iter().filter(|l| l.1 == ErrorKind::TraitNotImplemented).map(|l| l.0).filter(|n| self.types.get(n).is_some_and(|&t| matches!(self.tcx.kind(self.infer.resolve(t)), TyKind::Dyn(_)))).collect();
+            self.located.retain(|l| !(l.1 == ErrorKind::TraitNotImplemented && dynamic.contains(&l.0)));
+        }
         self.check_const_overflow();
         let captures: Vec<(crate::ty::ClosureId, Vec<super::Capture>)> =
             self.closures.clone().into_iter().map(|c| (c, self.captures(c))).collect();
@@ -2884,7 +2889,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
     fn arm_expect_plain(&self, expect: Option<Ty>) -> bool {
         let Some(e) = expect.map(|e| self.infer.resolve(e)) else { return false };
         let tcx = self.tcx;
-        !tcx.has_infer(e) && !tcx.has_error(e) && matches!(tcx.kind(e), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char | TyKind::Adt(..))
+        !tcx.has_infer(e) && !tcx.has_error(e) && matches!(tcx.kind(e), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char | TyKind::Adt(..) | TyKind::Dyn(_))
     }
 
     fn arm_to_expected(&mut self, n: NodeId, t: Ty, expect: Option<Ty>) -> Ty {
@@ -2892,9 +2897,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let Some(e) = expect.map(|e| self.infer.resolve(e)) else { return t };
         let plain = !tcx.has_infer(e)
             && !tcx.has_error(e)
-            && (matches!(tcx.kind(e), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char | TyKind::Adt(..)) || matches!(tcx.kind(e), TyKind::Tuple(l) if tcx.tys(l).is_empty()))
+            && (matches!(tcx.kind(e), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char | TyKind::Adt(..) | TyKind::Dyn(_)) || matches!(tcx.kind(e), TyKind::Tuple(l) if tcx.tys(l).is_empty()))
             && matches!(tcx.kind(self.infer.shallow(t)), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char | TyKind::Tuple(_) | TyKind::Adt(..) | TyKind::Str | TyKind::Ref(..))
-            && (!matches!(tcx.kind(e), TyKind::Adt(..)) || matches!(tcx.kind(self.infer.shallow(t)), TyKind::Adt(..)));
+            && (!matches!(tcx.kind(e), TyKind::Adt(..) | TyKind::Dyn(_)) || matches!(tcx.kind(self.infer.shallow(t)), TyKind::Adt(..)));
         if plain {
             let ok = self.coerce(n, t, e);
             let _ = ok;
@@ -4626,6 +4631,27 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     }
                     self.err(n, ErrorKind::TypeLeftUnknown);
                     return tcx.error();
+                }
+                // `(p as &_).m()`: the referent a cast leaves open is not known to look methods up in.
+                {
+                    let mut inner = kids[0];
+                    while ast.kind(inner) == Kind::Paren {
+                        inner = *ast.children(inner).last().unwrap_or(&inner);
+                    }
+                    let open = |cx: &Self, x: Ty| cx.infer.var_kind(cx.infer.shallow(x)) == Some(VarKind::General);
+                    let unknown = ast.kind(inner) == Kind::Cast
+                        && match tcx.kind(r) {
+                            TyKind::Ref(_, x) => open(self, x),
+                            TyKind::Adt(d, l) => matches!(self.r.defs[d.0 as usize].name, "Rc" | "Arc" | "Box") && tcx.tys(l).first().is_some_and(|&x| open(self, x)),
+                            _ => false,
+                        };
+                    if unknown {
+                        for &a in &args {
+                            self.expr(a, None);
+                        }
+                        self.err(n, ErrorKind::TypeLeftUnknown);
+                        return tcx.error();
+                    }
                 }
                 if self.infer.var_kind(r) == Some(VarKind::General)
                     && self.diverging.iter().any(|&v| self.infer.shallow(v) == r)

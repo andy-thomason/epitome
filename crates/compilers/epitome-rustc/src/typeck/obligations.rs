@@ -243,7 +243,12 @@ impl FnCtxt<'_, '_> {
                 self.require(n, ret, fr, vec![residual]);
             }
         }
+        let mismatched = self.located.iter().any(|l| l.1 == ErrorKind::MismatchedTypes);
         for r in std::mem::take(&mut self.needed) {
+            // A `let a: dyn Trait = <wrong value>`: what is wrong in the value is said, not also the size.
+            if mismatched && matches!(self.tcx.kind(self.infer.resolve(r.ty)), TyKind::Dyn(_)) {
+                continue;
+            }
             // (Compared as they simplify: `<T as X>::U: Clone` may be
             // `str: Clone`.)
             let Some((ty, args)) = self.unmet_bound(r.ty, r.tr, &r.args) else {

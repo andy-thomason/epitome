@@ -23,3 +23,10 @@ holes for the body check, so the value is still checked after E0121).
 | E0080: field defaults post-mono, `generic_const_exprs` anonymous consts | consts evaluated only at mono time | `constness.rs` |
 | E0080: `asm/fail-const-eval-issue-121099` | `global_asm!` const operands are not lowered | asm lowering |
 | E0080: c-variadic intrinsics | `va_arg` family not in const eval | `lower/eval.rs` |
+
+Second pass: `impl-trait/dyn-impl-type-mismatch` and `methods/call_method_unknown_referent` fixed
+(a method on `(p as &_)` / `Rc<_>` is E0282; a `dyn` binding's size error is dropped beside a mismatch;
+`dyn` is a plain expectation for `if` arms). The FAILs of `--typeck --expect` over `did_you_mean/` and
+`consts/` that are not in the todo (run-pass tests with `-O` or aux crates, E0080 from `promote_borrowed_field`)
+fail identically with the binaries from before #613 (night17-c, night15-c): not a regression of the
+out-of-bounds load check; they are harness-mode artefacts of the bare `--batch` run.

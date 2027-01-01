@@ -5749,6 +5749,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// call on it, with the receiver adjusted, where the path names a
     /// method unqualified).
     fn delegation(&mut self, owner: DefId, item: NodeId) {
+        let mark = self.located.len();
         let tcx = self.tcx;
         let ast = self.ast;
         let deleg = if ast.kind(item) == Kind::Delegation {
@@ -5820,9 +5821,20 @@ impl<'a, 's> FnCtxt<'a, 's> {
         if self_ty.is_some() || block.is_some() {
             self.types.insert(deleg, self_ty.unwrap_or_else(|| tcx.error()));
         }
+        // (A block that names what is not found: the call is not judged.)
+        if let Some(b) = block
+            && self.names_lost(b)
+        {
+            self.delegated_block(b, None, mark);
+            return;
+        }
         // (A path that did not resolve is said so by the resolver, or by
         // the check of a type's associated function.)
         if !matches!(self.res(path), Some(Res::Def(_))) && ast.child(path, Kind::QSelf).is_none() {
+            // (The block is still the body of the function, of `fn()`.)
+            if let Some(b) = block {
+                self.delegated_block(b, None, mark);
+            }
             return;
         }
         let callee = self.path_value(item, path);
@@ -5899,7 +5911,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
         let (Some(b), Some(&first)) = (block, inputs.first()) else { return };
         let want = self.norm(first);
-        let got = self.expr(b, Some(want));
+        let Some(got) = self.delegated_block(b, Some(want), mark) else { return };
         let def = &self.r.defs[d.0 as usize];
         let target = self.env.ast(def.krate, def.file);
         let method = def.kind == DefKind::AssocFn
@@ -5914,6 +5926,37 @@ impl<'a, 's> FnCtxt<'a, 's> {
             return;
         }
         self.coerce(b, got, want);
+    }
+
+    /// The block of a `reuse`, checked; `None` where it names what was not
+    /// found (an outer item's generic or local), which is an error type: what
+    /// it is said to be mismatched with, or to lack, is not said.
+    fn delegated_block(&mut self, b: NodeId, want: Option<Ty>, mark: usize) -> Option<Ty> {
+        let got = self.expr(b, want);
+        let lost = self.names_lost(b);
+        if lost {
+            for (n, why) in self.located.drain(mark..).collect::<Vec<_>>() {
+                self.reported.remove(&n);
+                if let Some(c) = self.errors.get_mut(&why) {
+                    *c = c.saturating_sub(1);
+                }
+            }
+            return None;
+        }
+        Some(got)
+    }
+
+    /// Whether a path in `b` did not resolve (the resolver has said so).
+    fn names_lost(&self, b: NodeId) -> bool {
+        let ast = self.ast;
+        let mut stack = vec![b];
+        while let Some(n) = stack.pop() {
+            if ast.kind(n) == Kind::PathExpr && ast.child(n, Kind::Path).is_some_and(|p| self.res(p).is_none()) {
+                return true;
+            }
+            stack.extend_from_slice(ast.children(n));
+        }
+        false
     }
 
     fn call(&mut self, n: NodeId, kids: &[NodeId], expect: Option<Ty>) -> Ty {

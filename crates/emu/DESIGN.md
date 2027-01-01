@@ -490,13 +490,12 @@ arithmetic. Also: the memory is kept in pages copied whole, the decoded instruct
 
 #### Gaps in the gfx950 description met on the way (not fixed)
 
-Each is a place where the description or the assembler does not take what AMD's tools do, but for the
-first, which is the other way about:
+Each is a place where the description or the assembler does not take what AMD's tools do:
 
-- Two different scalar registers in one vector instruction (`v_add_f32_e64 v0, s7, s14`) assemble, and
-  the hardware takes one (its constant bus): gfx1151's entries have a guard for this and these do not.
-  llvm-mc 20 refuses 634 of the 9,149 lines `epitome-llc --sample-asm` writes, all for this; the others
-  assemble to its bytes.
+- Many three-address vector operations on 64-bit values (`v_add_f64`, `v_fma_f64`, `v_lshlrev_b64`,
+  `v_cmp_lt_f64_e64`) have no entries. They were probably lost when the description was
+  generated, by a generator that let an instruction read two scalars, as RDNA's do, and so tried lines
+  that llvm-mc refuses; it has the right rule now (`bus_guards`), and has to be run again to find them.
 - `v_readlane_b32`, `v_readfirstlane_b32`, `v_writelane_b32` (and other VGPR-only sources): the
   source enum lists each VGPR twice (as 0..255 and as 256..511) and the entry's guard wants the
   second, so no spelling assembles; and they have no body. Reductions across lanes therefore go

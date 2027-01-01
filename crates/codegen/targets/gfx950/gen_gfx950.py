@@ -1112,6 +1112,25 @@ def structured(o, f):
 OPSEL_ENCODINGS = {"ENC_VOP3", "VOP3_INST_LITERAL", "ENC_VINTERP", "VOP3_VOP_DPP8", "VOP3_VOP_DPP16"}
 
 
+def bus_guards(sources):
+    """The constant bus: a vector instruction reads one scalar value (RDNA's
+    read two), which llvm-mc keeps to. `sources` are its source operands, by
+    name and size in bits; the guards are for each two of them. A register
+    both read is one value, if both read as much of it (`s2` and `s[2:3]` are
+    two); `src_scc` and the other `src_` values are one whatever the size.
+    (An encoding of two sources has no literal: nothing is said of it.)"""
+
+    def scalar(n):
+        # (Not 128 to 208 and 240 to 248, the inline constants, nor a VGPR.)
+        return f"(({n}<128)|(({n}>234)&({n}<240))|(({n}>248)&({n}<256)))"
+
+    out = []
+    for (a, size_a), (b, size_b) in itertools.combinations([(f"({n}&511)", size) for n, size in sources], 2):
+        differ = f"({a}!={b})" if size_a == size_b else f"(({a}!={b})|({a}<128))"
+        out.append(f"{scalar(a)}*{scalar(b)}*{differ}==0")
+    return out
+
+
 def alu(form, rng):
     """The scalar and vector ALU encodings and their literal forms: a group
     per operand the form names; in VOP3, each source with its negation,
@@ -1204,20 +1223,8 @@ def alu(form, rng):
                     fixed_mods.append(f"{m}.{k}")
             if opsel:
                 groups.append(Group(f"h{k}", [(f"OP_SEL.{k}", 0)], [0, 1], kind="imm", hidden=True))
-    # The constant bus: at most two scalar values (a register read twice is
-    # one; the literal is one), which llvm-mc keeps to.
-    scalars = [g.name for g in groups if g.name in ("src0", "src1", "src2")]
-    # (One, in the 64-bit shifts.)
-    bus = 1 if re.fullmatch(r"V_(LSHLREV|LSHRREV|ASHRREV)_[BI]64", form.name) else 2
-    if len(scalars) + bool(lits) > bus:
-        terms = []
-        for k, n in enumerate(scalars):
-            t = f"(({n}&511)<128)"
-            for m in scalars[:k]:
-                t += f"*(({n}&511)!=({m}&511))"
-            terms.append(t)
-        expr = "+".join(terms) + f"+{int(bool(lits))}<={bus}"
-        guards.append((expr, expr))
+    sizes = {o.field: o.size for o in form.operands}
+    guards += [(g, g) for g in bus_guards([(g.name, sizes[g.name.upper()]) for g in groups if g.name in ("src0", "src1", "src2")])]
     # DPP's controls; source 0 is 250 for DPP16 and 233 for DPP8 (234 with
     # fetch-inactive).
     dpp8 = []

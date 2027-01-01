@@ -800,6 +800,11 @@ can be run again:
   operands come from and its results go in `"in"` and `"out"`. 641 of the
   3,247 entries have one.
 
+A vector instruction reads one scalar value here (the constant bus), where
+RDNA's reads two: a guard for each two of its sources says so. A register read
+twice is one value, but `s2` and `s[2:3]` are two. `tests/gfx950.rs` assembles
+every entry's sample lines and compares them with llvm-mc 20's bytes.
+
 `epitome-emu` generates an emulator from those
 ([its design](../../crates/emu/DESIGN.md)). Like the other GPUs it is a partial
 machine, and every entry is `"asmonly"`.

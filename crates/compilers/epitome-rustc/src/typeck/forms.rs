@@ -637,9 +637,17 @@ impl<'s> Walk<'_, 's> {
     fn pattern_fields(&mut self, n: NodeId) {
         let ast = self.ast;
         let Some(t) = self.res.types[self.k as usize][self.f as usize][n.0 as usize] else { return };
-        let TyKind::Adt(d, _) = self.tcx.kind(t) else { return };
-        let Some(adt) = self.tcx.adts.get(&d) else { return };
         let kids = ast.children(n);
+        let d = match self.tcx.kind(t) {
+            TyKind::Adt(d, _) => d,
+            // (What was matched is in error: the pattern still names its struct.)
+            _ if self.tcx.has_error(t) => match kids.first().and_then(|&p| self.r.res_of(self.k as usize, self.f as usize, p)) {
+                Some(&Res::Def(s)) if self.r.defs[s.0 as usize].kind == DefKind::Struct => s,
+                _ => return,
+            },
+            _ => return,
+        };
+        let Some(adt) = self.tcx.adts.get(&d) else { return };
         if kids.iter().any(|&c| ast.kind(c) == Kind::RestPat) || adt.kind == AdtKind::Union {
             return;
         }

@@ -850,11 +850,13 @@ fn alias_opaque_bounds(tcx: &TyCtxt, env: &Env, out: &mut Vec<Bound>) {
         let Some(value) = tcx.type_of(d) else { continue };
         let mut aliased = Vec::new();
         alias_uses(tcx, env, value, &mut aliased);
-        if !aliased.iter().any(|(a, _)| *a == d) {
-            continue;
-        }
         let (k, f, node) = env.at_of(d);
         let ast = env.ast(k, f);
+        // (`#[rustc_dump_layout]` asks for the layout of the alias, so the alias must be well formed.)
+        let dumped = kids(ast, node, |k| k == Kind::Attribute).iter().any(|&a| ast.text(a).contains("rustc_dump_layout"));
+        if !dumped && !aliased.iter().any(|(a, _)| *a == d) {
+            continue;
+        }
         let Some(n) = kids(ast, node, is_type).first().copied() else { continue };
         let mut types = Vec::new();
         named(tcx, value, &mut types);
@@ -998,7 +1000,7 @@ pub(super) fn check_items<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index
     let allowed: Vec<bool> = (0..env.crates.len() as u32).map(|k| unsized_locals_allowed(env, k)).collect();
     for (i, def) in env.r.defs.iter().enumerate() {
         let d = DefId(i as u32);
-        if def.parent.is_none() || !matches!(def.kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Static | DefKind::ForeignStatic | DefKind::Const | DefKind::Fn | DefKind::AssocFn | DefKind::AssocType) {
+        if def.parent.is_none() || !matches!(def.kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Static | DefKind::ForeignStatic | DefKind::Const | DefKind::Fn | DefKind::ForeignFn | DefKind::AssocFn | DefKind::AssocType) {
             continue;
         }
         let (k, f, node) = env.at_of(d);

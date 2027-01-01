@@ -50,7 +50,9 @@ pub(super) fn collect<'s>(session: &Session, crates: &[ParsedCrate<'s>]) -> Reso
         def_site: Vec::new(),
         macro_bodies: Vec::new(),
         dup_names: Default::default(),
+        plain_globs: Default::default(),
         opaque_bodies: Vec::new(),
+        nested_bodies: Vec::new(),
         macro_externs: Vec::new(),
         crate_namespaces: Vec::new(),
         builtin_texts,
@@ -148,6 +150,11 @@ pub(super) fn collect<'s>(session: &Session, crates: &[ParsedCrate<'s>]) -> Reso
     r.def_site.sort_by_key(|x| x.0);
     r.macro_bodies.sort();
     r.opaque_bodies.sort();
+    // A macro an expansion defined has its own body where the text of a written macro's body holds it.
+    let written_bodies = r.macro_bodies.clone();
+    r.nested_bodies.sort();
+    r.nested_bodies.dedup();
+    r.nested_bodies.retain(|&(s, e)| written_bodies.iter().any(|&(a, b)| a <= s && e <= b && (a, b) != (s, e)));
     r
 }
 
@@ -166,6 +173,7 @@ impl<'s> Resolver<'s> {
             block,
             fn_name: None,
             names: FastMap::default(),
+            alt: FastMap::default(),
             globs: Vec::new(),
             anon_traits: Vec::new(),
         });
@@ -212,6 +220,7 @@ impl<'s> Resolver<'s> {
         } else {
             if names.contains_key(&(name, ns)) {
                 self.dup_names.insert((m, name, ns));
+                module.alt.entry((name, ns)).or_insert((name, Binding { res: res.clone(), vis }));
             }
             names.entry((name, ns)).or_insert(Binding { res, vis });
         }
@@ -519,6 +528,15 @@ impl<'c, 'r, 's> Collector<'c, 'r, 's> {
                             if opaque {
                                 self.r.opaque_bodies.push((start, end));
                             }
+                        }
+                    }
+                }
+                if !written && !transparent && let Some(&tt) = self.ast.children(item).iter().rev().find(|&&c| self.ast.kind(c) == Kind::TokenTree) {
+                    let toks = self.ast.tokens_of(tt);
+                    if let (Some(a), Some(b)) = (toks.first(), toks.last()) {
+                        let (start, end) = (a.0.as_ptr() as usize, b.0.as_ptr() as usize + b.0.len());
+                        if end > start {
+                            self.r.nested_bodies.push((start, end));
                         }
                     }
                 }

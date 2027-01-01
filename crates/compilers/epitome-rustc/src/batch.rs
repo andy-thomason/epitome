@@ -886,6 +886,8 @@ pub fn check<'s>(session: &'s Session, library: &Path, tests: &[&Test], want: Wa
             v.extend(session.main_diagnostics(&crates, &r, &only));
             v.extend(session.early_diagnostics(&crates, &only));
             crate::typeck::quiet_ambiguity(&session, &crates, &only, &mut v);
+            // (`-Zno-analysis` stops before `main` is looked for.)
+            v.retain(|d| d.code != crate::error::Code::E0601 || !std::fs::read_to_string(&d.file).is_ok_and(|t| t.contains("-Zno-analysis")));
             // (A binding that may not be one says nothing of coverage.)
             let shadowing: std::collections::HashSet<_> = v.iter().filter(|d| d.code == crate::error::Code::E0530).map(|d| (d.file.clone(), d.line)).collect();
             v.retain(|d| d.code != crate::error::Code::E0005 || !shadowing.contains(&(d.file.clone(), d.line)));

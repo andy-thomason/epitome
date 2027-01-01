@@ -794,7 +794,7 @@ impl Walk<'_, '_> {
         while let Some(&c) = ast.children(leaf).first() {
             leaf = c;
         }
-        if !ast.is_original(leaf) {
+        if !ast.is_original(leaf) && !crate::borrowck::passed_in_token(ast, ast.node(leaf).first as usize) {
             need.clear();
         }
         // Library items. (What a macro was passed is the caller's; its own

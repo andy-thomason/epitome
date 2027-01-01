@@ -200,6 +200,7 @@ impl Run<'_> {
             let mem = &self.mems[blocks[allocs.len()]];
             let mut ptrs = Vec::new();
             for (&off, &(b, add)) in &mem.ptrs {
+                let add = if add & FROZEN != 0 && add > 0 { add & !FROZEN } else { add };
                 let to = match b {
                     Base::Global(g) if g == self.target => Ref::Alloc(0),
                     Base::Global(g) => match portable {
@@ -1195,7 +1196,7 @@ impl<'m> Run<'m> {
                         Some(V::Ptr(Some(Base::Mem(i)), 0))
                     }
                     Op::Load { ptr, atomic: None, align, .. } => {
-                        let p = val(self, &locals, *ptr)?;
+                        let p = un(val(self, &locals, *ptr)?);
                         if let Some(why) = self.forbidden_static(p, false).or_else(|| self.dangling(p)).or_else(|| self.out_of_bounds(p, rty?)).or_else(|| self.misaligned(p, align.map_or(1, |a| a.bytes()))) {
                             self.panic = Some(why);
                             return None;
@@ -1212,6 +1213,10 @@ impl<'m> Run<'m> {
                     }
                     Op::Store { value, ptr, atomic: None, align, .. } => {
                         let p = val(self, &locals, *ptr)?;
+                        if tagged(p) {
+                            self.panic = Some("writing through a pointer derived from a shared reference: the memory is immutable".to_string());
+                            return None;
+                        }
                         if let Some(why) = self.forbidden_static(p, true).or_else(|| self.dangling(p)).or_else(|| self.misaligned(p, align.map_or(1, |a| a.bytes()))) {
                             self.panic = Some(why);
                             return None;
@@ -1284,6 +1289,7 @@ impl<'m> Run<'m> {
                             Value::Const(c) => self.m.consts.get(c).ty,
                             Value::Metadata(_) => return None,
                         };
+                        let (a, b) = (un(a), un(b));
                         let r = match (a, b) {
                             (V::Int(a), V::Int(b)) => {
                                 let bits = self.bits(t)?;
@@ -1363,6 +1369,8 @@ impl<'m> Run<'m> {
                     }
                     Op::Cast { op, value, .. } => {
                         let v = val(self, &locals, *value)?;
+                        // (A shared borrow's mark is kept by what only passes it on.)
+                        let v = if matches!(op, CastOp::BitCast | CastOp::AddrSpaceCast) { v } else { un(v) };
                         let from = match *value {
                             Value::Local(l) => f.locals[l.index()].ty,
                             Value::Const(c) => self.m.consts.get(c).ty,
@@ -1402,7 +1410,20 @@ impl<'m> Run<'m> {
                         let Value::Const(c) = call.callee else { return None };
                         let ConstKind::Global(g) = self.m.consts.get(c).kind else { return None };
                         let name = self.m.global(g).name.clone().unwrap_or_default();
-                        let args: Vec<V> = call.args.iter().map(|a| val(self, &locals, a.value)).collect::<Option<_>>()?;
+                        let user_args: Vec<V> = call.args.iter().map(|a| val(self, &locals, a.value)).collect::<Option<_>>()?;
+                        if name == FREEZE {
+                            let V::Ptr(b, off) = *user_args.first()? else { return None };
+                            let v = if off >= 0 && off < FROZEN { V::Ptr(b, off | FROZEN) } else { V::Ptr(b, off) };
+                            if let (Some(r), true) = (inst.result, true) {
+                                locals[r.index()] = Some(v);
+                            }
+                            continue;
+                        }
+                        if (name.starts_with("llvm.memcpy") || name.starts_with("llvm.memmove") || name.starts_with("llvm.memset")) && user_args.first().is_some_and(|&p| tagged(p)) {
+                            self.panic = Some("writing through a pointer derived from a shared reference: the memory is immutable".to_string());
+                            return None;
+                        }
+                        let args: Vec<V> = user_args.iter().map(|&a| un(a)).collect();
                         if let Some(op) = name.strip_prefix(super::body::OVERFLOW) {
                             let (V::Int(a), V::Int(b)) = (*args.first()?, *args.get(1)?) else { return None };
                             let t = match call.args[0].value {
@@ -1533,7 +1554,7 @@ impl<'m> Run<'m> {
                             let t = self.type_of(f, call.args.first()?.value)?;
                             Some(self.intrinsic(&name, t, rty?, &args)?)
                         } else {
-                            self.call(g, args)?
+                            self.call(g, user_args)?
                         }
                     }
                     _ => return None,
@@ -1555,6 +1576,22 @@ impl<'m> Run<'m> {
 /// What `intrinsics::unreachable` calls, for the evaluator to see.
 pub(crate) const UNREACHABLE: &str = "epitome.const.unreachable";
 /// What `va_arg`, `va_end` and `va_copy` call in a constant, for the evaluator to see.
+/// What a shared borrow of something with no interior mutability calls in a constant: the pointer it
+/// gives is marked (by a bit of its offset, which every use strips) as not to be written through.
+pub(crate) const FREEZE: &str = "epitome.const.freeze";
+const FROZEN: i64 = 1 << 40;
+
+/// `p` without the mark of a shared borrow.
+fn un(p: V) -> V {
+    match p {
+        V::Ptr(b, off) if off & FROZEN != 0 && off > 0 => V::Ptr(b, off & !FROZEN),
+        p => p,
+    }
+}
+
+fn tagged(p: V) -> bool {
+    matches!(p, V::Ptr(Some(_), off) if off & FROZEN != 0 && off > 0)
+}
 pub(crate) const VA_ARG: &str = "epitome.const.va_arg";
 pub(crate) const VA_END: &str = "epitome.const.va_end";
 pub(crate) const VA_COPY: &str = "epitome.const.va_copy";

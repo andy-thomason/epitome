@@ -17,6 +17,7 @@ pub fn wanted(args: &[String]) -> bool {
 
 pub fn main(args: Vec<String>) -> ExitCode {
     let (mut typeck, mut borrowck, mut verbose, mut expect, mut check_pass) = (false, false, false, false, false);
+    let mut check_pass_typeck = false;
     // (rustc's tests are 2015 unless they say otherwise.)
     let mut edition = Edition::E2015;
     let mut jobs: Option<usize> = None;
@@ -30,6 +31,8 @@ pub fn main(args: Vec<String>) -> ExitCode {
             "--typeck" => typeck = true,
             "--borrowck" => borrowck = true,
             "--check-pass" => check_pass = true,
+            // The check-pass tests, for what type checking reports (`Want::PassTypeck`).
+            "--check-pass-typeck" => check_pass_typeck = true,
             "--verbose" | "-v" => verbose = true,
             "--expect" => expect = true,
             "--edition" => edition = it.next().and_then(|e| Edition::parse(&e)).unwrap_or(edition),
@@ -47,7 +50,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
             _ => inputs.push(a),
         }
     }
-    let want = if check_pass { Want::Pass } else if borrowck && !typeck { Want::Borrowck } else { Want::Typeck };
+    let want = if check_pass_typeck { Want::PassTypeck } else if check_pass { Want::Pass } else if borrowck && !typeck { Want::Borrowck } else { Want::Typeck };
     let o = BatchOptions { want, borrowck: borrowck && typeck, edition, expect, verbose };
     let library = std::env::var_os("EPITOME_RUST_LIBRARY")
         .map(PathBuf::from)
@@ -94,7 +97,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
         specs.extend(text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(str::to_string));
     }
     if specs.is_empty() {
-        eprintln!("usage: epitome-rustc --batch LIST|FILE.rs... [--std] [--typeck|--borrowck] [--edition N] [--expect] [--verbose] [--jobs N]");
+        eprintln!("usage: epitome-rustc --batch LIST|FILE.rs... [--std] [--typeck|--borrowck|--check-pass|--check-pass-typeck] [--edition N] [--expect] [--verbose] [--jobs N]");
         return ExitCode::FAILURE;
     }
     let jobs = jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get() / 4)).max(1);
@@ -126,7 +129,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
 /// The flags a child gets.
 fn child_flags(o: &BatchOptions, want: Want) -> Vec<String> {
     let mut f = Vec::new();
-    f.push(match want { Want::Pass => "--check-pass", Want::Borrowck => "--borrowck", _ => "--typeck" }.into());
+    f.push(match want { Want::Pass => "--check-pass", Want::PassTypeck => "--check-pass-typeck", Want::Borrowck => "--borrowck", _ => "--typeck" }.into());
     if o.borrowck {
         f.push("--borrowck".into());
     }

@@ -71,6 +71,9 @@ pub enum Want {
     /// Tests with `#[rustc_dump_variances]`: the variances printed are
     /// rustc's.
     Variance,
+    /// `check-pass` tests again (the same selection as `Pass`), but for what
+    /// type checking reports (the diagnostics of `Typeck`): none may be.
+    PassTypeck,
 }
 
 impl Want {
@@ -79,6 +82,7 @@ impl Want {
             Ok("borrowck") => Want::Borrowck,
             Ok("variance") => Want::Variance,
             Ok("typeck") => Want::Typeck,
+            Ok("check-pass-typeck") => Want::PassTypeck,
             _ => Want::Pass,
         }
     }
@@ -88,7 +92,7 @@ impl Want {
         match self {
             Want::Borrowck => crate::borrowck::CODES,
             Want::Typeck => crate::typeck::CODES,
-            Want::Pass | Want::Variance => &[],
+            Want::Pass | Want::Variance | Want::PassTypeck => &[],
         }
     }
 
@@ -98,6 +102,7 @@ impl Want {
             Want::Borrowck => "borrowck",
             Want::Variance => "variance",
             Want::Typeck => "typeck",
+            Want::PassTypeck => "check-pass-typeck",
         }
     }
 }
@@ -287,7 +292,7 @@ pub fn select(ui: &Path, path: &Path, want: Want, all_modes: bool, edition: Edit
 pub fn select_one(path: &Path, name: String, directives: &[(&str, &str)], rev: Option<&str>, want: Want, all_modes: bool, default_edition: Edition, build: PmBuilder) -> Option<(String, Selected)> {
     let mode = directives.iter().rev().find(|d| MODES.contains(&d.0)).map(|d| d.0);
     if !all_modes { match want {
-        Want::Pass => {
+        Want::Pass | Want::PassTypeck => {
             if mode != Some("check-pass") {
                 return None;
             }
@@ -885,7 +890,7 @@ pub fn check<'s>(session: &'s Session, library: &Path, tests: &[&Test], want: Wa
     let only: Vec<u32> = (first as u32..crates.len() as u32).collect();
     let diagnostics = match want {
         Want::Variance => Vec::new(),
-        Want::Typeck => {
+        Want::Typeck | Want::PassTypeck => {
             let mut v = session.with_name_diagnostics(session.typeck_diagnostics(&crates, &res, &only), &crates, &r, &only);
             v.extend(session.pattern_diagnostics(&crates, &r, &tcx, &res, &only));
             v.extend(session.unsafety_diagnostics(&crates, &r, &tcx, &res, &only));
@@ -1030,7 +1035,7 @@ pub fn run_files(library: &Path, specs: &[String], o: &BatchOptions) -> Vec<Stri
             let t = &tests[ti];
             let k = c.first + j;
             // (A check-pass test whose flags stop rustc early, `-Zunpretty=expanded`, is not checked further.)
-            let reached = o.want != Want::Pass || Stage::of(&t.cfg) == Stage::Check;
+            let reached = !matches!(o.want, Want::Pass | Want::PassTypeck) || Stage::of(&t.cfg) == Stage::Check;
             let mut found: Vec<(String, usize)> = diags.iter().filter(|d| reached && d.krate as usize == k).map(|d| (d.code.to_string(), d.line)).collect();
             found.sort();
             let mut notes: Vec<String> = Vec::new();

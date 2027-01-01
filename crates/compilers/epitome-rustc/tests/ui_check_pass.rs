@@ -193,7 +193,7 @@ fn run(library: &Path, tests: &[&Test], want: Want) -> Vec<Option<String>> {
         let c = &crates[k];
         // (Of a test of type errors, errors with a code found before type
         // checking are among what is compared.)
-        let compared = |e: &epitome_rustc::source::Error| want == Want::Typeck && k >= first && e.kind.code().is_some();
+        let compared = |e: &epitome_rustc::source::Error| matches!(want, Want::Typeck | Want::PassTypeck) && k >= first && e.kind.code().is_some();
         if let Some(e) = c.errors.iter().find(|e| !compared(e)) {
             // `file:line:col: error: message`: the message, then where.
             let line = e.render_in(&session.sources).lines().next().unwrap_or("").to_string();
@@ -210,7 +210,7 @@ fn run(library: &Path, tests: &[&Test], want: Want) -> Vec<Option<String>> {
         }
         // (Of a test of type errors, names that do not resolve are among
         // what is compared.)
-        let names_reported = want == Want::Typeck && k >= first;
+        let names_reported = matches!(want, Want::Typeck | Want::PassTypeck) && k >= first;
         if !names_reported && let Some(i) = r.failed_import_lines_of(k as u32).first() {
             return Some(format!("import not resolved: {i}"));
         }
@@ -237,8 +237,22 @@ fn run(library: &Path, tests: &[&Test], want: Want) -> Vec<Option<String>> {
                 Want::Borrowck => Stage::Check,
                 // What type checking finds is compared below.
                 Want::Variance | Want::Typeck => Stage::Resolve,
-                Want::Pass => Stage::of(&t.cfg),
+                Want::Pass | Want::PassTypeck => Stage::of(&t.cfg),
             };
+            // A program rustc accepts: type checking reports nothing (whatever else fails is
+            // the business of `check_pass_tests_are_accepted`).
+            if want == Want::PassTypeck {
+                if stage != Stage::Check {
+                    return None;
+                }
+                let mut found: Vec<(String, usize)> =
+                    diagnostics.iter().filter(|d| d.krate as usize == first + i).map(|d| (d.code.to_string(), d.line)).collect();
+                found.sort();
+                if found.is_empty() {
+                    return None;
+                }
+                return Some(format!("unexpected {}", found.iter().map(|(c, l)| format!("{c}@{l}")).collect::<Vec<_>>().join(" ")));
+            }
             for a in &t.aux {
                 if let Some(why) = verdict(aux_index[a.name.as_str()], Stage::Check) {
                     return Some(format!("auxiliary crate `{}`: {why}", a.name));
@@ -566,6 +580,17 @@ fn typeck_expected_errors_are_found() {
     drive(Want::Typeck);
 }
 
+/// Valid programs stay valid for type checking: every `check-pass` test
+/// (the tests of `check_pass_tests_are_accepted`) gets no error from
+/// `Session::typeck_diagnostics` and the checks beside it. What it reports
+/// now (false positives) is listed in `tests/ui_typeck_pass_todo.txt`; the
+/// list may only shrink: `EPITOME_UI_BLESS=1` takes off what is fixed and
+/// rewords lines, but refuses a test that was not on it.
+#[test]
+fn check_pass_programs_typeck_clean() {
+    drive(Want::PassTypeck);
+}
+
 fn drive(want: Want) {
     let Some(rust) = std::env::var_os("EPITOME_RUST").map(PathBuf::from) else {
         eprintln!("EPITOME_RUST not set: skipped");
@@ -578,6 +603,7 @@ fn drive(want: Want) {
         Want::Borrowck => "tests/ui_borrowck_todo.txt",
         Want::Variance => "tests/ui_variance_todo.txt",
         Want::Typeck => "tests/ui_typeck_todo.txt",
+        Want::PassTypeck => "tests/ui_typeck_pass_todo.txt",
     };
     let list_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(list_name);
     let list = std::fs::read_to_string(&list_path).unwrap_or_default();
@@ -636,7 +662,10 @@ fn drive(want: Want) {
                 Selected::Ignored => ignored += 1,
                 Selected::LeftOut(why) => {
                     *left_out.entry(why).or_default() += 1;
-                    todo.insert(name, format!("left out: {why}"));
+                    // (The tests `check_pass_tests_are_accepted` leaves out are not listed twice.)
+                    if want != Want::PassTypeck {
+                        todo.insert(name, format!("left out: {why}"));
+                    }
                 }
             }
         }
@@ -691,6 +720,12 @@ fn drive(want: Want) {
 
     if bless {
         assert!(filter.is_empty(), "EPITOME_UI_BLESS writes the whole list: unset EPITOME_UI_FILTER");
+        if want == Want::PassTypeck && !list.is_empty() {
+            // Only removing or rewording: a new false positive is a regression to fix.
+            let was: std::collections::HashSet<&str> = list.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split_once(": ")).map(|x| x.0).collect();
+            let new: Vec<String> = todo.iter().filter(|(p, _)| !was.contains(p.as_str())).map(|(p, why)| format!("  {p}: {why}")).collect();
+            assert!(new.is_empty(), "{} valid programs now get errors from type checking (fix them; bless does not add):\n{}", new.len(), new.join("\n"));
+        }
         let mut out = format!(
             "# rust-lang/rust {head}\n\
              # The {} UI tests that do not pass yet, and why (tests/ui_check_pass.rs).\n",

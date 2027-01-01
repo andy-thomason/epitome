@@ -556,7 +556,59 @@ pub trait InferDelegate {
 `typeck/infer.rs` implements it over the existing variable tables; a
 `FakeInfer` in `solve/tests` implements it for unit tests.
 
-## 12. Sources
+## 12. Names checked against the guide
+
+Read after the first draft: `/solve/proof-trees.html`, `/typing-parameter-envs.html`,
+`/solve/sharing-crates-with-rust-analyzer.html`, `/traits/separate-projection-bounds.html`,
+`/effects.html`. Where the design's names differ from the guide's, this section says which is which.
+
+| Design name | Guide | Status |
+|---|---|---|
+| `Goal`, `PredKind`, `Candidate`, `CandidateSource`, `CanonicalResponse`, `EvalCtxt`, `SearchGraph`, `ExternalConstraints`, probe, `flounder`, `add_goal` | yes (solve/*) | from the guide |
+| `ObligationCtxt` | named in typing-parameter-envs, normalization and the rust-analyzer page; API not specified | name from the guide, methods from memory |
+| `TypingMode` | typing-parameter-envs: tracks the compiler phase, coherence's stronger requirements; variants not named on the page | name yes; our variants `Coherence/Analysis/PostAnalysis` are from memory and opaque-types prose |
+| `ProofTree`, `ProofTreeBuilder`, visitor | proof-trees: `ProofTreeVisitor`, `ProofTreeBuilder`, `CanonicalState` | use the guide's names: rename ours `ProofTreeBuilder` + `ProofTreeVisitor` |
+| `InferDelegate` | guide: `InferCtxtLike` (inference) + `SolverDelegate` (solver-dependent behaviour) | ours merges the two; keep one trait until the split is needed |
+| `Interner` | guide: the central trait holding every implementation-specific type and query | we do not abstract over an interner: `TyCtxt` is concrete (see below) |
+| `Goal.env`/`EnvId` | guide: `ParamEnv`, `TypingEnv` (= env + typing mode) | rename `EnvId` -> `ParamEnv` (interned) and add `TypingEnv` |
+| `Pred::Trait` and `Pred::Projection` kept separate | guide: separate-projection-bounds explains why | confirmed: keep them separate |
+| const-trait goals | guide: `HostEffectPredicate { trait_ref, constness: Maybe | Const }`, `const_conditions`, `explicit_implied_const_bounds` | add `PredKind::HostEffect`, not an ad hoc `[const]` rule |
+| `SolverPolicy`, `AliasState`, `Solution`, `PredId`, `OpaqueStorage`, `StackEntry`, `CacheEntry` | not in the guide | ours |
+
+### What the new pages change in the design
+
+1. **Proof trees are recorded with canonicalized state.** Data using inference
+   variables or placeholders is canonicalized together with the list of all
+   unconstrained variables created during the computation, so a tree can later be
+   instantiated in the parent context. Our `Node` must store a `CanonicalState`
+   (goal, result, variable list), not raw types. Debugging the solver itself uses
+   `tracing`, not proof trees (the guide says it tried and the requirements differ).
+2. **The `ParamEnv` is elaborated but, for the next-solver mode, not normalized.**
+   Supertraits are elaborated explicitly and deduplicated (`util::elaborate`). The
+   old solver additionally requires a fully normalized env (a bootstrapping
+   problem); the next solver does not. This is a `SolverPolicy` switch
+   (`normalize_param_env`), not a separate data structure.
+3. **The typing mode belongs to the whole inference context; the `ParamEnv` is
+   per goal.** Our `EvalCtxt` holds `typing_mode`; `Goal` holds the env.
+4. **`ObligationCtxt` and `FnCtxt` already exist as separate notions in rustc**,
+   the former carrying only a typing mode with per-goal envs. Our design matches.
+5. **Const traits are a predicate kind** (`HostEffectPredicate`) with conditions
+   proven at the call site (`enforce_context_effects`), at impl WF, at method/type
+   entailment, and in MIR const checking. Our `solve/builtin/const_traits.rs`
+   should implement `HostEffect` goals and the three proof routes (assumed bound,
+   `const` impl plus the trait's implied const bounds, builtin const impls such as
+   `Fn` for fn items and `Destruct`).
+6. **Sharing the solver with another embedding** is done by making the solver
+   generic over `Interner` + inherent forward traits + `InferCtxtLike` +
+   `SolverDelegate`, plus derive macros for fold/visit. We do not need a second
+   embedder, so we deliberately keep the solver concrete over `TyCtxt` and
+   isolate only inference behind `InferDelegate` (enough for unit tests). Revisit
+   if we ever want to reuse the solver from another tool.
+7. **Where `search_graph` is concerned** the guide separates `Cx`/`Delegate` so the
+   graph can be fuzzed independently of the solver: we do the same in `graph.rs`
+   (a trait over the goal and result types) and add a fuzz test in `tests/`.
+
+## 13. Sources
 
 Rust compiler developer guide (rustc-dev-guide.rust-lang.org), read for this
 document:

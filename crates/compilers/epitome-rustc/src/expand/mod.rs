@@ -183,6 +183,7 @@ impl Session {
         let mut emitted_errors: Vec<(usize, Error<'s>)> = Vec::new();
         let procs = self.list_proc_macros(crates);
         let mut defs_of_files = FileDefs::default();
+        let mut strict = false;
         for round in 0..MAX_ROUNDS {
             stats.rounds = round + 1;
             let (mut macros, def_errors) = self.collect_macros(crates, &crate_index, &crate_path, &mut defs_of_files);
@@ -193,6 +194,7 @@ impl Session {
                     crates[k].errors.extend(errors);
                 }
             }
+            let deferred = std::sync::atomic::AtomicBool::new(false);
             let results: Mutex<Vec<(usize, FileResult<'s>)>> = Mutex::new(Vec::new());
             let resolver = crate::resolve::module_tree(self, crates);
             let lookups = Lookups::default();
@@ -239,6 +241,8 @@ impl Session {
                     edition: editions[k],
                     editions: &editions,
                     features: &features,
+                    deferred: &deferred,
+                    strict,
                     result: FileResult::default(),
                 };
                 x.expand_file(file);
@@ -273,9 +277,15 @@ impl Session {
             // The same number again and again: calls whose expansions
             // bring the same calls back, which more rounds will not end.
             let stuck = stats.per_round.len() > 12 && stats.per_round.iter().rev().take(8).all(|&n| n == expanded);
+            if expanded == 0 && loaded == 0 && !strict && deferred.load(std::sync::atomic::Ordering::Relaxed) {
+                // Nothing left but names waiting for an expansion that is not to come.
+                strict = true;
+                continue;
+            }
             if expanded == 0 && loaded == 0 || stuck && loaded == 0 {
                 break;
             }
+            strict = false;
             // Calls left over are counted again next round; keep only the
             // last round's.
             stats.builtins_left = 0;
@@ -628,6 +638,10 @@ struct Expander<'x, 's> {
     editions: &'x [Edition],
     /// Every crate's enabled features (`None`: the library's own).
     features: &'x [Option<Vec<String>>],
+    /// A macro 2.0's own name is waited for (the round after its expansion defines it): set when one was.
+    deferred: &'x std::sync::atomic::AtomicBool,
+    /// No round is left to wait for.
+    strict: bool,
     result: FileResult<'s>,
 }
 
@@ -1633,13 +1647,27 @@ impl<'x, 's> Expander<'x, 's> {
         // (A name a proc macro wrote with `Span::def_site()` is not seen
         // from the call's block: it resolves from the crate root.)
         let call_site = if def_site_name { self.resolver.roots[self.krate] } else { call_site };
+        let mut first = None;
+        let ctx = if segs.len() == 1 { self.resolver.ctx_of(segs[0]) } else { 0 };
         for here in def_site.into_iter().chain([call_site]) {
             if let Some(d) = self.resolve_in(here, segs, root) {
                 let def = &self.resolver.defs[d.0 as usize];
                 if let Some(&i) = m.by_node.get(&(def.krate as usize, def.file, def.node)) {
-                    return Some(i);
+                    // A name a macro 2.0's body writes finds first what an expansion
+                    // of that body defined by it, where it is called.
+                    if ctx == 0 || self.resolver.ctx_of(m.defs[i].name) == ctx {
+                        return Some(i);
+                    }
+                    first.get_or_insert(i);
                 }
             }
+        }
+        if let Some(i) = first {
+            if !self.strict && !self.mods.is_empty() && def_site.is_some() {
+                self.deferred.store(true, std::sync::atomic::Ordering::Relaxed);
+                return None;
+            }
+            return Some(i);
         }
         // Proc macros of crates outside the session (`hello::echo!`, or
         // `echo!` after `use hello::echo`) are found by name.

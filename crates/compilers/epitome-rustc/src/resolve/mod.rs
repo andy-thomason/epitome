@@ -137,6 +137,9 @@ pub struct Module<'s> {
     /// For a block of a `fn`'s body: that `fn`'s name (what paths of items in it say).
     pub fn_name: Option<&'s str>,
     pub names: FastMap<(&'s str, Ns), Binding>,
+    /// A second binding of a name, by the token that defines it, for where a macro 2.0's
+    /// own name and the call's of the same spelling are both there.
+    pub alt: FastMap<(&'s str, Ns), (&'s str, Binding)>,
     /// Glob imports: the module, and the visibility the import gives.
     pub globs: Vec<(ModId, Vis)>,
     /// Traits imported as `_` (`use Trait as _`): in scope, with no name.
@@ -206,6 +209,8 @@ pub struct Resolver<'s> {
     pub module_of: FastMap<(u32, u32, NodeId), ModId>,
     /// Paths that name something their module cannot see: `res` has what
     /// they name (as rustc keeps it after E0603), but they are errors.
+    /// The text proc macros made (start, end).
+    pub proc_output: Vec<(usize, usize)>,
     pub private_paths: crate::hash::FastSet<(u32, u32, NodeId)>,
     pub imports: Vec<Import<'s>>,
     /// Imports that never resolved.
@@ -229,11 +234,16 @@ pub struct Resolver<'s> {
     pub macro_bodies: Vec<(usize, usize)>,
     /// Names defined twice in a module, as an opaque macro's item and a
     /// call's of the same name are: they cannot be told apart by name.
+    /// Glob imports written outside any macro: they bring in no name an opaque macro 2.0 defined.
+    pub plain_globs: crate::hash::FastSet<(ModId, ModId)>,
     pub dup_names: crate::hash::FastSet<(ModId, &'s str, Ns)>,
     /// The bodies of opaque macros 2.0 (`macro m`, not marked transparent
     /// or semi-opaque), sorted: their generic parameters are hygienic
     /// too, not just their locals.
     pub opaque_bodies: Vec<(usize, usize)>,
+    /// Bodies of macros an expansion of another macro's body defined (candidates, then kept
+    /// when inside one of `macro_bodies`): names they define are their own, for items.
+    pub nested_bodies: Vec<(usize, usize)>,
     /// `extern crate`s (crate, name bound, address of the `crate` token), to be told if written in a macro 2.0's body.
     pub macro_externs: Vec<(u32, String, usize)>,
     /// The text built-in macros and derives wrote, sorted
@@ -412,14 +422,19 @@ impl<'s> Resolver<'s> {
         thread_local!(static SEEN: std::cell::Cell<Vec<ModId>> = const { std::cell::Cell::new(Vec::new()) });
         let mut seen = SEEN.take();
         seen.clear();
-        let found = self.lookup_in(m, name, ns, from, &mut seen);
+        let found = self.lookup_in(m, name, ns, from, &mut seen, false);
         SEEN.set(seen);
         found
     }
 
-    fn lookup_in(&self, m: ModId, name: &str, ns: Ns, from: ModId, seen: &mut Vec<ModId>) -> Option<Res> {
+    fn lookup_in(&self, m: ModId, name: &str, ns: Ns, from: ModId, seen: &mut Vec<ModId>, plain: bool) -> Option<Res> {
         let module = &self.modules[m.0 as usize];
         if let Some((key, b)) = module.names.get_key_value(&(name, ns)) {
+            // Another of the same name, of the other kind (a macro 2.0's own, or the call's).
+            let (key, b) = match module.alt.get(&(name, ns)) {
+                Some((k2, b2)) if self.in_opaque_body(name) == self.in_opaque_body(k2) && self.in_opaque_body(name) != self.in_opaque_body(key.0) => (&(*k2, ns), b2),
+                _ => (key, b),
+            };
             // An item an opaque macro 2.0 defines, by a name written in its
             // body, is not seen by names written outside any macro (the
             // call's arguments, the code around it).
@@ -430,6 +445,18 @@ impl<'s> Resolver<'s> {
                 && !self.dup_names.contains(&(m, key.0, ns))
                 // (A module of the same name may be one of the call's own.)
                 && !matches!(&b.res, Res::Def(d) if self.defs[d.0 as usize].kind == DefKind::Mod)
+            {
+                return None;
+            }
+            // (Through a glob written outside any macro, not what an opaque macro 2.0 defined.)
+            if plain && ns != Ns::Macro && !self.opaque_bodies.is_empty() && self.in_opaque_body(key.0) && !matches!(&b.res, Res::Def(d) if self.defs[d.0 as usize].kind == DefKind::Mod) {
+                return None;
+            }
+            // An `extern crate` an opaque macro 2.0 writes is seen by no path.
+            if ns == Ns::Type
+                && !self.opaque_bodies.is_empty()
+                && self.in_opaque_body(key.0)
+                && matches!(&b.res, Res::Def(d) if self.defs[d.0 as usize].kind == DefKind::Mod && self.defs[d.0 as usize].module.is_some_and(|x| self.modules[x.0 as usize].parent.is_none() && !self.modules[x.0 as usize].block && self.modules[x.0 as usize].krate != module.krate))
             {
                 return None;
             }
@@ -447,7 +474,7 @@ impl<'s> Resolver<'s> {
             if !self.visible(vis, from) {
                 continue;
             }
-            if let Some(r) = self.lookup_in(g, name, ns, from, seen) {
+            if let Some(r) = self.lookup_in(g, name, ns, from, seen, plain || self.plain_globs.contains(&(m, g))) {
                 return Some(r);
             }
         }
@@ -488,6 +515,24 @@ impl<'s> Resolver<'s> {
             Some((j, (s, e))) if p >= s && p < e => j as u32 + 1,
             _ => 0,
         }
+    }
+
+    /// As `ctx_of`, but a macro defined by an expansion has a context of its own.
+    pub fn item_ctx_of(&self, t: &str) -> u32 {
+        let p = t.as_ptr() as usize;
+        let i = self.nested_bodies.partition_point(|r| r.0 <= p);
+        for j in (i.saturating_sub(8)..i).rev() {
+            if p < self.nested_bodies[j].1 {
+                return (1 << 22) + j as u32;
+            }
+        }
+        self.ctx_of(t)
+    }
+
+    /// Whether token `t` is text a proc macro made.
+    pub fn proc_output(&self, t: &str) -> bool {
+        let p = t.as_ptr() as usize;
+        self.proc_output.iter().any(|&(a, b)| a <= p && p < b)
     }
 
     /// The edition a path in crate `krate` is resolved in, `root` being its

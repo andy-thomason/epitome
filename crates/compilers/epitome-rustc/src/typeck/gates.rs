@@ -794,7 +794,7 @@ impl Walk<'_, '_> {
         while let Some(&c) = ast.children(leaf).first() {
             leaf = c;
         }
-        if !ast.is_original(leaf) {
+        if !ast.is_original(leaf) && !crate::borrowck::passed_in_token(ast, ast.node(leaf).first as usize) && !self.r.proc_output(ast.token(leaf).0) {
             need.clear();
         }
         // Library items. (What a macro was passed is the caller's; its own
@@ -802,7 +802,7 @@ impl Walk<'_, '_> {
         let written = ast.is_original(n)
             || match kind {
                 Kind::MethodCall => ast.child(n, Kind::Segment).is_some_and(|sg| crate::borrowck::passed_in_token(ast, ast.node(sg).first as usize)),
-                Kind::PathExpr | Kind::Path => crate::borrowck::passed_in_token(ast, ast.node(n).first as usize),
+                Kind::PathExpr | Kind::Path => crate::borrowck::passed_in_token(ast, ast.node(n).first as usize) || self.r.proc_output(ast.token(n).0),
                 _ => false,
             };
         if written {

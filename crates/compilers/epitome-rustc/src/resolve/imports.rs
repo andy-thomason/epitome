@@ -226,6 +226,9 @@ fn try_import_in(r: &mut Resolver, i: usize, look: ModId) -> Outcome {
                     None => globs.push((target, vis)),
                 }
             }
+            if target != home && path.first().is_some_and(|p| r.ctx_of(p) == 0) {
+                r.plain_globs.insert((home, target));
+            }
             Outcome::Done
         }
         ImportKind::Single(name) => {

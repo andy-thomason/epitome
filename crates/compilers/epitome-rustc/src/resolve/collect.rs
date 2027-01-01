@@ -38,6 +38,7 @@ pub(super) fn collect<'s>(session: &Session, crates: &[ParsedCrate<'s>]) -> Reso
         file_modules: Vec::new(),
         module_of: FastMap::default(),
         private_paths: Default::default(),
+        proc_output: session.proc_editions.lock().unwrap().iter().map(|x| (x.0, x.1)).collect(),
         imports: Vec::new(),
         
         no_prelude: Vec::new(),
@@ -49,7 +50,9 @@ pub(super) fn collect<'s>(session: &Session, crates: &[ParsedCrate<'s>]) -> Reso
         def_site: Vec::new(),
         macro_bodies: Vec::new(),
         dup_names: Default::default(),
+        plain_globs: Default::default(),
         opaque_bodies: Vec::new(),
+        nested_bodies: Vec::new(),
         macro_externs: Vec::new(),
         crate_namespaces: Vec::new(),
         builtin_texts,
@@ -147,6 +150,11 @@ pub(super) fn collect<'s>(session: &Session, crates: &[ParsedCrate<'s>]) -> Reso
     r.def_site.sort_by_key(|x| x.0);
     r.macro_bodies.sort();
     r.opaque_bodies.sort();
+    // A macro an expansion defined has its own body where the text of a written macro's body holds it.
+    let written_bodies = r.macro_bodies.clone();
+    r.nested_bodies.sort();
+    r.nested_bodies.dedup();
+    r.nested_bodies.retain(|&(s, e)| written_bodies.iter().any(|&(a, b)| a <= s && e <= b && (a, b) != (s, e)));
     r
 }
 
@@ -165,6 +173,7 @@ impl<'s> Resolver<'s> {
             block,
             fn_name: None,
             names: FastMap::default(),
+            alt: FastMap::default(),
             globs: Vec::new(),
             anon_traits: Vec::new(),
         });
@@ -211,6 +220,7 @@ impl<'s> Resolver<'s> {
         } else {
             if names.contains_key(&(name, ns)) {
                 self.dup_names.insert((m, name, ns));
+                module.alt.entry((name, ns)).or_insert((name, Binding { res: res.clone(), vis }));
             }
             names.entry((name, ns)).or_insert(Binding { res, vis });
         }
@@ -488,7 +498,17 @@ impl<'c, 'r, 's> Collector<'c, 'r, 's> {
                 // one a macro made is text of that macro's body, whose
                 // context it shares (and spans of copied tokens would not
                 // be one piece of text).
-                let written = self.ast.is_original(item);
+                let written = self.ast.is_original(item) || {
+                    // (Text a proc macro made, in one piece: its tokens follow each other.)
+                    let all = self.ast.tokens_of(item);
+                    !all.is_empty()
+                        && all.iter().all(|t| self.r.ctx_of(t.0) == 0 || self.r.ctx_of(t.0) >= super::PROC_CTX)
+                        && !self.ast.is_original(item) && self.r.proc_output(all[0].0)
+                        && all.windows(2).all(|w| {
+                            let (a, b) = (w[0].0.as_ptr() as usize + w[0].0.len(), w[1].0.as_ptr() as usize);
+                            b >= a && b - a < 64
+                        })
+                };
                 // `#[rustc_macro_transparency = "transparent"]`: its locals
                 // are the call site's.
                 let transparency = crate::session::attribute_value(self.ast, item, "rustc_macro_transparency");
@@ -508,6 +528,15 @@ impl<'c, 'r, 's> Collector<'c, 'r, 's> {
                             if opaque {
                                 self.r.opaque_bodies.push((start, end));
                             }
+                        }
+                    }
+                }
+                if !written && !transparent && let Some(&tt) = self.ast.children(item).iter().rev().find(|&&c| self.ast.kind(c) == Kind::TokenTree) {
+                    let toks = self.ast.tokens_of(tt);
+                    if let (Some(a), Some(b)) = (toks.first(), toks.last()) {
+                        let (start, end) = (a.0.as_ptr() as usize, b.0.as_ptr() as usize + b.0.len());
+                        if end > start {
+                            self.r.nested_bodies.push((start, end));
                         }
                     }
                 }

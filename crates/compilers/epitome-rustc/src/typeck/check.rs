@@ -1512,7 +1512,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
             let t = self.infer.resolve(t);
             // (`[str; _]`: the element is no matter what the length is.)
             if (self.tcx.has_infer(t) || self.tcx.has_error(t)) && matches!(self.tcx.kind(t), TyKind::Array(x, _) if !self.tcx.has_infer(x) && !self.tcx.has_error(x)) && super::wf::violations(self.tcx, &self.env, self.owner, t) > 0 {
-                self.err(n, ErrorKind::TraitNotImplemented);
+                // (Said beside the `_`: that hole does not hide the element's size.)
+                self.err(n, ErrorKind::TraitAlsoNotImplemented(1));
                 continue;
             }
             if self.tcx.has_infer(t) || self.tcx.has_error(t) {
@@ -1522,7 +1523,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
             if super::wf::violations(self.tcx, &self.env, self.owner, t) > 0
                 && (self.arg_written.contains(&n) || !super::wf::is_unsized(self.tcx, &self.env, self.owner, t, 0))
             {
-                self.err(n, ErrorKind::TraitNotImplemented);
+                // (An array's element is said beside a `_` of its length too.)
+                let hole = matches!(self.tcx.kind(t), TyKind::Array(..)) && self.ast.children(n).iter().any(|&c| self.ast.kind(c) == Kind::Underscore);
+                self.err(n, if hole { ErrorKind::TraitAlsoNotImplemented(1) } else { ErrorKind::TraitNotImplemented });
             }
             let mut asked = Vec::new();
             super::wf::projections(self.tcx, &self.env, t, &mut asked);
@@ -6626,6 +6629,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 None => expected_inputs.as_ref().and_then(|v| v.get(i).copied()).unwrap_or_else(|| self.infer.fresh()),
             };
             self.pat(pk[0], t, Mutbl::Not, false);
+            // A closure's argument has a size (`unsized_fn_params` is for functions).
+            self.sized_written.push((pk[0], t));
             inputs.push(t);
         }
         // `async |x| body`: a call gives a future of the body's value.

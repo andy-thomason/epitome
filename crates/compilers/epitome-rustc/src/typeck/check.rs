@@ -5817,6 +5817,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
         };
         let Some(path) = ast.child(item, Kind::Path) else { return };
+        // (A function of a glob: its target is named by the trait, not by a path.)
+        if ast.child(item, Kind::UseGlob).is_some() {
+            return;
+        }
         let block = ast.child(deleg, Kind::Block);
         let qself_of = |p: NodeId| ast.child(p, Kind::QSelf);
         let qself = qself_of(path).or_else(|| ast.child(deleg, Kind::Path).and_then(qself_of));

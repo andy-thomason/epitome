@@ -275,6 +275,7 @@ impl Session {
         let mut r = collect::collect(self, crates);
         r.add_format_sites(crates, &self.format_texts.lock().unwrap());
         imports::resolve_imports(&mut r);
+        r.bind_inherent_globs(crates);
         paths::resolve_paths(self, &mut r, crates);
         r
     }

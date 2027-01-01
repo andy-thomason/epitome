@@ -493,6 +493,7 @@ pub(super) struct FnCtxt<'a, 's> {
     ref_pat_structural: bool,
     /// `#![feature(mut_ref)]`.
     mut_ref: bool,
+    type_changing_struct_update: bool,
     /// Inside a `&` pattern of the structural form: bindings are at most shared.
     cap_shared: u32,
     bindings: FastMap<NodeId, BindingMode>,
@@ -663,6 +664,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             ref_pat_eat: features.ref_pat_eat,
             ref_pat_structural: features.ref_pat_structural,
             mut_ref: features.mut_ref,
+            type_changing_struct_update: features.type_changing_struct_update,
             cap_shared: 0,
             bindings: FastMap::default(),
             param_pats: FastSet::default(),
@@ -6433,6 +6435,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
                                 let written: Vec<&str> = kids[1..].iter().filter(|&&x| self.ast.kind(x) == Kind::FieldInit).map(|&x| self.ast.token(self.kids(x)[0]).0).collect();
                                 let mut ok = true;
                                 if args2.len() == params.len() && args2.len() == args.len() {
+                                    // Other arguments than the struct's own are gated.
+                                    let (r1, r2): (Vec<Ty>, Vec<Ty>) = (args.iter().map(|&t| self.infer.resolve(t)).collect(), args2.iter().map(|&t| self.infer.resolve(t)).collect());
+                                    if !self.type_changing_struct_update && r1 != r2 && !r1.iter().chain(r2.iter()).any(|&t| tcx.has_infer(t)) {
+                                        self.err(kids[0], ErrorKind::Unstable);
+                                        ok = false;
+                                    }
                                     for fld in v.fields.iter().filter(|x| !written.contains(&x.name)) {
                                         let (a1, a2) = (subst(tcx, fld.ty, &params, &args), subst(tcx, fld.ty, &params, &args2));
                                         let (a1, a2) = (self.norm(a1), self.norm(a2));

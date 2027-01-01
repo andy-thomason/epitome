@@ -3270,7 +3270,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
     fn own_opaque(&self, t: Ty) -> bool {
         let tcx = self.tcx;
         match tcx.kind(t) {
-            TyKind::Opaque(o, _) => tcx.opaque(o).owner == self.owner && self.r.defs[self.owner.0 as usize].kind != DefKind::TypeAlias,
+            TyKind::Opaque(o, _) => tcx.opaque(o).owner == self.owner && !tcx.opaque(o).maybe_sized && self.r.defs[self.owner.0 as usize].kind != DefKind::TypeAlias,
             TyKind::Ref(_, x) | TyKind::Slice(x) | TyKind::Array(x, _) => self.own_opaque(x),
             TyKind::Adt(_, l) | TyKind::Tuple(l) => tcx.tys(l).into_iter().any(|x| self.own_opaque(x)),
             TyKind::Dyn(d) => tcx.dyn_of(d).traits.iter().any(|tr| tcx.tys(tr.args).iter().any(|&x| self.own_opaque(x)) || tr.bindings.iter().any(|b| self.own_opaque(b.1))),

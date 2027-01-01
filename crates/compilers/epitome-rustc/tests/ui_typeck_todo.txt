@@ -187,7 +187,6 @@ reborrow/coerce-shared-field-region-obligation.rs: wrong diagnostics (missing E0
 reborrow/pin_mut_coerce_shared.rs: no diagnostics (missing E0308@13)
 reflection/trait_info_of_too_big.rs: wrong diagnostics (missing E0080@14 E0080@18; extra E0277@18)
 repeat-expr/copy-check-deferred-after-fallback.rs: no diagnostics (missing E0282@37)
-repeat-expr/copy-check-when-count-inferred-later.rs: no diagnostics (missing E0277@6)
 resolve/decl-macro-use-no-ice.rs: crash: panic: index out of bounds: the len is 8 but the index is 8 (ast.rs:110:74)
 resolve/issue-100365.rs: wrong diagnostics (missing ; extra E0615@43)
 resolve/issue-21221-1.rs: wrong diagnostics (missing ; extra E0618@74)

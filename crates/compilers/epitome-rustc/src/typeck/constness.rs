@@ -362,6 +362,7 @@ impl FnCtxt<'_, '_> {
             }
         }
         if context.is_some()
+            && called
             && let Some(tr) = self.trait_of(d)
             && self.keyword_of(tr, &["const"])
             && let Some(&first) = args.first()
@@ -377,6 +378,15 @@ impl FnCtxt<'_, '_> {
                 Some(_) if self.trait_of(d) == Some(tr) => args.get(1..tcx.all_params(tr).len()).unwrap_or_default(),
                 _ => &[],
             };
+            // A function item given where `[const] Fn` is asked is called by that: what it asks is asked here.
+            if let TyKind::FnDef(item, l) = tcx.kind(t)
+                && ["fn", "fn_mut", "fn_once"].iter().any(|x| tcx.lang.get(x) == Some(&tr))
+                && item != d
+            {
+                let iargs = tcx.tys(l).to_vec();
+                self.check_const(n, item, &iargs, true);
+                continue;
+            }
             if !tcx.has_infer(t) && !tcx.has_error(t) {
                 if !self.const_holds(t, tr, targs, context, 0) {
                     self.err(n, ErrorKind::TraitNotImplemented);

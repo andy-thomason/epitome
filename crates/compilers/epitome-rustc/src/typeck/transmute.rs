@@ -18,6 +18,7 @@ struct Assume {
     alignment: bool,
     safety: bool,
     validity: bool,
+    lifetimes: bool,
 }
 
 /// Why a type has no graph.
@@ -177,6 +178,16 @@ impl Builder<'_, '_, '_> {
                 Ok(end)
             }
             TyKind::Tuple(l) if tcx.tys(l).is_empty() => Ok(at),
+            // A tuple is laid out as it is (its fields in the order the layout gives them).
+            TyKind::Tuple(l) => {
+                let layout = self.cx.layout_of(t).map_err(|_| No::Unknown)?;
+                if layout.size > MOST {
+                    return Err(No::Unknown);
+                }
+                let f = tcx.tys(l).to_vec();
+                let offsets: Vec<u64> = (0..f.len()).map(|i| layout.offset(i)).collect();
+                self.fields(at, &f, &offsets, 0, layout.size, depth)
+            }
             TyKind::Array(e, _) => {
                 let each = self.size(e)?;
                 let all = self.size(t)?;
@@ -283,9 +294,7 @@ impl Builder<'_, '_, '_> {
                 self.fields(at, &f, &offsets, 0, layout.size, depth)
             }
             AdtKind::Union => {
-                if !c && !transparent {
-                    return Err(No::Undefined);
-                }
+                // (Every field at offset 0: no order for `repr(Rust)` to leave open.)
                 let end = self.graph.node();
                 for ty in types(&adt.variants[0]) {
                     let n = self.size(ty)?;
@@ -299,7 +308,15 @@ impl Builder<'_, '_, '_> {
                 if adt.variants.is_empty() {
                     return Ok(self.graph.node());
                 }
-                if !c && int.is_none() {
+                // An enum none of whose variants can be made has no value to lay out.
+                if adt.variants.iter().all(|v| types(v).iter().any(|&x| self.cx.layout_of(x).is_ok_and(|l| l.is_uninhabited()))) {
+                    return Ok(self.graph.node());
+                }
+                // (One with no fields at all is its tag, whatever it is declared.)
+                let fieldless = adt.variants.iter().all(|v| v.fields.is_empty() || types(v).iter().any(|&x| self.cx.layout_of(x).is_ok_and(|l| l.is_uninhabited())));
+                // (Or one the layout tells by a niche: which of its values say which variant is then known.)
+                let niche_told = matches!(&layout.variants, Variants::Multiple { encoding: crate::layout::TagEncoding::Niche { .. }, .. });
+                if !c && int.is_none() && !fieldless && !niche_told {
                     return Err(No::Undefined);
                 }
                 let discriminants = self.cx.discriminants(d).map_err(|_| No::Unknown)?;
@@ -318,9 +335,24 @@ impl Builder<'_, '_, '_> {
                     if f.iter().any(|&x| self.cx.layout_of(x).is_ok_and(|l| l.is_uninhabited())) {
                         continue;
                     }
-                    let offsets: Vec<u64> = (0..f.len()).map(|j| own.offset(j).max(tag)).collect();
-                    let after = self.exactly(at, discriminants[i] as u128, tag);
-                    let after = self.fields(after, &f, &offsets, tag, layout.size, depth)?;
+                    let after = if let Variants::Multiple { encoding: crate::layout::TagEncoding::Niche { untagged, first, start, .. }, tag: tg, tag_offset, .. } = &layout.variants {
+                        let offsets: Vec<u64> = (0..f.len()).map(|j| own.offset(j)).collect();
+                        if i as u32 == *untagged {
+                            self.fields(at, &f, &offsets, 0, layout.size, depth)?
+                        } else {
+                            // (The tag's bytes say the variant: the niche value for it.)
+                            let size = tg.size(self.cx.target.ptr_size);
+                            let mask = if size >= 16 { u128::MAX } else { (1u128 << (8 * size)) - 1 };
+                            let value = start.wrapping_add((i as u128).wrapping_sub(*first as u128)) & mask;
+                            let padded = self.uninit(at, *tag_offset);
+                            let told = self.exactly(padded, value, size);
+                            self.fields(told, &f, &offsets, tag_offset + size, layout.size, depth)?
+                        }
+                    } else {
+                        let offsets: Vec<u64> = (0..f.len()).map(|j| own.offset(j).max(tag)).collect();
+                        let after = self.exactly(at, discriminants[i] as u128, tag);
+                        self.fields(after, &f, &offsets, tag, layout.size, depth)?
+                    };
                     self.graph.edges[after].push((Edge::Free, end));
                 }
                 Ok(end)
@@ -348,6 +380,11 @@ impl Check<'_, '_, '_> {
     /// Whether `dst` is transmutable from `src`; `None`: not known.
     fn holds(&mut self, src: Ty, dst: Ty) -> Option<bool> {
         if !self.pending.insert((src, dst)) {
+            return Some(true);
+        }
+        // The same type, but for its lifetimes (which a type here has none of): what the lifetimes assumption is for.
+        if src == dst && self.assume.lifetimes {
+            self.pending.remove(&(src, dst));
             return Some(true);
         }
         let result = match (self.build(src), self.build(dst)) {
@@ -402,7 +439,8 @@ impl Check<'_, '_, '_> {
             };
             match e {
                 Edge::Free => ways.push((next, Some(to.clone()))),
-                Edge::Uninit => ways.push((next, step(&mut |x| matches!(x, Edge::Uninit)))),
+                // (With validity assumed, a padding byte may hold any value: that of a byte of `d`.)
+                Edge::Uninit => ways.push((next, step(&mut |x| matches!(x, Edge::Uninit) || any && matches!(x, Edge::Byte(_))))),
                 Edge::Byte(set) => {
                     let mut targets: Vec<Option<Vec<usize>>> = Vec::new();
                     for b in 0..=255u8 {
@@ -523,6 +561,6 @@ impl FnCtxt<'_, '_> {
             return None;
         }
         let has = |constant: &str, field: &str| text.contains(&format!("Assume::{constant}")) || text.contains(&format!("{field}:true"));
-        Some(Assume { alignment: has("ALIGNMENT", "alignment"), safety: has("SAFETY", "safety"), validity: has("VALIDITY", "validity") })
+        Some(Assume { alignment: has("ALIGNMENT", "alignment"), safety: has("SAFETY", "safety"), validity: has("VALIDITY", "validity"), lifetimes: has("LIFETIMES", "lifetimes") })
     }
 }

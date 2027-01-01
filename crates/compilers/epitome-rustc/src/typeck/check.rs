@@ -1301,7 +1301,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 continue;
             }
             // (A function named but not called asks the `[const]` bounds of its parameters too: it may be a `[const] Fn` argument.)
-            let called = true;
+            let called = i >= by_path || self.called_paths.contains(&n);
             self.check_const(n, d, &args, called);
             self.require_item(n, d, &args);
             self.binder_bounds(n, d);

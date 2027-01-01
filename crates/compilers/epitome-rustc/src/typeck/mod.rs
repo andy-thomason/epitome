@@ -1013,7 +1013,7 @@ pub(crate) fn collect_nodes(ast: &crate::ast::Ast, n: NodeId, out: &mut Vec<Node
 }
 
 /// Whether a type names a generic parameter.
-fn has_param(tcx: &TyCtxt, t: Ty) -> bool {
+pub(super) fn has_param(tcx: &TyCtxt, t: Ty) -> bool {
     use crate::ty::TyKind;
     match tcx.kind(t) {
         TyKind::Param(_) | TyKind::Projection(..) => true,

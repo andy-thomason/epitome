@@ -2776,7 +2776,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let at = self.value_node(n);
         // A projection of a type that was not known when it was wanted (`<?T as Tr>::Out`): the bound it comes from is what fails.
         let was_open = !tcx.has_infer(g)
-            && matches!(tcx.kind(w), TyKind::Projection(_, l) if tcx.tys(l).first().is_some_and(|&x| !matches!(tcx.kind(self.infer.resolve(x)), TyKind::Param(_) | TyKind::Projection(..) | TyKind::Opaque(..) | TyKind::Infer(_))));
+            && matches!(tcx.kind(w), TyKind::Projection(a, l) if tcx.tys(l).first().is_some_and(|&x| !matches!(tcx.kind(self.infer.resolve(x)), TyKind::Param(_) | TyKind::Projection(..) | TyKind::Opaque(..) | TyKind::Infer(_)))
+                // (Of a trait with a lifetime parameter: `trait ATC<'a>`, whose projections only a higher-ranked bound names.)
+                && self.trait_of(a).is_some_and(|tr| {
+                    let (k, f, node) = self.env.at_of(tr);
+                    self.env.ast(k, f).text(node).split('{').next().unwrap_or("").contains("<'")
+                }));
         let why = if was_open || self.fails_dyn_bound(g, w) { ErrorKind::TraitNotImplemented } else { ErrorKind::MismatchedTypes };
         self.err(at, why);
         false

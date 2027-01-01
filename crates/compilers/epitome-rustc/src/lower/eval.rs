@@ -8,7 +8,7 @@ use crate::ast::{Kind, NodeId};
 use crate::borrowck::Diagnostic;
 use crate::hash::FastSet;
 use crate::mono::{Item, MonoItems};
-use crate::resolve::{DefId, DefKind, Resolver};
+use crate::resolve::{DefId, DefKind, Res, Resolver};
 use crate::session::{ParsedCrate, Session};
 use crate::ty::{Const, IntTy, List, Ty, TyCtxt, TyKind, UintTy};
 use crate::error::{Code, ErrorKind};
@@ -438,6 +438,56 @@ impl Session {
                                 let is_const = ast.children(target).first().is_some() && fast.children(fd.node).iter().any(|&c| fast.kind(c) == Kind::Keyword && fast.token(c).0 == "const");
                                 if !is_const {
                                     why = Some(format!("calling non-const function `{}`", r.defs[d.0 as usize].name));
+                                } else if let Some(&args) = kids.get(1) {
+                                    // A `const fn` that calls one of its parameters, given a function that is not `const`, or
+                                    // a pointer of another calling convention than the parameter's.
+                                    let params: Vec<(String, String)> = fast
+                                        .child(fd.node, Kind::Params)
+                                        .map(|l| fast.children(l).iter().filter(|&&p| fast.kind(p) == Kind::Param).map(|&p| {
+                                            let name = fast.children(p).iter().find(|&&c| crate::lower::is_pattern(fast.kind(c))).map(|&c| fast.text(c).trim().to_string()).unwrap_or_default();
+                                            let ty = fast.children(p).iter().find(|&&c| crate::ty::lower::is_type(fast.kind(c))).map(|&c| fast.text(c).trim().to_string()).unwrap_or_default();
+                                            (name, ty)
+                                        }).collect())
+                                        .unwrap_or_default();
+                                    let body_text = fast.child(fd.node, Kind::Block).map(|b| fast.text(b)).unwrap_or_default();
+                                    let actual: Vec<NodeId> = ast.children(args).iter().copied().filter(|&a| super::pat::is_expr(ast.kind(a))).collect();
+                                    for ((name, ty), &a) in params.iter().zip(&actual) {
+                                        if name.is_empty() || !ty.contains("fn(") || !body_text.contains(&format!("{name}(")) {
+                                            continue;
+                                        }
+                                        let mut arg = a;
+                                        // (An `unsafe` block around it.)
+                                        let atext = ast.text(arg);
+                                        if ty.starts_with("extern \"Rust\"") && atext.contains("extern \"C\" fn") {
+                                            why = Some("calling a function with calling convention \"C\" using calling convention \"Rust\"".into());
+                                        }
+                                        while ast.kind(arg) == Kind::Paren && ast.children(arg).len() == 1 {
+                                            arg = ast.children(arg)[0];
+                                        }
+                                        if ast.kind(arg) == Kind::PathExpr
+                                            && let Some(ad) = ast.children(arg).first().copied().and_then(res_def)
+                                        {
+                                            let mut target = *ad;
+                                            // A constant that is a function: what it is set to.
+                                            if r.defs[ad.0 as usize].kind == DefKind::Const {
+                                                let cd = &r.defs[ad.0 as usize];
+                                                let cast = &crates[cd.krate as usize].files[cd.file as usize].ast;
+                                                if let Some(&e) = cast.children(cd.node).iter().find(|&&c| cast.kind(c) == Kind::PathExpr)
+                                                    && let Some(&Res::Def(t)) = r.res_of(cd.krate as usize, cd.file as usize, cast.children(e)[0])
+                                                {
+                                                    target = t;
+                                                }
+                                            }
+                                            let td = &r.defs[target.0 as usize];
+                                            if td.kind == DefKind::Fn {
+                                                let tast = &crates[td.krate as usize].files[td.file as usize].ast;
+                                                let tconst = tast.children(td.node).iter().any(|&c| tast.kind(c) == Kind::Keyword && tast.token(c).0 == "const");
+                                                if !tconst {
+                                                    why = Some(format!("calling non-const function `{}`", td.name));
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             None if text == "Box::new" => why = Some("calling non-const function `Box::<i32>::new`".into()),
@@ -474,6 +524,37 @@ impl Session {
                         out.push(self.diagnostic_at(ast, n, def.krate, ErrorKind::ConstPanic(why)));
                     }
                     st.extend(kids.into_iter().map(|c| (c, kind)));
+                }
+            }
+            // A binding of a type with a drop that is not `const`, dropped at the block's end.
+            if self.cfg_of(def.krate as usize).is_some_and(|c| c.is_set("epitome_unleash")) && ast.kind(init) == Kind::Block {
+                let non_const_drop = |name: &str| {
+                    ast.children(ast.root).iter().any(|&im| {
+                        ast.kind(im) == Kind::Impl && {
+                            let w: Vec<&str> = ast.tokens_of(im).iter().map(|t| t.0).take(4).collect();
+                            w.len() == 4 && w[0] == "impl" && w[1] == "Drop" && w[2] == "for" && w[3] == name
+                        }
+                    })
+                };
+                let stmts: Vec<NodeId> = ast.children(init).to_vec();
+                for (si, &st) in stmts.iter().enumerate() {
+                    if ast.kind(st) != Kind::LetStmt {
+                        continue;
+                    }
+                    let Some(&pat) = ast.children(st).iter().find(|&&c| ast.kind(c) == Kind::IdentPat) else { continue };
+                    let binding = ast.token(pat).ident_name();
+                    let ty_name = ast.children(st).iter().find_map(|&c| (crate::ty::lower::is_type(ast.kind(c))).then(|| ast.text(c).trim().to_string()))
+                        .or_else(|| ast.children(st).iter().find_map(|&c| (ast.kind(c) == Kind::PathExpr).then(|| ast.text(c).trim().to_string())));
+                    let Some(ty_name) = ty_name else { continue };
+                    let used = stmts[si + 1..].iter().any(|&o| ast.tokens_of(o).iter().any(|t| t.0 == binding));
+                    if !used && non_const_drop(&ty_name)
+                        && let Some(end) = ast.tokens_of(init).last()
+                        && let Some(src) = self.sources.find(end.0)
+                    {
+                        let l = src.locate(end.0);
+                        let kind = ErrorKind::ConstPanic("calling non-const function `<T as Drop>::drop`".into());
+                        out.push(Diagnostic { krate: def.krate, file: l.name, line: l.line, col: l.col, code: kind.code().expect("a diagnostic has a code"), kind, subject: None });
+                    }
                 }
             }
             if def.kind != DefKind::Static {

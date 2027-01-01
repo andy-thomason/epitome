@@ -38,6 +38,7 @@ pub(super) fn collect<'s>(session: &Session, crates: &[ParsedCrate<'s>]) -> Reso
         file_modules: Vec::new(),
         module_of: FastMap::default(),
         private_paths: Default::default(),
+        proc_output: session.proc_editions.lock().unwrap().iter().map(|x| (x.0, x.1)).collect(),
         imports: Vec::new(),
         
         no_prelude: Vec::new(),
@@ -488,7 +489,17 @@ impl<'c, 'r, 's> Collector<'c, 'r, 's> {
                 // one a macro made is text of that macro's body, whose
                 // context it shares (and spans of copied tokens would not
                 // be one piece of text).
-                let written = self.ast.is_original(item);
+                let written = self.ast.is_original(item) || {
+                    // (Text a proc macro made, in one piece: its tokens follow each other.)
+                    let all = self.ast.tokens_of(item);
+                    !all.is_empty()
+                        && all.iter().all(|t| self.r.ctx_of(t.0) == 0 || self.r.ctx_of(t.0) >= super::PROC_CTX)
+                        && !self.ast.is_original(item) && self.r.proc_output(all[0].0)
+                        && all.windows(2).all(|w| {
+                            let (a, b) = (w[0].0.as_ptr() as usize + w[0].0.len(), w[1].0.as_ptr() as usize);
+                            b >= a && b - a < 64
+                        })
+                };
                 // `#[rustc_macro_transparency = "transparent"]`: its locals
                 // are the call site's.
                 let transparency = crate::session::attribute_value(self.ast, item, "rustc_macro_transparency");

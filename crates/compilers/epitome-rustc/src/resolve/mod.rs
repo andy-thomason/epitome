@@ -206,6 +206,8 @@ pub struct Resolver<'s> {
     pub module_of: FastMap<(u32, u32, NodeId), ModId>,
     /// Paths that name something their module cannot see: `res` has what
     /// they name (as rustc keeps it after E0603), but they are errors.
+    /// The text proc macros made (start, end).
+    pub proc_output: Vec<(usize, usize)>,
     pub private_paths: crate::hash::FastSet<(u32, u32, NodeId)>,
     pub imports: Vec<Import<'s>>,
     /// Imports that never resolved.
@@ -488,6 +490,12 @@ impl<'s> Resolver<'s> {
             Some((j, (s, e))) if p >= s && p < e => j as u32 + 1,
             _ => 0,
         }
+    }
+
+    /// Whether token `t` is text a proc macro made.
+    pub fn proc_output(&self, t: &str) -> bool {
+        let p = t.as_ptr() as usize;
+        self.proc_output.iter().any(|&(a, b)| a <= p && p < b)
     }
 
     /// The edition a path in crate `krate` is resolved in, `root` being its

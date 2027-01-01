@@ -108,6 +108,32 @@ fn carry_and_overflow_set_scc() {
 }
 
 #[test]
+fn sixty_four_bit_logic_of_registers() {
+    let (a, b) = (0xffff_0000_1234_5678_u64, 0x0f0f_0f0f_ffff_0000_u64);
+    let set = |r: usize, v: u64| format!("s_mov_b32 s{r}, {:#x}\ns_mov_b32 s{}, {:#x}\n", v as u32, r + 1, v >> 32);
+    let ops: [(&str, u64); 8] = [
+        ("and", a & b),
+        ("or", a | b),
+        ("xor", a ^ b),
+        ("andn2", a & !b),
+        ("orn2", a | !b),
+        ("nand", !(a & b)),
+        ("nor", !(a | b)),
+        ("xnor", !(a ^ b)),
+    ];
+    for (op, want) in ops {
+        // The result is not zero, so SCC is set and the first is selected.
+        let g = run(&format!("{}{}s_{op}_b64 s[4:5], s[0:1], s[2:3]\ns_cselect_b64 s[6:7], s[0:1], s[2:3]\n", set(0, a), set(2, b)));
+        let pair = |r: usize| g.wave.sgpr[r] as u64 | (g.wave.sgpr[r + 1] as u64) << 32;
+        assert_eq!(pair(4), want, "s_{op}_b64");
+        assert_eq!(pair(6), a, "s_cselect_b64 after s_{op}_b64");
+    }
+    let g = run(&format!("{}s_xor_b64 s[4:5], s[0:1], s[0:1]\ns_cselect_b64 s[6:7], s[0:1], 7\n", set(0, a)));
+    assert_eq!((g.wave.sgpr[4], g.wave.sgpr[5]), (0, 0));
+    assert_eq!((g.wave.sgpr[6], g.wave.sgpr[7]), (7, 0), "zero clears SCC");
+}
+
+#[test]
 fn sixty_four_bit_operations() {
     let g = run("s_mov_b64 s[26:27], 0x80000001\ns_lshl_b64 s[24:25], s[26:27], 4\ns_not_b64 s[28:29], s[26:27]\n");
     let pair = |n: usize| g.wave.sgpr[n] as u64 | (g.wave.sgpr[n + 1] as u64) << 32;

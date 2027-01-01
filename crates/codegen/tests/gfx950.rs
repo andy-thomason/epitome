@@ -37,6 +37,37 @@ fn description_passes_its_checks() {
 /// A vector instruction reads one scalar value (the constant bus), however
 /// many of its operands are that value. (What is taken and refused here is
 /// what llvm-mc 20 takes and refuses.)
+/// Operations on 64-bit values: their registers start at an even one.
+#[test]
+fn sixty_four_bit_operations_assemble() {
+    let t = gfx950();
+    let asm = Assembler::new(&t);
+    for line in [
+        "v_add_f64 v[0:1], v[2:3], v[4:5]",
+        "v_mul_f64 v[0:1], -v[2:3], |v[4:5]|",
+        "v_fma_f64 v[0:1], v[2:3], s[4:5], v[6:7]",
+        "v_fmac_f64_e32 v[0:1], v[2:3], v[4:5]",
+        "v_lshlrev_b64 v[0:1], 3, v[2:3]",
+        "v_cmp_lt_f64_e64 s[0:1], v[2:3], v[4:5]",
+        "v_cmp_eq_u64_e64 vcc, s[2:3], v[4:5]",
+        "v_mad_u64_u32 v[0:1], vcc, v2, v3, v[4:5]",
+        "v_div_fmas_f64 v[0:1], v[2:3], v[4:5], v[6:7]",
+        "v_pk_fma_f32 v[0:1], v[2:3], v[4:5], v[6:7]",
+        "s_and_b64 exec, exec, vcc",
+        "s_cselect_b64 s[0:1], s[2:3], -1",
+    ] {
+        assert!(assemble(&asm, line).is_ok(), "refused: {line}");
+    }
+    for line in [
+        "v_add_f64 v[0:1], v[3:4], v[4:5]",
+        "v_add_f64 v[1:2], v[2:3], v[4:5]",
+        "v_add_f64 v[0:1], s[2:3], s[4:5]",
+        "s_and_b64 s[0:1], s[3:4], vcc",
+    ] {
+        assert!(assemble(&asm, line).is_err(), "taken: {line}");
+    }
+}
+
 #[test]
 fn a_vector_instruction_reads_one_scalar() {
     let t = gfx950();

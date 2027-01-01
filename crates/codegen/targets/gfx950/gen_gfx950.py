@@ -19,7 +19,9 @@ and runs llvm-mc in up to 16 processes at once: about two hours for the
 whole.
 `GFX_ONLY`, a regular expression, keeps the encodings whose names it
 matches (`GFX_ONLY='ENC_SOP.*'`), and `GFX_OUT` names another directory to
-write to.
+write to. `GFX_ADD=1` keeps the files as they are and adds the entries of the
+instructions they lack (in an encoding), which takes a few minutes: what the
+later steps wrote (`hand_gfx950.py`, `mfma_gfx950.py`, `sem_gfx950.py`) stays.
 """
 
 import collections
@@ -38,6 +40,7 @@ import xml.etree.ElementTree as ET
 HERE = os.environ.get("GFX_OUT") or os.path.dirname(os.path.abspath(__file__))
 # A pattern of encoding names, to generate only those (for working on one).
 ONLY = os.environ.get("GFX_ONLY")
+ADD = os.environ.get("GFX_ADD")
 LLVM_MC = os.environ.get("LLVM_MC", "/usr/lib/llvm-20/bin/llvm-mc")
 
 
@@ -500,18 +503,23 @@ def baseline(entry):
         tries.append((g, [v for v in entry.prefer.get(g.name, []) + PREFER.get(g.name, []) if v in own] + g.values[:4]))
     # Each at its first preference: several guards may tie operands, so that
     # no one change from arbitrary values would satisfy them.
-    env = {g.name: choices[0] for g, choices in tries}
-    for _ in range(2):
-        for g, choices in tries:
-            keep = env[g.name]
-            for v in choices:
-                env[g.name] = v
-                if good(env):
-                    break
-            else:
-                env[g.name] = keep
-        if good(env):
-            return env
+    # Then each at its first even one: registers in twos and more start at an
+    # even one here, and two operands at odd ones are not put right one at a
+    # time.
+    starts = [{g.name: choices[0] for g, choices in tries}]
+    starts.append({g.name: next((v for v in choices if v % 2 == 0), choices[0]) for g, choices in tries})
+    for env in starts:
+        for _ in range(2):
+            for g, choices in tries:
+                keep = env[g.name]
+                for v in choices:
+                    env[g.name] = v
+                    if good(env):
+                        break
+                else:
+                    env[g.name] = keep
+            if good(env):
+                return env
     return None
 
 
@@ -1624,15 +1632,15 @@ class Enums:
         return self.by_names[key]
 
 
-def merge_enums(made, most=8):
+def merge_enums(made, most=8, have=()):
     """Each enum operand's names replaced by a larger table's that agrees
     with them, the values it lacks left out by guards (at most `most` runs
     of them): a source without 255 or without `vcc_lo` then shares its
     table with one that has them, and a table is written once, not once for
-    each small difference."""
+    each small difference. `have` are tables already written, used first."""
     used = [(e, g) for e in made for g in e.groups if g.kind == "enum" and not g.fixed_only]
     tables = sorted({tuple(sorted(g.names.items())) for _, g in used}, key=len, reverse=True)
-    heads, canon = [], {}
+    heads, canon = [dict(t) for t in have], {}
     for t in tables:
         for h in heads:
             if len(h) >= len(t) and all(h.get(v) == n for v, n in t):
@@ -1669,7 +1677,12 @@ def pattern_escape(name):
 
 
 def write(entries, enums, path, header):
-    lines = [header]
+    open(path, "w").write("\n".join([header] + render_entries(entries, enums)) + "\n")
+
+
+def render_entries(entries, enums):
+    """The entries as the description has them."""
+    lines = []
     used = collections.Counter()
     for e in entries:
         tag = e.tag.replace("ENC_", "").replace("_INST_LITERAL", ".lit")
@@ -1696,7 +1709,7 @@ def write(entries, enums, path, header):
             lines.append(
                 f'define void @{name}.{suffix}({", ".join(ops2)}) "enc"="{enc2}" "asm"="{asm2}" "asmonly" "nodecode" {{\n  ret void\n}}'
             )
-    open(path, "w").write("\n".join(lines) + "\n")
+    return lines
 
 
 def fixed_in_guards(enc, name, v):
@@ -1944,11 +1957,50 @@ FILES = [
 ]
 
 
+def written():
+    """What the files have: each entry's instruction and encoding, and the enums."""
+    have = set()
+    for name, _, _ in FILES:
+        for m in re.finditer(r"^define void @([^.(]+)\.([^.(]+)(\.lit)?", open(os.path.join(HERE, name)).read(), re.M):
+            have.add((m[1], m[2], bool(m[3])))
+    enums = Enums()
+    for m in re.finditer(r'^!\d+ = !\{!"(\w+)", (.*)\}$', open(os.path.join(HERE, "05-enums.ll")).read(), re.M):
+        parts = [x.replace("\\22", '"').replace("\\5C", "\\") for x in re.findall(r'!"([^"]*)"', m[2])]
+        names = {int(v): n for v, n in zip(parts[::2], parts[1::2])}
+        enums.by_names.setdefault(tuple(sorted(names.items())), m[1])
+        enums.order.append((m[1], names))
+    return have, enums
+
+
+def add(forms):
+    """Adds the entries of the forms the files have none of."""
+    have, enums = written()
+    short = lambda f: (f.name, f.enc.name.replace("ENC_", "").replace("_INST_LITERAL", ""), f.enc.name.endswith("_INST_LITERAL"))
+    forms = [f for f in forms if short(f) not in have]
+    settle(lambda: generate(forms))
+    made, why = generate(forms)
+    merge_enums(made, have=[names for _, names in enums.order])
+    for name, _, test in FILES:
+        path = os.path.join(HERE, name)
+        text = open(path).read()
+        new = "".join(l + "\n" for l in render_entries([e for e in made if test(e.form.enc.name)], enums))
+        # (Before the pure bodies, which come last.)
+        m = re.search(r"^define [^@\n]*@[^(\n]*\.sem\(", text, re.M)
+        at = m.start() if m else len(text)
+        open(path, "w").write(text[:at] + new + text[at:])
+    return made, enums, why
+
+
 def main():
     encs, forms = load(sys.argv[1])
     ENCODINGS.update(encs)
     if ONLY:
         forms = [f for f in forms if re.fullmatch(ONLY, f.enc.name)]
+    if ADD:
+        made, enums, why = add(forms)
+        write_enums(enums, os.path.join(HERE, "05-enums.ll"), "; Operands written by name. Written by gen_gfx950.py.")
+        report(made, enums, why)
+        return
     made, why = settle(lambda: generate(forms))
     made, why = generate(forms)
     merge_enums(made)
@@ -1961,6 +2013,10 @@ def main():
     for name, what, test in FILES:
         write([e for e in made if test(e.form.enc.name)], enums, os.path.join(HERE, name), f"; {what}. Written by gen_gfx950.py.")
     write_enums(enums, os.path.join(HERE, "05-enums.ll"), "; Operands written by name. Written by gen_gfx950.py.")
+    report(made, enums, why)
+
+
+def report(made, enums, why):
     print(f"{len(made)} entries, {len(enums.order)} enums")
     crash_summary()
     for (enc, reason), n in sorted(why.items()):

@@ -1710,6 +1710,216 @@ define void @S_LOAD_DWORDX8.SMEM.imm(i32 "enum"="e11" %sdata, i32 "enum"="e8" %s
 define void @S_LOAD_DWORDX16.SMEM.imm(i32 "enum"="e12" %sdata, i32 "enum"="e8" %sbase, i32 "enum"="e9" %cpol, i64 "imm" %offset) "enc"="00000000000 offset_32:s21=offset 110000000001001 glc_16:1=cpol 000 sdata_6:7=sdata sbase_0:6=sbase" "asm"="s_load_dwordx16 {sdata}, {sbase}, {offset}{cpol}" "asmonly" "sem"="S_LOAD_DWORDX16.sem" "in"="smem_addr" "out"="sdata" {
   ret void
 }
+define void @S_BUFFER_LOAD_DWORD.SMEM(i32 "enum"="e5" %sdata, i32 "enum"="e64" %sbase, i32 "enum"="e9" %cpol) "enc"="{ if(sdata!=124) if((sdata<126)|(sdata>127)) 00000000000000000000000000000000110000000010000 glc_16:1=cpol 000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_load_dword {sdata}, {sbase}, s0{cpol}" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_LOAD_DWORDX2.SMEM(i32 "enum"="e4" %sdata, i32 "enum"="e64" %sbase, i32 "enum"="e9" %cpol) "enc"="{ if(sdata!=126) if((sdata<128)|(sdata>208)) if((sdata<235)|(sdata>248)) if((sdata<251)|(sdata>253)) 00000000000000000000000000000000110000000010010 glc_16:1=cpol 000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_load_dwordx2 {sdata}, {sbase}, s0{cpol}" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_LOAD_DWORDX4.SMEM(i32 "enum"="e10" %sdata, i32 "enum"="e64" %sbase, i32 "enum"="e9" %cpol) "enc"="00000000000000000000000000000000110000000010100 glc_16:1=cpol 000 sdata_6:7=sdata sbase_0:6=sbase" "asm"="s_buffer_load_dwordx4 {sdata}, {sbase}, s0{cpol}" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_LOAD_DWORDX8.SMEM(i32 "enum"="e11" %sdata, i32 "enum"="e64" %sbase, i32 "enum"="e9" %cpol) "enc"="00000000000000000000000000000000110000000010110 glc_16:1=cpol 000 sdata_6:7=sdata sbase_0:6=sbase" "asm"="s_buffer_load_dwordx8 {sdata}, {sbase}, s0{cpol}" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_LOAD_DWORDX16.SMEM(i32 "enum"="e12" %sdata, i32 "enum"="e64" %sbase, i32 "enum"="e9" %cpol) "enc"="00000000000000000000000000000000110000000011000 glc_16:1=cpol 000 sdata_6:7=sdata sbase_0:6=sbase" "asm"="s_buffer_load_dwordx16 {sdata}, {sbase}, s0{cpol}" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_STORE_DWORD.SMEM(i32 "enum"="e5" %sdata, i32 "enum"="e64" %sbase, i32 "enum"="e9" %cpol) "enc"="{ if(sdata!=124) if((sdata<126)|(sdata>127)) 00000000000000000000000000000000110000000110000 glc_16:1=cpol 000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_store_dword {sdata}, {sbase}, s0{cpol}" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_STORE_DWORDX2.SMEM(i32 "enum"="e4" %sdata, i32 "enum"="e64" %sbase, i32 "enum"="e9" %cpol) "enc"="{ if(sdata!=126) if((sdata<128)|(sdata>208)) if((sdata<235)|(sdata>248)) if((sdata<251)|(sdata>253)) 00000000000000000000000000000000110000000110010 glc_16:1=cpol 000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_store_dwordx2 {sdata}, {sbase}, s0{cpol}" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_STORE_DWORDX4.SMEM(i32 "enum"="e10" %sdata, i32 "enum"="e64" %sbase, i32 "enum"="e9" %cpol) "enc"="00000000000000000000000000000000110000000110100 glc_16:1=cpol 000 sdata_6:7=sdata sbase_0:6=sbase" "asm"="s_buffer_store_dwordx4 {sdata}, {sbase}, s0{cpol}" "asmonly" {
+  ret void
+}
+define void @S_ATC_PROBE_BUFFER.SMEM(i32 "enum"="e13" %sdata, i32 "enum"="e64" %sbase) "enc"="000000000000000000000000000000001100000010011100000 sdata_6:7=sdata sbase_0:6=sbase" "asm"="s_atc_probe_buffer {sdata}, {sbase}, s0" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_SWAP.SMEM(i32 "enum"="e5" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=124) if((sdata<126)|(sdata>127)) 000000000000000000000000000000001100000100000000000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_swap {sdata}, {sbase}, s0" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_SWAP.SMEM.glc(i32 "enum"="e5" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=124) if((sdata<126)|(sdata>127)) 000000000000000000000000000000001100000100000001000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_swap {sdata}, {sbase}, s0 glc" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_CMPSWAP.SMEM(i32 "enum"="e4" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=126) if((sdata<128)|(sdata>208)) if((sdata<235)|(sdata>248)) if((sdata<251)|(sdata>253)) 000000000000000000000000000000001100000100000100000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_cmpswap {sdata}, {sbase}, s0" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_CMPSWAP.SMEM.glc(i32 "enum"="e4" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=126) if((sdata<128)|(sdata>208)) if((sdata<235)|(sdata>248)) if((sdata<251)|(sdata>253)) 000000000000000000000000000000001100000100000101000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_cmpswap {sdata}, {sbase}, s0 glc" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_ADD.SMEM(i32 "enum"="e5" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=124) if((sdata<126)|(sdata>127)) 000000000000000000000000000000001100000100001000000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_add {sdata}, {sbase}, s0" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_ADD.SMEM.glc(i32 "enum"="e5" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=124) if((sdata<126)|(sdata>127)) 000000000000000000000000000000001100000100001001000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_add {sdata}, {sbase}, s0 glc" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_SUB.SMEM(i32 "enum"="e5" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=124) if((sdata<126)|(sdata>127)) 000000000000000000000000000000001100000100001100000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_sub {sdata}, {sbase}, s0" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_SUB.SMEM.glc(i32 "enum"="e5" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=124) if((sdata<126)|(sdata>127)) 000000000000000000000000000000001100000100001101000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_sub {sdata}, {sbase}, s0 glc" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_SMIN.SMEM(i32 "enum"="e5" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=124) if((sdata<126)|(sdata>127)) 000000000000000000000000000000001100000100010000000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_smin {sdata}, {sbase}, s0" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_SMIN.SMEM.glc(i32 "enum"="e5" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=124) if((sdata<126)|(sdata>127)) 000000000000000000000000000000001100000100010001000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_smin {sdata}, {sbase}, s0 glc" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_UMIN.SMEM(i32 "enum"="e5" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=124) if((sdata<126)|(sdata>127)) 000000000000000000000000000000001100000100010100000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_umin {sdata}, {sbase}, s0" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_UMIN.SMEM.glc(i32 "enum"="e5" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=124) if((sdata<126)|(sdata>127)) 000000000000000000000000000000001100000100010101000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_umin {sdata}, {sbase}, s0 glc" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_SMAX.SMEM(i32 "enum"="e5" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=124) if((sdata<126)|(sdata>127)) 000000000000000000000000000000001100000100011000000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_smax {sdata}, {sbase}, s0" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_SMAX.SMEM.glc(i32 "enum"="e5" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=124) if((sdata<126)|(sdata>127)) 000000000000000000000000000000001100000100011001000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_smax {sdata}, {sbase}, s0 glc" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_UMAX.SMEM(i32 "enum"="e5" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=124) if((sdata<126)|(sdata>127)) 000000000000000000000000000000001100000100011100000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_umax {sdata}, {sbase}, s0" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_UMAX.SMEM.glc(i32 "enum"="e5" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=124) if((sdata<126)|(sdata>127)) 000000000000000000000000000000001100000100011101000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_umax {sdata}, {sbase}, s0 glc" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_AND.SMEM(i32 "enum"="e5" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=124) if((sdata<126)|(sdata>127)) 000000000000000000000000000000001100000100100000000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_and {sdata}, {sbase}, s0" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_AND.SMEM.glc(i32 "enum"="e5" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=124) if((sdata<126)|(sdata>127)) 000000000000000000000000000000001100000100100001000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_and {sdata}, {sbase}, s0 glc" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_OR.SMEM(i32 "enum"="e5" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=124) if((sdata<126)|(sdata>127)) 000000000000000000000000000000001100000100100100000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_or {sdata}, {sbase}, s0" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_OR.SMEM.glc(i32 "enum"="e5" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=124) if((sdata<126)|(sdata>127)) 000000000000000000000000000000001100000100100101000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_or {sdata}, {sbase}, s0 glc" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_XOR.SMEM(i32 "enum"="e5" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=124) if((sdata<126)|(sdata>127)) 000000000000000000000000000000001100000100101000000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_xor {sdata}, {sbase}, s0" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_XOR.SMEM.glc(i32 "enum"="e5" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=124) if((sdata<126)|(sdata>127)) 000000000000000000000000000000001100000100101001000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_xor {sdata}, {sbase}, s0 glc" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_INC.SMEM(i32 "enum"="e5" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=124) if((sdata<126)|(sdata>127)) 000000000000000000000000000000001100000100101100000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_inc {sdata}, {sbase}, s0" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_INC.SMEM.glc(i32 "enum"="e5" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=124) if((sdata<126)|(sdata>127)) 000000000000000000000000000000001100000100101101000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_inc {sdata}, {sbase}, s0 glc" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_DEC.SMEM(i32 "enum"="e5" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=124) if((sdata<126)|(sdata>127)) 000000000000000000000000000000001100000100110000000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_dec {sdata}, {sbase}, s0" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_DEC.SMEM.glc(i32 "enum"="e5" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=124) if((sdata<126)|(sdata>127)) 000000000000000000000000000000001100000100110001000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_dec {sdata}, {sbase}, s0 glc" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_SWAP_X2.SMEM(i32 "enum"="e4" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=126) if((sdata<128)|(sdata>208)) if((sdata<235)|(sdata>248)) if((sdata<251)|(sdata>253)) 000000000000000000000000000000001100000110000000000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_swap_x2 {sdata}, {sbase}, s0" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_SWAP_X2.SMEM.glc(i32 "enum"="e4" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=126) if((sdata<128)|(sdata>208)) if((sdata<235)|(sdata>248)) if((sdata<251)|(sdata>253)) 000000000000000000000000000000001100000110000001000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_swap_x2 {sdata}, {sbase}, s0 glc" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_CMPSWAP_X2.SMEM(i32 "enum"="e10" %sdata, i32 "enum"="e64" %sbase) "enc"="000000000000000000000000000000001100000110000100000 sdata_6:7=sdata sbase_0:6=sbase" "asm"="s_buffer_atomic_cmpswap_x2 {sdata}, {sbase}, s0" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_CMPSWAP_X2.SMEM.glc(i32 "enum"="e10" %sdata, i32 "enum"="e64" %sbase) "enc"="000000000000000000000000000000001100000110000101000 sdata_6:7=sdata sbase_0:6=sbase" "asm"="s_buffer_atomic_cmpswap_x2 {sdata}, {sbase}, s0 glc" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_ADD_X2.SMEM(i32 "enum"="e4" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=126) if((sdata<128)|(sdata>208)) if((sdata<235)|(sdata>248)) if((sdata<251)|(sdata>253)) 000000000000000000000000000000001100000110001000000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_add_x2 {sdata}, {sbase}, s0" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_ADD_X2.SMEM.glc(i32 "enum"="e4" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=126) if((sdata<128)|(sdata>208)) if((sdata<235)|(sdata>248)) if((sdata<251)|(sdata>253)) 000000000000000000000000000000001100000110001001000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_add_x2 {sdata}, {sbase}, s0 glc" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_SUB_X2.SMEM(i32 "enum"="e4" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=126) if((sdata<128)|(sdata>208)) if((sdata<235)|(sdata>248)) if((sdata<251)|(sdata>253)) 000000000000000000000000000000001100000110001100000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_sub_x2 {sdata}, {sbase}, s0" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_SUB_X2.SMEM.glc(i32 "enum"="e4" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=126) if((sdata<128)|(sdata>208)) if((sdata<235)|(sdata>248)) if((sdata<251)|(sdata>253)) 000000000000000000000000000000001100000110001101000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_sub_x2 {sdata}, {sbase}, s0 glc" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_SMIN_X2.SMEM(i32 "enum"="e4" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=126) if((sdata<128)|(sdata>208)) if((sdata<235)|(sdata>248)) if((sdata<251)|(sdata>253)) 000000000000000000000000000000001100000110010000000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_smin_x2 {sdata}, {sbase}, s0" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_SMIN_X2.SMEM.glc(i32 "enum"="e4" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=126) if((sdata<128)|(sdata>208)) if((sdata<235)|(sdata>248)) if((sdata<251)|(sdata>253)) 000000000000000000000000000000001100000110010001000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_smin_x2 {sdata}, {sbase}, s0 glc" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_UMIN_X2.SMEM(i32 "enum"="e4" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=126) if((sdata<128)|(sdata>208)) if((sdata<235)|(sdata>248)) if((sdata<251)|(sdata>253)) 000000000000000000000000000000001100000110010100000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_umin_x2 {sdata}, {sbase}, s0" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_UMIN_X2.SMEM.glc(i32 "enum"="e4" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=126) if((sdata<128)|(sdata>208)) if((sdata<235)|(sdata>248)) if((sdata<251)|(sdata>253)) 000000000000000000000000000000001100000110010101000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_umin_x2 {sdata}, {sbase}, s0 glc" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_SMAX_X2.SMEM(i32 "enum"="e4" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=126) if((sdata<128)|(sdata>208)) if((sdata<235)|(sdata>248)) if((sdata<251)|(sdata>253)) 000000000000000000000000000000001100000110011000000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_smax_x2 {sdata}, {sbase}, s0" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_SMAX_X2.SMEM.glc(i32 "enum"="e4" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=126) if((sdata<128)|(sdata>208)) if((sdata<235)|(sdata>248)) if((sdata<251)|(sdata>253)) 000000000000000000000000000000001100000110011001000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_smax_x2 {sdata}, {sbase}, s0 glc" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_UMAX_X2.SMEM(i32 "enum"="e4" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=126) if((sdata<128)|(sdata>208)) if((sdata<235)|(sdata>248)) if((sdata<251)|(sdata>253)) 000000000000000000000000000000001100000110011100000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_umax_x2 {sdata}, {sbase}, s0" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_UMAX_X2.SMEM.glc(i32 "enum"="e4" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=126) if((sdata<128)|(sdata>208)) if((sdata<235)|(sdata>248)) if((sdata<251)|(sdata>253)) 000000000000000000000000000000001100000110011101000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_umax_x2 {sdata}, {sbase}, s0 glc" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_AND_X2.SMEM(i32 "enum"="e4" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=126) if((sdata<128)|(sdata>208)) if((sdata<235)|(sdata>248)) if((sdata<251)|(sdata>253)) 000000000000000000000000000000001100000110100000000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_and_x2 {sdata}, {sbase}, s0" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_AND_X2.SMEM.glc(i32 "enum"="e4" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=126) if((sdata<128)|(sdata>208)) if((sdata<235)|(sdata>248)) if((sdata<251)|(sdata>253)) 000000000000000000000000000000001100000110100001000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_and_x2 {sdata}, {sbase}, s0 glc" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_OR_X2.SMEM(i32 "enum"="e4" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=126) if((sdata<128)|(sdata>208)) if((sdata<235)|(sdata>248)) if((sdata<251)|(sdata>253)) 000000000000000000000000000000001100000110100100000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_or_x2 {sdata}, {sbase}, s0" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_OR_X2.SMEM.glc(i32 "enum"="e4" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=126) if((sdata<128)|(sdata>208)) if((sdata<235)|(sdata>248)) if((sdata<251)|(sdata>253)) 000000000000000000000000000000001100000110100101000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_or_x2 {sdata}, {sbase}, s0 glc" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_XOR_X2.SMEM(i32 "enum"="e4" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=126) if((sdata<128)|(sdata>208)) if((sdata<235)|(sdata>248)) if((sdata<251)|(sdata>253)) 000000000000000000000000000000001100000110101000000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_xor_x2 {sdata}, {sbase}, s0" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_XOR_X2.SMEM.glc(i32 "enum"="e4" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=126) if((sdata<128)|(sdata>208)) if((sdata<235)|(sdata>248)) if((sdata<251)|(sdata>253)) 000000000000000000000000000000001100000110101001000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_xor_x2 {sdata}, {sbase}, s0 glc" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_INC_X2.SMEM(i32 "enum"="e4" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=126) if((sdata<128)|(sdata>208)) if((sdata<235)|(sdata>248)) if((sdata<251)|(sdata>253)) 000000000000000000000000000000001100000110101100000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_inc_x2 {sdata}, {sbase}, s0" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_INC_X2.SMEM.glc(i32 "enum"="e4" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=126) if((sdata<128)|(sdata>208)) if((sdata<235)|(sdata>248)) if((sdata<251)|(sdata>253)) 000000000000000000000000000000001100000110101101000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_inc_x2 {sdata}, {sbase}, s0 glc" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_DEC_X2.SMEM(i32 "enum"="e4" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=126) if((sdata<128)|(sdata>208)) if((sdata<235)|(sdata>248)) if((sdata<251)|(sdata>253)) 000000000000000000000000000000001100000110110000000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_dec_x2 {sdata}, {sbase}, s0" "asmonly" {
+  ret void
+}
+define void @S_BUFFER_ATOMIC_DEC_X2.SMEM.glc(i32 "enum"="e4" %sdata, i32 "enum"="e64" %sbase) "enc"="{ if(sdata!=126) if((sdata<128)|(sdata>208)) if((sdata<235)|(sdata>248)) if((sdata<251)|(sdata>253)) 000000000000000000000000000000001100000110110001000 sdata_6:7=sdata sbase_0:6=sbase }" "asm"="s_buffer_atomic_dec_x2 {sdata}, {sbase}, s0 glc" "asmonly" {
+  ret void
+}
+define void @S_CSELECT_B64.SOP2(i32 "enum"="e4" %sdst, i32 "enum"="e4" %ssrc0, i32 "enum"="e4" %ssrc1) "enc"="{ if((sdst<128)|(sdst>208)) if((sdst<235)|(sdst>248)) if((sdst<251)|(sdst>253)) 100001011 sdst_16:7=sdst ssrc1_8:8=ssrc1 ssrc0_0:8=ssrc0 }" "asm"="s_cselect_b64 {sdst}, {ssrc0}, {ssrc1}" "asmonly" "sem"="S_CSELECT_B64.sem" "in"="scc ssrc0 ssrc1" "out"="sdst" {
+  ret void
+}
+define void @S_AND_B64.SOP2(i32 "enum"="e4" %sdst, i32 "enum"="e4" %ssrc0, i32 "enum"="e4" %ssrc1) "enc"="{ if((sdst<128)|(sdst>208)) if((sdst<235)|(sdst>248)) if((sdst<251)|(sdst>253)) 100001101 sdst_16:7=sdst ssrc1_8:8=ssrc1 ssrc0_0:8=ssrc0 }" "asm"="s_and_b64 {sdst}, {ssrc0}, {ssrc1}" "asmonly" "sem"="S_AND_B64.sem" "in"="ssrc0 ssrc1" "out"="sdst scc" {
+  ret void
+}
+define void @S_OR_B64.SOP2(i32 "enum"="e4" %sdst, i32 "enum"="e4" %ssrc0, i32 "enum"="e4" %ssrc1) "enc"="{ if((sdst<128)|(sdst>208)) if((sdst<235)|(sdst>248)) if((sdst<251)|(sdst>253)) 100001111 sdst_16:7=sdst ssrc1_8:8=ssrc1 ssrc0_0:8=ssrc0 }" "asm"="s_or_b64 {sdst}, {ssrc0}, {ssrc1}" "asmonly" "sem"="S_OR_B64.sem" "in"="ssrc0 ssrc1" "out"="sdst scc" {
+  ret void
+}
+define void @S_XOR_B64.SOP2(i32 "enum"="e4" %sdst, i32 "enum"="e4" %ssrc0, i32 "enum"="e4" %ssrc1) "enc"="{ if((sdst<128)|(sdst>208)) if((sdst<235)|(sdst>248)) if((sdst<251)|(sdst>253)) 100010001 sdst_16:7=sdst ssrc1_8:8=ssrc1 ssrc0_0:8=ssrc0 }" "asm"="s_xor_b64 {sdst}, {ssrc0}, {ssrc1}" "asmonly" "sem"="S_XOR_B64.sem" "in"="ssrc0 ssrc1" "out"="sdst scc" {
+  ret void
+}
+define void @S_ANDN2_B64.SOP2(i32 "enum"="e4" %sdst, i32 "enum"="e4" %ssrc0, i32 "enum"="e4" %ssrc1) "enc"="{ if((sdst<128)|(sdst>208)) if((sdst<235)|(sdst>248)) if((sdst<251)|(sdst>253)) 100010011 sdst_16:7=sdst ssrc1_8:8=ssrc1 ssrc0_0:8=ssrc0 }" "asm"="s_andn2_b64 {sdst}, {ssrc0}, {ssrc1}" "asmonly" "sem"="S_ANDN2_B64.sem" "in"="ssrc0 ssrc1" "out"="sdst scc" {
+  ret void
+}
+define void @S_ORN2_B64.SOP2(i32 "enum"="e4" %sdst, i32 "enum"="e4" %ssrc0, i32 "enum"="e4" %ssrc1) "enc"="{ if((sdst<128)|(sdst>208)) if((sdst<235)|(sdst>248)) if((sdst<251)|(sdst>253)) 100010101 sdst_16:7=sdst ssrc1_8:8=ssrc1 ssrc0_0:8=ssrc0 }" "asm"="s_orn2_b64 {sdst}, {ssrc0}, {ssrc1}" "asmonly" "sem"="S_ORN2_B64.sem" "in"="ssrc0 ssrc1" "out"="sdst scc" {
+  ret void
+}
+define void @S_NAND_B64.SOP2(i32 "enum"="e4" %sdst, i32 "enum"="e4" %ssrc0, i32 "enum"="e4" %ssrc1) "enc"="{ if((sdst<128)|(sdst>208)) if((sdst<235)|(sdst>248)) if((sdst<251)|(sdst>253)) 100010111 sdst_16:7=sdst ssrc1_8:8=ssrc1 ssrc0_0:8=ssrc0 }" "asm"="s_nand_b64 {sdst}, {ssrc0}, {ssrc1}" "asmonly" "sem"="S_NAND_B64.sem" "in"="ssrc0 ssrc1" "out"="sdst scc" {
+  ret void
+}
+define void @S_NOR_B64.SOP2(i32 "enum"="e4" %sdst, i32 "enum"="e4" %ssrc0, i32 "enum"="e4" %ssrc1) "enc"="{ if((sdst<128)|(sdst>208)) if((sdst<235)|(sdst>248)) if((sdst<251)|(sdst>253)) 100011001 sdst_16:7=sdst ssrc1_8:8=ssrc1 ssrc0_0:8=ssrc0 }" "asm"="s_nor_b64 {sdst}, {ssrc0}, {ssrc1}" "asmonly" "sem"="S_NOR_B64.sem" "in"="ssrc0 ssrc1" "out"="sdst scc" {
+  ret void
+}
+define void @S_XNOR_B64.SOP2(i32 "enum"="e4" %sdst, i32 "enum"="e4" %ssrc0, i32 "enum"="e4" %ssrc1) "enc"="{ if((sdst<128)|(sdst>208)) if((sdst<235)|(sdst>248)) if((sdst<251)|(sdst>253)) 100011011 sdst_16:7=sdst ssrc1_8:8=ssrc1 ssrc0_0:8=ssrc0 }" "asm"="s_xnor_b64 {sdst}, {ssrc0}, {ssrc1}" "asmonly" "sem"="S_XNOR_B64.sem" "in"="ssrc0 ssrc1" "out"="sdst scc" {
+  ret void
+}
 define { i32 } @S_LOAD_DWORD.sem(i64 %ADDR_u64) {
   %t1 = inttoptr i64 %ADDR_u64 to ptr 
   %t2 = load i32, ptr %t1 

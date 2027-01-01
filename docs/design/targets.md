@@ -791,14 +791,16 @@ built as gfx1151's is, from AMD's machine-readable specification of CDNA4
 (`amdgpu_isa_cdna4.xml`) and the syntax of llvm-mc 20, in steps, each of which
 can be run again:
 
-- `gen_gfx950.py` writes the entries, as `gen_gfx1151.py` does;
+- `gen_gfx950.py` writes the entries, as `gen_gfx1151.py` does (with
+  `GFX_ADD=1` it adds only those of instructions the files lack, and leaves
+  the rest as they are);
 - `hand_gfx950.py` adds the few it cannot learn from llvm-mc, and
   `mfma_gfx950.py` the matrix instructions;
 - `sem_gfx950.py` writes what instructions do, translated from the pseudocode
   in AMD's CDNA4 reference (`pseudocode_gfx950.py` extracts it): a pure
   function `@NAME.sem`, which an entry names in `"sem"`, with where its
-  operands come from and its results go in `"in"` and `"out"`. 641 of the
-  3,247 entries have one.
+  operands come from and its results go in `"in"` and `"out"`. 650 of the
+  3,408 entries have one.
 
 A vector instruction reads one scalar value here (the constant bus), where
 RDNA's reads two: a guard for each two of its sources says so. A register read

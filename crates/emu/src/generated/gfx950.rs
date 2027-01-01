@@ -4,10 +4,10 @@ use crate::{error::Error, memory::Memory, rt::*};
 
 /// The register that reads as zero, by physical number.
 pub const ZERO: Option<u8> = None;
-/// 861 of 3247 instructions have an executor.
-pub const GENERATED: usize = 861;
+/// 870 of 3408 instructions have an executor.
+pub const GENERATED: usize = 870;
 /// The description's instruction names, hashed: `lookup` is for this description only.
-pub const SIGNATURE: u64 = 0x235ebafccd249303;
+pub const SIGNATURE: u64 = 0x1b0189ff1e2fbb19;
 
 /// The executor of instruction `i` of the description, if it has one.
 pub fn lookup(i: usize) -> Option<WaveExec> {
@@ -400,27 +400,17 @@ pub fn lookup(i: usize) -> Option<WaveExec> {
         515 => Some(e515 as WaveExec),
         516 => Some(e516 as WaveExec),
         517 => Some(e517 as WaveExec),
-        522 => Some(e522 as WaveExec),
-        523 => Some(e523 as WaveExec),
-        532 => Some(e532 as WaveExec),
-        533 => Some(e533 as WaveExec),
-        534 => Some(e534 as WaveExec),
-        535 => Some(e535 as WaveExec),
-        536 => Some(e536 as WaveExec),
-        537 => Some(e537 as WaveExec),
-        538 => Some(e538 as WaveExec),
-        539 => Some(e539 as WaveExec),
-        540 => Some(e540 as WaveExec),
-        541 => Some(e541 as WaveExec),
-        542 => Some(e542 as WaveExec),
-        543 => Some(e543 as WaveExec),
-        595 => Some(e595 as WaveExec),
-        596 => Some(e596 as WaveExec),
-        597 => Some(e597 as WaveExec),
-        598 => Some(e598 as WaveExec),
-        599 => Some(e599 as WaveExec),
-        600 => Some(e600 as WaveExec),
-        601 => Some(e601 as WaveExec),
+        582 => Some(e582 as WaveExec),
+        583 => Some(e583 as WaveExec),
+        584 => Some(e584 as WaveExec),
+        585 => Some(e585 as WaveExec),
+        586 => Some(e586 as WaveExec),
+        587 => Some(e587 as WaveExec),
+        588 => Some(e588 as WaveExec),
+        589 => Some(e589 as WaveExec),
+        590 => Some(e590 as WaveExec),
+        592 => Some(e592 as WaveExec),
+        593 => Some(e593 as WaveExec),
         602 => Some(e602 as WaveExec),
         603 => Some(e603 as WaveExec),
         604 => Some(e604 as WaveExec),
@@ -433,264 +423,245 @@ pub fn lookup(i: usize) -> Option<WaveExec> {
         611 => Some(e611 as WaveExec),
         612 => Some(e612 as WaveExec),
         613 => Some(e613 as WaveExec),
-        614 => Some(e614 as WaveExec),
-        615 => Some(e615 as WaveExec),
-        616 => Some(e616 as WaveExec),
-        617 => Some(e617 as WaveExec),
-        618 => Some(e618 as WaveExec),
-        622 => Some(e622 as WaveExec),
-        623 => Some(e623 as WaveExec),
-        624 => Some(e624 as WaveExec),
-        631 => Some(e631 as WaveExec),
-        632 => Some(e632 as WaveExec),
-        633 => Some(e633 as WaveExec),
-        643 => Some(e643 as WaveExec),
-        644 => Some(e644 as WaveExec),
-        649 => Some(e649 as WaveExec),
-        650 => Some(e650 as WaveExec),
-        652 => Some(e652 as WaveExec),
-        653 => Some(e653 as WaveExec),
-        655 => Some(e655 as WaveExec),
-        656 => Some(e656 as WaveExec),
+        665 => Some(e665 as WaveExec),
+        666 => Some(e666 as WaveExec),
+        667 => Some(e667 as WaveExec),
+        668 => Some(e668 as WaveExec),
+        669 => Some(e669 as WaveExec),
+        670 => Some(e670 as WaveExec),
+        671 => Some(e671 as WaveExec),
+        672 => Some(e672 as WaveExec),
+        673 => Some(e673 as WaveExec),
+        674 => Some(e674 as WaveExec),
+        675 => Some(e675 as WaveExec),
+        676 => Some(e676 as WaveExec),
         677 => Some(e677 as WaveExec),
         678 => Some(e678 as WaveExec),
-        755 => Some(e755 as WaveExec),
-        756 => Some(e756 as WaveExec),
-        767 => Some(e767 as WaveExec),
-        768 => Some(e768 as WaveExec),
-        769 => Some(e769 as WaveExec),
-        770 => Some(e770 as WaveExec),
-        771 => Some(e771 as WaveExec),
-        772 => Some(e772 as WaveExec),
-        773 => Some(e773 as WaveExec),
-        774 => Some(e774 as WaveExec),
-        775 => Some(e775 as WaveExec),
-        776 => Some(e776 as WaveExec),
-        777 => Some(e777 as WaveExec),
-        778 => Some(e778 as WaveExec),
-        779 => Some(e779 as WaveExec),
-        780 => Some(e780 as WaveExec),
-        781 => Some(e781 as WaveExec),
-        782 => Some(e782 as WaveExec),
-        784 => Some(e784 as WaveExec),
-        785 => Some(e785 as WaveExec),
-        787 => Some(e787 as WaveExec),
-        788 => Some(e788 as WaveExec),
-        790 => Some(e790 as WaveExec),
-        791 => Some(e791 as WaveExec),
-        793 => Some(e793 as WaveExec),
-        794 => Some(e794 as WaveExec),
-        795 => Some(e795 as WaveExec),
-        796 => Some(e796 as WaveExec),
-        797 => Some(e797 as WaveExec),
-        798 => Some(e798 as WaveExec),
-        799 => Some(e799 as WaveExec),
-        800 => Some(e800 as WaveExec),
-        802 => Some(e802 as WaveExec),
-        803 => Some(e803 as WaveExec),
-        805 => Some(e805 as WaveExec),
-        806 => Some(e806 as WaveExec),
-        808 => Some(e808 as WaveExec),
-        809 => Some(e809 as WaveExec),
-        811 => Some(e811 as WaveExec),
-        812 => Some(e812 as WaveExec),
-        814 => Some(e814 as WaveExec),
-        815 => Some(e815 as WaveExec),
-        817 => Some(e817 as WaveExec),
-        818 => Some(e818 as WaveExec),
-        820 => Some(e820 as WaveExec),
-        821 => Some(e821 as WaveExec),
-        823 => Some(e823 as WaveExec),
-        824 => Some(e824 as WaveExec),
+        679 => Some(e679 as WaveExec),
+        680 => Some(e680 as WaveExec),
+        681 => Some(e681 as WaveExec),
+        682 => Some(e682 as WaveExec),
+        683 => Some(e683 as WaveExec),
+        684 => Some(e684 as WaveExec),
+        685 => Some(e685 as WaveExec),
+        686 => Some(e686 as WaveExec),
+        687 => Some(e687 as WaveExec),
+        688 => Some(e688 as WaveExec),
+        692 => Some(e692 as WaveExec),
+        693 => Some(e693 as WaveExec),
+        694 => Some(e694 as WaveExec),
+        701 => Some(e701 as WaveExec),
+        702 => Some(e702 as WaveExec),
+        703 => Some(e703 as WaveExec),
+        713 => Some(e713 as WaveExec),
+        714 => Some(e714 as WaveExec),
+        719 => Some(e719 as WaveExec),
+        720 => Some(e720 as WaveExec),
+        722 => Some(e722 as WaveExec),
+        723 => Some(e723 as WaveExec),
+        725 => Some(e725 as WaveExec),
+        726 => Some(e726 as WaveExec),
+        747 => Some(e747 as WaveExec),
+        748 => Some(e748 as WaveExec),
+        825 => Some(e825 as WaveExec),
         826 => Some(e826 as WaveExec),
-        827 => Some(e827 as WaveExec),
-        832 => Some(e832 as WaveExec),
-        833 => Some(e833 as WaveExec),
-        834 => Some(e834 as WaveExec),
-        835 => Some(e835 as WaveExec),
-        836 => Some(e836 as WaveExec),
         837 => Some(e837 as WaveExec),
+        838 => Some(e838 as WaveExec),
         839 => Some(e839 as WaveExec),
         840 => Some(e840 as WaveExec),
+        841 => Some(e841 as WaveExec),
         842 => Some(e842 as WaveExec),
         843 => Some(e843 as WaveExec),
+        844 => Some(e844 as WaveExec),
+        845 => Some(e845 as WaveExec),
+        846 => Some(e846 as WaveExec),
+        847 => Some(e847 as WaveExec),
+        848 => Some(e848 as WaveExec),
+        849 => Some(e849 as WaveExec),
+        850 => Some(e850 as WaveExec),
+        851 => Some(e851 as WaveExec),
+        852 => Some(e852 as WaveExec),
+        854 => Some(e854 as WaveExec),
+        855 => Some(e855 as WaveExec),
+        857 => Some(e857 as WaveExec),
+        858 => Some(e858 as WaveExec),
+        860 => Some(e860 as WaveExec),
+        861 => Some(e861 as WaveExec),
+        863 => Some(e863 as WaveExec),
+        864 => Some(e864 as WaveExec),
+        865 => Some(e865 as WaveExec),
+        866 => Some(e866 as WaveExec),
+        867 => Some(e867 as WaveExec),
+        868 => Some(e868 as WaveExec),
+        869 => Some(e869 as WaveExec),
+        870 => Some(e870 as WaveExec),
+        872 => Some(e872 as WaveExec),
+        873 => Some(e873 as WaveExec),
+        875 => Some(e875 as WaveExec),
+        876 => Some(e876 as WaveExec),
+        878 => Some(e878 as WaveExec),
+        879 => Some(e879 as WaveExec),
+        881 => Some(e881 as WaveExec),
+        882 => Some(e882 as WaveExec),
+        884 => Some(e884 as WaveExec),
+        885 => Some(e885 as WaveExec),
+        887 => Some(e887 as WaveExec),
+        888 => Some(e888 as WaveExec),
+        890 => Some(e890 as WaveExec),
+        891 => Some(e891 as WaveExec),
+        893 => Some(e893 as WaveExec),
+        894 => Some(e894 as WaveExec),
+        896 => Some(e896 as WaveExec),
+        897 => Some(e897 as WaveExec),
+        902 => Some(e902 as WaveExec),
+        903 => Some(e903 as WaveExec),
+        904 => Some(e904 as WaveExec),
+        905 => Some(e905 as WaveExec),
+        906 => Some(e906 as WaveExec),
+        907 => Some(e907 as WaveExec),
         909 => Some(e909 as WaveExec),
         910 => Some(e910 as WaveExec),
         912 => Some(e912 as WaveExec),
         913 => Some(e913 as WaveExec),
-        915 => Some(e915 as WaveExec),
-        916 => Some(e916 as WaveExec),
-        930 => Some(e930 as WaveExec),
-        931 => Some(e931 as WaveExec),
-        932 => Some(e932 as WaveExec),
-        935 => Some(e935 as WaveExec),
-        936 => Some(e936 as WaveExec),
-        939 => Some(e939 as WaveExec),
-        946 => Some(e946 as WaveExec),
-        947 => Some(e947 as WaveExec),
-        957 => Some(e957 as WaveExec),
-        1013 => Some(e1013 as WaveExec),
-        1015 => Some(e1015 as WaveExec),
+        979 => Some(e979 as WaveExec),
+        980 => Some(e980 as WaveExec),
+        982 => Some(e982 as WaveExec),
+        983 => Some(e983 as WaveExec),
+        985 => Some(e985 as WaveExec),
+        986 => Some(e986 as WaveExec),
+        1000 => Some(e1000 as WaveExec),
+        1001 => Some(e1001 as WaveExec),
+        1002 => Some(e1002 as WaveExec),
+        1005 => Some(e1005 as WaveExec),
+        1006 => Some(e1006 as WaveExec),
+        1009 => Some(e1009 as WaveExec),
         1016 => Some(e1016 as WaveExec),
-        1153 => Some(e1153 as WaveExec),
-        1256 => Some(e1256 as WaveExec),
-        1257 => Some(e1257 as WaveExec),
-        1301 => Some(e1301 as WaveExec),
-        1302 => Some(e1302 as WaveExec),
-        1351 => Some(e1351 as WaveExec),
-        1352 => Some(e1352 as WaveExec),
-        1353 => Some(e1353 as WaveExec),
-        1354 => Some(e1354 as WaveExec),
-        1355 => Some(e1355 as WaveExec),
-        1356 => Some(e1356 as WaveExec),
-        1357 => Some(e1357 as WaveExec),
-        1358 => Some(e1358 as WaveExec),
-        1359 => Some(e1359 as WaveExec),
-        1360 => Some(e1360 as WaveExec),
-        1361 => Some(e1361 as WaveExec),
-        1362 => Some(e1362 as WaveExec),
-        1363 => Some(e1363 as WaveExec),
-        1364 => Some(e1364 as WaveExec),
-        1365 => Some(e1365 as WaveExec),
-        1366 => Some(e1366 as WaveExec),
-        1367 => Some(e1367 as WaveExec),
-        1368 => Some(e1368 as WaveExec),
-        1369 => Some(e1369 as WaveExec),
-        1370 => Some(e1370 as WaveExec),
+        1017 => Some(e1017 as WaveExec),
+        1027 => Some(e1027 as WaveExec),
+        1083 => Some(e1083 as WaveExec),
+        1085 => Some(e1085 as WaveExec),
+        1086 => Some(e1086 as WaveExec),
+        1223 => Some(e1223 as WaveExec),
+        1326 => Some(e1326 as WaveExec),
+        1327 => Some(e1327 as WaveExec),
         1371 => Some(e1371 as WaveExec),
         1372 => Some(e1372 as WaveExec),
-        1373 => Some(e1373 as WaveExec),
-        1374 => Some(e1374 as WaveExec),
-        1375 => Some(e1375 as WaveExec),
-        1376 => Some(e1376 as WaveExec),
-        1377 => Some(e1377 as WaveExec),
-        1378 => Some(e1378 as WaveExec),
-        1379 => Some(e1379 as WaveExec),
-        1380 => Some(e1380 as WaveExec),
-        1381 => Some(e1381 as WaveExec),
-        1382 => Some(e1382 as WaveExec),
-        1383 => Some(e1383 as WaveExec),
-        1384 => Some(e1384 as WaveExec),
-        1385 => Some(e1385 as WaveExec),
-        1386 => Some(e1386 as WaveExec),
-        1387 => Some(e1387 as WaveExec),
-        1388 => Some(e1388 as WaveExec),
-        1389 => Some(e1389 as WaveExec),
-        1390 => Some(e1390 as WaveExec),
-        1391 => Some(e1391 as WaveExec),
-        1392 => Some(e1392 as WaveExec),
-        1393 => Some(e1393 as WaveExec),
-        1394 => Some(e1394 as WaveExec),
-        1395 => Some(e1395 as WaveExec),
-        1396 => Some(e1396 as WaveExec),
-        1397 => Some(e1397 as WaveExec),
-        1398 => Some(e1398 as WaveExec),
+        1421 => Some(e1421 as WaveExec),
+        1422 => Some(e1422 as WaveExec),
+        1423 => Some(e1423 as WaveExec),
+        1424 => Some(e1424 as WaveExec),
+        1425 => Some(e1425 as WaveExec),
+        1426 => Some(e1426 as WaveExec),
+        1427 => Some(e1427 as WaveExec),
+        1428 => Some(e1428 as WaveExec),
+        1429 => Some(e1429 as WaveExec),
+        1430 => Some(e1430 as WaveExec),
+        1431 => Some(e1431 as WaveExec),
+        1432 => Some(e1432 as WaveExec),
+        1433 => Some(e1433 as WaveExec),
+        1434 => Some(e1434 as WaveExec),
+        1435 => Some(e1435 as WaveExec),
+        1436 => Some(e1436 as WaveExec),
+        1437 => Some(e1437 as WaveExec),
+        1438 => Some(e1438 as WaveExec),
+        1439 => Some(e1439 as WaveExec),
+        1440 => Some(e1440 as WaveExec),
+        1441 => Some(e1441 as WaveExec),
+        1442 => Some(e1442 as WaveExec),
+        1443 => Some(e1443 as WaveExec),
+        1444 => Some(e1444 as WaveExec),
+        1445 => Some(e1445 as WaveExec),
+        1446 => Some(e1446 as WaveExec),
         1447 => Some(e1447 as WaveExec),
         1448 => Some(e1448 as WaveExec),
-        1477 => Some(e1477 as WaveExec),
-        1478 => Some(e1478 as WaveExec),
-        1512 => Some(e1512 as WaveExec),
-        1513 => Some(e1513 as WaveExec),
-        1515 => Some(e1515 as WaveExec),
-        1516 => Some(e1516 as WaveExec),
+        1449 => Some(e1449 as WaveExec),
+        1450 => Some(e1450 as WaveExec),
+        1451 => Some(e1451 as WaveExec),
+        1452 => Some(e1452 as WaveExec),
+        1453 => Some(e1453 as WaveExec),
+        1454 => Some(e1454 as WaveExec),
+        1455 => Some(e1455 as WaveExec),
+        1456 => Some(e1456 as WaveExec),
+        1457 => Some(e1457 as WaveExec),
+        1458 => Some(e1458 as WaveExec),
+        1459 => Some(e1459 as WaveExec),
+        1460 => Some(e1460 as WaveExec),
+        1461 => Some(e1461 as WaveExec),
+        1462 => Some(e1462 as WaveExec),
+        1463 => Some(e1463 as WaveExec),
+        1464 => Some(e1464 as WaveExec),
+        1465 => Some(e1465 as WaveExec),
+        1466 => Some(e1466 as WaveExec),
+        1467 => Some(e1467 as WaveExec),
+        1468 => Some(e1468 as WaveExec),
+        1517 => Some(e1517 as WaveExec),
         1518 => Some(e1518 as WaveExec),
-        1519 => Some(e1519 as WaveExec),
-        1521 => Some(e1521 as WaveExec),
-        1522 => Some(e1522 as WaveExec),
-        1524 => Some(e1524 as WaveExec),
-        1525 => Some(e1525 as WaveExec),
-        1527 => Some(e1527 as WaveExec),
-        1528 => Some(e1528 as WaveExec),
-        1530 => Some(e1530 as WaveExec),
-        1531 => Some(e1531 as WaveExec),
-        1533 => Some(e1533 as WaveExec),
-        1534 => Some(e1534 as WaveExec),
-        1536 => Some(e1536 as WaveExec),
-        1537 => Some(e1537 as WaveExec),
-        1539 => Some(e1539 as WaveExec),
-        1540 => Some(e1540 as WaveExec),
-        1542 => Some(e1542 as WaveExec),
-        1543 => Some(e1543 as WaveExec),
-        1545 => Some(e1545 as WaveExec),
-        1546 => Some(e1546 as WaveExec),
+        1547 => Some(e1547 as WaveExec),
         1548 => Some(e1548 as WaveExec),
-        1549 => Some(e1549 as WaveExec),
-        1551 => Some(e1551 as WaveExec),
-        1552 => Some(e1552 as WaveExec),
-        1554 => Some(e1554 as WaveExec),
-        1555 => Some(e1555 as WaveExec),
-        1557 => Some(e1557 as WaveExec),
-        1558 => Some(e1558 as WaveExec),
-        1608 => Some(e1608 as WaveExec),
+        1582 => Some(e1582 as WaveExec),
+        1583 => Some(e1583 as WaveExec),
+        1585 => Some(e1585 as WaveExec),
+        1586 => Some(e1586 as WaveExec),
+        1588 => Some(e1588 as WaveExec),
+        1589 => Some(e1589 as WaveExec),
+        1591 => Some(e1591 as WaveExec),
+        1592 => Some(e1592 as WaveExec),
+        1594 => Some(e1594 as WaveExec),
+        1595 => Some(e1595 as WaveExec),
+        1597 => Some(e1597 as WaveExec),
+        1598 => Some(e1598 as WaveExec),
+        1600 => Some(e1600 as WaveExec),
+        1601 => Some(e1601 as WaveExec),
+        1603 => Some(e1603 as WaveExec),
+        1604 => Some(e1604 as WaveExec),
+        1606 => Some(e1606 as WaveExec),
+        1607 => Some(e1607 as WaveExec),
         1609 => Some(e1609 as WaveExec),
-        1611 => Some(e1611 as WaveExec),
+        1610 => Some(e1610 as WaveExec),
         1612 => Some(e1612 as WaveExec),
-        1614 => Some(e1614 as WaveExec),
+        1613 => Some(e1613 as WaveExec),
         1615 => Some(e1615 as WaveExec),
-        1617 => Some(e1617 as WaveExec),
+        1616 => Some(e1616 as WaveExec),
         1618 => Some(e1618 as WaveExec),
-        1620 => Some(e1620 as WaveExec),
+        1619 => Some(e1619 as WaveExec),
         1621 => Some(e1621 as WaveExec),
-        1623 => Some(e1623 as WaveExec),
+        1622 => Some(e1622 as WaveExec),
         1624 => Some(e1624 as WaveExec),
-        1626 => Some(e1626 as WaveExec),
+        1625 => Some(e1625 as WaveExec),
         1627 => Some(e1627 as WaveExec),
-        1629 => Some(e1629 as WaveExec),
-        1630 => Some(e1630 as WaveExec),
-        1632 => Some(e1632 as WaveExec),
-        1633 => Some(e1633 as WaveExec),
-        1635 => Some(e1635 as WaveExec),
-        1636 => Some(e1636 as WaveExec),
-        1638 => Some(e1638 as WaveExec),
-        1639 => Some(e1639 as WaveExec),
-        1641 => Some(e1641 as WaveExec),
-        1642 => Some(e1642 as WaveExec),
-        1644 => Some(e1644 as WaveExec),
-        1645 => Some(e1645 as WaveExec),
-        1647 => Some(e1647 as WaveExec),
-        1648 => Some(e1648 as WaveExec),
-        1650 => Some(e1650 as WaveExec),
-        1651 => Some(e1651 as WaveExec),
-        1653 => Some(e1653 as WaveExec),
-        1654 => Some(e1654 as WaveExec),
+        1628 => Some(e1628 as WaveExec),
+        1678 => Some(e1678 as WaveExec),
+        1679 => Some(e1679 as WaveExec),
+        1681 => Some(e1681 as WaveExec),
+        1682 => Some(e1682 as WaveExec),
+        1684 => Some(e1684 as WaveExec),
+        1685 => Some(e1685 as WaveExec),
+        1687 => Some(e1687 as WaveExec),
+        1688 => Some(e1688 as WaveExec),
+        1690 => Some(e1690 as WaveExec),
+        1691 => Some(e1691 as WaveExec),
+        1693 => Some(e1693 as WaveExec),
+        1694 => Some(e1694 as WaveExec),
+        1696 => Some(e1696 as WaveExec),
+        1697 => Some(e1697 as WaveExec),
+        1699 => Some(e1699 as WaveExec),
+        1700 => Some(e1700 as WaveExec),
+        1702 => Some(e1702 as WaveExec),
         1703 => Some(e1703 as WaveExec),
-        1704 => Some(e1704 as WaveExec),
         1705 => Some(e1705 as WaveExec),
         1706 => Some(e1706 as WaveExec),
-        1707 => Some(e1707 as WaveExec),
         1708 => Some(e1708 as WaveExec),
         1709 => Some(e1709 as WaveExec),
-        1710 => Some(e1710 as WaveExec),
         1711 => Some(e1711 as WaveExec),
         1712 => Some(e1712 as WaveExec),
-        1713 => Some(e1713 as WaveExec),
         1714 => Some(e1714 as WaveExec),
         1715 => Some(e1715 as WaveExec),
-        1716 => Some(e1716 as WaveExec),
         1717 => Some(e1717 as WaveExec),
         1718 => Some(e1718 as WaveExec),
-        1719 => Some(e1719 as WaveExec),
         1720 => Some(e1720 as WaveExec),
         1721 => Some(e1721 as WaveExec),
-        1722 => Some(e1722 as WaveExec),
         1723 => Some(e1723 as WaveExec),
         1724 => Some(e1724 as WaveExec),
-        1725 => Some(e1725 as WaveExec),
-        1726 => Some(e1726 as WaveExec),
-        1727 => Some(e1727 as WaveExec),
-        1728 => Some(e1728 as WaveExec),
-        1729 => Some(e1729 as WaveExec),
-        1730 => Some(e1730 as WaveExec),
-        1731 => Some(e1731 as WaveExec),
-        1732 => Some(e1732 as WaveExec),
-        1733 => Some(e1733 as WaveExec),
-        1734 => Some(e1734 as WaveExec),
-        1767 => Some(e1767 as WaveExec),
-        1768 => Some(e1768 as WaveExec),
-        1769 => Some(e1769 as WaveExec),
-        1770 => Some(e1770 as WaveExec),
-        1771 => Some(e1771 as WaveExec),
-        1772 => Some(e1772 as WaveExec),
         1773 => Some(e1773 as WaveExec),
         1774 => Some(e1774 as WaveExec),
         1775 => Some(e1775 as WaveExec),
@@ -701,6 +672,16 @@ pub fn lookup(i: usize) -> Option<WaveExec> {
         1780 => Some(e1780 as WaveExec),
         1781 => Some(e1781 as WaveExec),
         1782 => Some(e1782 as WaveExec),
+        1783 => Some(e1783 as WaveExec),
+        1784 => Some(e1784 as WaveExec),
+        1785 => Some(e1785 as WaveExec),
+        1786 => Some(e1786 as WaveExec),
+        1787 => Some(e1787 as WaveExec),
+        1788 => Some(e1788 as WaveExec),
+        1789 => Some(e1789 as WaveExec),
+        1790 => Some(e1790 as WaveExec),
+        1791 => Some(e1791 as WaveExec),
+        1792 => Some(e1792 as WaveExec),
         1793 => Some(e1793 as WaveExec),
         1794 => Some(e1794 as WaveExec),
         1795 => Some(e1795 as WaveExec),
@@ -713,95 +694,6 @@ pub fn lookup(i: usize) -> Option<WaveExec> {
         1802 => Some(e1802 as WaveExec),
         1803 => Some(e1803 as WaveExec),
         1804 => Some(e1804 as WaveExec),
-        1807 => Some(e1807 as WaveExec),
-        1808 => Some(e1808 as WaveExec),
-        1809 => Some(e1809 as WaveExec),
-        1810 => Some(e1810 as WaveExec),
-        1811 => Some(e1811 as WaveExec),
-        1812 => Some(e1812 as WaveExec),
-        1813 => Some(e1813 as WaveExec),
-        1814 => Some(e1814 as WaveExec),
-        1819 => Some(e1819 as WaveExec),
-        1820 => Some(e1820 as WaveExec),
-        1821 => Some(e1821 as WaveExec),
-        1822 => Some(e1822 as WaveExec),
-        1823 => Some(e1823 as WaveExec),
-        1824 => Some(e1824 as WaveExec),
-        1825 => Some(e1825 as WaveExec),
-        1826 => Some(e1826 as WaveExec),
-        1827 => Some(e1827 as WaveExec),
-        1828 => Some(e1828 as WaveExec),
-        1829 => Some(e1829 as WaveExec),
-        1830 => Some(e1830 as WaveExec),
-        1833 => Some(e1833 as WaveExec),
-        1834 => Some(e1834 as WaveExec),
-        1835 => Some(e1835 as WaveExec),
-        1836 => Some(e1836 as WaveExec),
-        1837 => Some(e1837 as WaveExec),
-        1838 => Some(e1838 as WaveExec),
-        1839 => Some(e1839 as WaveExec),
-        1840 => Some(e1840 as WaveExec),
-        1845 => Some(e1845 as WaveExec),
-        1846 => Some(e1846 as WaveExec),
-        1847 => Some(e1847 as WaveExec),
-        1848 => Some(e1848 as WaveExec),
-        1849 => Some(e1849 as WaveExec),
-        1850 => Some(e1850 as WaveExec),
-        1851 => Some(e1851 as WaveExec),
-        1852 => Some(e1852 as WaveExec),
-        1853 => Some(e1853 as WaveExec),
-        1854 => Some(e1854 as WaveExec),
-        1855 => Some(e1855 as WaveExec),
-        1856 => Some(e1856 as WaveExec),
-        1859 => Some(e1859 as WaveExec),
-        1860 => Some(e1860 as WaveExec),
-        1861 => Some(e1861 as WaveExec),
-        1862 => Some(e1862 as WaveExec),
-        1863 => Some(e1863 as WaveExec),
-        1864 => Some(e1864 as WaveExec),
-        1865 => Some(e1865 as WaveExec),
-        1866 => Some(e1866 as WaveExec),
-        1867 => Some(e1867 as WaveExec),
-        1868 => Some(e1868 as WaveExec),
-        1869 => Some(e1869 as WaveExec),
-        1870 => Some(e1870 as WaveExec),
-        1871 => Some(e1871 as WaveExec),
-        1872 => Some(e1872 as WaveExec),
-        1873 => Some(e1873 as WaveExec),
-        1874 => Some(e1874 as WaveExec),
-        1879 => Some(e1879 as WaveExec),
-        1880 => Some(e1880 as WaveExec),
-        1881 => Some(e1881 as WaveExec),
-        1882 => Some(e1882 as WaveExec),
-        1883 => Some(e1883 as WaveExec),
-        1884 => Some(e1884 as WaveExec),
-        1885 => Some(e1885 as WaveExec),
-        1886 => Some(e1886 as WaveExec),
-        1887 => Some(e1887 as WaveExec),
-        1888 => Some(e1888 as WaveExec),
-        1889 => Some(e1889 as WaveExec),
-        1890 => Some(e1890 as WaveExec),
-        1891 => Some(e1891 as WaveExec),
-        1892 => Some(e1892 as WaveExec),
-        1893 => Some(e1893 as WaveExec),
-        1894 => Some(e1894 as WaveExec),
-        1895 => Some(e1895 as WaveExec),
-        1896 => Some(e1896 as WaveExec),
-        1897 => Some(e1897 as WaveExec),
-        1898 => Some(e1898 as WaveExec),
-        1911 => Some(e1911 as WaveExec),
-        1912 => Some(e1912 as WaveExec),
-        1913 => Some(e1913 as WaveExec),
-        1914 => Some(e1914 as WaveExec),
-        1919 => Some(e1919 as WaveExec),
-        1920 => Some(e1920 as WaveExec),
-        1921 => Some(e1921 as WaveExec),
-        1922 => Some(e1922 as WaveExec),
-        1923 => Some(e1923 as WaveExec),
-        1924 => Some(e1924 as WaveExec),
-        1925 => Some(e1925 as WaveExec),
-        1926 => Some(e1926 as WaveExec),
-        1927 => Some(e1927 as WaveExec),
         1928 => Some(e1928 as WaveExec),
         1929 => Some(e1929 as WaveExec),
         1930 => Some(e1930 as WaveExec),
@@ -818,61 +710,178 @@ pub fn lookup(i: usize) -> Option<WaveExec> {
         1941 => Some(e1941 as WaveExec),
         1942 => Some(e1942 as WaveExec),
         1943 => Some(e1943 as WaveExec),
-        1944 => Some(e1944 as WaveExec),
-        1945 => Some(e1945 as WaveExec),
-        1946 => Some(e1946 as WaveExec),
-        1947 => Some(e1947 as WaveExec),
-        1948 => Some(e1948 as WaveExec),
-        1949 => Some(e1949 as WaveExec),
-        1950 => Some(e1950 as WaveExec),
-        2205 => Some(e2205 as WaveExec),
-        2206 => Some(e2206 as WaveExec),
-        2207 => Some(e2207 as WaveExec),
-        2208 => Some(e2208 as WaveExec),
-        2209 => Some(e2209 as WaveExec),
-        2210 => Some(e2210 as WaveExec),
-        2211 => Some(e2211 as WaveExec),
-        2212 => Some(e2212 as WaveExec),
-        2213 => Some(e2213 as WaveExec),
-        2214 => Some(e2214 as WaveExec),
-        2215 => Some(e2215 as WaveExec),
-        2216 => Some(e2216 as WaveExec),
-        2217 => Some(e2217 as WaveExec),
-        2218 => Some(e2218 as WaveExec),
-        2219 => Some(e2219 as WaveExec),
-        2220 => Some(e2220 as WaveExec),
-        2221 => Some(e2221 as WaveExec),
-        2222 => Some(e2222 as WaveExec),
-        2223 => Some(e2223 as WaveExec),
-        2224 => Some(e2224 as WaveExec),
-        2225 => Some(e2225 as WaveExec),
-        2226 => Some(e2226 as WaveExec),
-        2227 => Some(e2227 as WaveExec),
-        2228 => Some(e2228 as WaveExec),
-        2237 => Some(e2237 as WaveExec),
-        2238 => Some(e2238 as WaveExec),
-        2239 => Some(e2239 as WaveExec),
-        2240 => Some(e2240 as WaveExec),
-        2241 => Some(e2241 as WaveExec),
-        2242 => Some(e2242 as WaveExec),
-        2243 => Some(e2243 as WaveExec),
-        2244 => Some(e2244 as WaveExec),
-        2245 => Some(e2245 as WaveExec),
-        2246 => Some(e2246 as WaveExec),
-        2247 => Some(e2247 as WaveExec),
-        2248 => Some(e2248 as WaveExec),
-        2249 => Some(e2249 as WaveExec),
-        2250 => Some(e2250 as WaveExec),
-        2251 => Some(e2251 as WaveExec),
-        2252 => Some(e2252 as WaveExec),
-        2253 => Some(e2253 as WaveExec),
-        2254 => Some(e2254 as WaveExec),
-        2255 => Some(e2255 as WaveExec),
-        2256 => Some(e2256 as WaveExec),
-        2257 => Some(e2257 as WaveExec),
-        2258 => Some(e2258 as WaveExec),
-        2259 => Some(e2259 as WaveExec),
-        2260 => Some(e2260 as WaveExec),
+        1954 => Some(e1954 as WaveExec),
+        1955 => Some(e1955 as WaveExec),
+        1956 => Some(e1956 as WaveExec),
+        1957 => Some(e1957 as WaveExec),
+        1958 => Some(e1958 as WaveExec),
+        1959 => Some(e1959 as WaveExec),
+        1960 => Some(e1960 as WaveExec),
+        1961 => Some(e1961 as WaveExec),
+        1962 => Some(e1962 as WaveExec),
+        1963 => Some(e1963 as WaveExec),
+        1964 => Some(e1964 as WaveExec),
+        1965 => Some(e1965 as WaveExec),
+        1968 => Some(e1968 as WaveExec),
+        1969 => Some(e1969 as WaveExec),
+        1970 => Some(e1970 as WaveExec),
+        1971 => Some(e1971 as WaveExec),
+        1972 => Some(e1972 as WaveExec),
+        1973 => Some(e1973 as WaveExec),
+        1974 => Some(e1974 as WaveExec),
+        1975 => Some(e1975 as WaveExec),
+        1980 => Some(e1980 as WaveExec),
+        1981 => Some(e1981 as WaveExec),
+        1982 => Some(e1982 as WaveExec),
+        1983 => Some(e1983 as WaveExec),
+        1984 => Some(e1984 as WaveExec),
+        1985 => Some(e1985 as WaveExec),
+        1986 => Some(e1986 as WaveExec),
+        1987 => Some(e1987 as WaveExec),
+        1988 => Some(e1988 as WaveExec),
+        1989 => Some(e1989 as WaveExec),
+        1990 => Some(e1990 as WaveExec),
+        1991 => Some(e1991 as WaveExec),
+        1994 => Some(e1994 as WaveExec),
+        1995 => Some(e1995 as WaveExec),
+        1996 => Some(e1996 as WaveExec),
+        1997 => Some(e1997 as WaveExec),
+        1998 => Some(e1998 as WaveExec),
+        1999 => Some(e1999 as WaveExec),
+        2000 => Some(e2000 as WaveExec),
+        2001 => Some(e2001 as WaveExec),
+        2006 => Some(e2006 as WaveExec),
+        2007 => Some(e2007 as WaveExec),
+        2008 => Some(e2008 as WaveExec),
+        2009 => Some(e2009 as WaveExec),
+        2010 => Some(e2010 as WaveExec),
+        2011 => Some(e2011 as WaveExec),
+        2012 => Some(e2012 as WaveExec),
+        2013 => Some(e2013 as WaveExec),
+        2014 => Some(e2014 as WaveExec),
+        2015 => Some(e2015 as WaveExec),
+        2016 => Some(e2016 as WaveExec),
+        2017 => Some(e2017 as WaveExec),
+        2020 => Some(e2020 as WaveExec),
+        2021 => Some(e2021 as WaveExec),
+        2022 => Some(e2022 as WaveExec),
+        2023 => Some(e2023 as WaveExec),
+        2024 => Some(e2024 as WaveExec),
+        2025 => Some(e2025 as WaveExec),
+        2026 => Some(e2026 as WaveExec),
+        2027 => Some(e2027 as WaveExec),
+        2028 => Some(e2028 as WaveExec),
+        2029 => Some(e2029 as WaveExec),
+        2030 => Some(e2030 as WaveExec),
+        2031 => Some(e2031 as WaveExec),
+        2032 => Some(e2032 as WaveExec),
+        2033 => Some(e2033 as WaveExec),
+        2034 => Some(e2034 as WaveExec),
+        2035 => Some(e2035 as WaveExec),
+        2040 => Some(e2040 as WaveExec),
+        2041 => Some(e2041 as WaveExec),
+        2042 => Some(e2042 as WaveExec),
+        2043 => Some(e2043 as WaveExec),
+        2044 => Some(e2044 as WaveExec),
+        2045 => Some(e2045 as WaveExec),
+        2046 => Some(e2046 as WaveExec),
+        2047 => Some(e2047 as WaveExec),
+        2048 => Some(e2048 as WaveExec),
+        2049 => Some(e2049 as WaveExec),
+        2050 => Some(e2050 as WaveExec),
+        2051 => Some(e2051 as WaveExec),
+        2052 => Some(e2052 as WaveExec),
+        2053 => Some(e2053 as WaveExec),
+        2054 => Some(e2054 as WaveExec),
+        2055 => Some(e2055 as WaveExec),
+        2056 => Some(e2056 as WaveExec),
+        2057 => Some(e2057 as WaveExec),
+        2058 => Some(e2058 as WaveExec),
+        2059 => Some(e2059 as WaveExec),
+        2072 => Some(e2072 as WaveExec),
+        2073 => Some(e2073 as WaveExec),
+        2074 => Some(e2074 as WaveExec),
+        2075 => Some(e2075 as WaveExec),
+        2080 => Some(e2080 as WaveExec),
+        2081 => Some(e2081 as WaveExec),
+        2082 => Some(e2082 as WaveExec),
+        2083 => Some(e2083 as WaveExec),
+        2084 => Some(e2084 as WaveExec),
+        2085 => Some(e2085 as WaveExec),
+        2086 => Some(e2086 as WaveExec),
+        2087 => Some(e2087 as WaveExec),
+        2088 => Some(e2088 as WaveExec),
+        2089 => Some(e2089 as WaveExec),
+        2090 => Some(e2090 as WaveExec),
+        2091 => Some(e2091 as WaveExec),
+        2092 => Some(e2092 as WaveExec),
+        2093 => Some(e2093 as WaveExec),
+        2094 => Some(e2094 as WaveExec),
+        2095 => Some(e2095 as WaveExec),
+        2096 => Some(e2096 as WaveExec),
+        2097 => Some(e2097 as WaveExec),
+        2098 => Some(e2098 as WaveExec),
+        2099 => Some(e2099 as WaveExec),
+        2100 => Some(e2100 as WaveExec),
+        2101 => Some(e2101 as WaveExec),
+        2102 => Some(e2102 as WaveExec),
+        2103 => Some(e2103 as WaveExec),
+        2104 => Some(e2104 as WaveExec),
+        2105 => Some(e2105 as WaveExec),
+        2106 => Some(e2106 as WaveExec),
+        2107 => Some(e2107 as WaveExec),
+        2108 => Some(e2108 as WaveExec),
+        2109 => Some(e2109 as WaveExec),
+        2110 => Some(e2110 as WaveExec),
+        2111 => Some(e2111 as WaveExec),
+        2366 => Some(e2366 as WaveExec),
+        2367 => Some(e2367 as WaveExec),
+        2368 => Some(e2368 as WaveExec),
+        2369 => Some(e2369 as WaveExec),
+        2370 => Some(e2370 as WaveExec),
+        2371 => Some(e2371 as WaveExec),
+        2372 => Some(e2372 as WaveExec),
+        2373 => Some(e2373 as WaveExec),
+        2374 => Some(e2374 as WaveExec),
+        2375 => Some(e2375 as WaveExec),
+        2376 => Some(e2376 as WaveExec),
+        2377 => Some(e2377 as WaveExec),
+        2378 => Some(e2378 as WaveExec),
+        2379 => Some(e2379 as WaveExec),
+        2380 => Some(e2380 as WaveExec),
+        2381 => Some(e2381 as WaveExec),
+        2382 => Some(e2382 as WaveExec),
+        2383 => Some(e2383 as WaveExec),
+        2384 => Some(e2384 as WaveExec),
+        2385 => Some(e2385 as WaveExec),
+        2386 => Some(e2386 as WaveExec),
+        2387 => Some(e2387 as WaveExec),
+        2388 => Some(e2388 as WaveExec),
+        2389 => Some(e2389 as WaveExec),
+        2398 => Some(e2398 as WaveExec),
+        2399 => Some(e2399 as WaveExec),
+        2400 => Some(e2400 as WaveExec),
+        2401 => Some(e2401 as WaveExec),
+        2402 => Some(e2402 as WaveExec),
+        2403 => Some(e2403 as WaveExec),
+        2404 => Some(e2404 as WaveExec),
+        2405 => Some(e2405 as WaveExec),
+        2406 => Some(e2406 as WaveExec),
+        2407 => Some(e2407 as WaveExec),
+        2408 => Some(e2408 as WaveExec),
+        2409 => Some(e2409 as WaveExec),
+        2410 => Some(e2410 as WaveExec),
+        2411 => Some(e2411 as WaveExec),
+        2412 => Some(e2412 as WaveExec),
+        2413 => Some(e2413 as WaveExec),
+        2414 => Some(e2414 as WaveExec),
+        2415 => Some(e2415 as WaveExec),
+        2416 => Some(e2416 as WaveExec),
+        2417 => Some(e2417 as WaveExec),
+        2418 => Some(e2418 as WaveExec),
+        2419 => Some(e2419 as WaveExec),
+        2420 => Some(e2420 as WaveExec),
+        2421 => Some(e2421 as WaveExec),
         _ => None,
     }
 }
@@ -11421,8 +11430,176 @@ fn e517(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     return Ok(s.flow());
 }
 
+// S_CSELECT_B64.SOP2
+fn e582(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    let mut l3: u64 = 0;
+    let mut l4: u64 = 0;
+    let mut l5: u64 = 0;
+    let mut l0: u64 = s.sreg(0) & 0x1u64;
+    let mut l1: u64 = s.ssrc64(o.v[1] as u32, 0);
+    let mut l2: u64 = s.ssrc64(o.v[2] as u32, 0);
+    l4 = if l0 != 0 { l1 } else { l2 };
+
+    s.sdst64(o.v[0] as u32, l4);
+    return Ok(s.flow());
+}
+
+// S_AND_B64.SOP2
+fn e583(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    let mut l2: u64 = 0;
+    let mut l3: u64 = 0;
+    let mut l4: u64 = 0;
+    let mut l5: u64 = 0;
+    let mut l6: u64 = 0;
+    let mut l0: u64 = s.ssrc64(o.v[1] as u32, 0);
+    let mut l1: u64 = s.ssrc64(o.v[2] as u32, 0);
+    l3 = l0 & l1;
+    l4 = (l3 != 0u64) as u64;
+
+
+    s.sdst64(o.v[0] as u32, l3);
+    s.setsreg(0, l4);
+    return Ok(s.flow());
+}
+
+// S_OR_B64.SOP2
+fn e584(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    let mut l2: u64 = 0;
+    let mut l3: u64 = 0;
+    let mut l4: u64 = 0;
+    let mut l5: u64 = 0;
+    let mut l6: u64 = 0;
+    let mut l0: u64 = s.ssrc64(o.v[1] as u32, 0);
+    let mut l1: u64 = s.ssrc64(o.v[2] as u32, 0);
+    l3 = l0 | l1;
+    l4 = (l3 != 0u64) as u64;
+
+
+    s.sdst64(o.v[0] as u32, l3);
+    s.setsreg(0, l4);
+    return Ok(s.flow());
+}
+
+// S_XOR_B64.SOP2
+fn e585(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    let mut l2: u64 = 0;
+    let mut l3: u64 = 0;
+    let mut l4: u64 = 0;
+    let mut l5: u64 = 0;
+    let mut l6: u64 = 0;
+    let mut l0: u64 = s.ssrc64(o.v[1] as u32, 0);
+    let mut l1: u64 = s.ssrc64(o.v[2] as u32, 0);
+    l3 = l0 ^ l1;
+    l4 = (l3 != 0u64) as u64;
+
+
+    s.sdst64(o.v[0] as u32, l3);
+    s.setsreg(0, l4);
+    return Ok(s.flow());
+}
+
+// S_ANDN2_B64.SOP2
+fn e586(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    let mut l2: u64 = 0;
+    let mut l3: u64 = 0;
+    let mut l4: u64 = 0;
+    let mut l5: u64 = 0;
+    let mut l6: u64 = 0;
+    let mut l7: u64 = 0;
+    let mut l0: u64 = s.ssrc64(o.v[1] as u32, 0);
+    let mut l1: u64 = s.ssrc64(o.v[2] as u32, 0);
+    l3 = l1 ^ 18446744073709551615u64;
+    l4 = l0 & l3;
+    l5 = (l4 != 0u64) as u64;
+
+
+    s.sdst64(o.v[0] as u32, l4);
+    s.setsreg(0, l5);
+    return Ok(s.flow());
+}
+
+// S_ORN2_B64.SOP2
+fn e587(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    let mut l2: u64 = 0;
+    let mut l3: u64 = 0;
+    let mut l4: u64 = 0;
+    let mut l5: u64 = 0;
+    let mut l6: u64 = 0;
+    let mut l7: u64 = 0;
+    let mut l0: u64 = s.ssrc64(o.v[1] as u32, 0);
+    let mut l1: u64 = s.ssrc64(o.v[2] as u32, 0);
+    l3 = l1 ^ 18446744073709551615u64;
+    l4 = l0 | l3;
+    l5 = (l4 != 0u64) as u64;
+
+
+    s.sdst64(o.v[0] as u32, l4);
+    s.setsreg(0, l5);
+    return Ok(s.flow());
+}
+
+// S_NAND_B64.SOP2
+fn e588(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    let mut l2: u64 = 0;
+    let mut l3: u64 = 0;
+    let mut l4: u64 = 0;
+    let mut l5: u64 = 0;
+    let mut l6: u64 = 0;
+    let mut l7: u64 = 0;
+    let mut l0: u64 = s.ssrc64(o.v[1] as u32, 0);
+    let mut l1: u64 = s.ssrc64(o.v[2] as u32, 0);
+    l3 = l0 & l1;
+    l4 = l3 ^ 18446744073709551615u64;
+    l5 = (l4 != 0u64) as u64;
+
+
+    s.sdst64(o.v[0] as u32, l4);
+    s.setsreg(0, l5);
+    return Ok(s.flow());
+}
+
+// S_NOR_B64.SOP2
+fn e589(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    let mut l2: u64 = 0;
+    let mut l3: u64 = 0;
+    let mut l4: u64 = 0;
+    let mut l5: u64 = 0;
+    let mut l6: u64 = 0;
+    let mut l7: u64 = 0;
+    let mut l0: u64 = s.ssrc64(o.v[1] as u32, 0);
+    let mut l1: u64 = s.ssrc64(o.v[2] as u32, 0);
+    l3 = l0 | l1;
+    l4 = l3 ^ 18446744073709551615u64;
+    l5 = (l4 != 0u64) as u64;
+
+
+    s.sdst64(o.v[0] as u32, l4);
+    s.setsreg(0, l5);
+    return Ok(s.flow());
+}
+
+// S_XNOR_B64.SOP2
+fn e590(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    let mut l2: u64 = 0;
+    let mut l3: u64 = 0;
+    let mut l4: u64 = 0;
+    let mut l5: u64 = 0;
+    let mut l6: u64 = 0;
+    let mut l7: u64 = 0;
+    let mut l0: u64 = s.ssrc64(o.v[1] as u32, 0);
+    let mut l1: u64 = s.ssrc64(o.v[2] as u32, 0);
+    l3 = l0 ^ l1;
+    l4 = l3 ^ 18446744073709551615u64;
+    l5 = (l4 != 0u64) as u64;
+
+
+    s.sdst64(o.v[0] as u32, l4);
+    s.setsreg(0, l5);
+    return Ok(s.flow());
+}
+
 // V_MOV_B32.VOP1
-fn e522(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e592(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -11437,7 +11614,7 @@ fn e522(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_MOV_B32.VOP1.lit.lit
-fn e523(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e593(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -11452,301 +11629,301 @@ fn e523(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CVT_F32_I32.VOP1
-fn e532(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e602(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::CvtF32I32, d: 0, a: 1, b: crate::valu::NONE, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
     crate::valu::run(s, "V_CVT_F32_I32.VOP1", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CVT_F32_I32.VOP1.lit.lit
-fn e533(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e603(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::CvtF32I32, d: 0, a: crate::valu::NONE, b: crate::valu::NONE, c: crate::valu::NONE, lit: 1, mods: crate::valu::NONE, b_vgpr: false };
     crate::valu::run(s, "V_CVT_F32_I32.VOP1.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CVT_F32_I32.VOP3
-fn e534(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e604(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::CvtF32I32, d: 0, a: 1, b: crate::valu::NONE, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 2, b_vgpr: false };
     crate::valu::run(s, "V_CVT_F32_I32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CVT_F32_U32.VOP1
-fn e535(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e605(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::CvtF32U32, d: 0, a: 1, b: crate::valu::NONE, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
     crate::valu::run(s, "V_CVT_F32_U32.VOP1", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CVT_F32_U32.VOP1.lit.lit
-fn e536(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e606(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::CvtF32U32, d: 0, a: crate::valu::NONE, b: crate::valu::NONE, c: crate::valu::NONE, lit: 1, mods: crate::valu::NONE, b_vgpr: false };
     crate::valu::run(s, "V_CVT_F32_U32.VOP1.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CVT_F32_U32.VOP3
-fn e537(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e607(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::CvtF32U32, d: 0, a: 1, b: crate::valu::NONE, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 2, b_vgpr: false };
     crate::valu::run(s, "V_CVT_F32_U32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CVT_U32_F32.VOP1
-fn e538(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e608(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::CvtU32F32, d: 0, a: 1, b: crate::valu::NONE, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
     crate::valu::run(s, "V_CVT_U32_F32.VOP1", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CVT_U32_F32.VOP1.lit.lit
-fn e539(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e609(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::CvtU32F32, d: 0, a: crate::valu::NONE, b: crate::valu::NONE, c: crate::valu::NONE, lit: 1, mods: crate::valu::NONE, b_vgpr: false };
     crate::valu::run(s, "V_CVT_U32_F32.VOP1.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CVT_U32_F32.VOP3
-fn e540(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e610(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::CvtU32F32, d: 0, a: 1, b: crate::valu::NONE, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 2, b_vgpr: false };
     crate::valu::run(s, "V_CVT_U32_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CVT_I32_F32.VOP1
-fn e541(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e611(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::CvtI32F32, d: 0, a: 1, b: crate::valu::NONE, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
     crate::valu::run(s, "V_CVT_I32_F32.VOP1", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CVT_I32_F32.VOP1.lit.lit
-fn e542(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e612(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::CvtI32F32, d: 0, a: crate::valu::NONE, b: crate::valu::NONE, c: crate::valu::NONE, lit: 1, mods: crate::valu::NONE, b_vgpr: false };
     crate::valu::run(s, "V_CVT_I32_F32.VOP1.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CVT_I32_F32.VOP3
-fn e543(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e613(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::CvtI32F32, d: 0, a: 1, b: crate::valu::NONE, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 2, b_vgpr: false };
     crate::valu::run(s, "V_CVT_I32_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_FRACT_F32.VOP1
-fn e595(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e665(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Fract, d: 0, a: 1, b: crate::valu::NONE, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
     crate::valu::run(s, "V_FRACT_F32.VOP1", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_FRACT_F32.VOP1.lit.lit
-fn e596(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e666(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Fract, d: 0, a: crate::valu::NONE, b: crate::valu::NONE, c: crate::valu::NONE, lit: 1, mods: crate::valu::NONE, b_vgpr: false };
     crate::valu::run(s, "V_FRACT_F32.VOP1.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_FRACT_F32.VOP3
-fn e597(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e667(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Fract, d: 0, a: 1, b: crate::valu::NONE, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 2, b_vgpr: false };
     crate::valu::run(s, "V_FRACT_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_TRUNC_F32.VOP1
-fn e598(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e668(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Trunc, d: 0, a: 1, b: crate::valu::NONE, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
     crate::valu::run(s, "V_TRUNC_F32.VOP1", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_TRUNC_F32.VOP1.lit.lit
-fn e599(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e669(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Trunc, d: 0, a: crate::valu::NONE, b: crate::valu::NONE, c: crate::valu::NONE, lit: 1, mods: crate::valu::NONE, b_vgpr: false };
     crate::valu::run(s, "V_TRUNC_F32.VOP1.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_TRUNC_F32.VOP3
-fn e600(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e670(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Trunc, d: 0, a: 1, b: crate::valu::NONE, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 2, b_vgpr: false };
     crate::valu::run(s, "V_TRUNC_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CEIL_F32.VOP1
-fn e601(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e671(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Ceil, d: 0, a: 1, b: crate::valu::NONE, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
     crate::valu::run(s, "V_CEIL_F32.VOP1", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CEIL_F32.VOP1.lit.lit
-fn e602(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e672(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Ceil, d: 0, a: crate::valu::NONE, b: crate::valu::NONE, c: crate::valu::NONE, lit: 1, mods: crate::valu::NONE, b_vgpr: false };
     crate::valu::run(s, "V_CEIL_F32.VOP1.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CEIL_F32.VOP3
-fn e603(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e673(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Ceil, d: 0, a: 1, b: crate::valu::NONE, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 2, b_vgpr: false };
     crate::valu::run(s, "V_CEIL_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_RNDNE_F32.VOP1
-fn e604(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e674(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::RndNe, d: 0, a: 1, b: crate::valu::NONE, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
     crate::valu::run(s, "V_RNDNE_F32.VOP1", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_RNDNE_F32.VOP1.lit.lit
-fn e605(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e675(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::RndNe, d: 0, a: crate::valu::NONE, b: crate::valu::NONE, c: crate::valu::NONE, lit: 1, mods: crate::valu::NONE, b_vgpr: false };
     crate::valu::run(s, "V_RNDNE_F32.VOP1.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_RNDNE_F32.VOP3
-fn e606(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e676(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::RndNe, d: 0, a: 1, b: crate::valu::NONE, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 2, b_vgpr: false };
     crate::valu::run(s, "V_RNDNE_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_FLOOR_F32.VOP1
-fn e607(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e677(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Floor, d: 0, a: 1, b: crate::valu::NONE, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
     crate::valu::run(s, "V_FLOOR_F32.VOP1", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_FLOOR_F32.VOP1.lit.lit
-fn e608(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e678(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Floor, d: 0, a: crate::valu::NONE, b: crate::valu::NONE, c: crate::valu::NONE, lit: 1, mods: crate::valu::NONE, b_vgpr: false };
     crate::valu::run(s, "V_FLOOR_F32.VOP1.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_FLOOR_F32.VOP3
-fn e609(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e679(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Floor, d: 0, a: 1, b: crate::valu::NONE, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 2, b_vgpr: false };
     crate::valu::run(s, "V_FLOOR_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_EXP_F32.VOP1
-fn e610(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e680(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Exp, d: 0, a: 1, b: crate::valu::NONE, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
     crate::valu::run(s, "V_EXP_F32.VOP1", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_EXP_F32.VOP1.lit.lit
-fn e611(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e681(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Exp, d: 0, a: crate::valu::NONE, b: crate::valu::NONE, c: crate::valu::NONE, lit: 1, mods: crate::valu::NONE, b_vgpr: false };
     crate::valu::run(s, "V_EXP_F32.VOP1.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_EXP_F32.VOP3
-fn e612(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e682(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Exp, d: 0, a: 1, b: crate::valu::NONE, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 2, b_vgpr: false };
     crate::valu::run(s, "V_EXP_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_LOG_F32.VOP1
-fn e613(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e683(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Log, d: 0, a: 1, b: crate::valu::NONE, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
     crate::valu::run(s, "V_LOG_F32.VOP1", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_LOG_F32.VOP1.lit.lit
-fn e614(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e684(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Log, d: 0, a: crate::valu::NONE, b: crate::valu::NONE, c: crate::valu::NONE, lit: 1, mods: crate::valu::NONE, b_vgpr: false };
     crate::valu::run(s, "V_LOG_F32.VOP1.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_LOG_F32.VOP3
-fn e615(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e685(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Log, d: 0, a: 1, b: crate::valu::NONE, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 2, b_vgpr: false };
     crate::valu::run(s, "V_LOG_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_RCP_F32.VOP1
-fn e616(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e686(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Rcp, d: 0, a: 1, b: crate::valu::NONE, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
     crate::valu::run(s, "V_RCP_F32.VOP1", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_RCP_F32.VOP1.lit.lit
-fn e617(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e687(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Rcp, d: 0, a: crate::valu::NONE, b: crate::valu::NONE, c: crate::valu::NONE, lit: 1, mods: crate::valu::NONE, b_vgpr: false };
     crate::valu::run(s, "V_RCP_F32.VOP1.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_RCP_F32.VOP3
-fn e618(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e688(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Rcp, d: 0, a: 1, b: crate::valu::NONE, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 2, b_vgpr: false };
     crate::valu::run(s, "V_RCP_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_RSQ_F32.VOP1
-fn e622(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e692(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Rsq, d: 0, a: 1, b: crate::valu::NONE, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
     crate::valu::run(s, "V_RSQ_F32.VOP1", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_RSQ_F32.VOP1.lit.lit
-fn e623(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e693(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Rsq, d: 0, a: crate::valu::NONE, b: crate::valu::NONE, c: crate::valu::NONE, lit: 1, mods: crate::valu::NONE, b_vgpr: false };
     crate::valu::run(s, "V_RSQ_F32.VOP1.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_RSQ_F32.VOP3
-fn e624(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e694(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Rsq, d: 0, a: 1, b: crate::valu::NONE, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 2, b_vgpr: false };
     crate::valu::run(s, "V_RSQ_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_SQRT_F32.VOP1
-fn e631(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e701(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Sqrt, d: 0, a: 1, b: crate::valu::NONE, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
     crate::valu::run(s, "V_SQRT_F32.VOP1", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_SQRT_F32.VOP1.lit.lit
-fn e632(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e702(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Sqrt, d: 0, a: crate::valu::NONE, b: crate::valu::NONE, c: crate::valu::NONE, lit: 1, mods: crate::valu::NONE, b_vgpr: false };
     crate::valu::run(s, "V_SQRT_F32.VOP1.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_SQRT_F32.VOP3
-fn e633(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e703(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Sqrt, d: 0, a: 1, b: crate::valu::NONE, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 2, b_vgpr: false };
     crate::valu::run(s, "V_SQRT_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_NOT_B32.VOP1
-fn e643(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e713(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -11763,7 +11940,7 @@ fn e643(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_NOT_B32.VOP1.lit.lit
-fn e644(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e714(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -11780,7 +11957,7 @@ fn e644(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_FFBH_U32.VOP1
-fn e649(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e719(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -11865,7 +12042,7 @@ fn e649(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_FFBH_U32.VOP1.lit.lit
-fn e650(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e720(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -11950,7 +12127,7 @@ fn e650(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_FFBL_B32.VOP1
-fn e652(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e722(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -12033,7 +12210,7 @@ fn e652(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_FFBL_B32.VOP1.lit.lit
-fn e653(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e723(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -12116,7 +12293,7 @@ fn e653(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_FFBH_I32.VOP1
-fn e655(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e725(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -12205,7 +12382,7 @@ fn e655(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_FFBH_I32.VOP1.lit.lit
-fn e656(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e726(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -12294,7 +12471,7 @@ fn e656(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_MOV_B64.VOP1
-fn e677(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e747(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -12309,7 +12486,7 @@ fn e677(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_MOV_B64.VOP1.lit.lit
-fn e678(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e748(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -12324,7 +12501,7 @@ fn e678(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_PRNG_B32.VOP1
-fn e755(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e825(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -12351,7 +12528,7 @@ fn e755(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_PRNG_B32.VOP1.lit.lit
-fn e756(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e826(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -12378,105 +12555,105 @@ fn e756(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CNDMASK_B32.VOP2
-fn e767(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e837(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::CndMask, d: 0, a: 1, b: 2, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_CNDMASK_B32.VOP2", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CNDMASK_B32.VOP3
-fn e768(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e838(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::CndMask, d: 0, a: 1, b: 2, c: 3, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
     crate::valu::run(s, "V_CNDMASK_B32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_ADD_F32.VOP2
-fn e769(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e839(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Add, d: 0, a: 1, b: 2, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_ADD_F32.VOP2", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_ADD_F32.VOP2.lit.lit
-fn e770(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e840(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Add, d: 0, a: crate::valu::NONE, b: 2, c: crate::valu::NONE, lit: 1, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_ADD_F32.VOP2.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_ADD_F32.VOP3
-fn e771(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e841(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Add, d: 0, a: 1, b: 2, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 3, b_vgpr: false };
     crate::valu::run(s, "V_ADD_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_SUB_F32.VOP2
-fn e772(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e842(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Sub, d: 0, a: 1, b: 2, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_SUB_F32.VOP2", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_SUB_F32.VOP2.lit.lit
-fn e773(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e843(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Sub, d: 0, a: crate::valu::NONE, b: 2, c: crate::valu::NONE, lit: 1, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_SUB_F32.VOP2.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_SUB_F32.VOP3
-fn e774(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e844(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Sub, d: 0, a: 1, b: 2, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 3, b_vgpr: false };
     crate::valu::run(s, "V_SUB_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_SUBREV_F32.VOP2
-fn e775(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e845(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::SubRev, d: 0, a: 1, b: 2, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_SUBREV_F32.VOP2", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_SUBREV_F32.VOP2.lit.lit
-fn e776(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e846(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::SubRev, d: 0, a: crate::valu::NONE, b: 2, c: crate::valu::NONE, lit: 1, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_SUBREV_F32.VOP2.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_SUBREV_F32.VOP3
-fn e777(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e847(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::SubRev, d: 0, a: 1, b: 2, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 3, b_vgpr: false };
     crate::valu::run(s, "V_SUBREV_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_MUL_F32.VOP2
-fn e778(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e848(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Mul, d: 0, a: 1, b: 2, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_MUL_F32.VOP2", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_MUL_F32.VOP2.lit.lit
-fn e779(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e849(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Mul, d: 0, a: crate::valu::NONE, b: 2, c: crate::valu::NONE, lit: 1, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_MUL_F32.VOP2.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_MUL_F32.VOP3
-fn e780(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e850(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Mul, d: 0, a: 1, b: 2, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 3, b_vgpr: false };
     crate::valu::run(s, "V_MUL_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_MUL_I32_I24.VOP2
-fn e781(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e851(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -12502,7 +12679,7 @@ fn e781(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_MUL_I32_I24.VOP2.lit.lit
-fn e782(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e852(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -12528,7 +12705,7 @@ fn e782(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_MUL_HI_I32_I24.VOP2
-fn e784(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e854(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -12562,7 +12739,7 @@ fn e784(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_MUL_HI_I32_I24.VOP2.lit.lit
-fn e785(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e855(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -12596,7 +12773,7 @@ fn e785(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_MUL_U32_U24.VOP2
-fn e787(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e857(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -12622,7 +12799,7 @@ fn e787(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_MUL_U32_U24.VOP2.lit.lit
-fn e788(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e858(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -12648,7 +12825,7 @@ fn e788(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_MUL_HI_U32_U24.VOP2
-fn e790(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e860(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -12682,7 +12859,7 @@ fn e790(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_MUL_HI_U32_U24.VOP2.lit.lit
-fn e791(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e861(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -12716,49 +12893,49 @@ fn e791(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_MIN_F32.VOP2
-fn e793(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e863(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Min, d: 0, a: 1, b: 2, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_MIN_F32.VOP2", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_MIN_F32.VOP2.lit.lit
-fn e794(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e864(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Min, d: 0, a: crate::valu::NONE, b: 2, c: crate::valu::NONE, lit: 1, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_MIN_F32.VOP2.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_MIN_F32.VOP3
-fn e795(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e865(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Min, d: 0, a: 1, b: 2, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 3, b_vgpr: false };
     crate::valu::run(s, "V_MIN_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_MAX_F32.VOP2
-fn e796(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e866(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Max, d: 0, a: 1, b: 2, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_MAX_F32.VOP2", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_MAX_F32.VOP2.lit.lit
-fn e797(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e867(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Max, d: 0, a: crate::valu::NONE, b: 2, c: crate::valu::NONE, lit: 1, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_MAX_F32.VOP2.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_MAX_F32.VOP3
-fn e798(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e868(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Max, d: 0, a: 1, b: 2, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 3, b_vgpr: false };
     crate::valu::run(s, "V_MAX_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_MIN_I32.VOP2
-fn e799(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e869(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -12778,7 +12955,7 @@ fn e799(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_MIN_I32.VOP2.lit.lit
-fn e800(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e870(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -12798,7 +12975,7 @@ fn e800(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_MAX_I32.VOP2
-fn e802(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e872(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -12818,7 +12995,7 @@ fn e802(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_MAX_I32.VOP2.lit.lit
-fn e803(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e873(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -12838,7 +13015,7 @@ fn e803(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_MIN_U32.VOP2
-fn e805(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e875(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -12858,7 +13035,7 @@ fn e805(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_MIN_U32.VOP2.lit.lit
-fn e806(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e876(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -12878,7 +13055,7 @@ fn e806(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_MAX_U32.VOP2
-fn e808(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e878(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -12898,7 +13075,7 @@ fn e808(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_MAX_U32.VOP2.lit.lit
-fn e809(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e879(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -12918,7 +13095,7 @@ fn e809(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_LSHRREV_B32.VOP2
-fn e811(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e881(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -12942,7 +13119,7 @@ fn e811(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_LSHRREV_B32.VOP2.lit.lit
-fn e812(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e882(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -12966,7 +13143,7 @@ fn e812(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_ASHRREV_I32.VOP2
-fn e814(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e884(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -12990,7 +13167,7 @@ fn e814(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_ASHRREV_I32.VOP2.lit.lit
-fn e815(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e885(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -13014,7 +13191,7 @@ fn e815(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_LSHLREV_B32.VOP2
-fn e817(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e887(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -13038,7 +13215,7 @@ fn e817(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_LSHLREV_B32.VOP2.lit.lit
-fn e818(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e888(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -13062,7 +13239,7 @@ fn e818(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_AND_B32.VOP2
-fn e820(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e890(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -13080,7 +13257,7 @@ fn e820(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_AND_B32.VOP2.lit.lit
-fn e821(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e891(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -13098,7 +13275,7 @@ fn e821(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_OR_B32.VOP2
-fn e823(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e893(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -13116,7 +13293,7 @@ fn e823(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_OR_B32.VOP2.lit.lit
-fn e824(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e894(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -13134,7 +13311,7 @@ fn e824(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_XOR_B32.VOP2
-fn e826(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e896(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -13152,7 +13329,7 @@ fn e826(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_XOR_B32.VOP2.lit.lit
-fn e827(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e897(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -13170,35 +13347,35 @@ fn e827(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_FMAMK_F32.VOP2.lit
-fn e832(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e902(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Fmamk, d: 0, a: 1, b: 3, c: crate::valu::NONE, lit: 2, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_FMAMK_F32.VOP2.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_FMAMK_F32.VOP2.lit.lit
-fn e833(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e903(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Fmamk, d: 0, a: crate::valu::NONE, b: 2, c: crate::valu::NONE, lit: 1, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_FMAMK_F32.VOP2.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_FMAAK_F32.VOP2.lit
-fn e834(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e904(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Fmaak, d: 0, a: 1, b: 2, c: crate::valu::NONE, lit: 3, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_FMAAK_F32.VOP2.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_FMAAK_F32.VOP2.lit.lit
-fn e835(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e905(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Fmaak, d: 0, a: crate::valu::NONE, b: 2, c: crate::valu::NONE, lit: 1, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_FMAAK_F32.VOP2.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_ADD_CO_U32.VOP2
-fn e836(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e906(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -13230,7 +13407,7 @@ fn e836(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_ADD_CO_U32.VOP2.lit.lit
-fn e837(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e907(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -13262,7 +13439,7 @@ fn e837(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_SUB_CO_U32.VOP2
-fn e839(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e909(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -13288,7 +13465,7 @@ fn e839(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_SUB_CO_U32.VOP2.lit.lit
-fn e840(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e910(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -13314,7 +13491,7 @@ fn e840(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_SUBREV_CO_U32.VOP2
-fn e842(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e912(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -13340,7 +13517,7 @@ fn e842(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_SUBREV_CO_U32.VOP2.lit.lit
-fn e843(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e913(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -13366,7 +13543,7 @@ fn e843(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_ADD_U32.VOP2
-fn e909(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e979(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -13384,7 +13561,7 @@ fn e909(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_ADD_U32.VOP2.lit.lit
-fn e910(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e980(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -13402,7 +13579,7 @@ fn e910(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_SUB_U32.VOP2
-fn e912(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e982(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -13420,7 +13597,7 @@ fn e912(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_SUB_U32.VOP2.lit.lit
-fn e913(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e983(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -13438,7 +13615,7 @@ fn e913(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_SUBREV_U32.VOP2
-fn e915(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e985(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -13456,7 +13633,7 @@ fn e915(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_SUBREV_U32.VOP2.lit.lit
-fn e916(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e986(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -13474,28 +13651,28 @@ fn e916(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_FMAC_F32.VOP2
-fn e930(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1000(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Fmac, d: 0, a: 1, b: 2, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_FMAC_F32.VOP2", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_FMAC_F32.VOP2.lit.lit
-fn e931(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1001(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Fmac, d: 0, a: crate::valu::NONE, b: 2, c: crate::valu::NONE, lit: 1, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_FMAC_F32.VOP2.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_FMAC_F32.VOP3
-fn e932(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1002(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Fmac, d: 0, a: 1, b: 2, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 3, b_vgpr: false };
     crate::valu::run(s, "V_FMAC_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_XNOR_B32.VOP2
-fn e935(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1005(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -13515,7 +13692,7 @@ fn e935(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_XNOR_B32.VOP2.lit.lit
-fn e936(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1006(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -13535,63 +13712,63 @@ fn e936(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_MAD_U32_U24.VOP3
-fn e939(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1009(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::MadU32U24, d: 0, a: 1, b: 2, c: 3, lit: crate::valu::NONE, mods: 4, b_vgpr: false };
     crate::valu::run(s, "V_MAD_U32_U24.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_BFI_B32.VOP3
-fn e946(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1016(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Bfi, d: 0, a: 1, b: 2, c: 3, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
     crate::valu::run(s, "V_BFI_B32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_FMA_F32.VOP3
-fn e947(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1017(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Fma, d: 0, a: 1, b: 2, c: 3, lit: crate::valu::NONE, mods: 4, b_vgpr: false };
     crate::valu::run(s, "V_FMA_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_MED3_F32.VOP3
-fn e957(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1027(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Med3, d: 0, a: 1, b: 2, c: 3, lit: crate::valu::NONE, mods: 4, b_vgpr: false };
     crate::valu::run(s, "V_MED3_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_LSHL_ADD_U32.VOP3
-fn e1013(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1083(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::LshlAddU32, d: 0, a: 1, b: 2, c: 3, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
     crate::valu::run(s, "V_LSHL_ADD_U32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_ADD3_U32.VOP3
-fn e1015(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1085(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Add3U32, d: 0, a: 1, b: 2, c: 3, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
     crate::valu::run(s, "V_ADD3_U32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_LSHL_OR_B32.VOP3
-fn e1016(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1086(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::LshlOrB32, d: 0, a: 1, b: 2, c: 3, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
     crate::valu::run(s, "V_LSHL_OR_B32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_MUL_LO_U32.VOP3
-fn e1153(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1223(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::MulLoU32, d: 0, a: 1, b: 2, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
     crate::valu::run(s, "V_MUL_LO_U32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_F_F16.VOPC
-fn e1256(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1326(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -13606,7 +13783,7 @@ fn e1256(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_F_F16.VOPC.lit.lit
-fn e1257(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1327(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -13621,7 +13798,7 @@ fn e1257(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_TRU_F16.VOPC
-fn e1301(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1371(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -13636,7 +13813,7 @@ fn e1301(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_TRU_F16.VOPC.lit.lit
-fn e1302(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1372(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -13651,14 +13828,14 @@ fn e1302(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_F_F32.VOP3
-fn e1351(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1421(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::F), d: 0, a: 1, b: 2, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 3, b_vgpr: false };
     crate::valu::run(s, "V_CMP_F_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_F_F32.VOPC
-fn e1352(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1422(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -13673,7 +13850,7 @@ fn e1352(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_F_F32.VOPC.lit.lit
-fn e1353(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1423(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -13688,308 +13865,308 @@ fn e1353(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_LT_F32.VOP3
-fn e1354(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1424(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Lt), d: 0, a: 1, b: 2, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 3, b_vgpr: false };
     crate::valu::run(s, "V_CMP_LT_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_LT_F32.VOPC
-fn e1355(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1425(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Lt), d: crate::valu::NONE, a: 0, b: 1, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_CMP_LT_F32.VOPC", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_LT_F32.VOPC.lit.lit
-fn e1356(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1426(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Lt), d: crate::valu::NONE, a: crate::valu::NONE, b: 1, c: crate::valu::NONE, lit: 0, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_CMP_LT_F32.VOPC.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_EQ_F32.VOP3
-fn e1357(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1427(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Eq), d: 0, a: 1, b: 2, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 3, b_vgpr: false };
     crate::valu::run(s, "V_CMP_EQ_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_EQ_F32.VOPC
-fn e1358(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1428(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Eq), d: crate::valu::NONE, a: 0, b: 1, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_CMP_EQ_F32.VOPC", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_EQ_F32.VOPC.lit.lit
-fn e1359(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1429(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Eq), d: crate::valu::NONE, a: crate::valu::NONE, b: 1, c: crate::valu::NONE, lit: 0, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_CMP_EQ_F32.VOPC.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_LE_F32.VOP3
-fn e1360(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1430(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Le), d: 0, a: 1, b: 2, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 3, b_vgpr: false };
     crate::valu::run(s, "V_CMP_LE_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_LE_F32.VOPC
-fn e1361(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1431(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Le), d: crate::valu::NONE, a: 0, b: 1, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_CMP_LE_F32.VOPC", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_LE_F32.VOPC.lit.lit
-fn e1362(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1432(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Le), d: crate::valu::NONE, a: crate::valu::NONE, b: 1, c: crate::valu::NONE, lit: 0, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_CMP_LE_F32.VOPC.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_GT_F32.VOP3
-fn e1363(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1433(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Gt), d: 0, a: 1, b: 2, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 3, b_vgpr: false };
     crate::valu::run(s, "V_CMP_GT_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_GT_F32.VOPC
-fn e1364(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1434(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Gt), d: crate::valu::NONE, a: 0, b: 1, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_CMP_GT_F32.VOPC", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_GT_F32.VOPC.lit.lit
-fn e1365(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1435(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Gt), d: crate::valu::NONE, a: crate::valu::NONE, b: 1, c: crate::valu::NONE, lit: 0, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_CMP_GT_F32.VOPC.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_LG_F32.VOP3
-fn e1366(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1436(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Lg), d: 0, a: 1, b: 2, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 3, b_vgpr: false };
     crate::valu::run(s, "V_CMP_LG_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_LG_F32.VOPC
-fn e1367(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1437(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Lg), d: crate::valu::NONE, a: 0, b: 1, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_CMP_LG_F32.VOPC", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_LG_F32.VOPC.lit.lit
-fn e1368(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1438(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Lg), d: crate::valu::NONE, a: crate::valu::NONE, b: 1, c: crate::valu::NONE, lit: 0, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_CMP_LG_F32.VOPC.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_GE_F32.VOP3
-fn e1369(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1439(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Ge), d: 0, a: 1, b: 2, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 3, b_vgpr: false };
     crate::valu::run(s, "V_CMP_GE_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_GE_F32.VOPC
-fn e1370(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1440(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Ge), d: crate::valu::NONE, a: 0, b: 1, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_CMP_GE_F32.VOPC", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_GE_F32.VOPC.lit.lit
-fn e1371(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1441(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Ge), d: crate::valu::NONE, a: crate::valu::NONE, b: 1, c: crate::valu::NONE, lit: 0, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_CMP_GE_F32.VOPC.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_O_F32.VOP3
-fn e1372(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1442(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::O), d: 0, a: 1, b: 2, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 3, b_vgpr: false };
     crate::valu::run(s, "V_CMP_O_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_O_F32.VOPC
-fn e1373(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1443(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::O), d: crate::valu::NONE, a: 0, b: 1, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_CMP_O_F32.VOPC", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_O_F32.VOPC.lit.lit
-fn e1374(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1444(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::O), d: crate::valu::NONE, a: crate::valu::NONE, b: 1, c: crate::valu::NONE, lit: 0, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_CMP_O_F32.VOPC.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_U_F32.VOP3
-fn e1375(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1445(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::U), d: 0, a: 1, b: 2, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 3, b_vgpr: false };
     crate::valu::run(s, "V_CMP_U_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_U_F32.VOPC
-fn e1376(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1446(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::U), d: crate::valu::NONE, a: 0, b: 1, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_CMP_U_F32.VOPC", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_U_F32.VOPC.lit.lit
-fn e1377(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1447(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::U), d: crate::valu::NONE, a: crate::valu::NONE, b: 1, c: crate::valu::NONE, lit: 0, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_CMP_U_F32.VOPC.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_NGE_F32.VOP3
-fn e1378(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1448(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Nge), d: 0, a: 1, b: 2, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 3, b_vgpr: false };
     crate::valu::run(s, "V_CMP_NGE_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_NGE_F32.VOPC
-fn e1379(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1449(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Nge), d: crate::valu::NONE, a: 0, b: 1, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_CMP_NGE_F32.VOPC", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_NGE_F32.VOPC.lit.lit
-fn e1380(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1450(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Nge), d: crate::valu::NONE, a: crate::valu::NONE, b: 1, c: crate::valu::NONE, lit: 0, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_CMP_NGE_F32.VOPC.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_NLG_F32.VOP3
-fn e1381(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1451(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Nlg), d: 0, a: 1, b: 2, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 3, b_vgpr: false };
     crate::valu::run(s, "V_CMP_NLG_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_NLG_F32.VOPC
-fn e1382(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1452(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Nlg), d: crate::valu::NONE, a: 0, b: 1, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_CMP_NLG_F32.VOPC", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_NLG_F32.VOPC.lit.lit
-fn e1383(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1453(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Nlg), d: crate::valu::NONE, a: crate::valu::NONE, b: 1, c: crate::valu::NONE, lit: 0, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_CMP_NLG_F32.VOPC.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_NGT_F32.VOP3
-fn e1384(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1454(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Ngt), d: 0, a: 1, b: 2, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 3, b_vgpr: false };
     crate::valu::run(s, "V_CMP_NGT_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_NGT_F32.VOPC
-fn e1385(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1455(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Ngt), d: crate::valu::NONE, a: 0, b: 1, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_CMP_NGT_F32.VOPC", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_NGT_F32.VOPC.lit.lit
-fn e1386(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1456(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Ngt), d: crate::valu::NONE, a: crate::valu::NONE, b: 1, c: crate::valu::NONE, lit: 0, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_CMP_NGT_F32.VOPC.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_NLE_F32.VOP3
-fn e1387(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1457(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Nle), d: 0, a: 1, b: 2, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 3, b_vgpr: false };
     crate::valu::run(s, "V_CMP_NLE_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_NLE_F32.VOPC
-fn e1388(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1458(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Nle), d: crate::valu::NONE, a: 0, b: 1, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_CMP_NLE_F32.VOPC", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_NLE_F32.VOPC.lit.lit
-fn e1389(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1459(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Nle), d: crate::valu::NONE, a: crate::valu::NONE, b: 1, c: crate::valu::NONE, lit: 0, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_CMP_NLE_F32.VOPC.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_NEQ_F32.VOP3
-fn e1390(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1460(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Neq), d: 0, a: 1, b: 2, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 3, b_vgpr: false };
     crate::valu::run(s, "V_CMP_NEQ_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_NEQ_F32.VOPC
-fn e1391(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1461(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Neq), d: crate::valu::NONE, a: 0, b: 1, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_CMP_NEQ_F32.VOPC", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_NEQ_F32.VOPC.lit.lit
-fn e1392(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1462(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Neq), d: crate::valu::NONE, a: crate::valu::NONE, b: 1, c: crate::valu::NONE, lit: 0, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_CMP_NEQ_F32.VOPC.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_NLT_F32.VOP3
-fn e1393(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1463(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Nlt), d: 0, a: 1, b: 2, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 3, b_vgpr: false };
     crate::valu::run(s, "V_CMP_NLT_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_NLT_F32.VOPC
-fn e1394(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1464(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Nlt), d: crate::valu::NONE, a: 0, b: 1, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_CMP_NLT_F32.VOPC", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_NLT_F32.VOPC.lit.lit
-fn e1395(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1465(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Nlt), d: crate::valu::NONE, a: crate::valu::NONE, b: 1, c: crate::valu::NONE, lit: 0, mods: crate::valu::NONE, b_vgpr: true };
     crate::valu::run(s, "V_CMP_NLT_F32.VOPC.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_TRU_F32.VOP3
-fn e1396(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1466(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Cmp(crate::valu::Cmp::Tru), d: 0, a: 1, b: 2, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 3, b_vgpr: false };
     crate::valu::run(s, "V_CMP_TRU_F32.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
 // V_CMP_TRU_F32.VOPC
-fn e1397(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1467(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14004,7 +14181,7 @@ fn e1397(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_TRU_F32.VOPC.lit.lit
-fn e1398(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1468(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14019,7 +14196,7 @@ fn e1398(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_F_F64.VOPC
-fn e1447(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1517(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14034,7 +14211,7 @@ fn e1447(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_F_F64.VOPC.lit.lit
-fn e1448(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1518(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14049,7 +14226,7 @@ fn e1448(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_TRU_F64.VOPC
-fn e1477(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1547(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14064,7 +14241,7 @@ fn e1477(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_TRU_F64.VOPC.lit.lit
-fn e1478(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1548(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14079,7 +14256,7 @@ fn e1478(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_F_I16.VOPC
-fn e1512(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1582(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14094,7 +14271,7 @@ fn e1512(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_F_I16.VOPC.lit.lit
-fn e1513(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1583(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14109,7 +14286,7 @@ fn e1513(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_LT_I16.VOPC
-fn e1515(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1585(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14132,7 +14309,7 @@ fn e1515(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_LT_I16.VOPC.lit.lit
-fn e1516(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1586(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14155,7 +14332,7 @@ fn e1516(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_EQ_I16.VOPC
-fn e1518(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1588(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14178,7 +14355,7 @@ fn e1518(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_EQ_I16.VOPC.lit.lit
-fn e1519(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1589(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14201,7 +14378,7 @@ fn e1519(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_LE_I16.VOPC
-fn e1521(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1591(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14224,7 +14401,7 @@ fn e1521(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_LE_I16.VOPC.lit.lit
-fn e1522(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1592(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14247,7 +14424,7 @@ fn e1522(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_GT_I16.VOPC
-fn e1524(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1594(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14270,7 +14447,7 @@ fn e1524(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_GT_I16.VOPC.lit.lit
-fn e1525(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1595(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14293,7 +14470,7 @@ fn e1525(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_NE_I16.VOPC
-fn e1527(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1597(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14316,7 +14493,7 @@ fn e1527(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_NE_I16.VOPC.lit.lit
-fn e1528(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1598(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14339,7 +14516,7 @@ fn e1528(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_GE_I16.VOPC
-fn e1530(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1600(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14362,7 +14539,7 @@ fn e1530(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_GE_I16.VOPC.lit.lit
-fn e1531(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1601(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14385,7 +14562,7 @@ fn e1531(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_T_I16.VOPC
-fn e1533(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1603(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14400,7 +14577,7 @@ fn e1533(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_T_I16.VOPC.lit.lit
-fn e1534(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1604(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14415,7 +14592,7 @@ fn e1534(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_F_U16.VOPC
-fn e1536(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1606(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14430,7 +14607,7 @@ fn e1536(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_F_U16.VOPC.lit.lit
-fn e1537(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1607(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14445,7 +14622,7 @@ fn e1537(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_LT_U16.VOPC
-fn e1539(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1609(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14468,7 +14645,7 @@ fn e1539(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_LT_U16.VOPC.lit.lit
-fn e1540(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1610(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14491,7 +14668,7 @@ fn e1540(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_EQ_U16.VOPC
-fn e1542(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1612(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14514,7 +14691,7 @@ fn e1542(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_EQ_U16.VOPC.lit.lit
-fn e1543(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1613(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14537,7 +14714,7 @@ fn e1543(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_LE_U16.VOPC
-fn e1545(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1615(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14560,7 +14737,7 @@ fn e1545(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_LE_U16.VOPC.lit.lit
-fn e1546(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1616(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14583,7 +14760,7 @@ fn e1546(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_GT_U16.VOPC
-fn e1548(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1618(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14606,7 +14783,7 @@ fn e1548(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_GT_U16.VOPC.lit.lit
-fn e1549(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1619(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14629,7 +14806,7 @@ fn e1549(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_NE_U16.VOPC
-fn e1551(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1621(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14652,7 +14829,7 @@ fn e1551(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_NE_U16.VOPC.lit.lit
-fn e1552(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1622(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14675,7 +14852,7 @@ fn e1552(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_GE_U16.VOPC
-fn e1554(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1624(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14698,7 +14875,7 @@ fn e1554(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_GE_U16.VOPC.lit.lit
-fn e1555(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1625(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14721,7 +14898,7 @@ fn e1555(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_T_U16.VOPC
-fn e1557(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1627(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14736,7 +14913,7 @@ fn e1557(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_T_U16.VOPC.lit.lit
-fn e1558(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1628(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14751,7 +14928,7 @@ fn e1558(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_F_I32.VOPC
-fn e1608(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1678(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14766,7 +14943,7 @@ fn e1608(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_F_I32.VOPC.lit.lit
-fn e1609(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1679(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14781,7 +14958,7 @@ fn e1609(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_LT_I32.VOPC
-fn e1611(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1681(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14800,7 +14977,7 @@ fn e1611(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_LT_I32.VOPC.lit.lit
-fn e1612(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1682(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14819,7 +14996,7 @@ fn e1612(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_EQ_I32.VOPC
-fn e1614(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1684(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14838,7 +15015,7 @@ fn e1614(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_EQ_I32.VOPC.lit.lit
-fn e1615(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1685(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14857,7 +15034,7 @@ fn e1615(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_LE_I32.VOPC
-fn e1617(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1687(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14876,7 +15053,7 @@ fn e1617(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_LE_I32.VOPC.lit.lit
-fn e1618(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1688(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14895,7 +15072,7 @@ fn e1618(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_GT_I32.VOPC
-fn e1620(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1690(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14914,7 +15091,7 @@ fn e1620(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_GT_I32.VOPC.lit.lit
-fn e1621(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1691(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14933,7 +15110,7 @@ fn e1621(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_NE_I32.VOPC
-fn e1623(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1693(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14952,7 +15129,7 @@ fn e1623(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_NE_I32.VOPC.lit.lit
-fn e1624(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1694(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14971,7 +15148,7 @@ fn e1624(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_GE_I32.VOPC
-fn e1626(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1696(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -14990,7 +15167,7 @@ fn e1626(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_GE_I32.VOPC.lit.lit
-fn e1627(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1697(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15009,7 +15186,7 @@ fn e1627(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_T_I32.VOPC
-fn e1629(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1699(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15024,7 +15201,7 @@ fn e1629(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_T_I32.VOPC.lit.lit
-fn e1630(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1700(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15039,7 +15216,7 @@ fn e1630(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_F_U32.VOPC
-fn e1632(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1702(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15054,7 +15231,7 @@ fn e1632(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_F_U32.VOPC.lit.lit
-fn e1633(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1703(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15069,7 +15246,7 @@ fn e1633(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_LT_U32.VOPC
-fn e1635(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1705(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15088,7 +15265,7 @@ fn e1635(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_LT_U32.VOPC.lit.lit
-fn e1636(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1706(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15107,7 +15284,7 @@ fn e1636(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_EQ_U32.VOPC
-fn e1638(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1708(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15126,7 +15303,7 @@ fn e1638(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_EQ_U32.VOPC.lit.lit
-fn e1639(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1709(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15145,7 +15322,7 @@ fn e1639(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_LE_U32.VOPC
-fn e1641(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1711(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15164,7 +15341,7 @@ fn e1641(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_LE_U32.VOPC.lit.lit
-fn e1642(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1712(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15183,7 +15360,7 @@ fn e1642(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_GT_U32.VOPC
-fn e1644(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1714(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15202,7 +15379,7 @@ fn e1644(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_GT_U32.VOPC.lit.lit
-fn e1645(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1715(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15221,7 +15398,7 @@ fn e1645(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_NE_U32.VOPC
-fn e1647(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1717(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15240,7 +15417,7 @@ fn e1647(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_NE_U32.VOPC.lit.lit
-fn e1648(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1718(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15259,7 +15436,7 @@ fn e1648(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_GE_U32.VOPC
-fn e1650(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1720(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15278,7 +15455,7 @@ fn e1650(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_GE_U32.VOPC.lit.lit
-fn e1651(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1721(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15297,7 +15474,7 @@ fn e1651(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_T_U32.VOPC
-fn e1653(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1723(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15312,7 +15489,7 @@ fn e1653(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_T_U32.VOPC.lit.lit
-fn e1654(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1724(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15327,7 +15504,7 @@ fn e1654(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_F_I64.VOPC
-fn e1703(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1773(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15342,7 +15519,7 @@ fn e1703(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_F_I64.VOPC.lit.lit
-fn e1704(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1774(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15357,7 +15534,7 @@ fn e1704(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_LT_I64.VOPC
-fn e1705(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1775(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15376,7 +15553,7 @@ fn e1705(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_LT_I64.VOPC.lit.lit
-fn e1706(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1776(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15395,7 +15572,7 @@ fn e1706(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_EQ_I64.VOPC
-fn e1707(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1777(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15414,7 +15591,7 @@ fn e1707(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_EQ_I64.VOPC.lit.lit
-fn e1708(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1778(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15433,7 +15610,7 @@ fn e1708(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_LE_I64.VOPC
-fn e1709(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1779(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15452,7 +15629,7 @@ fn e1709(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_LE_I64.VOPC.lit.lit
-fn e1710(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1780(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15471,7 +15648,7 @@ fn e1710(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_GT_I64.VOPC
-fn e1711(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1781(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15490,7 +15667,7 @@ fn e1711(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_GT_I64.VOPC.lit.lit
-fn e1712(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1782(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15509,7 +15686,7 @@ fn e1712(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_NE_I64.VOPC
-fn e1713(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1783(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15528,7 +15705,7 @@ fn e1713(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_NE_I64.VOPC.lit.lit
-fn e1714(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1784(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15547,7 +15724,7 @@ fn e1714(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_GE_I64.VOPC
-fn e1715(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1785(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15566,7 +15743,7 @@ fn e1715(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_GE_I64.VOPC.lit.lit
-fn e1716(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1786(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15585,7 +15762,7 @@ fn e1716(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_T_I64.VOPC
-fn e1717(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1787(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15600,7 +15777,7 @@ fn e1717(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_T_I64.VOPC.lit.lit
-fn e1718(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1788(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15615,7 +15792,7 @@ fn e1718(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_F_U64.VOPC
-fn e1719(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1789(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15630,7 +15807,7 @@ fn e1719(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_F_U64.VOPC.lit.lit
-fn e1720(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1790(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15645,7 +15822,7 @@ fn e1720(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_LT_U64.VOPC
-fn e1721(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1791(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15664,7 +15841,7 @@ fn e1721(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_LT_U64.VOPC.lit.lit
-fn e1722(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1792(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15683,7 +15860,7 @@ fn e1722(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_EQ_U64.VOPC
-fn e1723(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1793(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15702,7 +15879,7 @@ fn e1723(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_EQ_U64.VOPC.lit.lit
-fn e1724(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1794(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15721,7 +15898,7 @@ fn e1724(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_LE_U64.VOPC
-fn e1725(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1795(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15740,7 +15917,7 @@ fn e1725(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_LE_U64.VOPC.lit.lit
-fn e1726(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1796(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15759,7 +15936,7 @@ fn e1726(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_GT_U64.VOPC
-fn e1727(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1797(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15778,7 +15955,7 @@ fn e1727(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_GT_U64.VOPC.lit.lit
-fn e1728(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1798(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15797,7 +15974,7 @@ fn e1728(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_NE_U64.VOPC
-fn e1729(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1799(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15816,7 +15993,7 @@ fn e1729(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_NE_U64.VOPC.lit.lit
-fn e1730(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1800(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15835,7 +16012,7 @@ fn e1730(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_GE_U64.VOPC
-fn e1731(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1801(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15854,7 +16031,7 @@ fn e1731(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_GE_U64.VOPC.lit.lit
-fn e1732(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1802(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15873,7 +16050,7 @@ fn e1732(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_T_U64.VOPC
-fn e1733(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1803(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15888,7 +16065,7 @@ fn e1733(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_CMP_T_U64.VOPC.lit.lit
-fn e1734(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1804(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -15903,987 +16080,987 @@ fn e1734(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // V_MFMA_F32_16X16X32_BF16.VOP3P_MFMA
-fn e1767(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1928(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf16, b: crate::mfma::In::Bf16, m: 16, n: 16, k: 32, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X32_BF16.VOP3P_MFMA", &SPEC, false, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X32_BF16.VOP3P_MFMA.zero
-fn e1768(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1929(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf16, b: crate::mfma::In::Bf16, m: 16, n: 16, k: 32, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X32_BF16.VOP3P_MFMA.zero", &SPEC, false, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X32_BF16.VOP3P_MFMA.acc
-fn e1769(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1930(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf16, b: crate::mfma::In::Bf16, m: 16, n: 16, k: 32, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X32_BF16.VOP3P_MFMA.acc", &SPEC, true, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X32_BF16.VOP3P_MFMA.acc.zero
-fn e1770(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1931(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf16, b: crate::mfma::In::Bf16, m: 16, n: 16, k: 32, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X32_BF16.VOP3P_MFMA.acc.zero", &SPEC, true, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_I32_16X16X64_I8.VOP3P_MFMA
-fn e1771(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1932(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::I32, a: crate::mfma::In::I8, b: crate::mfma::In::I8, m: 16, n: 16, k: 64, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_I32_16X16X64_I8.VOP3P_MFMA", &SPEC, false, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_I32_16X16X64_I8.VOP3P_MFMA.zero
-fn e1772(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1933(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::I32, a: crate::mfma::In::I8, b: crate::mfma::In::I8, m: 16, n: 16, k: 64, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_I32_16X16X64_I8.VOP3P_MFMA.zero", &SPEC, false, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_I32_16X16X64_I8.VOP3P_MFMA.acc
-fn e1773(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1934(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::I32, a: crate::mfma::In::I8, b: crate::mfma::In::I8, m: 16, n: 16, k: 64, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_I32_16X16X64_I8.VOP3P_MFMA.acc", &SPEC, true, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_I32_16X16X64_I8.VOP3P_MFMA.acc.zero
-fn e1774(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1935(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::I32, a: crate::mfma::In::I8, b: crate::mfma::In::I8, m: 16, n: 16, k: 64, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_I32_16X16X64_I8.VOP3P_MFMA.acc.zero", &SPEC, true, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X16_BF16.VOP3P_MFMA
-fn e1775(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1936(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf16, b: crate::mfma::In::Bf16, m: 32, n: 32, k: 16, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X16_BF16.VOP3P_MFMA", &SPEC, false, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X16_BF16.VOP3P_MFMA.zero
-fn e1776(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1937(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf16, b: crate::mfma::In::Bf16, m: 32, n: 32, k: 16, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X16_BF16.VOP3P_MFMA.zero", &SPEC, false, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X16_BF16.VOP3P_MFMA.acc
-fn e1777(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1938(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf16, b: crate::mfma::In::Bf16, m: 32, n: 32, k: 16, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X16_BF16.VOP3P_MFMA.acc", &SPEC, true, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X16_BF16.VOP3P_MFMA.acc.zero
-fn e1778(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1939(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf16, b: crate::mfma::In::Bf16, m: 32, n: 32, k: 16, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X16_BF16.VOP3P_MFMA.acc.zero", &SPEC, true, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_I32_32X32X32_I8.VOP3P_MFMA
-fn e1779(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1940(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::I32, a: crate::mfma::In::I8, b: crate::mfma::In::I8, m: 32, n: 32, k: 32, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_I32_32X32X32_I8.VOP3P_MFMA", &SPEC, false, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_I32_32X32X32_I8.VOP3P_MFMA.zero
-fn e1780(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1941(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::I32, a: crate::mfma::In::I8, b: crate::mfma::In::I8, m: 32, n: 32, k: 32, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_I32_32X32X32_I8.VOP3P_MFMA.zero", &SPEC, false, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_I32_32X32X32_I8.VOP3P_MFMA.acc
-fn e1781(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1942(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::I32, a: crate::mfma::In::I8, b: crate::mfma::In::I8, m: 32, n: 32, k: 32, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_I32_32X32X32_I8.VOP3P_MFMA.acc", &SPEC, true, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_I32_32X32X32_I8.VOP3P_MFMA.acc.zero
-fn e1782(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1943(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::I32, a: crate::mfma::In::I8, b: crate::mfma::In::I8, m: 32, n: 32, k: 32, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_I32_32X32X32_I8.VOP3P_MFMA.acc.zero", &SPEC, true, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X1_2B_F32.VOP3P_MFMA
-fn e1793(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1954(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F32, b: crate::mfma::In::F32, m: 32, n: 32, k: 1, blocks: 2 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X1_2B_F32.VOP3P_MFMA", &SPEC, false, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X1_2B_F32.VOP3P_MFMA.zero
-fn e1794(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1955(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F32, b: crate::mfma::In::F32, m: 32, n: 32, k: 1, blocks: 2 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X1_2B_F32.VOP3P_MFMA.zero", &SPEC, false, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X1_2B_F32.VOP3P_MFMA.acc
-fn e1795(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1956(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F32, b: crate::mfma::In::F32, m: 32, n: 32, k: 1, blocks: 2 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X1_2B_F32.VOP3P_MFMA.acc", &SPEC, true, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X1_2B_F32.VOP3P_MFMA.acc.zero
-fn e1796(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1957(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F32, b: crate::mfma::In::F32, m: 32, n: 32, k: 1, blocks: 2 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X1_2B_F32.VOP3P_MFMA.acc.zero", &SPEC, true, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X1_4B_F32.VOP3P_MFMA
-fn e1797(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1958(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F32, b: crate::mfma::In::F32, m: 16, n: 16, k: 1, blocks: 4 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X1_4B_F32.VOP3P_MFMA", &SPEC, false, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X1_4B_F32.VOP3P_MFMA.zero
-fn e1798(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1959(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F32, b: crate::mfma::In::F32, m: 16, n: 16, k: 1, blocks: 4 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X1_4B_F32.VOP3P_MFMA.zero", &SPEC, false, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X1_4B_F32.VOP3P_MFMA.acc
-fn e1799(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1960(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F32, b: crate::mfma::In::F32, m: 16, n: 16, k: 1, blocks: 4 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X1_4B_F32.VOP3P_MFMA.acc", &SPEC, true, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X1_4B_F32.VOP3P_MFMA.acc.zero
-fn e1800(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1961(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F32, b: crate::mfma::In::F32, m: 16, n: 16, k: 1, blocks: 4 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X1_4B_F32.VOP3P_MFMA.acc.zero", &SPEC, true, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_4X4X1_16B_F32.VOP3P_MFMA
-fn e1801(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1962(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F32, b: crate::mfma::In::F32, m: 4, n: 4, k: 1, blocks: 16 };
     crate::mfma::run(s, "V_MFMA_F32_4X4X1_16B_F32.VOP3P_MFMA", &SPEC, false, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_4X4X1_16B_F32.VOP3P_MFMA.zero
-fn e1802(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1963(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F32, b: crate::mfma::In::F32, m: 4, n: 4, k: 1, blocks: 16 };
     crate::mfma::run(s, "V_MFMA_F32_4X4X1_16B_F32.VOP3P_MFMA.zero", &SPEC, false, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_4X4X1_16B_F32.VOP3P_MFMA.acc
-fn e1803(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1964(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F32, b: crate::mfma::In::F32, m: 4, n: 4, k: 1, blocks: 16 };
     crate::mfma::run(s, "V_MFMA_F32_4X4X1_16B_F32.VOP3P_MFMA.acc", &SPEC, true, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_4X4X1_16B_F32.VOP3P_MFMA.acc.zero
-fn e1804(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1965(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F32, b: crate::mfma::In::F32, m: 4, n: 4, k: 1, blocks: 16 };
     crate::mfma::run(s, "V_MFMA_F32_4X4X1_16B_F32.VOP3P_MFMA.acc.zero", &SPEC, true, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X2_F32.VOP3P_MFMA
-fn e1807(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1968(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F32, b: crate::mfma::In::F32, m: 32, n: 32, k: 2, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X2_F32.VOP3P_MFMA", &SPEC, false, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X2_F32.VOP3P_MFMA.zero
-fn e1808(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1969(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F32, b: crate::mfma::In::F32, m: 32, n: 32, k: 2, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X2_F32.VOP3P_MFMA.zero", &SPEC, false, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X2_F32.VOP3P_MFMA.acc
-fn e1809(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1970(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F32, b: crate::mfma::In::F32, m: 32, n: 32, k: 2, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X2_F32.VOP3P_MFMA.acc", &SPEC, true, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X2_F32.VOP3P_MFMA.acc.zero
-fn e1810(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1971(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F32, b: crate::mfma::In::F32, m: 32, n: 32, k: 2, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X2_F32.VOP3P_MFMA.acc.zero", &SPEC, true, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X4_F32.VOP3P_MFMA
-fn e1811(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1972(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F32, b: crate::mfma::In::F32, m: 16, n: 16, k: 4, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X4_F32.VOP3P_MFMA", &SPEC, false, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X4_F32.VOP3P_MFMA.zero
-fn e1812(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1973(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F32, b: crate::mfma::In::F32, m: 16, n: 16, k: 4, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X4_F32.VOP3P_MFMA.zero", &SPEC, false, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X4_F32.VOP3P_MFMA.acc
-fn e1813(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1974(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F32, b: crate::mfma::In::F32, m: 16, n: 16, k: 4, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X4_F32.VOP3P_MFMA.acc", &SPEC, true, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X4_F32.VOP3P_MFMA.acc.zero
-fn e1814(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1975(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F32, b: crate::mfma::In::F32, m: 16, n: 16, k: 4, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X4_F32.VOP3P_MFMA.acc.zero", &SPEC, true, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X4_2B_F16.VOP3P_MFMA
-fn e1819(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1980(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F16, b: crate::mfma::In::F16, m: 32, n: 32, k: 4, blocks: 2 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X4_2B_F16.VOP3P_MFMA", &SPEC, false, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X4_2B_F16.VOP3P_MFMA.zero
-fn e1820(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1981(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F16, b: crate::mfma::In::F16, m: 32, n: 32, k: 4, blocks: 2 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X4_2B_F16.VOP3P_MFMA.zero", &SPEC, false, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X4_2B_F16.VOP3P_MFMA.acc
-fn e1821(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1982(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F16, b: crate::mfma::In::F16, m: 32, n: 32, k: 4, blocks: 2 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X4_2B_F16.VOP3P_MFMA.acc", &SPEC, true, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X4_2B_F16.VOP3P_MFMA.acc.zero
-fn e1822(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1983(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F16, b: crate::mfma::In::F16, m: 32, n: 32, k: 4, blocks: 2 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X4_2B_F16.VOP3P_MFMA.acc.zero", &SPEC, true, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X4_4B_F16.VOP3P_MFMA
-fn e1823(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1984(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F16, b: crate::mfma::In::F16, m: 16, n: 16, k: 4, blocks: 4 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X4_4B_F16.VOP3P_MFMA", &SPEC, false, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X4_4B_F16.VOP3P_MFMA.zero
-fn e1824(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1985(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F16, b: crate::mfma::In::F16, m: 16, n: 16, k: 4, blocks: 4 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X4_4B_F16.VOP3P_MFMA.zero", &SPEC, false, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X4_4B_F16.VOP3P_MFMA.acc
-fn e1825(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1986(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F16, b: crate::mfma::In::F16, m: 16, n: 16, k: 4, blocks: 4 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X4_4B_F16.VOP3P_MFMA.acc", &SPEC, true, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X4_4B_F16.VOP3P_MFMA.acc.zero
-fn e1826(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1987(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F16, b: crate::mfma::In::F16, m: 16, n: 16, k: 4, blocks: 4 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X4_4B_F16.VOP3P_MFMA.acc.zero", &SPEC, true, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_4X4X4_16B_F16.VOP3P_MFMA
-fn e1827(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1988(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F16, b: crate::mfma::In::F16, m: 4, n: 4, k: 4, blocks: 16 };
     crate::mfma::run(s, "V_MFMA_F32_4X4X4_16B_F16.VOP3P_MFMA", &SPEC, false, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_4X4X4_16B_F16.VOP3P_MFMA.zero
-fn e1828(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1989(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F16, b: crate::mfma::In::F16, m: 4, n: 4, k: 4, blocks: 16 };
     crate::mfma::run(s, "V_MFMA_F32_4X4X4_16B_F16.VOP3P_MFMA.zero", &SPEC, false, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_4X4X4_16B_F16.VOP3P_MFMA.acc
-fn e1829(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1990(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F16, b: crate::mfma::In::F16, m: 4, n: 4, k: 4, blocks: 16 };
     crate::mfma::run(s, "V_MFMA_F32_4X4X4_16B_F16.VOP3P_MFMA.acc", &SPEC, true, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_4X4X4_16B_F16.VOP3P_MFMA.acc.zero
-fn e1830(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1991(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F16, b: crate::mfma::In::F16, m: 4, n: 4, k: 4, blocks: 16 };
     crate::mfma::run(s, "V_MFMA_F32_4X4X4_16B_F16.VOP3P_MFMA.acc.zero", &SPEC, true, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X8_F16.VOP3P_MFMA
-fn e1833(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1994(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F16, b: crate::mfma::In::F16, m: 32, n: 32, k: 8, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X8_F16.VOP3P_MFMA", &SPEC, false, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X8_F16.VOP3P_MFMA.zero
-fn e1834(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1995(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F16, b: crate::mfma::In::F16, m: 32, n: 32, k: 8, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X8_F16.VOP3P_MFMA.zero", &SPEC, false, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X8_F16.VOP3P_MFMA.acc
-fn e1835(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1996(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F16, b: crate::mfma::In::F16, m: 32, n: 32, k: 8, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X8_F16.VOP3P_MFMA.acc", &SPEC, true, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X8_F16.VOP3P_MFMA.acc.zero
-fn e1836(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1997(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F16, b: crate::mfma::In::F16, m: 32, n: 32, k: 8, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X8_F16.VOP3P_MFMA.acc.zero", &SPEC, true, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X16_F16.VOP3P_MFMA
-fn e1837(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1998(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F16, b: crate::mfma::In::F16, m: 16, n: 16, k: 16, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X16_F16.VOP3P_MFMA", &SPEC, false, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X16_F16.VOP3P_MFMA.zero
-fn e1838(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e1999(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F16, b: crate::mfma::In::F16, m: 16, n: 16, k: 16, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X16_F16.VOP3P_MFMA.zero", &SPEC, false, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X16_F16.VOP3P_MFMA.acc
-fn e1839(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2000(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F16, b: crate::mfma::In::F16, m: 16, n: 16, k: 16, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X16_F16.VOP3P_MFMA.acc", &SPEC, true, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X16_F16.VOP3P_MFMA.acc.zero
-fn e1840(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2001(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F16, b: crate::mfma::In::F16, m: 16, n: 16, k: 16, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X16_F16.VOP3P_MFMA.acc.zero", &SPEC, true, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_I32_32X32X4_2B_I8.VOP3P_MFMA
-fn e1845(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2006(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::I32, a: crate::mfma::In::I8, b: crate::mfma::In::I8, m: 32, n: 32, k: 4, blocks: 2 };
     crate::mfma::run(s, "V_MFMA_I32_32X32X4_2B_I8.VOP3P_MFMA", &SPEC, false, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_I32_32X32X4_2B_I8.VOP3P_MFMA.zero
-fn e1846(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2007(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::I32, a: crate::mfma::In::I8, b: crate::mfma::In::I8, m: 32, n: 32, k: 4, blocks: 2 };
     crate::mfma::run(s, "V_MFMA_I32_32X32X4_2B_I8.VOP3P_MFMA.zero", &SPEC, false, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_I32_32X32X4_2B_I8.VOP3P_MFMA.acc
-fn e1847(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2008(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::I32, a: crate::mfma::In::I8, b: crate::mfma::In::I8, m: 32, n: 32, k: 4, blocks: 2 };
     crate::mfma::run(s, "V_MFMA_I32_32X32X4_2B_I8.VOP3P_MFMA.acc", &SPEC, true, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_I32_32X32X4_2B_I8.VOP3P_MFMA.acc.zero
-fn e1848(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2009(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::I32, a: crate::mfma::In::I8, b: crate::mfma::In::I8, m: 32, n: 32, k: 4, blocks: 2 };
     crate::mfma::run(s, "V_MFMA_I32_32X32X4_2B_I8.VOP3P_MFMA.acc.zero", &SPEC, true, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_I32_16X16X4_4B_I8.VOP3P_MFMA
-fn e1849(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2010(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::I32, a: crate::mfma::In::I8, b: crate::mfma::In::I8, m: 16, n: 16, k: 4, blocks: 4 };
     crate::mfma::run(s, "V_MFMA_I32_16X16X4_4B_I8.VOP3P_MFMA", &SPEC, false, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_I32_16X16X4_4B_I8.VOP3P_MFMA.zero
-fn e1850(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2011(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::I32, a: crate::mfma::In::I8, b: crate::mfma::In::I8, m: 16, n: 16, k: 4, blocks: 4 };
     crate::mfma::run(s, "V_MFMA_I32_16X16X4_4B_I8.VOP3P_MFMA.zero", &SPEC, false, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_I32_16X16X4_4B_I8.VOP3P_MFMA.acc
-fn e1851(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2012(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::I32, a: crate::mfma::In::I8, b: crate::mfma::In::I8, m: 16, n: 16, k: 4, blocks: 4 };
     crate::mfma::run(s, "V_MFMA_I32_16X16X4_4B_I8.VOP3P_MFMA.acc", &SPEC, true, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_I32_16X16X4_4B_I8.VOP3P_MFMA.acc.zero
-fn e1852(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2013(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::I32, a: crate::mfma::In::I8, b: crate::mfma::In::I8, m: 16, n: 16, k: 4, blocks: 4 };
     crate::mfma::run(s, "V_MFMA_I32_16X16X4_4B_I8.VOP3P_MFMA.acc.zero", &SPEC, true, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_I32_4X4X4_16B_I8.VOP3P_MFMA
-fn e1853(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2014(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::I32, a: crate::mfma::In::I8, b: crate::mfma::In::I8, m: 4, n: 4, k: 4, blocks: 16 };
     crate::mfma::run(s, "V_MFMA_I32_4X4X4_16B_I8.VOP3P_MFMA", &SPEC, false, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_I32_4X4X4_16B_I8.VOP3P_MFMA.zero
-fn e1854(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2015(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::I32, a: crate::mfma::In::I8, b: crate::mfma::In::I8, m: 4, n: 4, k: 4, blocks: 16 };
     crate::mfma::run(s, "V_MFMA_I32_4X4X4_16B_I8.VOP3P_MFMA.zero", &SPEC, false, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_I32_4X4X4_16B_I8.VOP3P_MFMA.acc
-fn e1855(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2016(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::I32, a: crate::mfma::In::I8, b: crate::mfma::In::I8, m: 4, n: 4, k: 4, blocks: 16 };
     crate::mfma::run(s, "V_MFMA_I32_4X4X4_16B_I8.VOP3P_MFMA.acc", &SPEC, true, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_I32_4X4X4_16B_I8.VOP3P_MFMA.acc.zero
-fn e1856(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2017(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::I32, a: crate::mfma::In::I8, b: crate::mfma::In::I8, m: 4, n: 4, k: 4, blocks: 16 };
     crate::mfma::run(s, "V_MFMA_I32_4X4X4_16B_I8.VOP3P_MFMA.acc.zero", &SPEC, true, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X32_F16.VOP3P_MFMA
-fn e1859(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2020(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F16, b: crate::mfma::In::F16, m: 16, n: 16, k: 32, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X32_F16.VOP3P_MFMA", &SPEC, false, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X32_F16.VOP3P_MFMA.zero
-fn e1860(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2021(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F16, b: crate::mfma::In::F16, m: 16, n: 16, k: 32, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X32_F16.VOP3P_MFMA.zero", &SPEC, false, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X32_F16.VOP3P_MFMA.acc
-fn e1861(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2022(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F16, b: crate::mfma::In::F16, m: 16, n: 16, k: 32, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X32_F16.VOP3P_MFMA.acc", &SPEC, true, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X32_F16.VOP3P_MFMA.acc.zero
-fn e1862(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2023(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F16, b: crate::mfma::In::F16, m: 16, n: 16, k: 32, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X32_F16.VOP3P_MFMA.acc.zero", &SPEC, true, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X16_F16.VOP3P_MFMA
-fn e1863(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2024(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F16, b: crate::mfma::In::F16, m: 32, n: 32, k: 16, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X16_F16.VOP3P_MFMA", &SPEC, false, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X16_F16.VOP3P_MFMA.zero
-fn e1864(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2025(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F16, b: crate::mfma::In::F16, m: 32, n: 32, k: 16, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X16_F16.VOP3P_MFMA.zero", &SPEC, false, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X16_F16.VOP3P_MFMA.acc
-fn e1865(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2026(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F16, b: crate::mfma::In::F16, m: 32, n: 32, k: 16, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X16_F16.VOP3P_MFMA.acc", &SPEC, true, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X16_F16.VOP3P_MFMA.acc.zero
-fn e1866(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2027(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::F16, b: crate::mfma::In::F16, m: 32, n: 32, k: 16, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X16_F16.VOP3P_MFMA.acc.zero", &SPEC, true, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_I32_32X32X16_I8.VOP3P_MFMA
-fn e1867(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2028(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::I32, a: crate::mfma::In::I8, b: crate::mfma::In::I8, m: 32, n: 32, k: 16, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_I32_32X32X16_I8.VOP3P_MFMA", &SPEC, false, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_I32_32X32X16_I8.VOP3P_MFMA.zero
-fn e1868(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2029(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::I32, a: crate::mfma::In::I8, b: crate::mfma::In::I8, m: 32, n: 32, k: 16, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_I32_32X32X16_I8.VOP3P_MFMA.zero", &SPEC, false, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_I32_32X32X16_I8.VOP3P_MFMA.acc
-fn e1869(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2030(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::I32, a: crate::mfma::In::I8, b: crate::mfma::In::I8, m: 32, n: 32, k: 16, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_I32_32X32X16_I8.VOP3P_MFMA.acc", &SPEC, true, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_I32_32X32X16_I8.VOP3P_MFMA.acc.zero
-fn e1870(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2031(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::I32, a: crate::mfma::In::I8, b: crate::mfma::In::I8, m: 32, n: 32, k: 16, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_I32_32X32X16_I8.VOP3P_MFMA.acc.zero", &SPEC, true, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_I32_16X16X32_I8.VOP3P_MFMA
-fn e1871(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2032(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::I32, a: crate::mfma::In::I8, b: crate::mfma::In::I8, m: 16, n: 16, k: 32, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_I32_16X16X32_I8.VOP3P_MFMA", &SPEC, false, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_I32_16X16X32_I8.VOP3P_MFMA.zero
-fn e1872(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2033(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::I32, a: crate::mfma::In::I8, b: crate::mfma::In::I8, m: 16, n: 16, k: 32, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_I32_16X16X32_I8.VOP3P_MFMA.zero", &SPEC, false, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_I32_16X16X32_I8.VOP3P_MFMA.acc
-fn e1873(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2034(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::I32, a: crate::mfma::In::I8, b: crate::mfma::In::I8, m: 16, n: 16, k: 32, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_I32_16X16X32_I8.VOP3P_MFMA.acc", &SPEC, true, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_I32_16X16X32_I8.VOP3P_MFMA.acc.zero
-fn e1874(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2035(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::I32, a: crate::mfma::In::I8, b: crate::mfma::In::I8, m: 16, n: 16, k: 32, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_I32_16X16X32_I8.VOP3P_MFMA.acc.zero", &SPEC, true, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X4_2B_BF16.VOP3P_MFMA
-fn e1879(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2040(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf16, b: crate::mfma::In::Bf16, m: 32, n: 32, k: 4, blocks: 2 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X4_2B_BF16.VOP3P_MFMA", &SPEC, false, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X4_2B_BF16.VOP3P_MFMA.zero
-fn e1880(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2041(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf16, b: crate::mfma::In::Bf16, m: 32, n: 32, k: 4, blocks: 2 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X4_2B_BF16.VOP3P_MFMA.zero", &SPEC, false, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X4_2B_BF16.VOP3P_MFMA.acc
-fn e1881(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2042(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf16, b: crate::mfma::In::Bf16, m: 32, n: 32, k: 4, blocks: 2 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X4_2B_BF16.VOP3P_MFMA.acc", &SPEC, true, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X4_2B_BF16.VOP3P_MFMA.acc.zero
-fn e1882(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2043(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf16, b: crate::mfma::In::Bf16, m: 32, n: 32, k: 4, blocks: 2 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X4_2B_BF16.VOP3P_MFMA.acc.zero", &SPEC, true, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X4_4B_BF16.VOP3P_MFMA
-fn e1883(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2044(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf16, b: crate::mfma::In::Bf16, m: 16, n: 16, k: 4, blocks: 4 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X4_4B_BF16.VOP3P_MFMA", &SPEC, false, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X4_4B_BF16.VOP3P_MFMA.zero
-fn e1884(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2045(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf16, b: crate::mfma::In::Bf16, m: 16, n: 16, k: 4, blocks: 4 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X4_4B_BF16.VOP3P_MFMA.zero", &SPEC, false, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X4_4B_BF16.VOP3P_MFMA.acc
-fn e1885(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2046(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf16, b: crate::mfma::In::Bf16, m: 16, n: 16, k: 4, blocks: 4 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X4_4B_BF16.VOP3P_MFMA.acc", &SPEC, true, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X4_4B_BF16.VOP3P_MFMA.acc.zero
-fn e1886(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2047(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf16, b: crate::mfma::In::Bf16, m: 16, n: 16, k: 4, blocks: 4 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X4_4B_BF16.VOP3P_MFMA.acc.zero", &SPEC, true, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_4X4X4_16B_BF16.VOP3P_MFMA
-fn e1887(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2048(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf16, b: crate::mfma::In::Bf16, m: 4, n: 4, k: 4, blocks: 16 };
     crate::mfma::run(s, "V_MFMA_F32_4X4X4_16B_BF16.VOP3P_MFMA", &SPEC, false, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_4X4X4_16B_BF16.VOP3P_MFMA.zero
-fn e1888(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2049(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf16, b: crate::mfma::In::Bf16, m: 4, n: 4, k: 4, blocks: 16 };
     crate::mfma::run(s, "V_MFMA_F32_4X4X4_16B_BF16.VOP3P_MFMA.zero", &SPEC, false, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_4X4X4_16B_BF16.VOP3P_MFMA.acc
-fn e1889(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2050(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf16, b: crate::mfma::In::Bf16, m: 4, n: 4, k: 4, blocks: 16 };
     crate::mfma::run(s, "V_MFMA_F32_4X4X4_16B_BF16.VOP3P_MFMA.acc", &SPEC, true, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_4X4X4_16B_BF16.VOP3P_MFMA.acc.zero
-fn e1890(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2051(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf16, b: crate::mfma::In::Bf16, m: 4, n: 4, k: 4, blocks: 16 };
     crate::mfma::run(s, "V_MFMA_F32_4X4X4_16B_BF16.VOP3P_MFMA.acc.zero", &SPEC, true, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X8_BF16.VOP3P_MFMA
-fn e1891(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2052(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf16, b: crate::mfma::In::Bf16, m: 32, n: 32, k: 8, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X8_BF16.VOP3P_MFMA", &SPEC, false, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X8_BF16.VOP3P_MFMA.zero
-fn e1892(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2053(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf16, b: crate::mfma::In::Bf16, m: 32, n: 32, k: 8, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X8_BF16.VOP3P_MFMA.zero", &SPEC, false, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X8_BF16.VOP3P_MFMA.acc
-fn e1893(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2054(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf16, b: crate::mfma::In::Bf16, m: 32, n: 32, k: 8, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X8_BF16.VOP3P_MFMA.acc", &SPEC, true, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X8_BF16.VOP3P_MFMA.acc.zero
-fn e1894(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2055(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf16, b: crate::mfma::In::Bf16, m: 32, n: 32, k: 8, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X8_BF16.VOP3P_MFMA.acc.zero", &SPEC, true, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X16_BF16.VOP3P_MFMA
-fn e1895(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2056(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf16, b: crate::mfma::In::Bf16, m: 16, n: 16, k: 16, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X16_BF16.VOP3P_MFMA", &SPEC, false, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X16_BF16.VOP3P_MFMA.zero
-fn e1896(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2057(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf16, b: crate::mfma::In::Bf16, m: 16, n: 16, k: 16, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X16_BF16.VOP3P_MFMA.zero", &SPEC, false, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X16_BF16.VOP3P_MFMA.acc
-fn e1897(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2058(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf16, b: crate::mfma::In::Bf16, m: 16, n: 16, k: 16, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X16_BF16.VOP3P_MFMA.acc", &SPEC, true, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X16_BF16.VOP3P_MFMA.acc.zero
-fn e1898(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2059(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf16, b: crate::mfma::In::Bf16, m: 16, n: 16, k: 16, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X16_BF16.VOP3P_MFMA.acc.zero", &SPEC, true, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F64_16X16X4_F64.VOP3P_MFMA
-fn e1911(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2072(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F64, a: crate::mfma::In::F64, b: crate::mfma::In::F64, m: 16, n: 16, k: 4, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F64_16X16X4_F64.VOP3P_MFMA", &SPEC, false, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F64_16X16X4_F64.VOP3P_MFMA.zero
-fn e1912(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2073(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F64, a: crate::mfma::In::F64, b: crate::mfma::In::F64, m: 16, n: 16, k: 4, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F64_16X16X4_F64.VOP3P_MFMA.zero", &SPEC, false, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F64_16X16X4_F64.VOP3P_MFMA.acc
-fn e1913(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2074(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F64, a: crate::mfma::In::F64, b: crate::mfma::In::F64, m: 16, n: 16, k: 4, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F64_16X16X4_F64.VOP3P_MFMA.acc", &SPEC, true, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F64_16X16X4_F64.VOP3P_MFMA.acc.zero
-fn e1914(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2075(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F64, a: crate::mfma::In::F64, b: crate::mfma::In::F64, m: 16, n: 16, k: 4, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F64_16X16X4_F64.VOP3P_MFMA.acc.zero", &SPEC, true, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X32_BF8_BF8.VOP3P_MFMA
-fn e1919(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2080(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf8, b: crate::mfma::In::Bf8, m: 16, n: 16, k: 32, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X32_BF8_BF8.VOP3P_MFMA", &SPEC, false, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X32_BF8_BF8.VOP3P_MFMA.zero
-fn e1920(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2081(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf8, b: crate::mfma::In::Bf8, m: 16, n: 16, k: 32, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X32_BF8_BF8.VOP3P_MFMA.zero", &SPEC, false, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X32_BF8_BF8.VOP3P_MFMA.acc
-fn e1921(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2082(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf8, b: crate::mfma::In::Bf8, m: 16, n: 16, k: 32, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X32_BF8_BF8.VOP3P_MFMA.acc", &SPEC, true, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X32_BF8_BF8.VOP3P_MFMA.acc.zero
-fn e1922(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2083(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf8, b: crate::mfma::In::Bf8, m: 16, n: 16, k: 32, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X32_BF8_BF8.VOP3P_MFMA.acc.zero", &SPEC, true, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X32_BF8_FP8.VOP3P_MFMA
-fn e1923(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2084(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf8, b: crate::mfma::In::Fp8, m: 16, n: 16, k: 32, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X32_BF8_FP8.VOP3P_MFMA", &SPEC, false, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X32_BF8_FP8.VOP3P_MFMA.zero
-fn e1924(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2085(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf8, b: crate::mfma::In::Fp8, m: 16, n: 16, k: 32, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X32_BF8_FP8.VOP3P_MFMA.zero", &SPEC, false, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X32_BF8_FP8.VOP3P_MFMA.acc
-fn e1925(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2086(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf8, b: crate::mfma::In::Fp8, m: 16, n: 16, k: 32, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X32_BF8_FP8.VOP3P_MFMA.acc", &SPEC, true, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X32_BF8_FP8.VOP3P_MFMA.acc.zero
-fn e1926(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2087(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf8, b: crate::mfma::In::Fp8, m: 16, n: 16, k: 32, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X32_BF8_FP8.VOP3P_MFMA.acc.zero", &SPEC, true, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X32_FP8_BF8.VOP3P_MFMA
-fn e1927(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2088(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Fp8, b: crate::mfma::In::Bf8, m: 16, n: 16, k: 32, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X32_FP8_BF8.VOP3P_MFMA", &SPEC, false, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X32_FP8_BF8.VOP3P_MFMA.zero
-fn e1928(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2089(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Fp8, b: crate::mfma::In::Bf8, m: 16, n: 16, k: 32, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X32_FP8_BF8.VOP3P_MFMA.zero", &SPEC, false, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X32_FP8_BF8.VOP3P_MFMA.acc
-fn e1929(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2090(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Fp8, b: crate::mfma::In::Bf8, m: 16, n: 16, k: 32, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X32_FP8_BF8.VOP3P_MFMA.acc", &SPEC, true, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X32_FP8_BF8.VOP3P_MFMA.acc.zero
-fn e1930(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2091(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Fp8, b: crate::mfma::In::Bf8, m: 16, n: 16, k: 32, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X32_FP8_BF8.VOP3P_MFMA.acc.zero", &SPEC, true, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X32_FP8_FP8.VOP3P_MFMA
-fn e1931(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2092(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Fp8, b: crate::mfma::In::Fp8, m: 16, n: 16, k: 32, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X32_FP8_FP8.VOP3P_MFMA", &SPEC, false, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X32_FP8_FP8.VOP3P_MFMA.zero
-fn e1932(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2093(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Fp8, b: crate::mfma::In::Fp8, m: 16, n: 16, k: 32, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X32_FP8_FP8.VOP3P_MFMA.zero", &SPEC, false, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X32_FP8_FP8.VOP3P_MFMA.acc
-fn e1933(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2094(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Fp8, b: crate::mfma::In::Fp8, m: 16, n: 16, k: 32, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X32_FP8_FP8.VOP3P_MFMA.acc", &SPEC, true, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X32_FP8_FP8.VOP3P_MFMA.acc.zero
-fn e1934(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2095(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Fp8, b: crate::mfma::In::Fp8, m: 16, n: 16, k: 32, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_16X16X32_FP8_FP8.VOP3P_MFMA.acc.zero", &SPEC, true, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X16_BF8_BF8.VOP3P_MFMA
-fn e1935(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2096(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf8, b: crate::mfma::In::Bf8, m: 32, n: 32, k: 16, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X16_BF8_BF8.VOP3P_MFMA", &SPEC, false, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X16_BF8_BF8.VOP3P_MFMA.zero
-fn e1936(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2097(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf8, b: crate::mfma::In::Bf8, m: 32, n: 32, k: 16, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X16_BF8_BF8.VOP3P_MFMA.zero", &SPEC, false, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X16_BF8_BF8.VOP3P_MFMA.acc
-fn e1937(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2098(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf8, b: crate::mfma::In::Bf8, m: 32, n: 32, k: 16, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X16_BF8_BF8.VOP3P_MFMA.acc", &SPEC, true, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X16_BF8_BF8.VOP3P_MFMA.acc.zero
-fn e1938(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2099(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf8, b: crate::mfma::In::Bf8, m: 32, n: 32, k: 16, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X16_BF8_BF8.VOP3P_MFMA.acc.zero", &SPEC, true, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X16_BF8_FP8.VOP3P_MFMA
-fn e1939(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2100(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf8, b: crate::mfma::In::Fp8, m: 32, n: 32, k: 16, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X16_BF8_FP8.VOP3P_MFMA", &SPEC, false, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X16_BF8_FP8.VOP3P_MFMA.zero
-fn e1940(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2101(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf8, b: crate::mfma::In::Fp8, m: 32, n: 32, k: 16, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X16_BF8_FP8.VOP3P_MFMA.zero", &SPEC, false, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X16_BF8_FP8.VOP3P_MFMA.acc
-fn e1941(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2102(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf8, b: crate::mfma::In::Fp8, m: 32, n: 32, k: 16, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X16_BF8_FP8.VOP3P_MFMA.acc", &SPEC, true, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X16_BF8_FP8.VOP3P_MFMA.acc.zero
-fn e1942(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2103(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Bf8, b: crate::mfma::In::Fp8, m: 32, n: 32, k: 16, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X16_BF8_FP8.VOP3P_MFMA.acc.zero", &SPEC, true, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X16_FP8_BF8.VOP3P_MFMA
-fn e1943(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2104(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Fp8, b: crate::mfma::In::Bf8, m: 32, n: 32, k: 16, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X16_FP8_BF8.VOP3P_MFMA", &SPEC, false, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X16_FP8_BF8.VOP3P_MFMA.zero
-fn e1944(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2105(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Fp8, b: crate::mfma::In::Bf8, m: 32, n: 32, k: 16, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X16_FP8_BF8.VOP3P_MFMA.zero", &SPEC, false, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X16_FP8_BF8.VOP3P_MFMA.acc
-fn e1945(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2106(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Fp8, b: crate::mfma::In::Bf8, m: 32, n: 32, k: 16, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X16_FP8_BF8.VOP3P_MFMA.acc", &SPEC, true, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X16_FP8_BF8.VOP3P_MFMA.acc.zero
-fn e1946(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2107(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Fp8, b: crate::mfma::In::Bf8, m: 32, n: 32, k: 16, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X16_FP8_BF8.VOP3P_MFMA.acc.zero", &SPEC, true, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X16_FP8_FP8.VOP3P_MFMA
-fn e1947(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2108(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Fp8, b: crate::mfma::In::Fp8, m: 32, n: 32, k: 16, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X16_FP8_FP8.VOP3P_MFMA", &SPEC, false, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X16_FP8_FP8.VOP3P_MFMA.zero
-fn e1948(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2109(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Fp8, b: crate::mfma::In::Fp8, m: 32, n: 32, k: 16, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X16_FP8_FP8.VOP3P_MFMA.zero", &SPEC, false, true, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X16_FP8_FP8.VOP3P_MFMA.acc
-fn e1949(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2110(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Fp8, b: crate::mfma::In::Fp8, m: 32, n: 32, k: 16, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X16_FP8_FP8.VOP3P_MFMA.acc", &SPEC, true, false, o.v)?;
     Ok(s.flow())
 }
 
 // V_MFMA_F32_32X32X16_FP8_FP8.VOP3P_MFMA.acc.zero
-fn e1950(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2111(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::mfma::Spec = crate::mfma::Spec { out: crate::mfma::Out::F32, a: crate::mfma::In::Fp8, b: crate::mfma::In::Fp8, m: 32, n: 32, k: 16, blocks: 1 };
     crate::mfma::run(s, "V_MFMA_F32_32X32X16_FP8_FP8.VOP3P_MFMA.acc.zero", &SPEC, true, true, o.v)?;
     Ok(s.flow())
 }
 
 // GLOBAL_LOAD_UBYTE.FLAT_GLBL.off
-fn e2205(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2366(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -16912,7 +17089,7 @@ fn e2205(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_LOAD_UBYTE.FLAT_GLBL.off.offset
-fn e2206(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2367(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -16941,7 +17118,7 @@ fn e2206(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_LOAD_UBYTE.FLAT_GLBL.saddr
-fn e2207(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2368(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -16970,7 +17147,7 @@ fn e2207(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_LOAD_UBYTE.FLAT_GLBL.saddr.offset
-fn e2208(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2369(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -16999,7 +17176,7 @@ fn e2208(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_LOAD_SBYTE.FLAT_GLBL.off
-fn e2209(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2370(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17022,7 +17199,7 @@ fn e2209(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_LOAD_SBYTE.FLAT_GLBL.off.offset
-fn e2210(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2371(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17045,7 +17222,7 @@ fn e2210(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_LOAD_SBYTE.FLAT_GLBL.saddr
-fn e2211(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2372(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17068,7 +17245,7 @@ fn e2211(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_LOAD_SBYTE.FLAT_GLBL.saddr.offset
-fn e2212(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2373(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17091,7 +17268,7 @@ fn e2212(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_LOAD_USHORT.FLAT_GLBL.off
-fn e2213(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2374(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17120,7 +17297,7 @@ fn e2213(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_LOAD_USHORT.FLAT_GLBL.off.offset
-fn e2214(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2375(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17149,7 +17326,7 @@ fn e2214(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_LOAD_USHORT.FLAT_GLBL.saddr
-fn e2215(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2376(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17178,7 +17355,7 @@ fn e2215(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_LOAD_USHORT.FLAT_GLBL.saddr.offset
-fn e2216(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2377(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17207,7 +17384,7 @@ fn e2216(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_LOAD_SSHORT.FLAT_GLBL.off
-fn e2217(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2378(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17230,7 +17407,7 @@ fn e2217(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_LOAD_SSHORT.FLAT_GLBL.off.offset
-fn e2218(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2379(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17253,7 +17430,7 @@ fn e2218(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_LOAD_SSHORT.FLAT_GLBL.saddr
-fn e2219(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2380(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17276,7 +17453,7 @@ fn e2219(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_LOAD_SSHORT.FLAT_GLBL.saddr.offset
-fn e2220(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2381(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17299,7 +17476,7 @@ fn e2220(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_LOAD_DWORD.FLAT_GLBL.off
-fn e2221(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2382(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17322,7 +17499,7 @@ fn e2221(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_LOAD_DWORD.FLAT_GLBL.off.offset
-fn e2222(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2383(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17345,7 +17522,7 @@ fn e2222(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_LOAD_DWORD.FLAT_GLBL.saddr
-fn e2223(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2384(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17368,7 +17545,7 @@ fn e2223(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_LOAD_DWORD.FLAT_GLBL.saddr.offset
-fn e2224(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2385(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17391,7 +17568,7 @@ fn e2224(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_LOAD_DWORDX2.FLAT_GLBL.off
-fn e2225(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2386(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17432,7 +17609,7 @@ fn e2225(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_LOAD_DWORDX2.FLAT_GLBL.off.offset
-fn e2226(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2387(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17473,7 +17650,7 @@ fn e2226(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_LOAD_DWORDX2.FLAT_GLBL.saddr
-fn e2227(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2388(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17514,7 +17691,7 @@ fn e2227(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_LOAD_DWORDX2.FLAT_GLBL.saddr.offset
-fn e2228(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2389(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17555,7 +17732,7 @@ fn e2228(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_STORE_BYTE.FLAT_GLBL.off
-fn e2237(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2398(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17573,7 +17750,7 @@ fn e2237(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_STORE_BYTE.FLAT_GLBL.off.offset
-fn e2238(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2399(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17591,7 +17768,7 @@ fn e2238(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_STORE_BYTE.FLAT_GLBL.saddr
-fn e2239(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2400(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17609,7 +17786,7 @@ fn e2239(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_STORE_BYTE.FLAT_GLBL.saddr.offset
-fn e2240(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2401(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17627,7 +17804,7 @@ fn e2240(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_STORE_BYTE_D16_HI.FLAT_GLBL.off
-fn e2241(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2402(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17649,7 +17826,7 @@ fn e2241(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_STORE_BYTE_D16_HI.FLAT_GLBL.off.offset
-fn e2242(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2403(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17671,7 +17848,7 @@ fn e2242(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_STORE_BYTE_D16_HI.FLAT_GLBL.saddr
-fn e2243(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2404(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17693,7 +17870,7 @@ fn e2243(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_STORE_BYTE_D16_HI.FLAT_GLBL.saddr.offset
-fn e2244(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2405(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17715,7 +17892,7 @@ fn e2244(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_STORE_SHORT.FLAT_GLBL.off
-fn e2245(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2406(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17733,7 +17910,7 @@ fn e2245(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_STORE_SHORT.FLAT_GLBL.off.offset
-fn e2246(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2407(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17751,7 +17928,7 @@ fn e2246(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_STORE_SHORT.FLAT_GLBL.saddr
-fn e2247(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2408(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17769,7 +17946,7 @@ fn e2247(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_STORE_SHORT.FLAT_GLBL.saddr.offset
-fn e2248(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2409(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17787,7 +17964,7 @@ fn e2248(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_STORE_SHORT_D16_HI.FLAT_GLBL.off
-fn e2249(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2410(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17807,7 +17984,7 @@ fn e2249(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_STORE_SHORT_D16_HI.FLAT_GLBL.off.offset
-fn e2250(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2411(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17827,7 +18004,7 @@ fn e2250(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_STORE_SHORT_D16_HI.FLAT_GLBL.saddr
-fn e2251(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2412(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17847,7 +18024,7 @@ fn e2251(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_STORE_SHORT_D16_HI.FLAT_GLBL.saddr.offset
-fn e2252(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2413(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17867,7 +18044,7 @@ fn e2252(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_STORE_DWORD.FLAT_GLBL.off
-fn e2253(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2414(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17883,7 +18060,7 @@ fn e2253(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_STORE_DWORD.FLAT_GLBL.off.offset
-fn e2254(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2415(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17899,7 +18076,7 @@ fn e2254(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_STORE_DWORD.FLAT_GLBL.saddr
-fn e2255(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2416(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17915,7 +18092,7 @@ fn e2255(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_STORE_DWORD.FLAT_GLBL.saddr.offset
-fn e2256(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2417(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17931,7 +18108,7 @@ fn e2256(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_STORE_DWORDX2.FLAT_GLBL.off
-fn e2257(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2418(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17960,7 +18137,7 @@ fn e2257(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_STORE_DWORDX2.FLAT_GLBL.off.offset
-fn e2258(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2419(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -17989,7 +18166,7 @@ fn e2258(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_STORE_DWORDX2.FLAT_GLBL.saddr
-fn e2259(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2420(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }
@@ -18018,7 +18195,7 @@ fn e2259(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 }
 
 // GLOBAL_STORE_DWORDX2.FLAT_GLBL.saddr.offset
-fn e2260(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+fn e2421(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
     'lane: for lane in 0..64usize {
         if (s.exec >> lane) & 1 == 0 { continue; }

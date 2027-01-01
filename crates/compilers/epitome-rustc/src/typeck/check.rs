@@ -268,6 +268,7 @@ pub(super) fn check_body<'s>(
                 _ => t,
             };
             let t = cx.fill_holes(t);
+            let t = if has_opaque(tcx, t) { cx.reveal_defined(t) } else { t };
             // (`const C: <T as Tr>::Ty = ..`: the type it is, as a function's is.)
             let t = if has_projection_ty(tcx, t) { cx.normalize(t, 0) } else { t };
             let got = cx.expr(value, Some(t));
@@ -2374,7 +2375,19 @@ impl<'a, 's> FnCtxt<'a, 's> {
             ast.kind(c) == Kind::Attribute && {
                 let text = ast.text(c);
                 text.trim_start_matches("#[").starts_with("define_opaque")
-                    && text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_')).any(|w| w == a.name)
+                    && text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_')).any(|w| {
+                        w == a.name
+                            // (An item that names the alias in its own fields or type: `#[define_opaque(Bar)]` of `struct Bar { foo: Foo }`.)
+                            || !w.is_empty()
+                                && w != "define_opaque"
+                                && self.r.defs.iter().any(|o| {
+                                    o.krate == me.krate
+                                        && o.file == me.file
+                                        && o.name == w
+                                        && matches!(o.kind, DefKind::Struct | DefKind::Enum | DefKind::Union)
+                                        && ast.text(o.node).split(|ch: char| !(ch.is_alphanumeric() || ch == '_')).any(|x| x == a.name)
+                                })
+                    })
             }
         })
     }
@@ -6778,6 +6791,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     });
                     // (A field declared through a projection: what it is.)
                     let want = want.map(|w| if has_projection_ty(tcx, w) { self.normalize(w, 0) } else { w });
+                    // (A type alias `impl Trait` this body defines is its hidden type's variable.)
+                    let want = want.map(|w| if has_opaque(tcx, w) { self.reveal_defined(w) } else { w });
                     let value = fk.get(1).copied();
                     match (value, want) {
                         (Some(v), Some(w)) => {

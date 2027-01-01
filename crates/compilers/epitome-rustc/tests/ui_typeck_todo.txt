@@ -28,7 +28,6 @@ associated-types/mismatched-types-in-trait-impl-65230.rs: no diagnostics (missin
 associated-types/nested-assoc-type-projection-ice-109864.rs: no diagnostics (missing E0277@29 E0277@29 E0277@29 E0277@34)
 assumptions_on_binders/missing-placeholder-assumptions-issue-159890.rs: wrong diagnostics (missing ; extra E0308@30)
 assumptions_on_binders/placeholder-assumptions-issue-157840.rs: no diagnostics (missing E0277@12)
-async-await/async-error-span.rs: no diagnostics (missing E0282@13)
 async-await/async-fn/recurse-ice-129215.rs: wrong diagnostics (missing E0277@3 E0277@6 E0308@3; extra E0308@6)
 async-await/issue-70935-complex-spans.rs: no diagnostics (missing E0277@15)
 async-await/issues/issue-67893.rs: no diagnostics (missing E0277@9)

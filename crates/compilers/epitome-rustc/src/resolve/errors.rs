@@ -120,7 +120,10 @@ impl Session {
             match inner {
                 Some(&(a, b)) => {
                     !others.iter().any(|o| o.0 == d.krate && o.1 == d.file && a <= o.2 && o.2 <= b)
-                        && !all.iter().any(|o| o.krate == d.krate && o.file == d.file && o.line <= line && !(a <= o.line && o.line <= b) && !matches!(o.code, crate::error::Code::E0308 | crate::error::Code::E0282 | crate::error::Code::E0658) && o.kind != ErrorKind::UnresolvedPath && !crate::typeck::is_name_error(o.code))
+                        && !all.iter().any(|o| o.krate == d.krate && o.file == d.file && o.line <= line && !(a <= o.line && o.line <= b)
+                            // (What is wrong in another function is not this one's.)
+                            && !(o.code == crate::error::Code::E0277 && spans.get(&(o.krate, o.file.clone())).is_some_and(|v| v.iter().any(|s| s.0 <= o.line && o.line <= s.1 && !(s.0 <= line && line <= s.1))))
+                            && !matches!(o.code, crate::error::Code::E0308 | crate::error::Code::E0282 | crate::error::Code::E0658) && o.kind != ErrorKind::UnresolvedPath && !crate::typeck::is_name_error(o.code))
                 }
                 None => !named.contains(&d.krate) && !others.iter().any(|o| o.0 == d.krate && o.1 == d.file && (o.2, o.3) <= (d.line, d.col as u32)),
             }

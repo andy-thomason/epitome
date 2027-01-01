@@ -26,10 +26,10 @@ use crate::prepare::{Ctx, Seq};
 /// A scalar inside an aggregate: the indices to it, its type, and its
 /// offset in bytes.
 #[derive(Clone, Debug)]
-struct Leaf {
-    path: Vec<u32>,
-    ty: TypeId,
-    offset: u64,
+pub(crate) struct Leaf {
+    pub path: Vec<u32>,
+    pub ty: TypeId,
+    pub offset: u64,
 }
 
 /// The most leaves an aggregate is split into.
@@ -56,19 +56,20 @@ fn members(cx: &Ctx, ty: TypeId) -> Option<Vec<(TypeId, u64)>> {
     }
 }
 
-/// A leaf: a scalar, or a vector of up to a register's width (a member of
-/// a homogeneous aggregate, `[2 x <4 x float>]`).
+/// A leaf: a scalar, or a vector (which is split after, if it is wider than
+/// a register): an overflowing operation's result and flags, or a member of
+/// a homogeneous aggregate, `[2 x <4 x float>]`.
 fn is_scalar(cx: &Ctx, ty: TypeId) -> bool {
     match cx.m.types.get(ty) {
         // (A 128-bit integer too, which `wide.rs` splits after.)
         Type::Int(1..=64 | 128) | Type::Ptr(0) | Type::Float | Type::Double => true,
-        Type::Vector { scalable: false, .. } => cx.size_of(ty).is_ok_and(|b| b <= 16),
+        Type::Vector { scalable: false, .. } => cx.size_of(ty).is_ok_and(|b| b <= 64),
         _ => false,
     }
 }
 
 /// The leaves of `ty`, if it is an aggregate of scalars, not too many.
-fn leaves(cx: &Ctx, ty: TypeId) -> Option<Vec<Leaf>> {
+pub(crate) fn leaves(cx: &Ctx, ty: TypeId) -> Option<Vec<Leaf>> {
     fn walk(cx: &Ctx, ty: TypeId, path: &mut Vec<u32>, at: u64, out: &mut Vec<Leaf>) -> Option<()> {
         if is_scalar(cx, ty) {
             out.push(Leaf { path: path.clone(), ty, offset: at });
@@ -114,7 +115,7 @@ fn const_at(cx: &mut Ctx, c: ConstId, path: &[u32], leaf_ty: TypeId) -> ConstId 
 }
 
 /// The value made again of its leaves, by insertvalues of one index.
-fn rebuild(cx: &mut Ctx, s: &mut Seq, ty: TypeId, vals: &[Value], ls: &[Leaf], depth: usize) -> Value {
+pub(crate) fn rebuild(cx: &mut Ctx, s: &mut Seq, ty: TypeId, vals: &[Value], ls: &[Leaf], depth: usize) -> Value {
     let mut agg = Value::Const(cx.m.consts.intern(Constant { ty, kind: ConstKind::Poison }));
     let ms = members(cx, ty).unwrap_or_default();
     for (k, (t, _)) in ms.into_iter().enumerate() {
@@ -134,7 +135,7 @@ fn rebuild(cx: &mut Ctx, s: &mut Seq, ty: TypeId, vals: &[Value], ls: &[Leaf], d
 
 /// The leaves of `v` (of type `ty`): from those already split, a
 /// constant's, or extractvalues of one index of an aggregate left whole.
-fn leaves_of(
+pub(crate) fn leaves_of(
     cx: &mut Ctx,
     s: &mut Seq,
     split: &HashMap<LocalId, Vec<Value>>,

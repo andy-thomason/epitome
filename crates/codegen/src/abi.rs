@@ -62,6 +62,13 @@ pub struct Abi {
     /// in registers as any other (`"wide-pairs"="stack16"`: System V's
     /// `__int128`).
     pub wide_stack16: bool,
+    /// The parts of a small struct (`[2 x i64]`) are arguments of their own
+    /// (`"aggregates"="apart"`, as LLVM has them under System V): one may
+    /// take the last register and the next go on the stack. Only a wide
+    /// integer's stay together, and one that goes on the stack leaves the
+    /// registers it did not fit in to the arguments after it. (Otherwise,
+    /// as AAPCS64 says, what goes on the stack uses the registers up.)
+    pub parts_apart: bool,
     /// The `va_list` a variadic function makes: a pointer to the next
     /// argument (false), or AAPCS64's record of register save areas and
     /// the stack (`va-list` = `aapcs64`).
@@ -98,6 +105,10 @@ pub struct Abi {
     /// The registers results come back in (`"results"`), where they are
     /// not the result register and the argument registers after it.
     pub result_list: Option<Vec<u8>>,
+    /// How many values come back in what, where there is more to it than
+    /// that (`"result-counts"`: integers, scalar floats in vector registers,
+    /// more of them on the x87 stack, and vectors): see `results.rs`.
+    pub result_counts: Option<crate::results::Counts>,
     /// A register that tells a variadic callee how many vector registers
     /// its arguments take (`"variadic-fp-count"`: System V's al).
     pub variadic_fp_count: Option<u8>,
@@ -127,6 +138,9 @@ pub struct Part {
     /// A piece of a struct passed by value in memory (`byval`): its
     /// pieces side by side on the stack, 8 bytes each but the last.
     pub byval: bool,
+    /// What its place on the stack is aligned to, where that is more than
+    /// its size says (a `byval` struct's `align`), else 0.
+    pub align: u64,
     /// A predicate (SVE's), in the convention's predicate registers.
     pub pred: bool,
 }
@@ -208,7 +222,16 @@ impl Abi {
         let parts: Vec<Vec<Part>> = sizes
             .iter()
             .map(|&s| {
-                vec![Part { size: s, fp: false, sret: false, wide: false, hfa: false, byval: false, pred: false }]
+                vec![Part {
+                    size: s,
+                    fp: false,
+                    sret: false,
+                    wide: false,
+                    hfa: false,
+                    byval: false,
+                    align: 0,
+                    pred: false,
+                }]
             })
             .collect();
         let (locs, stack) = self.assign_parts(&parts, named);
@@ -234,7 +257,8 @@ impl Abi {
             }
             let variadic = k >= named;
             if parts.first().is_some_and(|p| p.byval) {
-                stack = (stack + 7) / 8 * 8;
+                let align = parts[0].align.max(8) as i64;
+                stack = (stack + align - 1) / align * align;
                 locs.push((0..parts.len() as i64).map(|q| ArgLoc::Stack(stack + 8 * q)).collect());
                 stack += parts.iter().map(|p| p.size as i64).sum::<i64>();
                 continue;
@@ -270,7 +294,20 @@ impl Abi {
                 *next += n;
                 continue;
             }
-            if n > 1 {
+            if n > 1 && self.parts_apart && !parts[0].wide {
+                // What registers are left, then a slot for each of the rest.
+                let mut here: Vec<ArgLoc> = regs[*next..].iter().map(|&r| ArgLoc::Reg(r)).collect();
+                *next = regs.len();
+                for p in &parts[here.len()..] {
+                    let size = p.size.max(8) as i64;
+                    stack = (stack + size - 1) / size * size;
+                    here.push(ArgLoc::Stack(stack));
+                    stack += size;
+                }
+                locs.push(here);
+                continue;
+            }
+            if n > 1 && !self.parts_apart {
                 *next = regs.len();
             }
             let mut here = Vec::new();
@@ -296,10 +333,11 @@ impl Abi {
                 continue;
             }
             for &Part { size, .. } in parts {
-                // (A 16-byte vector: aligned to 16 either way.)
+                // (A vector of 16 bytes or more: aligned to its size either
+                // way.)
                 let (align, room) = match (self.stack_args, n) {
                     (StackArgs::Natural, 1) => (size.max(1) as i64, size.max(1) as i64),
-                    _ if size > 8 => (16, 16),
+                    _ if size > 8 => (size as i64, size as i64),
                     _ => (8, 8),
                 };
                 stack = (stack + align - 1) / align * align;
@@ -309,6 +347,18 @@ impl Abi {
             locs.push(here);
         }
         (locs, (stack + self.stack_align - 1) / self.stack_align * self.stack_align)
+    }
+
+    /// What the arguments a call puts on the stack want it aligned to: more
+    /// than `stack_align` for a vector of 32 bytes or more, or a struct
+    /// passed by value that says so.
+    pub fn args_align(&self, args: &[Vec<Part>], locs: &[Vec<ArgLoc>]) -> i64 {
+        args.iter()
+            .zip(locs)
+            .filter(|(_, l)| l.iter().any(|l| matches!(l, ArgLoc::Stack(_))))
+            .flat_map(|(a, _)| a.iter().map(|p| p.size.max(p.align) as i64))
+            .max()
+            .unwrap_or(1)
     }
 
     /// The symbol for a global's name. A name starting with byte 1 is
@@ -508,6 +558,7 @@ pub fn read(m: &Module, prefix: &str, machine: &crate::machine::Machine) -> Resu
             base: props.get("base").map(|v| regs(v)).transpose()?.and_then(|v| v.first().copied()),
             wide_pairs_even: props.get("wide-pairs").is_some_and(|v| v.first().is_some_and(|x| x == "even")),
             wide_stack16: props.get("wide-pairs").is_some_and(|v| v.first().is_some_and(|x| x == "stack16")),
+            parts_apart: props.get("aggregates").is_some_and(|v| v.first().is_some_and(|x| x == "apart")),
             va_list_aapcs64: props.get("va-list").is_some_and(|v| v.first().is_some_and(|x| x == "aapcs64")),
             va_list_sysv: props.get("va-list").is_some_and(|v| v.first().is_some_and(|x| x == "sysv")),
             hfa: props.get("hfa").is_some_and(|v| v.first().is_some_and(|x| x == "yes")),
@@ -534,6 +585,16 @@ pub fn read(m: &Module, prefix: &str, machine: &crate::machine::Machine) -> Resu
             fp: frame[0],
             lr: *frame.get(1).unwrap_or(&frame[0]),
             ra_on_stack: props.get("return-address").is_some_and(|v| v.first().is_some_and(|x| x == "stack")),
+            result_counts: props
+                .get("result-counts")
+                .map(|v| {
+                    let n: Vec<usize> = v.iter().filter_map(|x| x.parse().ok()).collect();
+                    match n[..] {
+                        [ints, scalars, x87, vectors] => Ok(crate::results::Counts { ints, scalars, x87, vectors }),
+                        _ => Err(format!("convention {name}: \"result-counts\" is four numbers")),
+                    }
+                })
+                .transpose()?,
             result_list: props.get("results").map(|v| regs(v)).transpose()?,
             variadic_fp_count: props
                 .get("variadic-fp-count")

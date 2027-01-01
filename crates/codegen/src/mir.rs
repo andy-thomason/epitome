@@ -243,6 +243,16 @@ pub struct MFunc {
     /// `sp` moves (dynamic allocas): the frame is addressed from the
     /// convention's `base` register.
     pub dynamic_stack: bool,
+    /// What the frame must be aligned to, in bytes: what its slots and its
+    /// calls' stack arguments ask (while selecting). Where that is more
+    /// than the convention keeps `sp` aligned to, `sp` is rounded down on
+    /// entry, if the description has an instruction for it
+    /// (`frame::realigns`).
+    pub align: i64,
+    /// Every page of a big frame is touched as it is made, for the guard
+    /// page below the stack not to be jumped over: how far apart, in bytes
+    /// (the attribute `"probe-stack"`).
+    pub probe: Option<i64>,
     /// Exception handling: the personality routine, the types caught, and
     /// the landing pads' actions (see `eh.rs`), if it has landing pads.
     pub eh: Option<EhInfo>,

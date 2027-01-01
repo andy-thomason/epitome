@@ -1692,9 +1692,10 @@ fn expand_lanewise(cx: &mut Ctx, f: &mut Function) -> Result<(), String> {
 /// The lane width of mask `v`: that of the comparison that made it, through
 /// logic, freezes, selects and phis. A mask a lane is put into is built as
 /// `prepare::mask_lanes` builds it: of the width of the mask it is put
-/// into, or else a register's width over the lanes. `None` for masks of
-/// any width: splats of one boolean (the whole register is ones or zeros)
-/// and constants.
+/// into, or else a register's width over the lanes. An integer's bits as a
+/// mask are made bytes (`prepare::bool_vector_casts`). `None` for splats of
+/// one boolean, before `mask_widths` gives them lanes, and for constants.
+/// (Once it has, every way a mask is made agrees on its width.)
 pub(crate) fn mask_width(cx: &Ctx, f: &Function, v: Value, seen: &mut Vec<LocalId>) -> Option<u32> {
     let Value::Local(x) = v else { return None };
     let LocalDef::Inst(d) = f.locals[x.index()].def else { return None };
@@ -1704,6 +1705,9 @@ pub(crate) fn mask_width(cx: &Ctx, f: &Function, v: Value, seen: &mut Vec<LocalI
     seen.push(x);
     let w = match &f.insts[d.index()].op {
         Op::ICmp { lhs, .. } | Op::FCmp { lhs, .. } => vec_info(cx, cx.value_ty(f, *lhs)).map(|(_, _, e)| e),
+        Op::Cast { op: CastOp::BitCast, value, .. } => {
+            matches!(cx.m.types.get(cx.value_ty(f, *value)), Type::Int(_)).then_some(8)
+        }
         Op::Binary { lhs, rhs, .. } => mask_width(cx, f, *lhs, seen).or_else(|| mask_width(cx, f, *rhs, seen)),
         Op::Freeze(a) => mask_width(cx, f, *a, seen),
         Op::Select { then_value, else_value, .. } => {
@@ -1832,202 +1836,292 @@ pub(crate) fn mask_regs(cx: &Ctx, f: &Function) -> std::collections::HashSet<Loc
     out
 }
 
-/// A constant mask combined with a mask (`xor <8 x i1> %m, <i1 true,
-/// ...>`): a comparison of integer lanes, of the width the other mask's
-/// comparison gives it, so that its lanes are as wide as the other's (all
-/// ones or zeros a lane).
-fn mask_constants(cx: &mut Ctx, f: &mut Function) {
-    let i1 = cx.m.types.int(1);
-    let blocks: Vec<BlockId> = f.layout.clone();
-    for b in blocks {
-        let mut k = 0;
-        while k < f.blocks[b.index()].insts.len() {
-            let i = f.blocks[b.index()].insts[k];
-            let Op::Binary { op, flags, fmf, lhs, rhs } = f.insts[i.index()].op else {
-                k += 1;
-                continue;
-            };
-            let ty = f.locals[f.insts[i.index()].result.unwrap().index()].ty;
-            let Type::Vector { len, elem, scalable: false } = *cx.m.types.get(ty) else {
-                k += 1;
-                continue;
-            };
-            let (other, c) = match (lhs, rhs) {
-                (Value::Local(_), Value::Const(c)) => (lhs, c),
-                (Value::Const(c), Value::Local(_)) => (rhs, c),
-                _ => {
-                    k += 1;
-                    continue;
-                }
-            };
-            if elem != i1 || matches!(cx.m.constant(c).kind, ConstKind::Zero | ConstKind::Undef | ConstKind::Poison) {
-                k += 1;
-                continue;
-            }
-            let w = mask_width(cx, f, other, &mut Vec::new()).unwrap_or((128 / len).clamp(8, 64));
-            let e = cx.m.types.int(w);
-            let it = vec_ty(cx, len, e);
-            let lanes: Vec<bool> = match cx.m.constant(c).kind.clone() {
-                ConstKind::Vector(es) => {
-                    es.iter().map(|&x| matches!(&cx.m.constant(x).kind, ConstKind::Int(a) if !a.is_zero())).collect()
-                }
-                ConstKind::Splat(x) => {
-                    vec![matches!(&cx.m.constant(x).kind, ConstKind::Int(a) if !a.is_zero()); len as usize]
-                }
-                _ => {
-                    k += 1;
-                    continue;
-                }
-            };
-            let es: Vec<ConstId> = lanes
-                .iter()
-                .map(|&t| {
-                    cx.m.consts.intern(Constant {
-                        ty: e,
-                        kind: ConstKind::Int(epitome_ir::apint::ApInt::from_i64(w, if t { -1 } else { 0 })),
-                    })
-                })
-                .collect();
-            let ints = Value::Const(cx.m.consts.intern(Constant { ty: it, kind: ConstKind::Vector(es) }));
-            let zero = Value::Const(cx.m.consts.intern(Constant { ty: it, kind: ConstKind::Zero }));
-            let cmp =
-                f.add_inst(Op::ICmp { pred: ICmpPred::Ne, samesign: false, lhs: ints, rhs: zero }, Some((None, ty)));
-            let m = f.result(cmp);
-            let (l, r) = if lhs == other { (other, m) } else { (m, other) };
-            f.insts[i.index()].op = Op::Binary { op, flags, fmf, lhs: l, rhs: r };
-            f.blocks[b.index()].insts.insert(k, cmp);
-            k += 2;
-        }
+/// The lanes of constant mask `c`, if it is one of which some lane is set
+/// or may be (not a zero, undefined or poison one).
+fn mask_const_lanes(cx: &Ctx, c: ConstId) -> Option<Vec<bool>> {
+    let k = cx.m.constant(c);
+    let (len, _, 1) = vec_info(cx, k.ty)? else { return None };
+    let set = |x: ConstId| matches!(&cx.m.constant(x).kind, ConstKind::Int(a) if !a.is_zero());
+    match &k.kind {
+        ConstKind::Vector(es) => Some(es.iter().map(|&x| set(x)).collect()),
+        ConstKind::Splat(x) => Some(vec![set(*x); len as usize]),
+        _ => None,
     }
 }
 
-/// Is `i` a splat of one boolean: `shufflevector (insertelement poison, i1
-/// %c, 0), poison, zeroinitializer`?
-fn is_bool_splat(cx: &Ctx, f: &Function, i: InstId) -> bool {
-    let Op::ShuffleVector { a: Value::Local(x), mask, .. } = &f.insts[i.index()].op else { return false };
-    let Some(lanes) = crate::target::mask_lanes(cx.m, *mask) else { return false };
-    lanes.iter().all(|&l| l <= 0)
-        && matches!(f.locals[x.index()].def, LocalDef::Inst(d) if matches!(&f.insts[d.index()].op,
-            Op::InsertElement { element, .. } if matches!(cx.m.types.get(cx.value_ty(f, *element)), Type::Int(1))))
+/// Mask `m` of `len` lanes, which are `from` bits wide, with lanes of `to`
+/// bits: extended to its own lanes, those extended or truncated, and
+/// compared with zero. The instructions go to `new`.
+fn convert_mask(
+    cx: &mut Ctx,
+    f: &mut Function,
+    new: &mut Vec<InstId>,
+    m: Value,
+    len: u32,
+    from: u32,
+    to: u32,
+) -> Value {
+    let (fe, te, i1) = (cx.m.types.int(from), cx.m.types.int(to), cx.m.types.int(1));
+    let (ft, tt, mt) = (vec_ty(cx, len, fe), vec_ty(cx, len, te), vec_ty(cx, len, i1));
+    let mut cast = |f: &mut Function, op: CastOp, value: Value, ty: TypeId| {
+        let i = f.add_inst(Op::Cast { op, flags: IntFlags::NONE, fmf: FastMath::default(), value }, Some((None, ty)));
+        new.push(i);
+        f.result(i)
+    };
+    let s = cast(f, CastOp::SExt, m, ft);
+    let c = cast(f, if to > from { CastOp::SExt } else { CastOp::Trunc }, s, tt);
+    let zero = Value::Const(cx.m.consts.intern(Constant { ty: tt, kind: ConstKind::Zero }));
+    let r = f.add_inst(Op::ICmp { pred: ICmpPred::Ne, samesign: false, lhs: c, rhs: zero }, Some((None, mt)));
+    new.push(r);
+    f.result(r)
 }
 
-/// Masks made as wide as their uses need, as LLVM promotes vectors of i1:
+/// A mask is the lanes of the comparison that made it, all ones or zeros,
+/// so masks that meet must have lanes of one width, and a constant mask, or
+/// a splat of one boolean, has to be made with some. Each mask gets one:
+/// its comparison's, or that of the first mask it is made of that has one,
+/// or else what its first user wants. A splat is then the boolean extended,
+/// splatted as an integer and compared with zero; and where masks are
+/// combined, chosen between, merged by a phi or shuffled:
 ///
-/// - a mask used by a `select` of lanes of another width, or combined with
-///   a mask of another width, is converted: extended to its comparison's
-///   lane width, extended or truncated to the width wanted, and compared
-///   with zero;
-/// - a splat of one boolean is extended and splatted as an integer, then
-///   compared with zero, which makes a register of all ones or all zeros,
-///   right at any width;
-/// - `icmp eq|ne (bitcast mask to iN), 0`, whether any lane is set, is the
-///   unsigned maximum of the mask's lanes compared with zero (but for a
-///   mask in a mask register, whose bits are the integer: kortestw; or
-///   one whose bits an instruction makes: pmovmskb).
-fn fix_masks(cx: &mut Ctx, f: &mut Function) -> Result<(), String> {
-    let i1 = cx.m.types.int(1);
-    let i64t = cx.m.types.int(64);
-    // Converts mask `m` (lanes `len`) from width `from` to `to`, before `new`.
-    let convert =
-        |cx: &mut Ctx, f: &mut Function, new: &mut Vec<InstId>, m: Value, len: u32, from: u32, to: u32| -> Value {
-            let ft = {
-                let e = cx.m.types.int(from);
-                vec_ty(cx, len, e)
-            };
-            let tt = {
-                let e = cx.m.types.int(to);
-                vec_ty(cx, len, e)
-            };
-            let s = f.add_inst(
-                Op::Cast { op: CastOp::SExt, flags: IntFlags::NONE, fmf: FastMath::default(), value: m },
-                Some((None, ft)),
-            );
-            new.push(s);
-            let op = if to > from { CastOp::SExt } else { CastOp::Trunc };
-            let c = f.add_inst(
-                Op::Cast { op, flags: IntFlags::NONE, fmf: FastMath::default(), value: f.result(s) },
-                Some((None, tt)),
-            );
-            new.push(c);
-            let zero = Value::Const(cx.m.consts.intern(Constant { ty: tt, kind: ConstKind::Zero }));
-            let mt = { vec_ty(cx, len, i1) };
-            let r = f.add_inst(
-                Op::ICmp { pred: ICmpPred::Ne, samesign: false, lhs: f.result(c), rhs: zero },
-                Some((None, mt)),
-            );
-            new.push(r);
-            f.result(r)
-        };
-    let is_mask = |cx: &Ctx, ty: TypeId| vec_info(cx, ty).is_some_and(|(_, _, e)| e == 1);
-    // (Masks in mask registers are bits, of no lane width: as they are.)
+/// - a mask of another width is converted (`convert_mask`);
+/// - a constant one whose lanes differ is a comparison of integer lanes of
+///   the width wanted (`<i32 -1, i32 0, ...> != 0`), or, where it chooses
+///   lanes or is extended, of those lanes' width. (One whose lanes are the
+///   same is a register of ones or zeros, right at any width; but logic
+///   takes it as a comparison too.)
+///
+/// Masks in mask registers are bits, of no width.
+fn mask_widths(cx: &mut Ctx, f: &mut Function) {
+    let len_of = |cx: &Ctx, ty: TypeId| vec_info(cx, ty).filter(|v| v.2 == 1).map(|v| v.0);
+    let any = f.insts_in_order().any(|i| {
+        let mut any = false;
+        f.insts[i.index()].op.for_each_value(|v| {
+            any |= !matches!(v, Value::Metadata(_)) && len_of(cx, cx.value_ty(f, *v)).is_some();
+        });
+        any
+    });
+    if !any {
+        return;
+    }
     let regs = mask_regs(cx, f);
-    let in_regs = |v: Value| matches!(v, Value::Local(x) if regs.contains(&x));
-    let blocks: Vec<BlockId> = f.layout.clone();
-    // Uses first, while the splats can still be told apart.
-    for &b in &blocks {
+    let uneven = |cx: &Ctx, v: Value| matches!(v, Value::Const(c) if mask_const_lanes(cx, c).is_some_and(|l| l.iter().any(|&x| x != l[0])));
+    // The masks a mask is made of, which share its lanes' width.
+    let sources = |cx: &Ctx, f: &Function, i: InstId| -> Vec<Value> {
+        match &f.insts[i.index()].op {
+            Op::Binary { lhs, rhs, .. } => vec![*lhs, *rhs],
+            Op::Freeze(a) => vec![*a],
+            Op::Select { then_value, else_value, .. } => vec![*then_value, *else_value],
+            Op::Phi { incoming, .. } => incoming.iter().map(|x| x.0).collect(),
+            Op::ShuffleVector { a, b, .. } if !is_bool_splat(cx, f, i) => vec![*a, *b],
+            Op::InsertElement { vector, .. } => vec![*vector],
+            _ => vec![],
+        }
+    };
+    let masks: Vec<(InstId, LocalId, u32)> = f
+        .insts_in_order()
+        .filter_map(|i| {
+            let r = f.insts[i.index()].result?;
+            Some((i, r, len_of(cx, f.locals[r.index()].ty)?))
+        })
+        .collect();
+    let mut width: HashMap<LocalId, u32> = HashMap::new();
+    for &(i, r, _) in &masks {
+        if sources(cx, f, i).is_empty()
+            && let Some(w) = mask_width(cx, f, Value::Local(r), &mut Vec::new())
+        {
+            width.insert(r, w);
+        }
+    }
+    let mut users: HashMap<LocalId, Vec<InstId>> = masks.iter().map(|m| (m.1, Vec::new())).collect();
+    for i in f.insts_in_order() {
+        f.insts[i.index()].op.for_each_value(|v| {
+            if let Value::Local(x) = v
+                && let Some(u) = users.get_mut(x)
+            {
+                u.push(i);
+            }
+        });
+    }
+    // A lane put into a constant: as `mask_width` has it. (But not a splat's.)
+    for &(i, r, len) in &masks {
+        if matches!(f.insts[i.index()].op, Op::InsertElement { vector: Value::Const(_), .. })
+            && !users[&r].iter().all(|&j| is_bool_splat(cx, f, j))
+        {
+            width.insert(r, (128 / len).clamp(8, 64));
+        }
+    }
+    // What mask `r` is used as: a mask of some width, or what chooses or
+    // becomes lanes of it.
+    let wanted = |cx: &Ctx, f: &Function, width: &HashMap<LocalId, u32>, r: LocalId| {
+        users[&r].iter().find_map(|&j| {
+            let inst = &f.insts[j.index()];
+            let lanes = match &inst.op {
+                Op::Select { cond, then_value, .. } if *cond == Value::Local(r) => cx.value_ty(f, *then_value),
+                Op::Cast { op: CastOp::SExt | CastOp::ZExt, .. } => f.locals[inst.result?.index()].ty,
+                _ if sources(cx, f, j).contains(&Value::Local(r)) => return width.get(&inst.result?).copied(),
+                _ => return None,
+            };
+            vec_info(cx, lanes).map(|v| v.2).filter(|w| matches!(w, 8 | 16 | 32 | 64))
+        })
+    };
+    loop {
+        let mut changed = false;
+        for &(i, r, _) in &masks {
+            if !width.contains_key(&r)
+                && let Some(w) = sources(cx, f, i)
+                    .iter()
+                    .find_map(|v| if let Value::Local(x) = v { width.get(x).copied() } else { None })
+            {
+                width.insert(r, w);
+                changed = true;
+            }
+        }
+        if !changed {
+            let left: Vec<(LocalId, u32)> =
+                masks.iter().filter(|m| !width.contains_key(&m.1)).map(|&(_, r, len)| (r, len)).collect();
+            let found = left.iter().find_map(|&(r, _)| Some((r, wanted(cx, f, &width, r)?)));
+            let any = || left.first().map(|&(r, len)| (r, (cx.vector_bits() / len).clamp(8, 64)));
+            if let Some((r, w)) = found.or_else(any) {
+                width.insert(r, w);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    // A constant mask as a comparison of lanes of `w` bits.
+    let constant = |cx: &mut Ctx, f: &mut Function, new: &mut Vec<InstId>, c: ConstId, w: u32| -> Value {
+        let lanes = mask_const_lanes(cx, c).unwrap();
+        let (mt, e) = (cx.m.constant(c).ty, cx.m.types.int(w));
+        let it = vec_ty(cx, lanes.len() as u32, e);
+        let es: Vec<ConstId> = lanes
+            .iter()
+            .map(|&t| {
+                let kind = ConstKind::Int(epitome_ir::apint::ApInt::from_i64(w, if t { -1 } else { 0 }));
+                cx.m.consts.intern(Constant { ty: e, kind })
+            })
+            .collect();
+        let ints = Value::Const(cx.m.consts.intern(Constant { ty: it, kind: ConstKind::Vector(es) }));
+        let zero = Value::Const(cx.m.consts.intern(Constant { ty: it, kind: ConstKind::Zero }));
+        let i = f.add_inst(Op::ICmp { pred: ICmpPred::Ne, samesign: false, lhs: ints, rhs: zero }, Some((None, mt)));
+        new.push(i);
+        f.result(i)
+    };
+    // What goes at the end of each block, for the phis after it. (Once for
+    // each mask, width and block: a block may come to a phi twice.)
+    let mut made: HashMap<(BlockId, Value, u32), Value> = HashMap::new();
+    for b in f.layout.clone() {
         let mut k = 0;
         while k < f.blocks[b.index()].insts.len() {
             let i = f.blocks[b.index()].insts[k];
+            k += 1;
+            let mut op = f.insts[i.index()].op.clone();
             let mut new = Vec::new();
-            match f.insts[i.index()].op.clone() {
-                Op::Select { fmf, cond, then_value, else_value }
-                    if is_mask(cx, cx.value_ty(f, cond)) && !in_regs(cond) =>
+            // What chooses lanes, or is extended to them, as wide as they are.
+            let chosen = match &mut op {
+                Op::Select { cond, then_value, .. } => {
+                    let t = cx.value_ty(f, *then_value);
+                    Some((cond, t))
+                }
+                Op::Cast { op: CastOp::SExt | CastOp::ZExt, value, .. } => {
+                    Some((value, f.locals[f.insts[i.index()].result.unwrap().index()].ty))
+                }
+                _ => None,
+            };
+            let mut changed = false;
+            if let Some((v, lanes)) = chosen
+                && uneven(cx, *v)
+                && let Value::Const(c) = *v
+                && let Some((_, _, w @ 8..)) = vec_info(cx, lanes)
+            {
+                *v = constant(cx, f, &mut new, c, w);
+                changed = true;
+            }
+            let result = f.insts[i.index()].result;
+            if let Some(r) = result
+                && let Some(len) = len_of(cx, f.locals[r.index()].ty)
+                && !is_bool_splat(cx, f, i)
+            {
+                let logic = matches!(op, Op::Binary { .. });
+                let want = width.get(&r).copied();
+                let in_regs = regs.contains(&r);
+                let fix = |cx: &mut Ctx, f: &mut Function, new: &mut Vec<InstId>, v: &mut Value| match *v {
+                    Value::Local(x) => {
+                        if let (Some(w), Some(&from)) = (want, width.get(&x))
+                            && w != from
+                            && !in_regs
+                        {
+                            *v = convert_mask(cx, f, new, *v, len, from, w);
+                        }
+                    }
+                    Value::Const(c) if uneven(cx, *v) || logic && mask_const_lanes(cx, c).is_some() => {
+                        *v = constant(cx, f, new, c, want.unwrap_or((128 / len).clamp(8, 64)));
+                    }
+                    _ => {}
+                };
+                match &mut op {
+                    Op::Binary { lhs, rhs, .. } => {
+                        fix(cx, f, &mut new, lhs);
+                        fix(cx, f, &mut new, rhs);
+                    }
+                    Op::Select { then_value, else_value, .. } => {
+                        fix(cx, f, &mut new, then_value);
+                        fix(cx, f, &mut new, else_value);
+                    }
+                    Op::Freeze(a) => fix(cx, f, &mut new, a),
+                    Op::InsertElement { vector, .. } => fix(cx, f, &mut new, vector),
+                    Op::Phi { incoming, .. } => {
+                        for (v, p) in incoming.iter_mut() {
+                            let key = (*p, *v, want.unwrap_or(0));
+                            if let Some(&m) = made.get(&key) {
+                                *v = m;
+                                continue;
+                            }
+                            let mut new = Vec::new();
+                            fix(cx, f, &mut new, v);
+                            if !new.is_empty() {
+                                made.insert(key, *v);
+                                let insts = &mut f.blocks[p.index()].insts;
+                                let at = insts.len() - 1;
+                                insts.splice(at..at, new.iter().copied());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                changed = true;
+                // (A shuffle's two may be of another length than its result.)
+                if let Op::ShuffleVector { a, b, .. } = &mut op
+                    && !in_regs
+                    && let Some(w) = want
                 {
-                    let (len, _, te) = vec_info(cx, cx.value_ty(f, then_value)).ok_or("a select of masks")?;
-                    if let Some(w) = mask_width(cx, f, cond, &mut Vec::new())
-                        && w != te
-                        && te != 1
-                    {
-                        let c = convert(cx, f, &mut new, cond, len, w, te);
-                        f.insts[i.index()].op = Op::Select { fmf, cond: c, then_value, else_value };
+                    let n = len_of(cx, cx.value_ty(f, *a)).unwrap();
+                    for v in [a, b] {
+                        match *v {
+                            Value::Local(x) if width.get(&x).is_some_and(|&from| from != w) => {
+                                *v = convert_mask(cx, f, &mut new, *v, n, width[&x], w);
+                            }
+                            Value::Const(c) if uneven(cx, *v) => {
+                                *v = constant(cx, f, &mut new, c, w);
+                            }
+                            _ => {}
+                        }
                     }
                 }
-                Op::Binary { op, flags, fmf, lhs, rhs } if is_mask(cx, cx.value_ty(f, lhs)) && !in_regs(lhs) => {
-                    let (len, _, _) = vec_info(cx, cx.value_ty(f, lhs)).unwrap();
-                    if let (Some(a), Some(c)) =
-                        (mask_width(cx, f, lhs, &mut Vec::new()), mask_width(cx, f, rhs, &mut Vec::new()))
-                        && a != c
-                    {
-                        let r = convert(cx, f, &mut new, rhs, len, c, a);
-                        f.insts[i.index()].op = Op::Binary { op, flags, fmf, lhs, rhs: r };
-                    }
-                }
-                Op::ICmp { pred: pred @ (ICmpPred::Eq | ICmpPred::Ne), samesign, lhs: Value::Local(x), rhs }
-                    if matches!(rhs, Value::Const(c) if matches!(cx.m.constant(c).kind, ConstKind::Zero | ConstKind::Int(_)) && cx.const_int(rhs) == Some(0))
-                        && let LocalDef::Inst(d) = f.locals[x.index()].def
-                        && let Op::Cast { op: CastOp::BitCast, value: m, .. } = f.insts[d.index()].op
-                        && is_mask(cx, cx.value_ty(f, m))
-                        && !in_regs(m)
-                        // (Where one instruction makes the bits, they are
-                        // tested.)
-                        && !crate::prepare::mask_bits_selected(cx, f, m, f.locals[x.index()].ty) =>
-                {
-                    let (len, _, _) = vec_info(cx, cx.value_ty(f, m)).unwrap();
-                    let w = mask_width(cx, f, m, &mut Vec::new()).unwrap_or((cx.vector_bits() / len).max(8));
-                    let e = cx.m.types.int(w);
-                    let vt = vec_ty(cx, len, e);
-                    let s = f.add_inst(
-                        Op::Cast { op: CastOp::SExt, flags: IntFlags::NONE, fmf: FastMath::default(), value: m },
-                        Some((None, vt)),
-                    );
-                    new.push(s);
-                    let callee = declare(cx, &format!("llvm.vector.reduce.umax.{}", mangle(cx, vt)), e, &[vt]);
-                    let mut bld = Builder { f, new: Vec::new() };
-                    let sv = bld.f.result(s);
-                    let r = call_value(&mut bld, cx, callee, vec![sv], e, vt);
-                    new.extend(bld.new);
-                    let zero = cx.int(e, 0);
-                    f.insts[i.index()].op = Op::ICmp { pred, samesign, lhs: r, rhs: zero };
-                }
-                _ => {}
+            }
+            if changed {
+                f.insts[i.index()].op = op;
             }
             let n = new.len();
-            f.blocks[b.index()].insts.splice(k..k, new);
-            k += n + 1;
+            f.blocks[b.index()].insts.splice(k - 1..k - 1, new);
+            k += n;
         }
     }
-    // Then the splats.
-    for &b in &blocks {
+    // Then the splats (until now told apart by what makes them).
+    let i64t = cx.m.types.int(64);
+    for b in f.layout.clone() {
         let mut k = 0;
         while k < f.blocks[b.index()].insts.len() {
             let i = f.blocks[b.index()].insts[k];
@@ -2040,7 +2134,8 @@ fn fix_masks(cx: &mut Ctx, f: &mut Function) -> Result<(), String> {
             let Op::InsertElement { element, .. } = f.insts[d.index()].op else { unreachable!() };
             let r = f.insts[i.index()].result.unwrap();
             let (len, _, _) = vec_info(cx, f.locals[r.index()].ty).unwrap();
-            let w = (cx.vector_bits() / len).max(8);
+            let w = width.get(&r).filter(|_| !regs.contains(&r)).copied();
+            let w = w.unwrap_or((cx.vector_bits() / len).clamp(8, 64));
             let e = cx.m.types.int(w);
             let vt = vec_ty(cx, len, e);
             let mut new = Vec::new();
@@ -2063,6 +2158,99 @@ fn fix_masks(cx: &mut Ctx, f: &mut Function) -> Result<(), String> {
             let n = new.len();
             f.blocks[b.index()].insts.splice(k..k, new);
             k += n + 1;
+            // (The lane put in a mask, now for nothing, would be made.)
+            let used = |f: &Function| {
+                let mut used = false;
+                for j in f.insts_in_order() {
+                    f.insts[j.index()].op.for_each_value(|v| used |= *v == Value::Local(x));
+                }
+                used
+            };
+            if let Some(at) = f.blocks[b.index()].insts.iter().position(|&j| j == d)
+                && !used(f)
+            {
+                f.blocks[b.index()].insts.remove(at);
+                k -= usize::from(at < k);
+            }
+        }
+    }
+}
+
+/// Is `i` a splat of one boolean: `shufflevector (insertelement poison, i1
+/// %c, 0), poison, zeroinitializer`?
+fn is_bool_splat(cx: &Ctx, f: &Function, i: InstId) -> bool {
+    let Op::ShuffleVector { a: Value::Local(x), mask, .. } = &f.insts[i.index()].op else { return false };
+    let Some(lanes) = crate::target::mask_lanes(cx.m, *mask) else { return false };
+    lanes.iter().all(|&l| l <= 0)
+        && matches!(f.locals[x.index()].def, LocalDef::Inst(d) if matches!(&f.insts[d.index()].op,
+            Op::InsertElement { element, .. } if matches!(cx.m.types.get(cx.value_ty(f, *element)), Type::Int(1))))
+}
+
+/// Masks made as wide as the lanes they choose, as LLVM promotes vectors
+/// of i1:
+///
+/// - a mask used by a `select` of lanes of another width is converted
+///   (`convert_mask`);
+/// - `icmp eq|ne (bitcast mask to iN), 0`, whether any lane is set, is the
+///   unsigned maximum of the mask's lanes compared with zero (but for a
+///   mask in a mask register, whose bits are the integer: kortestw; or
+///   one whose bits an instruction makes: pmovmskb).
+fn fix_masks(cx: &mut Ctx, f: &mut Function) -> Result<(), String> {
+    let is_mask = |cx: &Ctx, ty: TypeId| vec_info(cx, ty).is_some_and(|(_, _, e)| e == 1);
+    // (Masks in mask registers are bits, of no lane width: as they are.)
+    let regs = mask_regs(cx, f);
+    let in_regs = |v: Value| matches!(v, Value::Local(x) if regs.contains(&x));
+    let blocks: Vec<BlockId> = f.layout.clone();
+    for &b in &blocks {
+        let mut k = 0;
+        while k < f.blocks[b.index()].insts.len() {
+            let i = f.blocks[b.index()].insts[k];
+            let mut new = Vec::new();
+            match f.insts[i.index()].op.clone() {
+                Op::Select { fmf, cond, then_value, else_value }
+                    if is_mask(cx, cx.value_ty(f, cond)) && !in_regs(cond) =>
+                {
+                    let (len, _, te) = vec_info(cx, cx.value_ty(f, then_value)).ok_or("a select of masks")?;
+                    if let Some(w) = mask_width(cx, f, cond, &mut Vec::new())
+                        && w != te
+                        && te != 1
+                    {
+                        let c = convert_mask(cx, f, &mut new, cond, len, w, te);
+                        f.insts[i.index()].op = Op::Select { fmf, cond: c, then_value, else_value };
+                    }
+                }
+                Op::ICmp { pred: pred @ (ICmpPred::Eq | ICmpPred::Ne), samesign, lhs: Value::Local(x), rhs }
+                    if matches!(rhs, Value::Const(c) if matches!(cx.m.constant(c).kind, ConstKind::Zero | ConstKind::Int(_)) && cx.const_int(rhs) == Some(0))
+                        && let LocalDef::Inst(d) = f.locals[x.index()].def
+                        && let Op::Cast { op: CastOp::BitCast, value: m, .. } = f.insts[d.index()].op
+                        && is_mask(cx, cx.value_ty(f, m))
+                        && !in_regs(m)
+                        // (Where one instruction makes the bits, they are
+                        // tested.)
+                        && !crate::prepare::mask_bits_selected(cx, f, m, f.locals[x.index()].ty) =>
+                {
+                    let (len, _, _) = vec_info(cx, cx.value_ty(f, m)).unwrap();
+                    let w = mask_width(cx, f, m, &mut Vec::new()).unwrap_or((cx.vector_bits() / len).clamp(8, 64));
+                    let e = cx.m.types.int(w);
+                    let vt = vec_ty(cx, len, e);
+                    let s = f.add_inst(
+                        Op::Cast { op: CastOp::SExt, flags: IntFlags::NONE, fmf: FastMath::default(), value: m },
+                        Some((None, vt)),
+                    );
+                    new.push(s);
+                    let callee = declare(cx, &format!("llvm.vector.reduce.umax.{}", mangle(cx, vt)), e, &[vt]);
+                    let mut bld = Builder { f, new: Vec::new() };
+                    let sv = bld.f.result(s);
+                    let r = call_value(&mut bld, cx, callee, vec![sv], e, vt);
+                    new.extend(bld.new);
+                    let zero = cx.int(e, 0);
+                    f.insts[i.index()].op = Op::ICmp { pred, samesign, lhs: r, rhs: zero };
+                }
+                _ => {}
+            }
+            let n = new.len();
+            f.blocks[b.index()].insts.splice(k..k, new);
+            k += n + 1;
         }
     }
     Ok(())
@@ -2078,9 +2266,9 @@ pub fn legalize_vectors(cx: &mut Ctx, f: &mut Function) -> Result<(), String> {
     rewrite_vector_ops(cx, f);
     inserts_into_zero(cx, f);
     mul_highs(cx, f);
+    mask_widths(cx, f);
     fix_masks(cx, f)?;
     crate::prepare::bool_vector_casts(cx, f);
-    mask_constants(cx, f);
     widen_masks(cx, f);
     chain_casts(cx, f);
     let keep = mul_high_insts(cx, f);
@@ -2485,7 +2673,7 @@ pub fn legalize_vectors(cx: &mut Ctx, f: &mut Function) -> Result<(), String> {
                                 Some(pt),
                             );
                         }
-                        let w = (cx.vector_bits() / len).max(8);
+                        let w = (cx.vector_bits() / len).clamp(8, 64);
                         let e = cx.m.types.int(w);
                         let it = vec_ty(cx, len, e);
                         let wide = bld.op(
@@ -2854,7 +3042,7 @@ pub fn legalize_vectors(cx: &mut Ctx, f: &mut Function) -> Result<(), String> {
                             // A mask's: as integer lanes, all ones or zeros,
                             // the unsigned maximum (any set) or minimum (all).
                             Some(len) if matches!(opname, "or" | "and") => {
-                                let w = (cx.vector_bits() / len).max(8);
+                                let w = (cx.vector_bits() / len).clamp(8, 64);
                                 let e = cx.m.types.int(w);
                                 let it = vec_ty(cx, len, e);
                                 let wide = bld.op(

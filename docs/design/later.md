@@ -69,7 +69,7 @@ these are for after.
   always the half the fused operation gives, not always.
 
 - **Splats of a constant mask, and negated masks** (`legalize.rs`,
-  `mask_constants`, `vector_fcmps`): a comparison against zero to make a
+  `mask_widths`, `vector_fcmps`): a comparison against zero to make a
   mask of the right lane width (`cmtst` of a `dup`), where a `movi` of the
   constant would do.
 - **Unordered vector comparisons**: the ordered one, then inverted as

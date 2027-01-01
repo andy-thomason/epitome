@@ -8,6 +8,14 @@
 //! needs no frame record; with no slots and no saved registers either, it
 //! has no frame at all.
 //!
+//! Where a slot, or an argument a call puts on the stack, is aligned to more
+//! than the stack pointer is (a `__m256` whose address is taken, Rust's
+//! `repr(align(64))`), `sp` is rounded down after the saves, and the
+//! caller's frame is addressed from the frame pointer, which keeps where
+//! the saves are (`realigns`; where the return address is on the stack, as
+//! x86's is). And a frame of a page or more, in a function that asks for it
+//! (`"probe-stack"`), is made a page at a time, each touched (`grow`).
+//!
 //! A function with slots of scalable values (SVE's, a vector length each,
 //! whatever the machine's is) has them between the rest and the saves; see
 //! `scalable_frame`.
@@ -20,6 +28,75 @@ use crate::unwind::Cfi;
 /// allocator had given them all to values (it does when nothing spills):
 /// the function is allocated again with them kept free.
 pub const NEEDS_SCRATCH: &str = " (the scratch registers were allocated)";
+
+/// How far apart function attributes ask for the pages of a frame to be
+/// touched: `"probe-stack"`, a page or `"stack-probe-size"`.
+pub fn probe_of(m: &epitome_ir::module::Module, attrs: &[epitome_ir::module::Attr]) -> Option<i64> {
+    let get = |key: &str| crate::features::string_attr(m, attrs, key);
+    get("probe-stack")?;
+    let size = get("stack-probe-size").and_then(|s| s.parse::<i64>().ok()).unwrap_or(4096);
+    Some((size / 16 * 16).max(16))
+}
+
+/// Is `sp` rounded down on entry to `f`: does its frame want more than the
+/// convention's alignment (`MFunc::align`), and can the description do it
+/// (role `frame.andi`)?
+pub fn realigns(t: &Target, f: &MFunc) -> bool {
+    f.abi.ra_on_stack && f.align > f.abi.stack_align && t.role("frame.andi").is_some()
+}
+
+/// `sp` moved down by `amount`, the CFA being `cfa` above it after that,
+/// or, if `None`, addressed from another register; with each `probe` bytes
+/// of it touched, from the top. A few are done one by one; more are a loop,
+/// which has to be a block of its own: returned, with where in `out` it
+/// goes.
+fn grow(
+    t: &Target,
+    f: &MFunc,
+    out: &mut Vec<MInst>,
+    amount: i64,
+    cfa: Option<i64>,
+) -> Result<Option<(usize, Vec<MInst>)>, String> {
+    let sp = t.machine.sp;
+    let r = |n: u8| MOp::Reg(Reg::P(n));
+    let cfi = |c: Cfi| MInst { op: Opcode::Cfi(c), ..MInst::new(0, vec![]) };
+    let mut left = amount;
+    let mut looped = None;
+    if let (Some(page), Some(touch)) = (f.probe, t.role("frame.touch"))
+        && amount >= page
+    {
+        let touch = || MInst::new(touch, vec![r(sp), MOp::Imm(0)]);
+        let n = amount / page;
+        if n <= 4 {
+            for _ in 0..n {
+                adjust(t, out, sp, sp, -page, &f.abi.scratch)?;
+                left -= page;
+                out.extend(cfa.map(|c| cfi(Cfi::DefCfaOffset(c - left))));
+                out.push(touch());
+            }
+        } else {
+            // The last page's bottom in a scratch register, and sp moved
+            // down to it a page at a time.
+            let end = *f.abi.scratch.first().ok_or("no scratch register for stack probes")?;
+            adjust(t, out, end, sp, -(n * page), &f.abi.scratch)?;
+            left -= n * page;
+            out.extend(cfa.map(|c| cfi(Cfi::DefCfa(end, c - left))));
+            let mut body = Vec::new();
+            adjust(t, &mut body, sp, sp, -page, &f.abi.scratch)?;
+            body.push(touch());
+            body.push(MInst::new(t.by_role("frame.cmp"), vec![r(sp), r(end)]));
+            let ne = t.conds.iter().find(|c| c.name == "cc.ne").ok_or("no condition cc.ne for stack probes")?.value;
+            body.push(MInst::new(t.by_role("frame.jcc"), vec![MOp::Imm(ne), MOp::Label(1)]));
+            looped = Some((out.len(), body));
+            out.extend(cfa.map(|c| cfi(Cfi::DefCfa(sp, c - left))));
+        }
+    }
+    if left > 0 {
+        adjust(t, out, sp, sp, -left, &f.abi.scratch)?;
+        out.extend(cfa.map(|c| cfi(Cfi::DefCfaOffset(c))));
+    }
+    Ok(looped)
+}
 
 pub fn lower(t: &Target, f: &mut MFunc) -> Result<(), String> {
     let (fp_reg, lr_reg) = (f.abi.fp, f.abi.lr);
@@ -58,6 +135,13 @@ pub fn lower(t: &Target, f: &mut MFunc) -> Result<(), String> {
         drop_lifetimes(f);
         return scalable_frame(t, f, saved, base);
     }
+    // (No slot is aligned to more than sp is: a spill slot's alignment is
+    // only its size.)
+    let realign = realigns(t, f).then_some(f.align);
+    if f.abi.ra_on_stack {
+        let most = realign.unwrap_or(f.abi.stack_align) as u64;
+        f.slots.iter_mut().for_each(|s| s.align = s.align.min(most));
+    }
     // Arguments for calls go at the bottom, where the callee finds them;
     // then the slots (`place_slots`).
     let mut off = place_slots(t, f, f.out_size);
@@ -94,20 +178,25 @@ pub fn lower(t: &Target, f: &mut MFunc) -> Result<(), String> {
         for j in 0..old.len() {
             let mut inst = std::mem::replace(&mut old[j], MInst::new(0, vec![]));
             let mut at = None;
+            let mut incoming = false;
             for (k, op) in inst.ops.iter_mut().enumerate() {
                 match op {
                     MOp::Frame(s, o) => {
                         *op = MOp::Imm(f.slots[*s].offset + *o);
                         at = Some(k);
                     }
+                    // (From the frame pointer, if sp was rounded down: the
+                    // caller's, then the return address, are between.)
                     MOp::Incoming(o) => {
-                        *op = MOp::Imm(cfa + *o);
+                        *op = MOp::Imm(if realign.is_some() { 16 + *o } else { cfa + *o });
                         at = Some(k);
+                        incoming = true;
                     }
                     MOp::OutArea => *op = MOp::Imm(f.out_size),
                     _ => {}
                 }
             }
+            let base = if incoming && realign.is_some() { Some(fp_reg) } else { base };
             if let (Some(k), Some(b)) = (at, base)
                 && k > 0
                 && inst.ops[k - 1] == MOp::Reg(Reg::P(t.machine.sp))
@@ -165,7 +254,43 @@ pub fn lower(t: &Target, f: &mut MFunc) -> Result<(), String> {
     // a byte or two each, where moving sp takes four (as llc does).
     let eight = ra && push(f.abi.result).is_some() && pop(f.abi.result).is_some();
     let mut pop_at = None;
-    let (prologue, mut epilogue) = if pushing {
+    // Where the prologue has a loop to touch the frame's pages.
+    let mut looped = None;
+    let (prologue, mut epilogue) = if let Some(align) = realign {
+        // The frame pointer, which keeps where it was pushed; the other
+        // saves below it; then the slots, and sp rounded down.
+        let with = |role: Option<usize>, r: u8| {
+            role.map(|i| MInst::new(i, vec![MOp::Reg(Reg::P(r))]))
+                .ok_or_else(|| format!("{}: no instruction pushes a saved register of an aligned frame", f.name))
+        };
+        let addi = t.by_role("addi");
+        let reg = |r: u8| MOp::Reg(Reg::P(r));
+        let mut prologue = vec![with(push(fp_reg), fp_reg)?, cfi(Cfi::DefCfaOffset(16)), cfi(Cfi::Offset(fp_reg, -16))];
+        prologue.push(MInst::new(addi, vec![reg(fp_reg), reg(sp), MOp::Imm(0)]));
+        prologue.push(cfi(Cfi::DefCfa(fp_reg, 16)));
+        for (k, &r) in saved.iter().enumerate() {
+            prologue.push(with(push(r), r)?);
+            prologue.push(cfi(Cfi::Offset(r, -24 - 8 * k as i64)));
+        }
+        let rest = (save_at.first().map_or(off, |s| s.1) + 15) / 16 * 16;
+        looped = grow(t, f, &mut prologue, rest, None)?;
+        prologue.push(MInst::new(t.by_role("frame.andi"), vec![reg(sp), reg(sp), MOp::Imm(-align)]));
+        // (Rounding may take it past another page.)
+        if let (Some(page), Some(touch)) = (f.probe, t.role("frame.touch"))
+            && rest % page + align >= page
+        {
+            prologue.push(MInst::new(touch, vec![reg(sp), MOp::Imm(0)]));
+        }
+        if let Some(b) = base {
+            prologue.push(MInst::new(addi, vec![reg(b), reg(sp), MOp::Imm(0)]));
+        }
+        let mut epilogue = Vec::new();
+        adjust(t, &mut epilogue, sp, fp_reg, -8 * saved.len() as i64, &f.abi.scratch)?;
+        for &r in saved.iter().rev().chain(&[fp_reg]) {
+            epilogue.push(with(pop(r), r)?);
+        }
+        (prologue, epilogue)
+    } else if pushing {
         let n = saved.len() as i64;
         let rest = size - 8 * n;
         let mut prologue = Vec::new();
@@ -179,8 +304,7 @@ pub fn lower(t: &Target, f: &mut MFunc) -> Result<(), String> {
             prologue.push(MInst::new(push(f.abi.result).unwrap(), vec![MOp::Reg(Reg::P(f.abi.result))]));
             prologue.push(cfi(Cfi::DefCfaOffset(cfa)));
         } else if rest > 0 {
-            adjust(t, &mut prologue, sp, sp, -rest, &f.abi.scratch)?;
-            prologue.push(cfi(Cfi::DefCfaOffset(cfa)));
+            looped = grow(t, f, &mut prologue, rest, Some(cfa))?;
         }
         let mut epilogue = Vec::new();
         if let Some(b) = base {
@@ -243,8 +367,7 @@ pub fn lower(t: &Target, f: &mut MFunc) -> Result<(), String> {
             prologue.push(MInst::new(push(f.abi.result).unwrap(), vec![MOp::Reg(Reg::P(f.abi.result))]));
             prologue.push(cfi(Cfi::DefCfaOffset(cfa)));
         } else if size - low > 0 {
-            adjust(t, &mut prologue, sp, sp, -(size - low), &f.abi.scratch)?;
-            prologue.push(cfi(Cfi::DefCfaOffset(size - low + extra)));
+            looped = grow(t, f, &mut prologue, size - low, Some(size - low + extra))?;
         }
         prologue.extend(saves);
         prologue.extend(slots.iter().map(|&(reg, at)| cfi(Cfi::Offset(reg, at - cfa))));
@@ -313,8 +436,31 @@ pub fn lower(t: &Target, f: &mut MFunc) -> Result<(), String> {
             b.insts.push(inst);
         }
     }
-    let entry = &mut f.blocks[0].insts;
-    entry.splice(0..0, prologue);
+    // A loop in the prologue: what is before it is the entry block, and it
+    // is one of its own, before what was the entry.
+    let mut prologue = prologue;
+    if let Some((at, body)) = looped {
+        for b in &mut f.blocks {
+            b.succs.iter_mut().for_each(|s| *s += 2);
+            for op in b.insts.iter_mut().flat_map(|i| &mut i.ops) {
+                if let MOp::Label(x) = op {
+                    *x += 2;
+                }
+            }
+        }
+        let before: Vec<MInst> = prologue.drain(..at).collect();
+        let block = |insts: Vec<MInst>, succs: Vec<usize>| MBlock {
+            label: String::new(),
+            term_start: insts.len(),
+            insts,
+            succs,
+            cold: false,
+        };
+        f.blocks.splice(0..0, [block(before, vec![1]), block(body, vec![1, 2])]);
+        f.blocks[2].insts.splice(0..0, prologue);
+    } else {
+        f.blocks[0].insts.splice(0..0, prologue);
+    }
     tidy_branches(t, f);
     Ok(())
 }

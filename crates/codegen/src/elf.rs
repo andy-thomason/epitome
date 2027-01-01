@@ -39,6 +39,9 @@ pub const SHF_INFO_LINK: u64 = 0x40;
 pub const STB_LOCAL: u8 = 0;
 pub const STB_GLOBAL: u8 = 1;
 pub const STB_WEAK: u8 = 2;
+/// In `st_other`: a function with a calling convention of another kind (see
+/// `Compiled::variant_pcs`).
+pub const STO_AARCH64_VARIANT_PCS: u8 = 0x80;
 pub const STT_NOTYPE: u8 = 0;
 pub const STT_OBJECT: u8 = 1;
 pub const STT_FUNC: u8 = 2;
@@ -169,7 +172,11 @@ pub fn write(obj: &Object, m: &Machine) -> Result<Vec<u8>, String> {
             (false, _) => STB_LOCAL,
         };
         let shndx = s.section.map_or(0, index_of);
-        sym(strtab.add(&s.name), bind, ty, shndx, s.value, s.size)
+        let mut e = sym(strtab.add(&s.name), bind, ty, shndx, s.value, s.size);
+        if obj.variant_pcs.contains(&s.name) {
+            e[5] |= STO_AARCH64_VARIANT_PCS;
+        }
+        e
     };
     for global in [false, true] {
         for (k, s) in obj.symbols.iter().enumerate() {
@@ -368,6 +375,8 @@ pub struct ElfSymbol {
     pub size: u64,
     pub bind: u8,
     pub sym_type: u8,
+    /// `st_other`: its visibility, and the machine's own bits.
+    pub other: u8,
     /// The section index; 0 if undefined.
     pub shndx: u16,
 }
@@ -473,6 +482,7 @@ pub fn read(bytes: &[u8]) -> Result<ElfFile, String> {
                 name: c_string(&names, d.u32(at)?),
                 bind: info >> 4,
                 sym_type: info & 15,
+                other: d.get(at + 5, 1)?[0],
                 shndx: d.u16(at + 6)?,
                 value: d.u64(at + 8)?,
                 size: d.u64(at + 16)?,
@@ -566,8 +576,14 @@ impl ElfFile {
                     k => self.sections.get(k as usize).map_or_else(|| format!("#{k}"), |x| x.name.clone()),
                 };
                 format!(
-                    "symbol {} bind {} type {} in {} at {:#x} size {:#x}",
-                    s.name, s.bind, s.sym_type, sec, s.value, s.size
+                    "symbol {} bind {} type {} in {} at {:#x} size {:#x}{}",
+                    s.name,
+                    s.bind,
+                    s.sym_type,
+                    sec,
+                    s.value,
+                    s.size,
+                    if s.other & STO_AARCH64_VARIANT_PCS != 0 { " variant" } else { "" }
                 )
             })
             .collect();

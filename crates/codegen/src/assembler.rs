@@ -856,6 +856,7 @@ impl<'t> Assembler<'t> {
                         globals.insert(args.to_string());
                         obj.weak.push(args.to_string());
                     }
+                    "variant_pcs" => obj.variant_pcs.push(args.to_string()),
                     // Which instructions may be compressed, and relaxed: only
                     // those written so are, and none are.
                     "option" => {}

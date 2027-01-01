@@ -77,10 +77,16 @@ p4-p15 whole (`scalable-saved` in `70-abi.ll`), where an ordinary one
 preserves d8-d15 only: those it writes, or all of them if it calls
 anything, since a callee may be ordinary (`frame::lower`). They have the
 lowest of the scalable slots, predicates first, eight to a vector length.
-Such a function does not tail-call an ordinary one. Not done: marking such
-functions `STO_AARCH64_VARIANT_PCS` in ELF, which a lazily bound call
-through the PLT needs, and such a save in a frame that moves the stack
-pointer (refused).
+Such a function does not tail-call an ordinary one. Not done: such a save
+in a frame that moves the stack pointer (refused), and a struct of
+scalable values returned (refused).
+
+In ELF such functions, aliases of them, and declared ones referred to are
+marked `STO_AARCH64_VARIANT_PCS` (`Compiled::variant_pcs`; `.variant_pcs`
+in the assembly), so that the dynamic linker binds calls of them at once: a
+lazy binding runs code that saves only what an ordinary call passes, the
+low 128 bits of z0-z7. (LLVM marks definitions only, which is enough for
+the linkers; gcc marks the others too, as here.)
 
 ## SVE's intrinsics (done)
 

@@ -4100,7 +4100,7 @@ pub(crate) fn move_wide_of(t: &Target, wide: bool) -> Option<(usize, usize, u32)
 
 /// Does a function of type `ty` take or return scalable values (vectors or
 /// predicates, or a struct of them returned)?
-fn passes_scalable(m: &Module, ty: TypeId) -> bool {
+pub(crate) fn passes_scalable(m: &Module, ty: TypeId) -> bool {
     fn scalable(m: &Module, ty: TypeId) -> bool {
         match m.types.get(ty) {
             Type::Vector { scalable, .. } => *scalable,

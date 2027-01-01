@@ -125,6 +125,9 @@ pub struct Object {
     /// The global symbols that are weak (ELF's `.weak`): another
     /// definition may take their place, and they need none.
     pub weak: Vec<String>,
+    /// The symbols of functions with a calling convention of another kind
+    /// (AArch64's `.variant_pcs`; see `Compiled::variant_pcs`).
+    pub variant_pcs: Vec<String>,
 }
 
 const KINDS: [SectionKind; 9] = [
@@ -149,7 +152,7 @@ impl Object {
             o.extend_from_slice(&(s.len() as u64).to_le_bytes());
             o.extend_from_slice(s.as_bytes());
         };
-        o.extend_from_slice(b"EPOBJ001");
+        o.extend_from_slice(b"EPOBJ002");
         put(&mut o, self.sections.len() as u64);
         for s in &self.sections {
             o.push(KINDS.iter().position(|&k| k == s.kind).unwrap() as u8);
@@ -207,9 +210,11 @@ impl Object {
                 SymbolKind::NoType => 2,
             });
         }
-        put(&mut o, self.weak.len() as u64);
-        for w in &self.weak {
-            text(&mut o, w);
+        for names in [&self.weak, &self.variant_pcs] {
+            put(&mut o, names.len() as u64);
+            for w in names {
+                text(&mut o, w);
+            }
         }
         o
     }
@@ -235,7 +240,7 @@ impl Object {
             }
         }
         let mut r = R(b, 0);
-        if r.take(8)? != b"EPOBJ001" {
+        if r.take(8)? != b"EPOBJ002" {
             return Err("not a cached object".into());
         }
         let mut obj = Object::default();
@@ -275,6 +280,9 @@ impl Object {
         }
         for _ in 0..r.u64()? {
             obj.weak.push(r.text()?);
+        }
+        for _ in 0..r.u64()? {
+            obj.variant_pcs.push(r.text()?);
         }
         Ok(obj)
     }

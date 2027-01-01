@@ -63,6 +63,12 @@ pub struct Compiled {
     /// The globals with initial values.
     pub globals: Vec<object::GlobalData>,
     pub aliases: Vec<object::Alias>,
+    /// For ELF: the symbols (as the platform names them) of functions that
+    /// take or return scalable values, which preserve other registers than
+    /// ordinary ones: a dynamic linker must not bind a call of one lazily,
+    /// through code that saves only what an ordinary call passes (ELF for
+    /// the Arm 64-bit Architecture's `STO_AARCH64_VARIANT_PCS`).
+    pub variant_pcs: Vec<String>,
     pub abi: abi::Abi,
     /// For Mach-O: the least macOS version the code is for, from the
     /// module's triple (`arm64-apple-macosx26.0.0`), else 11.0.
@@ -520,6 +526,7 @@ pub fn compile(t: &Target, m: &mut Module, opts: &Options) -> Result<Compiled, S
     globals.extend(asm::eh_stubs(&funcs, &abi));
     globals.extend(asm::pool_data(&funcs, &abi));
     let aliases = asm::collect_aliases(&cx, &abi)?;
+    let variant_pcs = asm::collect_variant_pcs(&cx, &abi, &funcs, &globals);
     let module_asm_lines: Vec<String> =
         cx.m.module_asm.iter().map(|line| String::from_utf8_lossy(line).into_owned()).collect();
     let mut c = Compiled {
@@ -528,6 +535,7 @@ pub fn compile(t: &Target, m: &mut Module, opts: &Options) -> Result<Compiled, S
         funcs,
         globals,
         aliases,
+        variant_pcs,
         abi,
         min_os,
         asm: String::new(),
@@ -595,6 +603,9 @@ impl Compiled {
         }
         asm::print_globals(abi, &self.globals, &mut out);
         asm::print_aliases(&self.aliases, &mut out);
+        for s in &self.variant_pcs {
+            out.push_str(&format!("\t.variant_pcs {s}\n"));
+        }
         // The module's own assembly, after ours (which the assembler then
         // assembles, rather than the object being written directly).
         if self.module_asm {
@@ -624,7 +635,9 @@ impl Compiled {
 
     /// The object file's contents, in the abstract (see `object`).
     pub fn object(&self, t: &Target) -> Result<object::Object, String> {
-        object::build(t, &self.abi, &self.funcs, &self.globals, &self.aliases)
+        let mut obj = object::build(t, &self.abi, &self.funcs, &self.globals, &self.aliases)?;
+        obj.variant_pcs = self.variant_pcs.clone();
+        Ok(obj)
     }
 
     /// The object file, in the convention's format: ELF or Mach-O. With

@@ -2618,6 +2618,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
             let r = self.infer.resolve(got);
             if has_opaque(self.tcx, r) { self.normalize(r, 0) } else { got }
         };
+        // What is wanted behind a reference may name a projection the body's bounds settle (`&'any BAZ::Param` where `BAZ: Baz<Param = i32>`).
+        let want = {
+            let r = self.infer.resolve(want);
+            if matches!(self.tcx.kind(r), TyKind::Ref(_, x) if matches!(self.tcx.kind(x), TyKind::Projection(..))) && !self.tcx.has_infer(r) { self.normalize(r, 0) } else { want }
+        };
         // A function pointer with a type-alias `impl Trait` this body defines, in its parts: by its hidden types.
         let got = {
             let r = self.infer.resolve(got);
@@ -2743,6 +2748,19 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     return true;
                 }
                 if self.unsizes_to(x, y) {
+                    self.adjust(n, vec![Adjust::Unsize], w);
+                    return true;
+                }
+                self.rollback(p);
+            }
+            // `pattern_type!(*const T is !null)` unsizes as the pointer does.
+            (TyKind::Pat(x, a, b), TyKind::Pat(y, c, d)) if a == c && b == d && matches!(tcx.kind(self.infer.shallow(x)), TyKind::Ptr(..)) => {
+                let p = self.probe();
+                if self.infer.unify(x, y) {
+                    return true;
+                }
+                self.rollback(p);
+                if self.pointer_unsizes(x, y) {
                     self.adjust(n, vec![Adjust::Unsize], w);
                     return true;
                 }
@@ -5480,6 +5498,15 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let suffix = &t[body_end..];
         let digits = &t[..body_end];
         let float = !hex && (digits.contains('.') || digits.contains(['e', 'E']));
+        // An integer where a pattern type of an integer is wanted (`Thing(2)` of `pattern_type!(u32 is 1..)`): of that type.
+        if !float
+            && suffix.is_empty()
+            && let Some(e) = expect
+            && let TyKind::Pat(base, ..) = tcx.kind(self.infer.shallow(e))
+            && matches!(tcx.kind(self.infer.shallow(base)), TyKind::Int(_) | TyKind::Uint(_))
+        {
+            return self.infer.shallow(e);
+        }
         let k = match suffix {
             "i8" => TyKind::Int(IntTy::I8),
             "i16" => TyKind::Int(IntTy::I16),
@@ -7768,6 +7795,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// `bm` are the default binding mode (`ref` or `ref mut` after the
     /// pattern passed through a reference).
     fn pat(&mut self, p: NodeId, t: Ty, bm: Mutbl, by_ref: bool) {
+        // A trait method's `impl Trait` matched by a pattern (`let &() = Foreign.bar()`): what the impl returns.
+        let t = {
+            let r = self.infer.resolve(t);
+            if has_opaque(self.tcx, r) && !matches!(self.ast.kind(p), Kind::IdentPat | Kind::WildPat) { self.normalize(r, 0) } else { t }
+        };
         self.types.insert(p, t);
         let tcx = self.tcx;
         let ast = self.ast;

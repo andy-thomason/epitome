@@ -2450,6 +2450,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
     }
 
+    /// Whether an impl of `tr` is one of a specialising family.
+    fn impl_specializing_any(&self, tr: DefId) -> bool {
+        self.index.trait_impls.get(&tr).is_some_and(|x| x.all.iter().any(|&j| self.impl_specializing(j)))
+    }
+
     /// The `impl Trait` a trait method returns, for a known impl: what the
     /// impl's method returns.
     fn reveal_trait_opaque(&mut self, o: crate::ty::OpaqueId, args: &[Ty], depth: u32) -> Option<Ty> {
@@ -2470,14 +2475,20 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let name = self.r.defs[f.0 as usize].name;
         let s = self.probe();
         let sel = self.select(t, tr, &args[1..ntr], depth + 1);
-        let Select::Yes(Source::Impl(i, iargs)) = sel else {
-            self.rollback(s);
-            return None;
+        let (i, iargs) = match sel {
+            Select::Yes(Source::Impl(i, iargs)) => (i, iargs),
+            // Specialising impls that all apply: the one that gives the method (below).
+            Select::Ambiguous if !tcx.has_infer(self.infer.resolve(t)) && self.impl_specializing_any(tr) => (usize::MAX, Vec::new()),
+            _ => {
+                self.rollback(s);
+                return None;
+            }
         };
-        let (mut item, mut iargs) = (self.impl_item(i, name, Ns::Value), iargs);
+        let (mut item, mut iargs) = (if i == usize::MAX { None } else { self.impl_item(i, name, Ns::Value) }, iargs);
         // A specialising impl that leaves the method out: the impl it specialises gives it.
         if item.is_none() {
-            for j in self.head_impls(tr, t) {
+            let all = self.index.trait_impls.get(&tr).map(|x| x.all.clone()).unwrap_or_default();
+            for j in all {
                 if j == i {
                     continue;
                 }

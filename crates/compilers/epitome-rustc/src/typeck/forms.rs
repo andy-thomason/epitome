@@ -1098,7 +1098,7 @@ impl<'s> Walk<'_, 's> {
             let ImportKind::Single(_) = imp.kind else { continue };
             // (One in a macro 2.0's body is checked, where the macro is.)
             let site = imp.path.first().and_then(|&p| r.def_site_module(p)).filter(|_| !ast.is_original(imp.node));
-            if !(ast.is_original(imp.node) || site.is_some()) || imp.vis == Vis::Restricted(imp.module) {
+            if !(ast.is_original(imp.node) || site.is_some() || r.proc_output(ast.token(imp.node).0)) || imp.vis == Vis::Restricted(imp.module) {
                 continue;
             }
             let imp_module = site.unwrap_or(imp.module);

@@ -165,6 +165,8 @@ fn syntax(ast: &Ast, n: NodeId, parent: Kind, constant: bool, need: &mut Vec<&'s
                         want("reborrow");
                     }
                 }
+                "rustc_align" => want("fn_align"),
+                "rustc_align_static" => want("static_align"),
                 n if n.starts_with("rustc_") && !matches!(n, "rustc_on_unimplemented" | "rustc_splat") && parent != Kind::Mod => want("rustc_attrs"),
                 _ if name.contains("contracts::") => want("contracts"),
                 _ => {}
@@ -676,6 +678,8 @@ impl Walk<'_, '_> {
                     let name = ast.text(path);
                     if name == "rustc_splat" {
                         want("splat");
+                    } else if name == "rustc_align" || name == "rustc_align_static" {
+                        want(if name == "rustc_align" { "fn_align" } else { "static_align" });
                     } else if (name.starts_with("rustc_") && name != "rustc_on_unimplemented" || name == "rustc_on_unimplemented") && !(self.enabled.contains("staged_api") && matches!(name.as_str(), "rustc_const_stable" | "rustc_const_unstable" | "rustc_allowed_through_unstable_modules" | "rustc_default_body_unstable" | "rustc_promotable")) {
                         want("rustc_attrs");
                     }
@@ -1154,7 +1158,18 @@ impl Session {
                         }
                         break;
                     };
-                    if let Res::Def(d) = res {
+                    // (A module that is unstable is passed through to a stable item that says so.)
+                    let allowed_through = at_name + 2 == names.len()
+                        && r.module_of_res(&res).and_then(|m| r.lookup(m, names[at_name + 1], Ns::Value, m).or_else(|| r.lookup(m, names[at_name + 1], Ns::Type, m))).is_some_and(|x| {
+                            matches!(x, Res::Def(t) if {
+                                let td = &r.defs[t.0 as usize];
+                                let tast = &crates[td.krate as usize].files[td.file as usize].ast;
+                                attributes(tast, td.node).any(|(n, _)| n == "rustc_allowed_through_unstable_modules")
+                            })
+                        });
+                    if let Res::Def(d) = res
+                        && !allowed_through
+                    {
                         let mut w = Walk { session: self, tcx, r, crates, res: types, enabled: &enabled, unstable: &mut unstable, local: Vec::new(), k, f: imp.file, out: Vec::new() };
                         if w.waits(d).is_some_and(|f| !enabled.contains(f.as_str()) && own_unstable(ast, imp.node).as_deref() != Some(f.as_str())) && paths.insert((imp.file, imp.node)) {
                             out.push(self.diagnostic_at(ast, imp.node, k, ErrorKind::Unstable));

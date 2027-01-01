@@ -151,6 +151,12 @@ impl<'s> Walk<'_, 's> {
             if receiver && (to_self == 1 || ast.kind(p) == Kind::SelfParam && to_self == 0 && ast.tokens_of(p).iter().any(|t| t.0 == "&")) {
                 return;
             }
+            // (A receiver that is not a reference to `Self` gives no lifetime to elide to.)
+            // (Several of them are several places.)
+            if receiver {
+                places += if to_self >= 2 { 2 } else { 0 };
+                continue;
+            }
             let (mut elided, mut named) = (Vec::new(), FastSet::default());
             self.lifetimes(p, &mut elided, &mut named);
             // (Those left out in an `impl Trait` are its own.)

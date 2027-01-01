@@ -19,41 +19,14 @@ use epitome_codegen::objdump::Image;
 use epitome_codegen::target::Target;
 use epitome_codegen::{Options, compile};
 
+mod qemu;
+use qemu::{Tools, tools};
+
 /// What clang is told the machine has.
 const MARCH: &str = "-march=armv9-a+sve2+sme";
 
 /// The vector lengths tried, in bytes.
 const LENGTHS: [u32; 4] = [16, 32, 64, 256];
-
-/// qemu, rust-lld, musl's files and Rust's compiler builtins, if here.
-struct Tools {
-    qemu: PathBuf,
-    lld: PathBuf,
-    musl: PathBuf,
-    builtins: PathBuf,
-}
-
-fn tools() -> Option<Tools> {
-    if !(cfg!(target_arch = "x86_64") && cfg!(target_os = "linux")) {
-        return None;
-    }
-    Command::new("clang").arg("--version").output().ok().filter(|o| o.status.success())?;
-    let path = std::env::var_os("PATH")?;
-    let qemu = ["qemu-aarch64-static", "qemu-aarch64"]
-        .iter()
-        .flat_map(|q| std::env::split_paths(&path).map(move |d| d.join(q)))
-        .find(|p| p.exists())?;
-    let o = Command::new("rustc").arg("--print").arg("sysroot").output().ok()?;
-    let root = PathBuf::from(String::from_utf8_lossy(&o.stdout).trim());
-    let lib = root.join("lib/rustlib/aarch64-unknown-linux-musl/lib");
-    let builtins = std::fs::read_dir(&lib).ok()?.flatten().map(|e| e.path()).find(|p| {
-        p.extension().is_some_and(|x| x == "rlib")
-            && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("libcompiler_builtins-"))
-    })?;
-    let lld = root.join("lib/rustlib/x86_64-unknown-linux-gnu/bin/gcc-ld/ld.lld");
-    let musl = lib.join("self-contained");
-    (lld.exists() && musl.join("libc.a").exists()).then_some(Tools { qemu, lld, musl, builtins })
-}
 
 /// `obj` linked with the driver `main`, run at each vector length: what it
 /// printed at each.
@@ -66,24 +39,7 @@ fn outputs(t: &Tools, obj: &Path, main: &Path, exe: &Path) -> Result<Vec<String>
         "void rust_eh_personality(void) {}\nvoid abort(void);\nvoid __arm_tpidr2_save(void) { abort(); }\n",
     )
     .unwrap();
-    let st = Command::new("clang")
-        .args(["--target=aarch64-unknown-linux-musl", MARCH, "-O1", "-fuse-ld=lld", "-static", "-nostdlib"])
-        .arg(format!("--ld-path={}", t.lld.display()))
-        .arg(t.musl.join("crt1.o"))
-        .arg(t.musl.join("crti.o"))
-        .arg(&stub)
-        .arg(main)
-        .arg(obj)
-        .arg(t.musl.join("libc.a"))
-        .arg(&t.builtins)
-        .arg(t.musl.join("crtn.o"))
-        .arg("-o")
-        .arg(exe)
-        .status()
-        .map_err(|e| e.to_string())?;
-    if !st.success() {
-        return Err(format!("linking {} failed", exe.display()));
-    }
+    t.link(&[MARCH], &[&stub, main, obj], exe)?;
     let mut out = Vec::new();
     for vl in LENGTHS {
         let o = Command::new(&t.qemu)

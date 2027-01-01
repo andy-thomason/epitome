@@ -12,6 +12,7 @@
 //! whatever the machine's is) has them between the rest and the saves; see
 //! `scalable_frame`.
 
+use crate::machine::Holds;
 use crate::mir::*;
 use crate::target::Target;
 use crate::unwind::Cfi;
@@ -25,6 +26,11 @@ pub fn lower(t: &Target, f: &mut MFunc) -> Result<(), String> {
     let (fp_reg, lr_reg) = (f.abi.fp, f.abi.lr);
     let mut callee_saved = f.abi.callee_saved();
     callee_saved.extend(f.abi.fp_callee_saved());
+    // Registers preserved whole, whatever a scalable value's length: those
+    // written, and every one where there is a call, as its callee may
+    // preserve only the low 64 bits of some and nothing of the rest.
+    let calls = f.blocks.iter().any(|b| b.insts.iter().any(|i| i.is_call(t)));
+    let mut whole: Vec<u8> = if f.scalable_call && calls { f.abi.scalable_saved.clone() } else { Vec::new() };
     // Callee-saved registers written anywhere.
     let mut saved: Vec<u8> = Vec::new();
     for b in &f.blocks {
@@ -36,7 +42,11 @@ pub fn lower(t: &Target, f: &mut MFunc) -> Result<(), String> {
             // clobbers are the caller-saved registers, so add nothing).
             let clobbered = inst.imp_defs.clone();
             for r in written.chain(clobbered) {
-                if callee_saved.contains(&r) && !saved.contains(&r) {
+                if f.scalable_call && f.abi.scalable_saved.contains(&r) {
+                    if !whole.contains(&r) {
+                        whole.push(r);
+                    }
+                } else if callee_saved.contains(&r) && !saved.contains(&r) {
                     saved.push(r);
                 }
             }
@@ -54,9 +64,10 @@ pub fn lower(t: &Target, f: &mut MFunc) -> Result<(), String> {
         None
     };
     saved.sort();
-    if f.slots.iter().any(|s| s.scalable) {
+    whole.sort();
+    if f.slots.iter().any(|s| s.scalable) || !whole.is_empty() {
         drop_lifetimes(f);
-        return scalable_frame(t, f, saved, base);
+        return scalable_frame(t, f, saved, whole, base);
     }
     // Arguments for calls go at the bottom, where the callee finds them;
     // then the slots (`place_slots`).
@@ -65,7 +76,6 @@ pub fn lower(t: &Target, f: &mut MFunc) -> Result<(), String> {
     off = (off + 7) / 8 * 8;
     let save_at: Vec<(u8, i64)> = saved.iter().enumerate().map(|(k, &r)| (r, off + 8 * k as i64)).collect();
     off += 8 * saved.len() as i64;
-    let calls = f.blocks.iter().any(|b| b.insts.iter().any(|i| i.is_call(t)));
     // With the return address on the stack (x86), the call pushed it: no
     // record, and the frame keeps sp aligned below its 8 bytes.
     let ra = f.abi.ra_on_stack;
@@ -328,7 +338,19 @@ pub fn lower(t: &Target, f: &mut MFunc) -> Result<(), String> {
 /// (role `addvl`). A scalable slot is addressed in vector lengths, from
 /// `sp + fixed` (made in a scratch register where `fixed` is not 0): `ldr
 /// z0, [x16, #k, mul vl]`.
-fn scalable_frame(t: &Target, f: &mut MFunc, saved: Vec<u8>, base: Option<u8>) -> Result<(), String> {
+///
+/// The registers preserved `whole` are in the lowest of the scalable
+/// slots: predicates, eight to a vector length, then vectors. Those the
+/// convention preserves the low 64 bits of are saved with the others too,
+/// where there is a call, for unwinding alone: its rules have no way to
+/// say where a scalable slot is.
+fn scalable_frame(
+    t: &Target,
+    f: &mut MFunc,
+    mut saved: Vec<u8>,
+    whole: Vec<u8>,
+    base: Option<u8>,
+) -> Result<(), String> {
     if base.is_some() || f.abi.ra_on_stack {
         return Err(format!("{}: slots of scalable values in a frame whose sp moves are not supported yet", f.name));
     }
@@ -336,7 +358,21 @@ fn scalable_frame(t: &Target, f: &mut MFunc, saved: Vec<u8>, base: Option<u8>) -
     let addvl = t.role("addvl").ok_or("no instruction has role addvl")?;
     // The other slots, as `lower` lays them out; the scalable ones numbered.
     let mut off: i64 = f.out_size;
-    let mut n = 0i64;
+    let (preds, vectors): (Vec<u8>, Vec<u8>) = whole
+        .iter()
+        .partition(|&&r| t.machine.classes.iter().any(|c| c.file == t.machine.file_of(r) && c.holds == Some(Holds::Predicate)));
+    let mut n = preds.len().div_ceil(8) as i64;
+    let mut at_whole: Vec<(u8, &str, i64)> = preds.iter().enumerate().map(|(k, &r)| (r, "p", k as i64)).collect();
+    for &r in &vectors {
+        at_whole.push((r, "z", n));
+        n += 1;
+    }
+    let for_unwinding: Vec<u8> = if f.blocks.iter().any(|b| b.insts.iter().any(|i| i.is_call(t))) {
+        f.abi.fp_callee_saved().into_iter().filter(|r| whole.contains(r)).collect()
+    } else {
+        Vec::new()
+    };
+    saved.extend(&for_unwinding);
     let mut order: Vec<usize> = (0..f.slots.len()).collect();
     order.sort_by_key(|&k| (f.slots[k].size, k));
     for k in order {
@@ -406,7 +442,19 @@ fn scalable_frame(t: &Target, f: &mut MFunc, saved: Vec<u8>, base: Option<u8>) -
     let cfi = |c: Cfi| MInst { op: Opcode::Cfi(c), ..MInst::new(0, vec![]) };
     let mut slots = vec![(fp_reg, fp_at), (lr_reg, fp_at + 8)];
     slots.extend(saved.iter().enumerate().map(|(k, &r)| (r, 8 * k as i64)));
-    let (saves, restores) = save_restore(t, &slots);
+    let (saves, _) = save_restore(t, &slots);
+    let restored: Vec<(u8, i64)> = slots.iter().copied().filter(|(r, _)| !for_unwinding.contains(r)).collect();
+    let (_, restores) = save_restore(t, &restored);
+    let whole_at = |op: &str| -> Result<Vec<MInst>, String> {
+        at_whole
+            .iter()
+            .map(|&(r, class, at)| {
+                let role = format!("{op}.{class}");
+                let i = t.role(&role).ok_or_else(|| format!("no instruction has role {role}"))?;
+                Ok(MInst::new(i, vec![MOp::Reg(Reg::P(r)), MOp::Reg(Reg::P(sp)), MOp::Imm(at)]))
+            })
+            .collect()
+    };
     // By vector lengths, as many at a time as addvl's immediate holds.
     let by_lengths = |out: &mut Vec<MInst>, mut v: i64| {
         while v != 0 {
@@ -423,10 +471,15 @@ fn scalable_frame(t: &Target, f: &mut MFunc, saved: Vec<u8>, base: Option<u8>) -
     adjust(t, &mut prologue, fp_reg, sp, fp_at, &f.abi.scratch)?;
     prologue.push(cfi(Cfi::DefCfa(fp_reg, 16)));
     by_lengths(&mut prologue, -n);
+    prologue.extend(whole_at("store")?);
     if fixed > 0 {
         adjust(t, &mut prologue, sp, sp, -fixed, &f.abi.scratch)?;
     }
     let mut epilogue = Vec::new();
+    if fixed > 0 && !whole.is_empty() {
+        adjust(t, &mut epilogue, sp, sp, fixed, &f.abi.scratch)?;
+    }
+    epilogue.extend(whole_at("load")?);
     adjust(t, &mut epilogue, sp, fp_reg, -fp_at, &f.abi.scratch)?;
     epilogue.extend(restores);
     adjust(t, &mut epilogue, sp, sp, top, &f.abi.scratch)?;

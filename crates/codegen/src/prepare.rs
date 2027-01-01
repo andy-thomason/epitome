@@ -302,6 +302,7 @@ pub fn prepare(cx: &mut Ctx, f: &Function, fname: &str) -> Result<Function, Stri
     // (Integers wider than 128 bits as limbs, before wide.rs sees the
     // i128s that leaves.)
     crate::huge::split_huge(cx, &mut f).map_err(|e| format!("@{fname}: {e}"))?;
+    crate::aggregates::flatten_results(cx, &mut f);
     crate::wide_vectors::scalarize(cx, &mut f).map_err(|e| format!("@{fname}: {e}"))?;
     // (Aggregates of wide integers, as the overflow intrinsics' { i128,
     // i1 }, as their fields first, which wide.rs then splits.)
@@ -1862,7 +1863,8 @@ fn mask_logic(cx: &mut Ctx, f: &mut Function) {
                             };
                             match kind {
                                 Some(kind) => Value::Const(cx.m.consts.intern(Constant { ty: st, kind })),
-                                None => s.cast(CastOp::SExt, v, st),
+                                None => crate::legalize::mask_as_ints(cx, c, e, -1)
+                                    .unwrap_or_else(|| s.cast(CastOp::SExt, v, st)),
                             }
                         }
                         v => s.cast(CastOp::SExt, v, st),
@@ -2323,7 +2325,7 @@ fn mask_lanes(cx: &mut Ctx, f: &mut Function) {
         let w = mask
             .and_then(|m| crate::legalize::mask_width(cx, f, m, &mut Vec::new()))
             .filter(|w| w * len >= 64)
-            .unwrap_or((128 / len).clamp(8, 64));
+            .unwrap_or((128 / len.next_power_of_two()).clamp(8, 64));
         let e = cx.m.types.int(w);
         Some((cx.m.types.intern(Type::Vector { len, elem: e, scalable: false }), e))
     };
@@ -4145,19 +4147,6 @@ fn lower_dynamic_allocas(cx: &mut Ctx, f: &mut Function) -> Result<(), String> {
 /// (`[3 x float]`, `{ <4 x float>, <4 x float> }`, as clang passes and
 /// returns C's structs of them): how many, and the type.
 pub(crate) fn hfa_of(m: &Module, ty: TypeId) -> Option<(usize, TypeId)> {
-    let member = |t: TypeId| match m.types.get(t) {
-        Type::Float | Type::Double => true,
-        Type::Vector { scalable: false, len, elem } => {
-            let eb = match m.types.get(*elem) {
-                Type::Int(b @ (8 | 16 | 32 | 64)) => *b,
-                Type::Float => 32,
-                Type::Double => 64,
-                _ => return false,
-            };
-            matches!(len * eb, 64 | 128)
-        }
-        _ => false,
-    };
     let (n, t) = match m.types.get(ty) {
         Type::Array { len, elem } => (*len as usize, *elem),
         Type::Struct { fields, .. } if !fields.is_empty() && fields.iter().all(|f| *f == fields[0]) => {
@@ -4172,7 +4161,24 @@ pub(crate) fn hfa_of(m: &Module, ty: TypeId) -> Option<(usize, TypeId)> {
         }
         _ => return None,
     };
-    ((1..=4).contains(&n) && member(t)).then_some((n, t))
+    ((1..=4).contains(&n) && hfa_member(m, t)).then_some((n, t))
+}
+
+/// A type a homogeneous aggregate can be of (see `hfa_of`).
+pub(crate) fn hfa_member(m: &Module, ty: TypeId) -> bool {
+    match m.types.get(ty) {
+        Type::Float | Type::Double => true,
+        Type::Vector { scalable: false, len, elem } => {
+            let eb = match m.types.get(*elem) {
+                Type::Int(b @ (8 | 16 | 32 | 64)) => *b,
+                Type::Float => 32,
+                Type::Double => 64,
+                _ => return false,
+            };
+            matches!(len * eb, 64 | 128)
+        }
+        _ => false,
+    }
 }
 
 /// Rejects what the code generator cannot do yet.
@@ -4704,6 +4710,13 @@ fn promote_odd(cx: &mut Ctx, f: &mut Function) -> Result<(), String> {
                 Op::Store { value, .. } => Some(bits_of(cx, f, &orig, *value)),
                 _ => None,
             };
+            // The width the operation is done at, also before its constants
+            // are widened: `lshr i24 -1, %x` reads 24 bits of its constant.
+            let op_bits = match &f.insts[i.index()].op {
+                Op::Binary { lhs, .. } | Op::ICmp { lhs, .. } => bits_of(cx, f, &orig, *lhs),
+                Op::Cast { value, .. } => bits_of(cx, f, &orig, *value),
+                _ => 0,
+            };
             // Constants of odd widths become constants of the wider type.
             let mut op = f.insts[i.index()].op.clone();
             op.for_each_value_mut(|v| {
@@ -4858,7 +4871,7 @@ fn promote_odd(cx: &mut Ctx, f: &mut Function) -> Result<(), String> {
             }
             match &mut op {
                 Op::Binary { op: bop, flags, lhs, rhs, .. } => {
-                    let bits = bits_of(cx, f, &orig, *lhs);
+                    let bits = op_bits;
                     if container(bits).is_some() {
                         *flags = IntFlags::NONE;
                         match bop {
@@ -4879,13 +4892,13 @@ fn promote_odd(cx: &mut Ctx, f: &mut Function) -> Result<(), String> {
                     }
                 }
                 Op::ICmp { pred, lhs, rhs, .. } => {
-                    let bits = bits_of(cx, f, &orig, *lhs);
+                    let bits = op_bits;
                     let signed = matches!(pred, ICmpPred::Sgt | ICmpPred::Sge | ICmpPred::Slt | ICmpPred::Sle);
                     *lhs = fix(cx, f, *lhs, bits, signed);
                     *rhs = fix(cx, f, *rhs, bits, signed);
                 }
                 Op::Cast { op: cop, flags, value, .. } => {
-                    let from = bits_of(cx, f, &orig, *value);
+                    let from = op_bits;
                     let to_ty = f.locals[res.unwrap().index()].ty;
                     let to = match cx.m.types.get(to_ty) {
                         Type::Int(b) => *b,
@@ -4894,14 +4907,22 @@ fn promote_odd(cx: &mut Ctx, f: &mut Function) -> Result<(), String> {
                     let from_odd = container(from).is_some();
                     if from_odd || res_odd.is_some() {
                         *flags = IntFlags::NONE;
-                        if from_odd && matches!(cop, CastOp::ZExt | CastOp::SExt) {
-                            *value = fix(cx, f, *value, from, *cop == CastOp::SExt);
+                        if from_odd
+                            && matches!(
+                                cop,
+                                CastOp::ZExt | CastOp::SExt | CastOp::UIToFP | CastOp::SIToFP | CastOp::IntToPtr
+                            )
+                        {
+                            *value = fix(cx, f, *value, from, matches!(cop, CastOp::SExt | CastOp::SIToFP));
                         }
                         // Between equal register widths, the cast is free; from
                         // a wider container (an i3 held in 32 bits, made right
                         // above, extended to i8) it takes the low bits.
+                        // (A conversion to or from floating point stays one.)
                         let from_w = container(from).unwrap_or(from);
-                        if from_w == to {
+                        let converts =
+                            matches!(cop, CastOp::UIToFP | CastOp::SIToFP | CastOp::FPToUI | CastOp::FPToSI);
+                        if !converts && from_w == to {
                             *cop = CastOp::BitCast;
                         } else if from_w > to && matches!(cop, CastOp::ZExt | CastOp::SExt) {
                             *cop = CastOp::Trunc;
@@ -5341,7 +5362,7 @@ fn saturating_convert(cx: &mut Ctx, s: &mut Seq, x: Value, ty: TypeId, bits: u32
 }
 
 /// The largest signed value of `bits` bits, 2^(bits - 1) - 1.
-fn signed_max(bits: u32) -> ApInt {
+pub(crate) fn signed_max(bits: u32) -> ApInt {
     let ones = bits - 1;
     let lead = ones % 4;
     let mut hex = String::new();
@@ -5353,6 +5374,13 @@ fn signed_max(bits: u32) -> ApInt {
     if hex.is_empty() {
         hex.push('0');
     }
+    ApInt::parse_hex(bits, &hex, false).unwrap()
+}
+
+/// The smallest signed value of `bits` bits, -2^(bits - 1).
+pub(crate) fn signed_min(bits: u32) -> ApInt {
+    let zeros = bits - 1;
+    let hex = format!("{}{}", 1 << (zeros % 4), "0".repeat((zeros / 4) as usize));
     ApInt::parse_hex(bits, &hex, false).unwrap()
 }
 
@@ -5837,7 +5865,7 @@ fn expand_intrinsics(cx: &mut Ctx, f: &mut Function) {
                 && len.is_power_of_two()
                 && len > 1
             {
-                let w = (128 / len).clamp(8, 64);
+                let w = (128 / len.next_power_of_two()).clamp(8, 64);
                 let e = cx.m.types.int(w);
                 let it = cx.m.types.intern(Type::Vector { len, elem: e, scalable: false });
                 let wide = s.cast(CastOp::SExt, args[0], it);

@@ -89,6 +89,10 @@ pub struct Abi {
     /// their file and class keep them to predicates.
     pub pred_args: Vec<u8>,
     pub pred_result: Option<u8>,
+    /// The registers a function that takes or returns scalable values
+    /// preserves whole (`scalable-saved`: AAPCS64's z8-z23 and p4-p15),
+    /// though those it calls may not.
+    pub scalable_saved: Vec<u8>,
     pub fp: u8,
     pub lr: u8,
     /// The return address is on the stack, pushed by the call (x86's
@@ -531,6 +535,7 @@ pub fn read(m: &Module, prefix: &str, machine: &crate::machine::Machine) -> Resu
             },
             pred_args: props.get("pred-args").map(|v| regs(v)).transpose()?.unwrap_or_default(),
             pred_result: props.get("pred-result").map(|v| regs(v)).transpose()?.and_then(|v| v.first().copied()),
+            scalable_saved: props.get("scalable-saved").map(|v| regs(v)).transpose()?.unwrap_or_default(),
             fp: frame[0],
             lr: *frame.get(1).unwrap_or(&frame[0]),
             ra_on_stack: props.get("return-address").is_some_and(|v| v.first().is_some_and(|x| x == "stack")),

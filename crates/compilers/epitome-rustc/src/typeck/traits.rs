@@ -3792,7 +3792,10 @@ fn expand_assoc_bounds(tcx: &crate::ty::TyCtxt, preds: &[Pred]) -> Vec<Pred> {
 /// Whether a glob import of `m` (or of a module that one names) fetches the trait `tr` imported as `_`.
 fn anon_through_globs(r: &crate::resolve::Resolver<'_>, m: ModId, tr: DefId, depth: u32) -> bool {
     // (A name a glob brings that another glob's trait of the same name took is not in scope: the first wins.)
-    let named = !matches!(r.lookup(m, r.defs[tr.0 as usize].name, Ns::Type, m), Some(Res::Def(d)) if d != tr && r.defs[d.0 as usize].kind == DefKind::Trait);
+    let name = r.defs[tr.0 as usize].name;
+    // (A name the module has itself takes the glob's.)
+    let shadowed = r.modules[m.0 as usize].names.get(&(name, Ns::Type)).is_some_and(|b| b.res != Res::Def(tr));
+    let named = !shadowed && !matches!(r.lookup(m, r.defs[tr.0 as usize].name, Ns::Type, m), Some(Res::Def(d)) if d != tr && r.defs[d.0 as usize].kind == DefKind::Trait);
     depth < 6
         && r.modules[m.0 as usize].globs.iter().any(|&(g, _)| g != m && (r.modules[g.0 as usize].anon_traits.contains(&tr) || named && r.modules[g.0 as usize].names.values().any(|b| b.res == Res::Def(tr)) || anon_through_globs(r, g, tr, depth + 1)))
 }

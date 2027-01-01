@@ -181,7 +181,6 @@ lifetimes/elided-lifetime-in-const-param-type.rs: wrong diagnostics (missing E04
 lifetimes/lifetime-errors/trait-method-return-lifetime-mismatch.rs: no diagnostics (missing E0308@9 E0308@9)
 lint/bare-trait-objects-path.rs: wrong diagnostics (missing E0223@24; extra E0425@15 E0425@18 E0425@21 E0425@24)
 methods/filter-relevant-fn-bounds.rs: wrong diagnostics (missing E0277@8 E0277@18; extra E0282@18)
-mir/field-projection-mutating-context.rs: no diagnostics (missing E0308@9)
 mir/static-by-value-slice.rs: wrong diagnostics (missing ; extra E0133@9)
 mir/validate/validate-unsize-cast.rs: wrong diagnostics (missing E0277@10; extra E0308@24)
 mismatched_types/closure-arg-type-mismatch-issue-45727.rs#next: no diagnostics (missing E0277@6 E0277@9)

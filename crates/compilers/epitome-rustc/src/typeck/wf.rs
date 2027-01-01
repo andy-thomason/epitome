@@ -262,6 +262,17 @@ fn unfollowed(tcx: &TyCtxt, t: Ty) -> bool {
     }
 }
 
+/// Whether `t` is, or refers to, an `impl Trait` (a projection is followed through its arguments).
+fn opaque_inside(tcx: &TyCtxt, t: Ty) -> bool {
+    match tcx.kind(t) {
+        TyKind::Opaque(..) => true,
+        TyKind::Param(p) => tcx.params[p.0 as usize].name == "impl",
+        TyKind::Ref(_, x) | TyKind::Ptr(_, x) | TyKind::Slice(x) | TyKind::Array(x, _) => opaque_inside(tcx, x),
+        TyKind::Adt(_, l) | TyKind::Tuple(l) | TyKind::Projection(_, l) => tcx.tys(l).into_iter().any(|x| opaque_inside(tcx, x)),
+        _ => false,
+    }
+}
+
 /// `X: Trait` for each `<X as Trait<..>>::Assoc` anywhere in `t`.
 pub(super) fn projections(tcx: &TyCtxt, env: &Env, t: Ty, out: &mut Vec<(Ty, DefId, Vec<Ty>)>) {
     let mut each = |l: crate::ty::List| tcx.tys(l).into_iter().for_each(|x| projections(tcx, env, x, out));
@@ -291,7 +302,12 @@ pub(super) fn projections(tcx: &TyCtxt, env: &Env, t: Ty, out: &mut Vec<(Ty, Def
             let n = tcx.all_params(tr).len();
             // (Not of an `impl Trait` or another projection, whose own
             // bounds are not all followed.)
-            if n >= 1 && args.len() >= n && !unfollowed(tcx, args[0]) {
+            // (A projection as the self type is judged by what its associated type declares: `type_bounds`.)
+            let followed = n >= 1 && args.len() >= n && match tcx.kind(args[0]) {
+                TyKind::Projection(..) => !opaque_inside(tcx, args[0]),
+                _ => !unfollowed(tcx, args[0]),
+            };
+            if n >= 1 && args.len() >= n && followed {
                 out.push((args[0], tr, args[1..n].to_vec()));
             }
         }

@@ -866,6 +866,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let mut awaits: Vec<(u32, u32)> = Vec::new();
         let mut pats: Vec<(NodeId, NodeId, bool)> = Vec::new();
         let mut uses: Vec<(NodeId, u32)> = Vec::new();
+        let mut temps: Vec<NodeId> = Vec::new();
         // Places assigned to (`x = v`, `x.0 = v`): the local and where the place starts.
         let mut assigned: Vec<(NodeId, u32)> = Vec::new();
         // (node, innermost scope, in a parameter)
@@ -881,6 +882,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
             match k {
                 Kind::Await => awaits.push((ast.node(n).first, ast.node(n).end)),
+                // A value borrowed or dereferenced where it is made (`*m.lock().unwrap()`) is a temporary, held to the end of the statement.
+                Kind::Unary | Kind::Borrow
+                    if ast.children(n).last().is_some_and(|&o| matches!(ast.kind(o), Kind::Call | Kind::MethodCall))
+                        && (k == Kind::Borrow || ast.children(n).first().is_some_and(|&o| ast.text(o) == "*")) =>
+                {
+                    temps.push(*ast.children(n).last().unwrap());
+                }
                 Kind::IdentPat if self.res(n).is_none() => pats.push((n, scope, param)),
                 Kind::PathExpr => {
                     if let Some(&p) = ast.children(n).first()
@@ -911,6 +919,15 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
         let copy = self.lang("copy");
         let mut out = Vec::new();
+        for t in temps {
+            let (a, b) = (ast.node(t).first, ast.node(t).end);
+            if awaits.iter().any(|&(a0, a1)| a0 <= a && b <= a1 && a < a1) && let Some(&ty) = self.types.get(&t) {
+                let ty = self.infer.resolve(ty);
+                if !self.tcx.has_infer(ty) && !self.tcx.has_error(ty) && !matches!(self.tcx.kind(ty), TyKind::Ref(..)) {
+                    out.push(t);
+                }
+            }
+        }
         for (pat, scope, param) in pats {
             let decl_end = ast.node(pat).end;
             let scope_end = ast.node(scope).end;
@@ -5385,13 +5402,23 @@ impl<'a, 's> FnCtxt<'a, 's> {
             let v = self.infer.fresh();
             // (A parameter's one bound says as much as an impl: `Self: Add<Self>`.)
             let param = matches!(self.tcx.kind(sa), TyKind::Param(_));
+            // (An impl that takes any right side (`impl<R: Scalar> Add<R> for Bob`) says nothing
+            // of it: it is its bound that is unmet.)
+            let mut bare = false;
             let one = match self.select(sa, tr, &[v], 0) {
-                sel @ super::traits::Select::Yes(super::traits::Source::Impl(..)) => !param && !self.sized_unmet(&sel),
+                sel @ super::traits::Select::Yes(super::traits::Source::Impl(i, _)) => {
+                    bare = self.tcx.impls[i].trait_ref.as_ref().is_some_and(|t| self.tcx.tys(t.args).first().is_some_and(|&x| matches!(self.tcx.kind(x), TyKind::Param(_))));
+                    !param && !self.sized_unmet(&sel)
+                }
                 super::traits::Select::Yes(super::traits::Source::Bound) => param,
                 _ => false,
             };
             self.rollback(p);
             if one && !self.several_impls(sa, tr) {
+                if bare {
+                    self.err(kids[2], ErrorKind::TraitNotImplemented);
+                    return a;
+                }
                 return self.err(kids[2], ErrorKind::MismatchedTypes);
             }
         }

@@ -3462,7 +3462,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
     pub(super) fn can_use(&self, d: DefId) -> bool {
         let crates = self.env.crates;
         let c = self.r.defs[d.0 as usize].krate;
+        // (A library crate that lists no dependencies, as `hashbrown` under `std`, is a dependency of the `std` a test names: its impls apply.)
         c == self.k
+            || crates[c as usize].deps.is_none()
             || crates[self.k as usize].deps.as_ref().is_none_or(|deps| deps.contains(&crates[c as usize].name))
     }
 

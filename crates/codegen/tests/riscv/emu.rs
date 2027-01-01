@@ -135,6 +135,19 @@ impl Machine {
                                 | (bits(o, 19, 12) << 12);
                             m.write32(p, (insn & 0xfff) | imm);
                         }
+                        // R_RISCV_CALL, R_RISCV_CALL_PLT: an auipc and the
+                        // jalr after it.
+                        18 | 19 => {
+                            let off = target.wrapping_sub(p) as i64;
+                            if !(-(1 << 31) - 0x800..(1 << 31) - 0x800).contains(&off) {
+                                return Err(format!("R_RISCV_CALL_PLT to {} out of range", sym.name));
+                            }
+                            let hi = ((off + 0x800) >> 12) as u32 & 0xfffff;
+                            let lo = off as u32 & 0xfff;
+                            let jalr = m.read32(p + 4);
+                            m.write32(p, (insn & 0xfff) | (hi << 12));
+                            m.write32(p + 4, (jalr & 0x000f_ffff) | (lo << 20));
+                        }
                         26 => {
                             let hi = (target.wrapping_add(0x800) >> 12) as u32 & 0xfffff;
                             m.write32(p, (insn & 0xfff) | (hi << 12));

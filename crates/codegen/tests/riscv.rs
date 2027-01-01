@@ -200,3 +200,127 @@ fn inline_asm_runs_on_riscv() {
     let status = machine.run(100_000_000).unwrap_or_else(|e| panic!("{e}\nprinted so far:\n{}", machine.out));
     assert_eq!((machine.out.as_str(), status), (want.as_str(), 0), "\n{}", compiled.asm);
 }
+
+/// `ir` compiled to a RISC-V object.
+fn ir_object(t: &Target, ir: &str) -> Vec<u8> {
+    let mut m = epitome_ir::parse_module(ir).unwrap();
+    let compiled = compile(t, &mut m, &Options::default()).unwrap();
+    compiled.object_file(t).unwrap_or_else(|e| panic!("{e}\n{}", compiled.asm))
+}
+
+fn riscv() -> Target {
+    Target::load_path(&format!("{}/targets/riscv64", env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+
+/// Calls and tail calls to functions further than a `jal` reaches (1MB),
+/// both ways, at distances whose low 12 bits are on both sides of the
+/// `jalr`'s sign.
+#[test]
+fn calls_reach_far() {
+    let t = riscv();
+    let main = ir_object(
+        &t,
+        "declare i32 @far(i32)
+         define i32 @back(i32 %x) {
+           %r = mul i32 %x, 3
+           ret i32 %r
+         }
+         define i32 @main() {
+           %a = call i32 @far(i32 5)
+           %r = add i32 %a, 1
+           ret i32 %r
+         }",
+    );
+    let far = ir_object(
+        &t,
+        "declare i32 @back(i32)
+         define i32 @far(i32 %x) {
+           %y = add i32 %x, 2
+           %r = tail call i32 @back(i32 %y)
+           ret i32 %r
+         }",
+    );
+    for o in [&main, &far] {
+        let f = epitome_codegen::elf::read(o).unwrap();
+        let text = f.sections.iter().find(|s| s.name == ".text").unwrap();
+        // R_RISCV_CALL_PLT, and nothing that reaches less far.
+        assert_eq!(text.relocs.iter().map(|r| r.rel_type).collect::<Vec<_>>(), [19]);
+    }
+    for extra in (0..4096).step_by(512) {
+        let pad = ir_object(&t, &format!("@pad = global [{} x i8] zeroinitializer, align 16", (2 << 20) + extra));
+        let mut m = emu::Machine::link(&[main.clone(), pad, far.clone()]).unwrap();
+        assert_eq!(m.run(1000), Ok(22), "{extra} bytes more than 2MB between");
+    }
+}
+
+/// A branch over calls is made long by the calls' real size, two words: at
+/// one word each, this one would seem to reach.
+#[test]
+fn branches_over_calls_are_relaxed() {
+    let t = riscv();
+    let calls = "  call void @bump()\n".repeat(700);
+    let ir = format!(
+        "@n = global i32 0
+         declare void @bump()
+         define i32 @main(i32 %c) {{
+         entry:
+           %z = icmp eq i32 %c, 12345
+           br i1 %z, label %out, label %on
+         on:
+         {calls}  br label %out
+         out:
+           %r = load i32, ptr @n
+           ret i32 %r
+         }}"
+    );
+    let bump = ir_object(
+        &t,
+        "@n = external global i32
+         define void @bump() {
+           %a = load i32, ptr @n
+           %b = add i32 %a, 1
+           store i32 %b, ptr @n
+           ret void
+         }",
+    );
+    let mut m = emu::Machine::link(&[ir_object(&t, &ir), bump]).unwrap();
+    assert_eq!(m.run(100_000), Ok(700));
+}
+
+/// The assembler's calls and jumps, as LLVM's assembler encodes them
+/// (without relaxation): a symbol elsewhere by a relocation, `call` and
+/// `tail` by the pair's and `jal` by its own; a local label in
+/// place, its low part negative or not. The disassembler reads them back.
+#[test]
+fn assembles_calls() {
+    let t = riscv();
+    let text = "\t.text\nx:\n\tcall fn\n\ttail fn\n\tjal ra, fn\n\tjal zero, fn\n\tcall x\n\ttail x\n\tcall y\n\ttail y\ny:\n\tret\n";
+    let object = Assembler::new(&t).assemble(text, None).and_then(|x| x.file(&t)).unwrap();
+    let f = epitome_codegen::elf::read(&object).unwrap();
+    let s = f.sections.iter().find(|s| s.name == ".text").unwrap();
+    let words: Vec<u32> = s.data.chunks(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
+    let want = [
+        0x0000_0097,
+        0x0000_80e7,
+        0x0000_0317,
+        0x0003_0067,
+        0x0000_00ef,
+        0x0000_006f, // fn
+        0x0000_0097,
+        0xfe80_80e7,
+        0x0000_0317,
+        0xfe03_0067, // x
+        0x0000_0097,
+        0x0100_80e7,
+        0x0000_0317,
+        0x0083_0067, // y
+        0x0000_8067,
+    ];
+    assert_eq!(words, want, "{words:08x?}");
+    let relocs: Vec<(u64, u32)> = s.relocs.iter().map(|r| (r.offset, r.rel_type)).collect();
+    assert_eq!(relocs, [(0, 19), (8, 19), (16, 17), (20, 17)]);
+    let dump = objdump::disassemble(&t, &Image::read(&object, &t.machine).unwrap(), false);
+    for line in ["call fn", "tail fn", "jal ra, fn", "call 0x0 <x>", "tail 0x0 <x>", "call 0x38 <y>", "tail 0x38 <y>"] {
+        assert!(dump.contains(line), "no `{line}` in:\n{dump}");
+    }
+}

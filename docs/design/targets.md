@@ -596,6 +596,14 @@ files:
 
 Globals use the medlow model (`lui %hi`, `addi %lo`) and no GOT.
 
+A call is `call sym` and a tail call `tail sym`: one entry of two words,
+`auipc` and `jalr` (through `ra`, and `t1`), with the one relocation
+`R_RISCV_CALL_PLT`. They reach 2GB, where a `jal` reaches 1MB and a linker
+does not extend it. They are not marked `R_RISCV_RELAX`, so a linker leaves
+them two words where a `jal` would do: a linker that shortens code moves
+what follows, and the distances within a section are already resolved here.
+Written in assembly, `jal ra, sym` is still a `jal`.
+
 RISC-V showed where the Rust still assumed AArch64. Each of these is now
 general, or is driven by a parameter:
 
@@ -624,7 +632,7 @@ general, or is driven by a parameter:
 - **Round trip.** `epitome-as` must make the same bytes from our
   assembly, and `epitome-objdump` must read it back.
 - **Running.** The objects are linked and run on a small RV64IMFD+Zbb
-  emulator (`tests/riscv/emu.rs`). Its static linker resolves the four
+  emulator (`tests/riscv/emu.rs`). Its static linker resolves our
   relocations, and its C library provides a `printf` that prints as
   glibc's does. Each program must print exactly what the native build
   prints.

@@ -232,7 +232,7 @@
 !1401 = !{!"f", !"32"}
 !1212 = !{!"name", !"branch", !"elf", !"16", !"elf-name", !"R_RISCV_BRANCH"}
 !1213 = !{!"name", !"call", !"elf", !"18", !"elf-name", !"R_RISCV_CALL"}
-!1214 = !{!"name", !"call_plt", !"elf", !"19", !"elf-name", !"R_RISCV_CALL_PLT"}
+!1214 = !{!"name", !"call_plt", !"elf", !"19", !"elf-name", !"R_RISCV_CALL_PLT", !"use", !"call", !"target", !"pc + v"}
 !1215 = !{!"name", !"got_hi20", !"elf", !"20", !"elf-name", !"R_RISCV_GOT_HI20"}
 !1216 = !{!"name", !"pcrel_hi20", !"elf", !"23", !"elf-name", !"R_RISCV_PCREL_HI20", !"elf-syntax", !"%pcrel_hi({s})"}
 ; (A %pcrel_lo's symbol is the label of the auipc with the %pcrel_hi.)

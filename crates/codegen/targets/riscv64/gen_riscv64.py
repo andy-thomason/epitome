@@ -288,7 +288,7 @@ out("00-base.ll", HEADER.format(what="the files, and the machine as a whole") + 
 !1401 = !{!"f", !"32"}
 !1212 = !{!"name", !"branch", !"elf", !"16", !"elf-name", !"R_RISCV_BRANCH"}
 !1213 = !{!"name", !"call", !"elf", !"18", !"elf-name", !"R_RISCV_CALL"}
-!1214 = !{!"name", !"call_plt", !"elf", !"19", !"elf-name", !"R_RISCV_CALL_PLT"}
+!1214 = !{!"name", !"call_plt", !"elf", !"19", !"elf-name", !"R_RISCV_CALL_PLT", !"use", !"call", !"target", !"pc + v"}
 !1215 = !{!"name", !"got_hi20", !"elf", !"20", !"elf-name", !"R_RISCV_GOT_HI20"}
 !1216 = !{!"name", !"pcrel_hi20", !"elf", !"23", !"elf-name", !"R_RISCV_PCREL_HI20", !"elf-syntax", !"%pcrel_hi({s})"}
 ; (A %pcrel_lo's symbol is the label of the auipc with the %pcrel_hi.)
@@ -470,9 +470,38 @@ for c, ty in [("x", "i64"), ("w", "i32"), ("p", "ptr")]:
 # Jumps, calls and returns.
 w(define("void", "J", 'ptr "label" %dest', J_IMM.format(rd="00000"), "j {dest}",
          "  indirectbr ptr %dest, []", ' "role"="jump"'))
-w('define void @CALL(ptr "sym" %s) "enc"="j20:s1=s>>20 j10:10=(s>>1)&1023 j11:1=(s>>11)&1 j19:8=(s>>12)&255 00001 1101111" "asm"="jal ra, {s}" "reloc"="jal" "role"="call" "nomatch" {\n  ret void\n}\n')
-# A tail call: the callee returns to this function's caller.
-w('define void @TAIL(ptr "sym" %s) "enc"="j20:s1=s>>20 j10:10=(s>>1)&1023 j11:1=(s>>11)&1 j19:8=(s>>12)&255 00000 1101111" "asm"="jal zero, {s}" "reloc"="jal" "role"="tailcall" "nomatch" "nodecode" {\n  ret void\n}\n\n')
+w(r"""; Calls and tail calls of a symbol: auipc and jalr, which reach 2GB either
+; way, as one instruction with the one relocation the psABI gives the pair
+; (a jal reaches 1MB, and the linker cannot make it reach further). A tail
+; call goes through t1, as the assemblers' `tail` does.
+define void @CALL(ptr "sym" %s) "enc"="hi:s20=(s+2048)>>12 00001 0010111 | lo:12=s&4095 00001 000 00001 1100111" "asm"="call {s}" "reloc"="call_plt" "role"="call" "nomatch" "nodecode" {
+  ret void
+}
+
+define void @TAIL(ptr "sym" %s) "enc"="hi:s20=(s+2048)>>12 00110 0010111 | lo:12=s&4095 00110 000 00000 1100111" "asm"="tail {s}" "reloc"="call_plt" "role"="tailcall" "nomatch" "nodecode" {
+  ret void
+}
+
+; The same to a place whose distance is known. The low part is signed, so
+; where its top bit is set the high part is one more.
+define void @CALLl(ptr "label" %dest) "enc"="{ if((dest&4095)<2048) hi:s20=dest>>12 00001 0010111 | lo:12=dest&4095 00001 000 00001 1100111 ; if((dest&4095)>=2048) hi:s20=(dest>>12)+1 00001 0010111 | lo:12=dest&4095 00001 000 00001 1100111 }" "asm"="call {dest}" "asmonly" {
+  ret void
+}
+
+define void @TAILl(ptr "label" %dest) "enc"="{ if((dest&4095)<2048) hi:s20=dest>>12 00110 0010111 | lo:12=dest&4095 00110 000 00000 1100111 ; if((dest&4095)>=2048) hi:s20=(dest>>12)+1 00110 0010111 | lo:12=dest&4095 00110 000 00000 1100111 }" "asm"="tail {dest}" "asmonly" {
+  ret void
+}
+
+; A jal to a symbol, where assembly asks for one.
+define void @JALs(ptr "sym" %s) "enc"="j20:s1=s>>20 j10:10=(s>>1)&1023 j11:1=(s>>11)&1 j19:8=(s>>12)&255 00001 1101111" "asm"="jal ra, {s}" "reloc"="jal" "asmonly" "nodecode" {
+  ret void
+}
+
+define void @Js(ptr "sym" %s) "enc"="j20:s1=s>>20 j10:10=(s>>1)&1023 j11:1=(s>>11)&1 j19:8=(s>>12)&255 00000 1101111" "asm"="jal zero, {s}" "reloc"="jal" "asmonly" "nodecode" {
+  ret void
+}
+
+""")
 w('define void @CALLR(ptr "reg"="x" %n) "enc"="000000000000 n:5 000 00001 1100111" "asm"="jalr ra, 0({n})" "role"="callr" "nomatch" {\n  ret void\n}\n')
 w('define void @RET() "enc"="00000000000000001000000001100111" "asm"="ret" "role"="ret" {\n  ret void\n}\n')
 w('define void @EBREAK() "enc"="00000000000100000000000001110011" "asm"="ebreak" "role"="trap" {\n  unreachable\n}\n')

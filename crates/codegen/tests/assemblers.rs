@@ -47,7 +47,13 @@ fn march() -> String {
 /// split into instructions by `split`.
 fn differences(t: &Target, text: &str, ours: &[u8], theirs: &[u8], split: fn(&[u8]) -> Vec<u32>) -> Vec<String> {
     let (a, b) = (code(ours, t, split), code(theirs, t, split));
-    let lines: Vec<&str> = text.lines().filter(|l| l.contains(":\t")).collect();
+    // (RISC-V's `call` and `tail` are two instructions: a line for each.)
+    let pair = |l: &str| matches!(l.split_whitespace().nth(1), Some("call" | "tail"));
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|l| l.contains(":\t"))
+        .flat_map(|l| std::iter::repeat_n(l, if pair(l) { 2 } else { 1 }))
+        .collect();
     assert_eq!(a.len(), b.len());
     assert_eq!(a.len(), lines.len());
     a.iter()
@@ -148,13 +154,15 @@ fn epitome_as_and_llvm_agree_on_riscv() {
     // The sample lines in groups, each assembled for its machine: the
     // 32-bit instructions, the compressed ones, and Zcmp's and Zcmt's, which
     // take the encodings of C's double-precision loads and stores, so are
-    // for a machine without D. rustc assembles them as a crate's global
+    // for a machine without D; and `tail`, for one without Zicfilp, with which
+    // LLVM's goes through t2 and not t1. rustc assembles them as a crate's global
     // assembly, without relaxing branches, and compressing instructions only
     // where they are written compressed.
-    let groups: [(&str, &str, &str, &str, fn(&str) -> bool); 3] = [
+    let groups: [(&str, &str, &str, &str, fn(&str) -> bool); 4] = [
         ("riscv64", "riscv64gc-unknown-none-elf", RISCV_FEATURES, "norvc", |m| {
-            !m.starts_with("c.") && !m.starts_with("cm.")
+            !m.starts_with("c.") && !m.starts_with("cm.") && m != "tail"
         }),
+        ("riscv64tail", "riscv64gc-unknown-none-elf", "+m", "norvc", |m| m == "tail"),
         ("riscv64c", "riscv64gc-unknown-none-elf", RISCV_C_FEATURES, "rvc", |m| m.starts_with("c.")),
         ("riscv64zcmp", "riscv64imac-unknown-none-elf", "+zcb,+zcmp,+zcmt", "rvc", |m| m.starts_with("cm.")),
     ];

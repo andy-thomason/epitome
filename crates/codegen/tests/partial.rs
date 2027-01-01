@@ -439,7 +439,7 @@ declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
     let t = riscv_without_calls();
     let mut m = epitome_ir::parse_module(ir).unwrap();
     let c = compile(&t, &mut m, &Options::default()).unwrap();
-    assert!(!c.asm.contains("jal\tra") && !c.asm.contains("jal ra"), "a call:\n{}", c.asm);
+    assert!(!c.asm.contains("\tcall ") && !c.asm.contains("jal ra"), "a call:\n{}", c.asm);
     let mut machine = emu::Machine::link(&[c.object_file(&t).unwrap()]).unwrap();
     assert_eq!(machine.run(1_000_000).unwrap(), hash as i32);
 }

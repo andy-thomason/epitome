@@ -638,6 +638,14 @@ impl Session {
             .iter()
             .filter(|(k, _, _, why)| only.contains(k) && why.code().is_some())
             .filter(|&&(k, f, n, ref why)| why.code() != Some(Code::E0308) || !spoilt(k, f as u32, n))
+            // (A `#[custom_mir]` body is no Rust: its statements are not type checked.)
+            .filter(|&&(k, f, n, _)| {
+                let ast = &crates[k as usize].files[f as usize].ast;
+                let at = ast.node(n);
+                !ast.children(ast.root).iter().any(|&i| {
+                    ast.kind(i) == Kind::Fn && { let o = ast.origin_of(at.first as usize); ast.node(i).first <= o && o < ast.node(i).end } && crate::session::has_attribute(ast, i, "custom_mir")
+                })
+            })
             .map(|(k, f, n, why)| {
                 let ast = &crates[*k as usize].files[*f as usize].ast;
                 let mut why = why.clone();
@@ -1013,7 +1021,7 @@ pub(crate) fn collect_nodes(ast: &crate::ast::Ast, n: NodeId, out: &mut Vec<Node
 }
 
 /// Whether a type names a generic parameter.
-fn has_param(tcx: &TyCtxt, t: Ty) -> bool {
+pub(super) fn has_param(tcx: &TyCtxt, t: Ty) -> bool {
     use crate::ty::TyKind;
     match tcx.kind(t) {
         TyKind::Param(_) | TyKind::Projection(..) => true,

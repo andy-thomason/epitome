@@ -52,6 +52,7 @@ pub(super) fn collect<'s>(session: &Session, crates: &[ParsedCrate<'s>]) -> Reso
         dup_names: Default::default(),
         plain_globs: Default::default(),
         opaque_bodies: Vec::new(),
+        body_editions: Vec::new(),
         nested_bodies: Vec::new(),
         macro_externs: Vec::new(),
         crate_namespaces: Vec::new(),
@@ -149,6 +150,7 @@ pub(super) fn collect<'s>(session: &Session, crates: &[ParsedCrate<'s>]) -> Reso
     }
     r.def_site.sort_by_key(|x| x.0);
     r.macro_bodies.sort();
+    r.body_editions.sort_by_key(|x| x.0);
     r.opaque_bodies.sort();
     // A macro an expansion defined has its own body where the text of a written macro's body holds it.
     let written_bodies = r.macro_bodies.clone();
@@ -601,6 +603,15 @@ impl<'c, 'r, 's> Collector<'c, 'r, 's> {
                             if opaque {
                                 self.r.opaque_bodies.push((start, end));
                             }
+                        }
+                    }
+                }
+                if written && let Some(&tt) = self.ast.children(item).iter().rev().find(|&&c| self.ast.kind(c) == Kind::TokenTree) {
+                    let toks = self.ast.tokens_of(tt);
+                    if let (Some(a), Some(b)) = (toks.first(), toks.last()) {
+                        let (start, end) = (a.0.as_ptr() as usize, b.0.as_ptr() as usize + b.0.len());
+                        if end > start {
+                            self.r.body_editions.push((start, end, self.r.editions[self.krate as usize]));
                         }
                     }
                 }

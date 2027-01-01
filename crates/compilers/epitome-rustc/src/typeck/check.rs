@@ -245,7 +245,20 @@ pub(super) fn check_body<'s>(
                 Some(w) if tailless && ast.kind(item) != Kind::Closure => w,
                 _ => body,
             };
-            cx.coerce(at, got, ret);
+            // A `!` pattern of a parameter is a value that cannot be: the body is never run.
+            let never_param = ast.child(item, Kind::Params).is_some_and(|ps| {
+                let mut stack = ast.children(ps).to_vec();
+                while let Some(c) = stack.pop() {
+                    if ast.kind(c) == Kind::NeverPat {
+                        return true;
+                    }
+                    stack.extend_from_slice(ast.children(c));
+                }
+                false
+            });
+            if !never_param {
+                cx.coerce(at, got, ret);
+            }
         }
         _ => {
             // A constant or static: its value against its type.
@@ -268,6 +281,7 @@ pub(super) fn check_body<'s>(
                 _ => t,
             };
             let t = cx.fill_holes(t);
+            let t = if has_opaque(tcx, t) { cx.reveal_defined(t) } else { t };
             // (`const C: <T as Tr>::Ty = ..`: the type it is, as a function's is.)
             let t = if has_projection_ty(tcx, t) { cx.normalize(t, 0) } else { t };
             let got = cx.expr(value, Some(t));
@@ -569,7 +583,7 @@ pub(super) struct FnCtxt<'a, 's> {
     ret_failed: Option<Ty>,
     /// The variable standing for each opaque type this body defines (its
     /// hidden type), one for all its uses, and the opaque type.
-    defined: FastMap<crate::ty::OpaqueId, (Ty, Ty)>,
+    pub(super) defined: FastMap<crate::ty::OpaqueId, (Ty, Ty)>,
     /// Further uses of a defined opaque type with other arguments: the variable and the type.
     defined_more: Vec<(Ty, Ty)>,
     /// Variables a `!` was coerced to: unknown at the end, they are `!`
@@ -2390,7 +2404,19 @@ impl<'a, 's> FnCtxt<'a, 's> {
             ast.kind(c) == Kind::Attribute && {
                 let text = ast.text(c);
                 text.trim_start_matches("#[").starts_with("define_opaque")
-                    && text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_')).any(|w| w == a.name)
+                    && text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_')).any(|w| {
+                        w == a.name
+                            // (An item that names the alias in its own fields or type: `#[define_opaque(Bar)]` of `struct Bar { foo: Foo }`.)
+                            || !w.is_empty()
+                                && w != "define_opaque"
+                                && self.r.defs.iter().any(|o| {
+                                    o.krate == me.krate
+                                        && o.file == me.file
+                                        && o.name == w
+                                        && matches!(o.kind, DefKind::Struct | DefKind::Enum | DefKind::Union)
+                                        && ast.text(o.node).split(|ch: char| !(ch.is_alphanumeric() || ch == '_')).any(|x| x == a.name)
+                                })
+                    })
             }
         })
     }
@@ -2766,7 +2792,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let at = self.value_node(n);
         // A projection of a type that was not known when it was wanted (`<?T as Tr>::Out`): the bound it comes from is what fails.
         let was_open = !tcx.has_infer(g)
-            && matches!(tcx.kind(w), TyKind::Projection(_, l) if tcx.tys(l).first().is_some_and(|&x| !matches!(tcx.kind(self.infer.resolve(x)), TyKind::Param(_) | TyKind::Projection(..) | TyKind::Opaque(..) | TyKind::Infer(_))));
+            && matches!(tcx.kind(w), TyKind::Projection(a, l) if tcx.tys(l).first().is_some_and(|&x| !matches!(tcx.kind(self.infer.resolve(x)), TyKind::Param(_) | TyKind::Projection(..) | TyKind::Opaque(..) | TyKind::Infer(_)))
+                // (Of a trait with a lifetime parameter: `trait ATC<'a>`, whose projections only a higher-ranked bound names.)
+                && self.trait_of(a).is_some_and(|tr| {
+                    let (k, f, node) = self.env.at_of(tr);
+                    self.env.ast(k, f).text(node).split('{').next().unwrap_or("").contains("<'")
+                }));
         let why = if was_open || self.fails_dyn_bound(g, w) { ErrorKind::TraitNotImplemented } else { ErrorKind::MismatchedTypes };
         self.err(at, why);
         false
@@ -4368,7 +4399,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
             Kind::Array => {
                 let elem = match expect.map(|e| tcx.kind(self.infer.shallow(e))) {
-                    Some(TyKind::Array(t, _) | TyKind::Slice(t)) => {
+                    // (Closures in an array of a type not known yet are each a type of their own: they meet as function pointers.)
+                    Some(TyKind::Array(t, _) | TyKind::Slice(t)) if !(kids.len() > 1 && self.infer.var_kind(self.infer.shallow(t)) == Some(VarKind::General)) => {
                         for &e in &kids {
                             // (A closure in an array of a type parameter's type is not told its signature by that parameter's bounds.)
                             let open = ast.kind(e) == Kind::Closure && self.infer.var_kind(self.infer.shallow(t)) == Some(VarKind::General);
@@ -4381,10 +4413,37 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     // (`[foo, |a| 2]`: function pointers).
                     _ => {
                         let mut acc: Option<Ty> = None;
-                        for &e in &kids {
+                        for (i, &e) in kids.iter().enumerate() {
                             let et = self.expr(e, acc);
                             acc = Some(match acc {
                                 None => et,
+                                // `[&string, "abc"]`: the first is coerced to the second's type (`&String` to `&str`), as the later to the first cannot be.
+                                Some(a) if i == 1
+                                    && matches!((tcx.kind(self.infer.shallow(a)), tcx.kind(self.infer.shallow(et))), (TyKind::Ref(_, x), TyKind::Ref(_, y)) if {
+                                        let (x, y) = (self.infer.shallow(x), self.infer.shallow(y));
+                                        matches!(tcx.kind(y), TyKind::Str | TyKind::Slice(_)) && !matches!(tcx.kind(x), TyKind::Str | TyKind::Slice(_)) && self.infer.var_kind(x).is_none()
+                                    })
+                                    && {
+                                        let p = self.probe();
+                                        let before = self.located.len();
+                                        let ok = self.coerce(e, et, a) && self.located.len() == before;
+                                        self.located.truncate(before);
+                                        self.rollback(p);
+                                        !ok
+                                    }
+                                    && {
+                                        let p = self.probe();
+                                        let before = self.located.len();
+                                        let ok = self.coerce(kids[0], a, et) && self.located.len() == before;
+                                        if !ok {
+                                            self.located.truncate(before);
+                                            self.rollback(p);
+                                        }
+                                        ok
+                                    } =>
+                                {
+                                    et
+                                }
                                 Some(a) => self.join(e, a, et),
                             });
                         }
@@ -4413,7 +4472,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 });
                 let c = hole.unwrap_or_else(|| l.konst(kids[1]));
                 let constant = ast.kind(kids[0]) == Kind::PathExpr
-                    && matches!(self.res(kids[0]), Some(Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Const | DefKind::AssocConst));
+                    && (matches!(self.res(kids[0]), Some(Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Const | DefKind::AssocConst))
+                        || ast.children(kids[0]).first().is_some_and(|&pn| matches!(self.res(pn), Some(Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Const | DefKind::AssocConst))));
                 // (A length left to be inferred may come to be 0 or 1: not judged.)
                 if hole.is_some()
                     && !constant
@@ -4856,7 +4916,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let idx = self.expr(kids[1], None);
                 self.index(n, kids[0], kids[1], base, idx)
             }
-            Kind::StructExpr => self.struct_expr(n, &kids),
+            Kind::StructExpr => self.struct_expr(n, &kids, expect),
             Kind::If => {
                 let bool_ = self.mk(TyKind::Bool);
                 let ct = self.expr(kids[0], Some(bool_));
@@ -5024,6 +5084,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                             Some(r) => self.join(site, r, t),
                         });
                     }
+                }
+                // `match x { ! }`: every arm is a value that cannot be.
+                let all_never = kids.len() > 1 && kids[1..].iter().filter(|&&a| ast.kind(a) == Kind::MatchArm).all(|&a| ast.children(a).first().is_some_and(|&pn| ast.kind(pn) == Kind::NeverPat));
+                if all_never {
+                    return self.mk(TyKind::Never);
                 }
                 result.unwrap_or_else(|| self.mk(TyKind::Never))
             }
@@ -6689,7 +6754,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         self.err(n, ErrorKind::IndexNotIndex)
     }
 
-    fn struct_expr(&mut self, n: NodeId, kids: &[NodeId]) -> Ty {
+    fn struct_expr(&mut self, n: NodeId, kids: &[NodeId], expect: Option<Ty>) -> Ty {
         let tcx = self.tcx;
         let path = kids[0];
         // `<Foo as A>::Assoc { br: 2 }`: the struct the type is (failing
@@ -6804,6 +6869,16 @@ impl<'a, 's> FnCtxt<'a, 's> {
             TyKind::Adt(d, l) => (Some(d), tcx.tys(l).to_vec()),
             _ => (None, Vec::new()),
         };
+        // What the type expected says of the arguments: a hint for the fields (`Struct { field: &[1] }` as `Struct<&[u8]>`).
+        let hint_args: Option<Vec<Ty>> = match (d, expect) {
+            (Some(d), Some(e)) if matches!(tcx.kind(self.infer.shallow(e)), TyKind::Adt(d2, _) if d2 == d) => {
+                let p = self.probe();
+                let got = self.infer.unify(adt_ty, e).then(|| args.iter().map(|&a| self.infer.resolve(a)).collect::<Vec<Ty>>());
+                self.rollback(p);
+                got.filter(|v| v.iter().all(|&a| !tcx.has_infer(a) && !tcx.has_error(a)))
+            }
+            _ => None,
+        };
         if let Some(d) = d {
             let given: Vec<(Ty, NodeId)> = kids[1..]
                 .iter()
@@ -6830,9 +6905,27 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     });
                     // (A field declared through a projection: what it is.)
                     let want = want.map(|w| if has_projection_ty(tcx, w) { self.normalize(w, 0) } else { w });
+                    // (A type alias `impl Trait` this body defines is its hidden type's variable.)
+                    let want = want.map(|w| if has_opaque(tcx, w) { self.reveal_defined(w) } else { w });
                     let value = fk.get(1).copied();
                     match (value, want) {
                         (Some(v), Some(w)) => {
+                            let hint = hint_args.as_ref().and_then(|ha| {
+                                let x = variant.as_ref()?.fields.iter().find(|x| x.name == name)?;
+                                let params = d.map(|d| tcx.all_params(d)).unwrap_or_default();
+                                let h = subst(tcx, x.ty, &params, ha);
+                                (h != w && tcx.has_infer(self.infer.resolve(w)) && !super::wf::is_unsized(tcx, &self.env, self.owner, h, 0)).then_some(h)
+                            });
+                            if let Some(h) = hint {
+                                let p = self.probe();
+                                let before = self.located.len();
+                                let t = self.expr(v, Some(h));
+                                if self.coerce(v, t, h) && self.located.len() == before && self.infer.unify(w, h) {
+                                    continue;
+                                }
+                                self.located.truncate(before);
+                                self.rollback(p);
+                            }
                             let t = self.expr(v, Some(w));
                             self.coerce(v, t, w);
                         }
@@ -7464,6 +7557,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         }
                         _ => None,
                     };
+                    // `let ! = value;`: what is never is not made.
+                    if ast.kind(pat) == Kind::NeverPat {
+                        diverges = true;
+                    }
                     let t = match rest.first() {
                         Some(&init) => {
                             self.bare_dyn_if = ty.filter(|&w| ast.kind(init) == Kind::If && matches!(self.tcx.kind(self.infer.shallow(w)), TyKind::Dyn(_))).map(|_| init);
@@ -7521,7 +7618,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     if is_tail {
                         // After a statement that diverges, a block with
                         // nothing expected of it is `!` whatever its tail.
-                        let free = expect.is_none_or(|e| self.infer.var_kind(self.infer.shallow(e)) == Some(VarKind::General));
+                        let free = expect.is_none_or(|e| self.infer.var_kind(self.infer.shallow(e)) == Some(VarKind::General) || self.tcx.kind(self.infer.shallow(e)) == TyKind::Never);
                         // (A tail that is a type of its own, a struct, stands: `panic!(); MyStruct` is that.)
                         let plain = matches!(self.tcx.kind(self.infer.shallow(t)), TyKind::Adt(..));
                         if diverges && free && !plain {

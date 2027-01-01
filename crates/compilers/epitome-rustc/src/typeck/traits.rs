@@ -465,6 +465,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// `targs`, none of them kept.
     fn assumed_with(&mut self, t: Ty, tr: DefId, targs: &[Ty], mut all: Option<&mut Vec<Vec<Ty>>>) -> bool {
         let tcx = self.tcx;
+        let open = targs.iter().any(|&a| tcx.has_infer(self.infer.resolve(a)));
         let bounds = self.type_bounds(t);
         let n = self.env_preds.len() + self.obligations.len();
         for i in 0..n + bounds.len() {
@@ -490,7 +491,42 @@ impl<'a, 's> FnCtxt<'a, 's> {
             let pargs = self.full_trait_args(tr, pt, tcx.tys(pargs).to_vec());
             if self.self_matches(pt, t) && self.args_unify(&pargs, targs) {
                 match all.as_deref_mut() {
-                    None => return true,
+                    None => {
+                        // Two bounds fit arguments not known yet (`(): Tr<T>` and `(): Tr<u32>` for `(): Tr<?U>`): it holds, and says nothing of them.
+                        if open && i < self.env_preds.len() {
+                            self.rollback(s);
+                            let another = (i + 1..self.env_preds.len()).any(|j| {
+                                let Pred::Trait(pt2, ptr2) = self.env_preds[j].clone() else { return false };
+                                if ptr2.def != tr {
+                                    return false;
+                                }
+                                let s2 = self.probe();
+                                let pa2 = self.full_trait_args(tr, pt2, tcx.tys(ptr2.args).to_vec());
+                                let fits = self.self_matches(pt2, t) && self.args_unify(&pa2, targs);
+                                self.rollback(s2);
+                                fits
+                            });
+                            if another {
+                                return true;
+                            }
+                            // A bound with no parameter in it once its projections are worked out is global: an impl beside it is as good.
+                            let mut global = true;
+                            for x in std::iter::once(pt).chain(tcx.tys(pargs_list(&self.env_preds[i])).to_vec()) {
+                                let nx = self.normalize(x, MAX_DEPTH - 1);
+                                let nx = self.infer.resolve(nx);
+                                if super::has_param(tcx, nx) {
+                                    global = false;
+                                }
+                            }
+                            if global && tcx.impls.iter().any(|x| x.trait_ref.as_ref().is_some_and(|r| r.def == tr)) {
+                                return true;
+                            }
+                            // (Not ambiguous: the first is the one.)
+                            let pargs = self.full_trait_args(tr, pt, tcx.tys(pargs_list(&self.env_preds[i])).to_vec());
+                            let _ = self.self_matches(pt, t) && self.args_unify(&pargs, targs);
+                        }
+                        return true;
+                    }
                     Some(all) => {
                         // (Equal once normalized: `Into<String>` and `Into<<T
                         // as Elaborate>::Assoc>` with `Assoc = String`.)
@@ -2426,14 +2462,19 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let tcx = self.tcx;
         let cands = self.index.trait_impls.get(&tr)?.all.clone();
         let mut only = None;
+        // (With the `where` clauses checked deeper: a blanket impl through `Into` and `From` does not fit what no impl gives.)
+        let deeper = self.where_depth.max(4);
+        let saved_depth = std::mem::replace(&mut self.where_depth, deeper);
         for i in cands {
             let s = self.probe();
             let fits = self.impl_matches(i, t, args, 1).is_some();
             self.rollback(s);
             if fits && only.replace(i).is_some() {
+                self.where_depth = saved_depth;
                 return None;
             }
         }
+        self.where_depth = saved_depth;
         let i = only?;
         let iargs = self.impl_matches(i, t, args, 1)?;
         let def = tcx.impls[i].def;
@@ -3787,6 +3828,13 @@ fn expand_assoc_bounds(tcx: &crate::ty::TyCtxt, preds: &[Pred]) -> Vec<Pred> {
         i += 1;
     }
     out
+}
+
+fn pargs_list(p: &Pred) -> crate::ty::List {
+    match p {
+        Pred::Trait(_, r) => r.args,
+        _ => unreachable!(),
+    }
 }
 
 /// Whether a glob import of `m` (or of a module that one names) fetches the trait `tr` imported as `_`.

@@ -214,6 +214,17 @@ impl FnCtxt<'_, '_> {
                 work.extend(bounds_at(tcx, *d, &tcx.all_params(*d), args));
             }
         }
+        // What `-> impl Trait` is must meet its bounds, which may say what its numbers are (`[0; 3]` for `impl PartialEq<[u8; 3]>`).
+        let hidden: Vec<(Ty, Ty)> = self.defined.values().copied().collect();
+        for (v, t) in hidden {
+            let TyKind::Opaque(o, l) = tcx.kind(t) else { continue };
+            let def = tcx.opaque(o);
+            let (params, oargs) = (tcx.all_params(def.owner), tcx.tys(l));
+            for tr in def.bounds.clone() {
+                let tr = super::traits::subst_trait_ref(tcx, &tr, &params, &oargs);
+                work.push((v, tr.def, tcx.tys(tr.args).to_vec()));
+            }
+        }
         // (An impl may ask for another without end.)
         let mut steps = 0;
         let mut progressed = true;

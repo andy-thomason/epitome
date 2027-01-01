@@ -40,11 +40,56 @@ pub(super) fn bounds_at(tcx: &TyCtxt, d: DefId, params: &[ParamId], args: &[Ty])
         .collect()
 }
 
-impl FnCtxt<'_, '_> {
-    /// Queues `ty: tr<args>`, E0277 at `at` if it does not hold.
-    pub(super) fn require(&mut self, at: NodeId, ty: Ty, tr: DefId, args: Vec<Ty>) {
-        self.needed.push(Required { at, ty, tr, args, why: ErrorKind::TraitNotImplemented });
+/// The one place a body registers the bounds it needs and asks for them to be
+/// settled or judged: a thin view of the `FnCtxt`'s queues (`needed`,
+/// `late_traits`, `pending`, `pending_traits`), so that a later trait solver
+/// (`crate::solve`) can be put behind the same three calls. It keeps no state
+/// of its own and changes no behaviour.
+pub(super) struct ObligationCtxt<'c, 'a, 's> {
+    cx: &'c mut FnCtxt<'a, 's>,
+}
+
+impl ObligationCtxt<'_, '_, '_> {
+    /// Queues `ty: tr<args>` required at `cause`: `why` is said if it does not hold.
+    pub(super) fn register(&mut self, cause: NodeId, ty: Ty, tr: DefId, args: Vec<Ty>, why: ErrorKind) {
+        self.cx.needed.push(Required { at: cause, ty, tr, args, why });
     }
+
+    /// Queues `ty: tr<args>` required at `cause`, E0277 if it does not hold.
+    pub(super) fn require(&mut self, cause: NodeId, ty: Ty, tr: DefId, args: Vec<Ty>) {
+        self.register(cause, ty, tr, args, ErrorKind::TraitNotImplemented);
+    }
+
+    /// A trait goal to try only once the rest is settled (`pending_traits` gets it in `flush_late_traits`).
+    pub(super) fn register_late(&mut self, ty: Ty, tr: DefId, args: crate::ty::List) {
+        self.cx.late_traits.push((ty, tr, args));
+    }
+
+    /// Makes the late goals pending.
+    pub(super) fn flush_late_traits(&mut self) {
+        let late = std::mem::take(&mut self.cx.late_traits);
+        self.cx.pending_traits.extend(late);
+    }
+
+    /// Tries the pending goals again, as far as what is known allows.
+    pub(super) fn select_where_possible(&mut self) {
+        self.cx.process_pending();
+    }
+
+    /// At the end of the body: judges every bound queued, reporting those that do not hold.
+    pub(super) fn select_all_or_error(&mut self) {
+        self.cx.judge_required();
+    }
+}
+
+impl<'a, 's> FnCtxt<'a, 's> {
+    /// The body's obligations (see `ObligationCtxt`).
+    pub(super) fn oblig(&mut self) -> ObligationCtxt<'_, 'a, 's> {
+        ObligationCtxt { cx: self }
+    }
+}
+
+impl FnCtxt<'_, '_> {
 
     /// Queues the bounds of definition `d` at `args`.
     /// `f::<{ 0u8 }>` for a `const B: bool`: the blocks written for item
@@ -127,7 +172,7 @@ impl FnCtxt<'_, '_> {
     pub(super) fn require_item(&mut self, at: NodeId, d: DefId, args: &[Ty]) {
         self.const_arguments(at, d, args);
         for (ty, tr, args) in bounds_at(self.tcx, d, &self.tcx.all_params(d), args) {
-            self.require(at, ty, tr, args);
+            self.oblig().require(at, ty, tr, args);
         }
         // `-Zexperimental-default-bounds`: a type parameter has the crate's default trait
         // (`#[lang = "default_trait1"]`) unless it writes `?Trait`; judged of concrete types.
@@ -145,7 +190,7 @@ impl FnCtxt<'_, '_> {
                         let (k, f, owner) = self.env.at_of(info.owner);
                         let relaxed = self.env.ast(k, f).text(owner).contains(&format!("?{name}"));
                         if !relaxed {
-                            self.require(at, a, dt, Vec::new());
+                            self.oblig().require(at, a, dt, Vec::new());
                         }
                     }
                 }
@@ -257,7 +302,7 @@ impl FnCtxt<'_, '_> {
         let mut failed: Vec<(NodeId, Ty, DefId, Vec<Ty>, ErrorKind)> = Vec::new();
         for (n, ret, fr, residual) in std::mem::take(&mut self.late_try) {
             if self.infer.var_kind(self.infer.shallow(ret)).is_none() {
-                self.require(n, ret, fr, vec![residual]);
+                self.oblig().require(n, ret, fr, vec![residual]);
             }
         }
         let mismatched = self.located.iter().any(|l| l.1 == ErrorKind::MismatchedTypes);

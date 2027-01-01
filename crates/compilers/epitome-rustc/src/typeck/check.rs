@@ -314,7 +314,7 @@ pub(super) fn check_body<'s>(
                 && let Some(sync) = cx.lang("sync")
                 && let Some(&written) = ast.children(item).iter().find(|&&c| crate::ty::lower::is_type(ast.kind(c)))
             {
-                cx.require(written, t, sync, Vec::new());
+                cx.oblig().require(written, t, sync, Vec::new());
             }
         }
     }
@@ -665,7 +665,7 @@ pub(super) struct FnCtxt<'a, 's> {
     /// once only one matches says what the variables are.
     pub(super) pending_traits: Vec<(Ty, DefId, crate::ty::List)>,
     /// Obligations judged only at the end of the body (a repeated element's `Copy`).
-    late_traits: Vec<(Ty, DefId, crate::ty::List)>,
+    pub(super) late_traits: Vec<(Ty, DefId, crate::ty::List)>,
     pub(super) scope_cache: FastMap<DefId, bool>,
 }
 
@@ -1290,7 +1290,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     self.require_item(n, d, &args);
                     if let Some(tr) = self.trait_of(d) {
                         let targs = args[1..tcx.all_params(tr).len()].to_vec();
-                        self.require(n, args[0], tr, targs);
+                        self.oblig().require(n, args[0], tr, targs);
                     }
                 }
             }
@@ -1322,7 +1322,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         continue;
                     }
                     let targs: Vec<Ty> = targs.into_iter().map(s).collect();
-                    self.needed.push(Required { at: n, ty, tr, args: targs, why: ErrorKind::TraitAlsoNotImplemented(1) });
+                    self.oblig().register(n, ty, tr, targs, ErrorKind::TraitAlsoNotImplemented(1));
                 }
             }
             // What a trait's item asks of the trait, in `d`'s parameters.
@@ -1376,7 +1376,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
             for (t, tr, targs) in preds {
                 let s = |t: Ty| subst(tcx, t, &params, &args);
-                self.require(n, s(t), tr, targs.into_iter().map(s).collect());
+                self.oblig().require(n, s(t), tr, targs.into_iter().map(s).collect());
             }
             // A function of an inherent impl, named by path, needs the
             // impl's bounds. With the type's arguments written
@@ -1386,7 +1386,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             {
                 let why = if self.writes_type_args(n) { ErrorKind::MethodNotFound } else { ErrorKind::TraitNotImplemented };
                 for (t, tr, targs) in bounds_at(tcx, imp, &params, &args) {
-                    self.needed.push(Required { at: n, ty: t, tr, args: targs, why: why.clone() });
+                    self.oblig().register(n, t, tr, targs, why.clone());
                 }
             }
         }
@@ -1506,7 +1506,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         self.alias_needed.push((if !self.tcx.tys(tr.args).is_empty() { at } else { tail.unwrap_or(at) }, v, tr.def, self.tcx.tys(tr.args).to_vec(), def.owner, args.to_vec()));
                         continue;
                     }
-                    self.require(at, v, tr.def, self.tcx.tys(tr.args).to_vec());
+                    let targs = self.tcx.tys(tr.args).to_vec();
+                    self.oblig().require(at, v, tr.def, targs);
                 }
             }
         }
@@ -1536,7 +1537,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         let tr = super::traits::subst_trait_ref(self.tcx, &tr, &params, &args);
                         let targs = self.tcx.tys(tr.args).to_vec();
                         if !targs.iter().any(|&a| has_opaque(self.tcx, a) || has_projection_ty(self.tcx, a)) {
-                            self.require(at, out, tr.def, targs);
+                            self.oblig().require(at, out, tr.def, targs);
                         }
                     }
                 }
@@ -1554,7 +1555,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             // (An `impl Trait` written is judged as that, not as what it
             // is.)
             let t = if self.ast.kind(at) == Kind::ImplTraitType { self.written_ty(at) } else { defined.unwrap_or(self.ret) };
-            self.require(at, t, tr, Vec::new());
+            self.oblig().require(at, t, tr, Vec::new());
         }
         // The arguments of a call through an `Fn` trait are a tuple.
         for (n, d, args) in self.methods.clone() {
@@ -1605,7 +1606,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             let mut asked = Vec::new();
             super::wf::projections(self.tcx, &self.env, t, &mut asked);
             for (ty, tr, args) in asked {
-                self.require(n, ty, tr, args);
+                self.oblig().require(n, ty, tr, args);
             }
             let mut types = Vec::new();
             super::wf::named(self.tcx, t, &mut types);
@@ -1627,7 +1628,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 self.err(n, ErrorKind::BinaryOpNotImplemented);
             }
         }
-        self.judge_required();
+        self.oblig().select_all_or_error();
     }
 
     /// E0277: a variable bound by value to a type with no size.
@@ -1821,7 +1822,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
     }
 
     fn finish(mut self) -> BodyResult {
-        self.process_pending();
+        self.oblig().select_where_possible();
         // An opaque type this body could define but did not settle: a use
         // of it, not a definition.
         let defined: Vec<(Ty, Ty)> = self.defined.values().copied().collect();
@@ -1863,10 +1864,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 self.infer.unify(v, t);
             }
         }
-        self.process_pending();
-        let late = std::mem::take(&mut self.late_traits);
-        self.pending_traits.extend(late);
-        self.process_pending();
+        self.oblig().select_where_possible();
+        self.oblig().flush_late_traits();
+        self.oblig().select_where_possible();
         for (x, y) in std::mem::take(&mut self.pointer_casts) {
             if self.infer.var_kind(self.infer.shallow(x)) == Some(VarKind::General) {
                 let p = self.probe();
@@ -1881,7 +1881,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         self.settle_numbers();
         self.settle_by_only_impl();
         self.infer.fallback();
-        self.process_pending();
+        self.oblig().select_where_possible();
         // With another error in the body, what the fallback leaves unmet
         // is not reported.
         // `[e; _]` whose length came to be more than 1 copies `e`.
@@ -1891,7 +1891,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 && v > 1
                 && let Some(copy) = self.lang("copy")
             {
-                self.require(n, elem, copy, Vec::new());
+                self.oblig().require(n, elem, copy, Vec::new());
             }
         }
         self.check_bounds(&if self.located.is_empty() { Default::default() } else { fallen });
@@ -2250,13 +2250,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
             let ip = self.tcx.all_params(imp);
             if ip.len() <= all2.len() {
                 for (ty, tr, args) in super::obligations::bounds_at(self.tcx, imp, &ip, &all2[..ip.len()]) {
-                    self.require(n, ty, tr, args);
+                    self.oblig().require(n, ty, tr, args);
                 }
             }
             let ap = self.tcx.all_params(a);
             if ap.len() == all2.len() {
                 for (ty, tr, args) in super::obligations::bounds_at(self.tcx, a, &ap, &all2) {
-                    self.require(n, ty, tr, args);
+                    self.oblig().require(n, ty, tr, args);
                 }
             }
         }
@@ -2651,7 +2651,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 !self.tcx.has_infer(w) && self.projection_holds(w)
             }
         {
-            self.process_pending();
+            self.oblig().select_where_possible();
         }
         // A reference to a type waiting on a projection (a method's `&mut
         // Self::Target`) may be known by now, and must be before it is
@@ -2662,7 +2662,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             && self.infer.var_kind(self.infer.shallow(x)).is_some()
             && self.may_be_unsized(y)
         {
-            self.process_pending();
+            self.oblig().select_where_possible();
         }
         // A `&&T` for a `&?Q` with a bound waiting on `Q`: the one impl of
         // it may say `Q` is `T` (`set.contains(&x)` where `x: &T`), and the
@@ -2672,7 +2672,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             && (matches!(self.tcx.kind(self.infer.shallow(x)), TyKind::Ref(..)) || self.infer.var_kind(self.infer.shallow(x)) == Some(VarKind::General))
             && self.infer.var_kind(self.infer.shallow(y)) == Some(VarKind::General)
         {
-            self.process_pending();
+            self.oblig().select_where_possible();
         }
         // So may a box's (`Box::new(v.into_iter())` as a `Box<dyn Iterator>`).
         if !self.pending.is_empty()
@@ -2683,7 +2683,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             && self.infer.var_kind(self.infer.shallow(self.tcx.tys(x)[0])).is_some()
             && self.may_be_unsized(self.tcx.tys(y)[0])
         {
-            self.process_pending();
+            self.oblig().select_where_possible();
         }
         // An unknown made a pointer (`ptr::read(x)`, `x` waiting on a
         // projection) may be a reference once it is known.
@@ -2691,7 +2691,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             && self.infer.var_kind(self.infer.shallow(got)) == Some(VarKind::General)
             && matches!(self.tcx.kind(self.infer.shallow(want)), TyKind::Ptr(..))
         {
-            self.process_pending();
+            self.oblig().select_where_possible();
         }
         let g = self.infer.shallow(got);
         let w = self.infer.shallow(want);
@@ -3391,7 +3391,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 if let Some(at) = self.require_opaque_at {
                     for tr in &def.bounds {
                         let tr = super::traits::subst_trait_ref(tcx, tr, &params, &args);
-                        self.require(at, v, tr.def, tcx.tys(tr.args).to_vec());
+                        self.oblig().require(at, v, tr.def, tcx.tys(tr.args).to_vec());
                     }
                     if !def.maybe_sized {
                         self.sized_written.push((at, v));
@@ -3645,7 +3645,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 && let Some(&(_, n)) = given.iter().find(|g| g.0 == *t)
             {
                 let s = |t: Ty| subst(tcx, t, &params, args);
-                self.require(n, s(*t), tr.def, tcx.tys(tr.args).into_iter().map(s).collect());
+                self.oblig().require(n, s(*t), tr.def, tcx.tys(tr.args).into_iter().map(s).collect());
                 said = true;
             }
         }
@@ -3807,7 +3807,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     // defines it, unless two impls compete (type annotations needed).
                     if args[1..].iter().any(|&x| matches!(tcx.kind(self.infer.shallow(x)), TyKind::Opaque(..))) {
                         if !self.env.crates[self.k as usize].next_solver {
-                            self.require(n, self_ty, trait_ref.def, args[1..].to_vec());
+                            self.oblig().require(n, self_ty, trait_ref.def, args[1..].to_vec());
                         } else if self.index.trait_impls.get(&trait_ref.def).is_some_and(|e| e.all.len() > 1) {
                             self.err(n, ErrorKind::TypeLeftUnknown);
                         }
@@ -4620,7 +4620,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     && ast.kind(kids[0]) != Kind::ConstBlock
                     && let Some(copy) = self.lang("copy")
                 {
-                    self.require(kids[0], elem, copy, Vec::new());
+                    self.oblig().require(kids[0], elem, copy, Vec::new());
                 }
                 // `[e; n]` copies `e` (unless it is a constant, or `n` is 0
                 // or 1): `T: Copy` may settle unknowns in it.
@@ -4629,7 +4629,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     && tcx.has_infer(self.infer.resolve(elem))
                     && let Some(copy) = self.lang("copy")
                 {
-                    self.late_traits.push((elem, copy, tcx.list(vec![])));
+                    self.oblig().register_late(elem, copy, tcx.list(vec![]));
                 }
                 self.mk(TyKind::Array(elem, c))
             }
@@ -4697,7 +4697,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         && ast.kind(parts[0]) == Kind::PathExpr
                     {
                         if !self.pending.is_empty() {
-                            self.process_pending();
+                            self.oblig().select_where_possible();
                         }
                         let lt = self.expr(parts[0], None);
                         // (Not a closure's parameter: what it is comes from where the closure goes.)
@@ -4936,7 +4936,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 // An unknown receiver may be settled by what is pending (`T:
                 // Tr` with one impl for `Option<_>`).
                 if self.infer.var_kind(self.infer.shallow(recv)) == Some(VarKind::General) {
-                    self.process_pending();
+                    self.oblig().select_where_possible();
                 } else if (!self.pending.is_empty() || !self.pending_traits.is_empty()) && {
                     let r = self.infer.resolve(recv);
                     tcx.has_infer(r)
@@ -4944,7 +4944,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     // `RepInterp<?T>` with `?T` the item of an iterator whose
                     // type is known: probing it with `?T` open takes the
                     // by-value candidate whose bounds `?T` would fail.
-                    self.process_pending();
+                    self.oblig().select_where_possible();
                 }
                 let r = self.infer.shallow(recv);
                 // Nothing is said of a method of what is already wrong.
@@ -5646,7 +5646,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let a = self.expr(kids[0], None);
         let shift = matches!(op.as_str(), "<<" | ">>" | "<<=" | ">>=");
         if !self.pending.is_empty() && self.tcx.has_infer(self.infer.resolve(a)) {
-            self.process_pending();
+            self.oblig().select_where_possible();
         }
         // A comparison with a type that several impls compare says nothing
         // of its right side.
@@ -5683,7 +5683,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
             // Types waiting on projections (a `for` pattern's items) may be known by now.
             let (sa, sb) = if !self.pending.is_empty() && (tcx.has_infer(self.infer.resolve(sa)) || tcx.has_infer(self.infer.resolve(sb))) {
-                self.process_pending();
+                self.oblig().select_where_possible();
                 (self.infer.resolve(sa), self.infer.resolve(sb))
             } else {
                 (sa, sb)
@@ -5792,7 +5792,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // Types waiting on projections (a closure's parameter) may be
         // known by now.
         if !self.pending.is_empty() && (self.tcx.has_infer(self.infer.resolve(a)) || self.tcx.has_infer(self.infer.resolve(b))) {
-            self.process_pending();
+            self.oblig().select_where_possible();
         }
         let base = op.trim_end_matches('=');
         let lang = match base {
@@ -6067,7 +6067,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // What the arguments say settles the bounds waiting on them, as rustc does before the result is coerced to what is expected
         // (`Vec::from([foo])`: `Vec<fn() {foo}>`, not what the `let` says).
         if !self.pending_traits.is_empty() && self.ast.kind(n) == Kind::Call && hints.is_some() {
-            self.process_pending();
+            self.oblig().select_where_possible();
         }
         self.pass_constructors(n, args, inputs);
         // As rustc reports them: with the wrong number of arguments, only
@@ -6132,7 +6132,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             // What the bounds on earlier arguments settle (`T: Convert<?U>` with one impl)
             // is known to the later ones.
             if nth > 0 && !self.pending_traits.is_empty() && inputs.get(i).is_some_and(|&w| self.tcx.has_infer(self.infer.resolve(w))) {
-                self.process_pending();
+                self.oblig().select_where_possible();
             }
             match inputs.get(i) {
                 Some(&want) => {
@@ -6387,7 +6387,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 };
                 for sup in def.supertraits.iter().cloned().chain(from_where).filter(|_| has_trait) {
                     let targs: Vec<Ty> = tcx.tys(sup.args).into_iter().map(|x| subst(tcx, x, &tparams[..n], &args[..n])).collect();
-                    self.require(path, args[0], sup.def, targs);
+                    self.oblig().require(path, args[0], sup.def, targs);
                 }
             }
         }
@@ -6406,7 +6406,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 && tcx.all_params(trd).len() == 1
                 && !tcx.has_error(st)
             {
-                self.require(item, st, trd, Vec::new());
+                self.oblig().require(item, st, trd, Vec::new());
             }
         }
         let Some((inputs, _)) = self.callable_sig(d, l) else { return };
@@ -6513,7 +6513,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             if mapped == out {
                 continue;
             }
-            self.require(item, mapped, from, vec![me]);
+            self.oblig().require(item, mapped, from, vec![me]);
         }
     }
 
@@ -7182,7 +7182,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             return self.tcx.error();
         }
         let Some(tr) = self.lang("into_async_iter_into_iter").and_then(|m| self.trait_of(m)) else { return self.err(src, ErrorKind::NotIntoIterator) };
-        self.require(src, s, tr, Vec::new());
+        self.oblig().require(src, s, tr, Vec::new());
         self.implicit.remove(&n);
         self.implicit_call(n, tr, "into_async_iter", vec![s]);
         match self.trait_item(tr, "Item", Ns::Type) {
@@ -7196,7 +7196,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // (What is iterated may wait on a projection: `a.zip(b)` of a
         // generic `b` is `Zip<A, B::IntoIter>`.)
         if !self.pending.is_empty() && tcx.has_infer(self.infer.resolve(t)) {
-            self.process_pending();
+            self.oblig().select_where_possible();
         }
         let s = self.norm(t);
         // What is already wrong is iterated to no known item.
@@ -7204,7 +7204,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             return tcx.error();
         }
         if let Some(tr) = self.lang("into_iter").and_then(|m| self.trait_of(m)) {
-            self.require(n, s, tr, Vec::new());
+            self.oblig().require(n, s, tr, Vec::new());
         }
         if let Some(item) = self.iterated_item(s) {
             return item;
@@ -7291,7 +7291,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         if !self.pending.is_empty()
             && expected_inputs.as_ref().is_some_and(|v| v.iter().any(|&t| self.infer.var_kind(self.infer.shallow(t)).is_some()))
         {
-            self.process_pending();
+            self.oblig().select_where_possible();
         }
         let params = kids.iter().copied().find(|&c| ast.kind(c) == Kind::ClosureParams).map(|p| self.kids(p)).unwrap_or_default();
         // The next solver does not take a closure's signature from a blanket impl's `Fn(&T)`
@@ -7892,10 +7892,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         self.record_trait_method(p, tr, "deref", s, &[]);
                         // A pattern sees through only what is `DerefPure`, and `DerefMut` where it binds by `&mut`.
                         if let Some(pure) = self.lang("deref_pure") {
-                            self.require(p, s, pure, Vec::new());
+                            self.oblig().require(p, s, pure, Vec::new());
                         }
                         if by_ref && bm == Mutbl::Mut && let Some(dm) = self.lang("deref_mut") {
-                            self.require(p, s, dm, Vec::new());
+                            self.oblig().require(p, s, dm, Vec::new());
                         }
                     }
                     self.pat_smart.push(p);

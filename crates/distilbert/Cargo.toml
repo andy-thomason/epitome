@@ -1,0 +1,9 @@
+[package]
+name = "distilbert"
+version = "0.1.0"
+edition = "2024"
+description = "DistilBERT inference on the CPU, in plain Rust (std only), to be built by rustc and by epitome-rustc"
+
+[[bin]]
+name = "distilbert"
+path = "src/main.rs"

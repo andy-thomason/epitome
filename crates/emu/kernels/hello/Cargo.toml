@@ -1,0 +1,16 @@
+# A kernel for the MI355X (gfx950), written in Rust and compiled with nightly
+# rustc's AMDGPU backend: `./build.sh` writes `hello.s`. Not a member of the
+# Epitome workspace.
+[package]
+name = "hello"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["rlib"]
+
+[profile.release]
+panic = "abort"
+opt-level = 3
+
+[workspace]

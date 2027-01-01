@@ -783,6 +783,40 @@ llvm-mc writes but does not take; `ds_swizzle_b32`'s offset, which
 llvm-mc writes as a pattern (`offset:swizzle(BITMASK_PERM,"ppppp")`), but
 for 0; wave64; and instruction selection.
 
+## AMD gfx950 (CDNA4)
+
+`crates/codegen/targets/gfx950` describes AMD's CDNA4 GPUs (gfx950, the Instinct
+MI350X and MI355X) in wave64, for assembly, disassembly and emulation. It is
+built as gfx1151's is, from AMD's machine-readable specification of CDNA4
+(`amdgpu_isa_cdna4.xml`) and the syntax of llvm-mc 20, in steps, each of which
+can be run again:
+
+- `gen_gfx950.py` writes the entries, as `gen_gfx1151.py` does (with
+  `GFX_ADD=1` it adds only those of instructions the files lack, and leaves
+  the rest as they are);
+- `hand_gfx950.py` adds the few it cannot learn from llvm-mc, and
+  `mfma_gfx950.py` the matrix instructions;
+- `sem_gfx950.py` writes what instructions do, translated from the pseudocode
+  in AMD's CDNA4 reference (`pseudocode_gfx950.py` extracts it): a pure
+  function `@NAME.sem`, which an entry names in `"sem"`, with where its
+  operands come from and its results go in `"in"` and `"out"`. 650 of the
+  3,408 entries have one.
+
+A vector instruction reads one scalar value here (the constant bus), where
+RDNA's reads two: a guard for each two of its sources says so. A register read
+twice is one value, but `s2` and `s[2:3]` are two. `tests/gfx950.rs` assembles
+every entry's sample lines and compares them with llvm-mc 20's bytes.
+
+`epitome-emu` generates an emulator from those
+([its design](../../crates/emu/DESIGN.md)). Like the other GPUs it is a partial
+machine, and every entry is `"asmonly"`.
+
+Not yet: instruction selection, which needs register classes for the scalar
+and vector registers, a calling convention, and the `EXEC` mask where lanes
+diverge; the `.sem` bodies are what its patterns would come from. What the
+description does not take that AMD's tools do is listed in the emulator's
+design, under "Gaps in the gfx950 description".
+
 ## Pointers of 32 bits
 
 A description says its machine's pointer size with a data layout of its

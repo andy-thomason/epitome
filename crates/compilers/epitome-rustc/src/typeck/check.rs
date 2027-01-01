@@ -2512,7 +2512,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
 
     pub(super) fn coerce(&mut self, n: NodeId, got: Ty, want: Ty) -> bool {
         // What is wanted may be a projection (`Self::Item` of a known type): worked out, so that an array of a length not yet known meets it.
-        let want = if matches!(self.tcx.kind(want), TyKind::Projection(..)) && self.tcx.has_infer(self.infer.resolve(got)) { self.norm(want) } else { want };
+                let want = if matches!(self.tcx.kind(want), TyKind::Projection(..)) && self.tcx.has_infer(self.infer.resolve(got)) { self.norm(want) } else { want };
         // A result that is a projection not yet worked out (`a.bar()` of
         // `Self::T`) is known by now: before it is taken for what is wanted.
         if !self.pending.is_empty()
@@ -2748,7 +2748,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
             return false;
         }
         let at = self.value_node(n);
-        let why = if self.fails_dyn_bound(g, w) { ErrorKind::TraitNotImplemented } else { ErrorKind::MismatchedTypes };
+        // A projection of a type that was not known when it was wanted (`<?T as Tr>::Out`): the bound it comes from is what fails.
+        let was_open = !tcx.has_infer(g)
+            && matches!(tcx.kind(w), TyKind::Projection(_, l) if tcx.tys(l).first().is_some_and(|&x| !matches!(tcx.kind(self.infer.resolve(x)), TyKind::Param(_) | TyKind::Projection(..) | TyKind::Opaque(..) | TyKind::Infer(_))));
+        let why = if was_open || self.fails_dyn_bound(g, w) { ErrorKind::TraitNotImplemented } else { ErrorKind::MismatchedTypes };
         self.err(at, why);
         false
     }

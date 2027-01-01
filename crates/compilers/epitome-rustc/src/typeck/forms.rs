@@ -740,9 +740,17 @@ impl<'s> Walk<'_, 's> {
     fn pattern_fields(&mut self, n: NodeId) {
         let ast = self.ast;
         let Some(t) = self.res.types[self.k as usize][self.f as usize][n.0 as usize] else { return };
-        let TyKind::Adt(d, _) = self.tcx.kind(t) else { return };
-        let Some(adt) = self.tcx.adts.get(&d) else { return };
         let kids = ast.children(n);
+        let d = match self.tcx.kind(t) {
+            TyKind::Adt(d, _) => d,
+            // (What was matched is in error: the pattern still names its struct.)
+            _ if self.tcx.has_error(t) => match kids.first().and_then(|&p| self.r.res_of(self.k as usize, self.f as usize, p)) {
+                Some(&Res::Def(s)) if self.r.defs[s.0 as usize].kind == DefKind::Struct => s,
+                _ => return,
+            },
+            _ => return,
+        };
+        let Some(adt) = self.tcx.adts.get(&d) else { return };
         if kids.iter().any(|&c| ast.kind(c) == Kind::RestPat) || adt.kind == AdtKind::Union {
             return;
         }
@@ -920,6 +928,27 @@ impl<'s> Walk<'_, 's> {
                     used.extend(ast.tokens_of(c).iter().map(|t| t.0));
                 } else {
                     stack.extend_from_slice(ast.children(c));
+                }
+            }
+        }
+        // `where P: Trait<Assoc = T>` with `P` used: likewise.
+        if let Some(w) = ast.child(n, Kind::WhereClause) {
+            for &pr in ast.children(w) {
+                if ast.kind(pr) != Kind::WherePredicate {
+                    continue;
+                }
+                let kids = ast.children(pr);
+                let Some(&first) = kids.first() else { continue };
+                if !ast.tokens_of(first).iter().any(|t| used.contains(t.0)) {
+                    continue;
+                }
+                let mut stack = kids[1..].to_vec();
+                while let Some(c) = stack.pop() {
+                    if ast.kind(c) == Kind::AssocConstraint {
+                        used.extend(ast.tokens_of(c).iter().map(|t| t.0));
+                    } else {
+                        stack.extend_from_slice(ast.children(c));
+                    }
                 }
             }
         }
@@ -1184,6 +1213,23 @@ impl<'s> Walk<'_, 's> {
                     if !ty {
                         self.report(n, if val { ErrorKind::NotAType } else { ErrorKind::UnresolvedPath });
                     }
+                }
+            }
+        }
+        // `#[bench]` takes one `&mut Bencher`; an intrinsic of a known
+        // result is declared with it.
+        if ast.is_original(n) && toks.len() == 4 && toks[0] == "#" && self.parent(1) == Some(Kind::Fn) {
+            let f = self.above[self.above.len() - 1];
+            if toks[2] == "bench" && self.session.cfg_of(self.k as usize).is_some_and(|c| c.is_set("test")) {
+                let params = ast.child(f, Kind::Params).map(|p| ast.children(p).to_vec()).unwrap_or_default();
+                let ok = params.len() == 1 && ast.tokens_of(params[0]).iter().any(|t| t.0 == "Bencher");
+                if !ok {
+                    self.report(f, ErrorKind::MismatchedTypes);
+                }
+            } else if toks[2] == "rustc_intrinsic" && ast.child(f, Kind::Block).is_none() && ast.child(f, Kind::RetType).is_none() {
+                let name = ast.child(f, Kind::Name).map(|x| ast.text(x)).unwrap_or_default();
+                if matches!(name.as_str(), "size_of" | "min_align_of" | "align_of" | "needs_drop" | "type_name" | "type_id") {
+                    self.report(f, ErrorKind::MismatchedTypes);
                 }
             }
         }

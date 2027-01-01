@@ -40,6 +40,7 @@ pub(super) fn resolve_paths<'s>(session: &Session, r: &mut Resolver<'s>, crates:
             ast: &f.ast,
             module: rr.file_modules[k][i],
             ribs: Vec::new(),
+            member: false,
             out: vec![None; f.ast.nodes.len()],
             fallback: false,
             lenient: false,
@@ -73,6 +74,8 @@ struct Walker<'w, 's> {
     ast: &'w Ast<'s>,
     module: ModId,
     ribs: Vec<Rib<'s>>,
+    /// Walking a `reuse` that is a member of an impl or trait.
+    member: bool,
     /// What each path (or identifier pattern naming a constant) resolved
     /// to, by node; `None` for a path that did not resolve.
     out: Vec<Option<Res>>,
@@ -493,8 +496,15 @@ impl<'w, 's> Walker<'w, 's> {
     /// types.
     fn delegation(&mut self, n: NodeId) {
         let kids = self.ast.children(n).to_vec();
+        let member = std::mem::take(&mut self.member);
+        let outer_ribs = if member { 0 } else { self.ribs.len() };
+        let base = self.ribs.len();
         self.push();
         self.generics(n);
+        // `reuse impl`: the `self` of the block is the one of the `impl`
+        // keyword's hygiene (one written by a macro's caller is not it).
+        let impl_kw = kids.iter().copied().find(|&c| self.ast.kind(c) == Kind::Keyword && self.ast.token(c).0 == "impl");
+        let self_ctx = impl_kw.map_or(ANY_CTX, |k| self.r.ctx_of(self.ast.token(k).0));
         let listed = kids.iter().any(|&c| matches!(self.ast.kind(c), Kind::UseGroup | Kind::UseGlob));
         let mut prefix = None;
         for &c in &kids {
@@ -526,11 +536,19 @@ impl<'w, 's> Walker<'w, 's> {
                         self.out[p.0 as usize] = found.or_else(|| prefix.and_then(|q| self.out[q.0 as usize].clone()));
                     }
                 }
+                // The block is the body of an item: the locals and the generics
+                // around are not its own (`Self` of an enclosing impl is).
                 Kind::Block => {
+                    let outer_self = self.ribs[..outer_ribs.min(base)].iter().rev().find_map(|r| r.types.iter().rev().find(|t| t.0 == "Self").cloned());
+                    let hidden: Vec<Rib<'s>> = self.ribs.drain(..outer_ribs).collect();
                     self.push();
-                    self.rib().values.push(("self", ANY_CTX, Res::Local(n)));
+                    if let Some(s) = outer_self {
+                        self.rib().types.push(s);
+                    }
+                    self.rib().values.push(("self", self_ctx, Res::Local(n)));
                     self.walk(c);
                     self.pop();
+                    self.ribs.splice(0..0, hidden);
                 }
                 Kind::Attribute | Kind::DocComment | Kind::Visibility | Kind::Keyword | Kind::Generics | Kind::Rename => {}
                 _ => self.walk(c),
@@ -636,6 +654,11 @@ impl<'w, 's> Walker<'w, 's> {
                     self.pop();
                 }
                 k if is_item(k) => self.item(c),
+                Kind::Delegation if matches!(kind, Kind::Impl | Kind::Trait) => {
+                    self.member = true;
+                    self.walk(c);
+                    self.member = false;
+                }
                 _ => self.walk(c),
             }
         }

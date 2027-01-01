@@ -477,6 +477,8 @@ pub(super) struct FnCtxt<'a, 's> {
     yeet_expr: bool,
     /// The `impl Trait`s written in bindings that must be sized.
     sized_written: Vec<(NodeId, Ty)>,
+    /// The hidden types of a function's `impl Trait` return: judged only where they are plainly unsized.
+    sized_returned: Vec<(NodeId, Ty)>,
     /// While an `impl Trait` written in a binding is made a variable: where its bounds are required.
     require_opaque_at: Option<NodeId>,
     impl_trait_in_bindings: bool,
@@ -657,6 +659,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             deref_patterns: features.deref_patterns,
             yeet_expr: features.yeet_expr,
             sized_written: Vec::new(),
+            sized_returned: Vec::new(),
             require_opaque_at: None,
             impl_trait_in_bindings: features.impl_trait_in_bindings,
             pin_peeled: None,
@@ -1512,7 +1515,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
             let t = self.infer.resolve(t);
             // (`[str; _]`: the element is no matter what the length is.)
             if (self.tcx.has_infer(t) || self.tcx.has_error(t)) && matches!(self.tcx.kind(t), TyKind::Array(x, _) if !self.tcx.has_infer(x) && !self.tcx.has_error(x)) && super::wf::violations(self.tcx, &self.env, self.owner, t) > 0 {
-                self.err(n, ErrorKind::TraitNotImplemented);
+                // (Said beside the `_`: that hole does not hide the element's size.)
+                self.err(n, ErrorKind::TraitAlsoNotImplemented(1));
                 continue;
             }
             if self.tcx.has_infer(t) || self.tcx.has_error(t) {
@@ -1522,7 +1526,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
             if super::wf::violations(self.tcx, &self.env, self.owner, t) > 0
                 && (self.arg_written.contains(&n) || !super::wf::is_unsized(self.tcx, &self.env, self.owner, t, 0))
             {
-                self.err(n, ErrorKind::TraitNotImplemented);
+                // (An array's element is said beside a `_` of its length too.)
+                let hole = matches!(self.tcx.kind(t), TyKind::Array(..)) && self.ast.children(n).iter().any(|&c| self.ast.kind(c) == Kind::Underscore);
+                self.err(n, if hole { ErrorKind::TraitAlsoNotImplemented(1) } else { ErrorKind::TraitNotImplemented });
             }
             let mut asked = Vec::new();
             super::wf::projections(self.tcx, &self.env, t, &mut asked);
@@ -1610,6 +1616,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
     }
 
     fn check_sized_locals(&mut self) {
+        for (at, v) in std::mem::take(&mut self.sized_returned) {
+            let t = self.infer.resolve(v);
+            if matches!(self.tcx.kind(t), TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(_)) {
+                self.err(at, ErrorKind::TraitNotImplemented);
+            }
+        }
         for (at, v) in std::mem::take(&mut self.sized_written) {
             let t = self.infer.resolve(v);
             if !self.tcx.has_infer(t) && super::wf::is_unsized(self.tcx, &self.env, self.owner, t, 0) {
@@ -2632,9 +2644,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         && self.unify_alias(output, s.output);
                     if ok {
                         // An intrinsic has no address to point at.
-                        let def = &self.r.defs[d.0 as usize];
-                        let dast = &self.env.crates[def.krate as usize].files[def.file as usize].ast;
-                        if dast.children(def.node).iter().any(|&c| dast.kind(c) == Kind::Attribute && dast.text(c).trim_start_matches("#[").trim_end_matches(']').trim() == "rustc_intrinsic") {
+                        if self.is_intrinsic(d) {
                             self.err(n, ErrorKind::MismatchedTypes);
                             return true;
                         }
@@ -2830,6 +2840,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
 
     /// Records adjustments of the expression `n`, after any it has, and
     /// the type they give it.
+    /// A function declared `#[rustc_intrinsic]`: it has no address.
+    fn is_intrinsic(&self, d: DefId) -> bool {
+        let def = &self.r.defs[d.0 as usize];
+        let dast = &self.env.crates[def.krate as usize].files[def.file as usize].ast;
+        dast.children(def.node).iter().any(|&c| dast.kind(c) == Kind::Attribute && dast.text(c).trim_start_matches("#[").trim_end_matches(']').trim() == "rustc_intrinsic")
+    }
+
     fn adjust(&mut self, n: NodeId, adj: Vec<Adjust>, to: Ty) {
         if !adj.is_empty() {
             self.adjustments.entry(n).or_default().extend(adj);
@@ -3149,6 +3166,16 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     }
                 }
                 if defining && !again {
+                    // The hidden type of a function's `impl Trait` return is `Sized` (said at the written type).
+                    if !def.maybe_sized && self.require_opaque_at.is_none() {
+                        let node = self.r.defs[self.owner.0 as usize].node;
+                        if self.ast.kind(node) == Kind::Fn
+                            && let Some(rt) = self.ast.child(node, Kind::RetType)
+                            && let Some(&at) = self.ast.children(rt).iter().find(|&&c| self.ast.kind(c) == Kind::ImplTraitType)
+                        {
+                            self.sized_returned.push((at, v));
+                        }
+                    }
                     self.hidden.push((o, v));
                     self.defined.insert(o, (v, t));
                 } else if defining {
@@ -3236,8 +3263,19 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 bad_count = true;
             }
         }
+        // `S::<T>(..)` of `struct S<T, A = Heap>`: those not written take their defaults.
+        let written_types = last.iter().filter(|&&a| ast.kind(a) != Kind::Lifetime).count();
+        let fill_from = if written_types != 0 && self.r.defs[d.0 as usize].kind == DefKind::Struct && !bad_count { Some(own_start + written_types) } else { None };
         put(self, if variant { 0 } else { own_start }, last);
         put(self, if in_trait { 1 } else { 0 }, parent);
+        if let Some(from) = fill_from {
+            let defaults = tcx.generics[d.0 as usize].defaults.clone();
+            for i in from..args.len() {
+                if let Some(Some(t)) = defaults.get(i - own_start) {
+                    args[i] = subst(tcx, *t, &all, &args);
+                }
+            }
+        }
         self.const_param_types(&all, &args, &marks);
         // (What is written wrongly is of no type.)
         if bad_count {
@@ -4407,6 +4445,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
                 // `&[T; N] as &[U]`, `Box<[T; N]> as Box<[U]>`: `T` is `U`.
                 let s = self.norm(src);
+                // An intrinsic has no address to cast to a pointer.
+                if let (TyKind::FnDef(d, _), TyKind::FnPtr(_)) = (tcx.kind(s), tcx.kind(self.infer.shallow(target)))
+                    && self.is_intrinsic(d)
+                {
+                    self.err(n, ErrorKind::InvalidCast);
+                    return tcx.error();
+                }
                 if let (TyKind::Closure(cid, ..), TyKind::FnPtr(_)) = (tcx.kind(s), tcx.kind(self.infer.shallow(target))) {
                     self.cast_closures.push((n, cid));
                 }
@@ -4509,7 +4554,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     self.err(n, ErrorKind::NonPrimitiveCast);
                 }
                 // (A `fn` pointer's parameters are values: they have a size.)
-                if let TyKind::FnPtr(sig) = tcx.kind(self.infer.shallow(target)) {
+                if let TyKind::FnPtr(sig) = tcx.kind(self.infer.shallow(target)) 
+                    // (A function may take them where the crate allows; a constructor may not.)
+                    && !(super::wf::unsized_locals_allowed(&self.env, self.k) && matches!(tcx.kind(src_norm), TyKind::FnDef(d, _) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Fn | DefKind::AssocFn)))
+                {
                     let inputs = tcx.tys(tcx.sig_of(sig).inputs);
                     if inputs.into_iter().any(|t| {
                         let t = self.infer.resolve(t);
@@ -5163,7 +5211,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 if !self.assignable(kids[0]) {
                     self.expr(kids[2], None);
                     // (What is wrong in the left side is said, not also that.)
+                    // (The assignment is `()` all the same: a `bool` wanted of it is still a mismatch.)
                     if tcx.has_error(self.infer.resolve(a)) {
+                        // (A destructuring assignment where a `bool` is wanted is still `()`: `if Err(e) = r`.)
+                        if self.ast.kind(kids[0]) == Kind::Call && expect.is_some_and(|e| tcx.kind(self.infer.shallow(e)) == TyKind::Bool) {
+                            return self.unit();
+                        }
                         return tcx.error();
                     }
                     // (Where a `bool` is wanted, that is what is said: the assignment is `()`.)
@@ -5591,7 +5644,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     while self.ast.kind(c) == Kind::Paren {
                         c = *self.ast.children(c).last().unwrap();
                     }
-                    self.types.get(&c).is_some_and(|&t| matches!(self.tcx.kind(self.infer.shallow(t)), TyKind::Closure(..) | TyKind::Param(_) | TyKind::Opaque(..) | TyKind::Dyn(_)))
+                    self.types.get(&c).is_some_and(|&t| matches!(self.tcx.kind(self.infer.shallow(t)), TyKind::Closure(..) | TyKind::Param(_) | TyKind::Opaque(..) | TyKind::Dyn(_) | TyKind::Adt(..)))
                 });
             self.err(n, if local || self.splatted { ErrorKind::ClosureArgCount } else { ErrorKind::WrongArgCount });
         }
@@ -5762,6 +5815,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// call on it, with the receiver adjusted, where the path names a
     /// method unqualified).
     fn delegation(&mut self, owner: DefId, item: NodeId) {
+        let mark = self.located.len();
         let tcx = self.tcx;
         let ast = self.ast;
         let deleg = if ast.kind(item) == Kind::Delegation {
@@ -5833,9 +5887,22 @@ impl<'a, 's> FnCtxt<'a, 's> {
         if self_ty.is_some() || block.is_some() {
             self.types.insert(deleg, self_ty.unwrap_or_else(|| tcx.error()));
         }
+        // (A block that names what is not found: the call is not judged.)
+        if let Some(b) = block
+            && self.names_lost(b)
+        {
+            self.delegated_block(b, None, mark);
+            return;
+        }
         // (A path that did not resolve is said so by the resolver, or by
         // the check of a type's associated function.)
         if !matches!(self.res(path), Some(Res::Def(_))) && ast.child(path, Kind::QSelf).is_none() {
+            // (The block is still the body of the function, of `fn()`.)
+            if let Some(b) = block {
+                // (Of a target not found, the block's `self` is not known.)
+                self.types.insert(deleg, tcx.error());
+                self.delegated_block(b, None, mark);
+            }
             return;
         }
         let callee = self.path_value(item, path);
@@ -5912,11 +5979,15 @@ impl<'a, 's> FnCtxt<'a, 's> {
         }
         let (Some(b), Some(&first)) = (block, inputs.first()) else { return };
         let want = self.norm(first);
-        let got = self.expr(b, Some(want));
         let def = &self.r.defs[d.0 as usize];
         let target = self.env.ast(def.krate, def.file);
         let method = def.kind == DefKind::AssocFn
             && target.child(def.node, Kind::Params).is_some_and(|p| target.child(p, Kind::SelfParam).is_some());
+        // (Of a target without a `self`, the block's `self` is the first parameter, as it is.)
+        if !method {
+            self.types.insert(deleg, want);
+        }
+        let Some(got) = self.delegated_block(b, Some(want), mark) else { return };
         let g = self.infer.shallow(got);
         if method
             && qself.is_none()
@@ -5927,6 +5998,37 @@ impl<'a, 's> FnCtxt<'a, 's> {
             return;
         }
         self.coerce(b, got, want);
+    }
+
+    /// The block of a `reuse`, checked; `None` where it names what was not
+    /// found (an outer item's generic or local), which is an error type: what
+    /// it is said to be mismatched with, or to lack, is not said.
+    fn delegated_block(&mut self, b: NodeId, want: Option<Ty>, mark: usize) -> Option<Ty> {
+        let got = self.expr(b, want);
+        let lost = self.names_lost(b);
+        if lost {
+            for (n, why) in self.located.drain(mark..).collect::<Vec<_>>() {
+                self.reported.remove(&n);
+                if let Some(c) = self.errors.get_mut(&why) {
+                    *c = c.saturating_sub(1);
+                }
+            }
+            return None;
+        }
+        Some(got)
+    }
+
+    /// Whether a path in `b` did not resolve (the resolver has said so).
+    fn names_lost(&self, b: NodeId) -> bool {
+        let ast = self.ast;
+        let mut stack = vec![b];
+        while let Some(n) = stack.pop() {
+            if ast.kind(n) == Kind::PathExpr && ast.child(n, Kind::Path).is_some_and(|p| self.res(p).is_none()) {
+                return true;
+            }
+            stack.extend_from_slice(ast.children(n));
+        }
+        false
     }
 
     fn call(&mut self, n: NodeId, kids: &[NodeId], expect: Option<Ty>) -> Ty {
@@ -6252,6 +6354,19 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
                 if indexed {
                     return self.err(n, ErrorKind::TraitNotImplemented);
+                }
+            }
+        }
+        // An `Index` impl for the type, whose where clauses do not hold of what was given:
+        // those bounds are what is not met, and the index is not the type wanted.
+        if let Some(tr) = self.lang("index") {
+            for k in 0..steps.len() {
+                let t = self.infer.resolve(steps[k].0);
+                let TyKind::Adt(d, _) = tcx.kind(t) else { continue };
+                let has_impl = tcx.impls.iter().any(|x| x.trait_ref.as_ref().is_some_and(|r| r.def == tr) && matches!(tcx.kind(x.self_ty), TyKind::Adt(e, _) if e == d));
+                if has_impl {
+                    self.err(n, ErrorKind::TraitNotImplemented);
+                    return self.err(idx_node, ErrorKind::MismatchedTypes);
                 }
             }
         }
@@ -6629,6 +6744,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 None => expected_inputs.as_ref().and_then(|v| v.get(i).copied()).unwrap_or_else(|| self.infer.fresh()),
             };
             self.pat(pk[0], t, Mutbl::Not, false);
+            // A closure's argument has a size (`unsized_fn_params` is for functions).
+            self.sized_written.push((pk[0], t));
             inputs.push(t);
         }
         // `async |x| body`: a call gives a future of the body's value.
@@ -6785,7 +6902,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
             "type_ascribe" if kids.len() == 3 => {
                 let t = self.written_ty(kids[2]);
                 let e = self.expr(kids[1], Some(t));
-                self.infer.unify(e, t);
+                // (An ascription is a subtyping, not a coercion.)
+                if !self.infer.unify(e, t) && !tcx_err(self, e) && !tcx_err(self, t) {
+                    self.err(kids[1], ErrorKind::MismatchedTypes);
+                }
                 t
             }
             "wrap_binder" | "unwrap_binder" if kids.len() >= 2 => {
@@ -7817,4 +7937,8 @@ fn has_dyn(tcx: &TyCtxt, t: Ty) -> bool {
         TyKind::Adt(_, l) => tcx.tys(l).into_iter().any(|x| has_dyn(tcx, x)),
         _ => false,
     }
+}
+
+fn tcx_err(c: &FnCtxt<'_, '_>, t: Ty) -> bool {
+    c.tcx.has_error(c.infer.resolve(t))
 }

@@ -2906,7 +2906,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             return Some(sig);
         }
         // What a bound says can be called, with other arguments: the count is what is wrong.
-        if matches!(tcx.kind(self.infer.shallow(t)), TyKind::Param(_) | TyKind::Opaque(..) | TyKind::Dyn(_)) {
+        if matches!(tcx.kind(self.infer.shallow(t)), TyKind::Param(_) | TyKind::Opaque(..) | TyKind::Dyn(_) | TyKind::Adt(..)) {
             for k in (0..6).filter(|&k| k != n) {
                 if let Some(sig) = self.call_fn_traits_sync(call, t, k, output) {
                     return Some(sig);

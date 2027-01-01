@@ -778,6 +778,14 @@ impl<'m> Run<'m> {
         (have < need).then(|| format!("accessing memory based on pointer with alignment {have}, but alignment {need} is required"))
     }
 
+    /// A read of `t` at `p` that runs past the end of its allocation.
+    fn out_of_bounds(&self, p: V, t: TypeId) -> Option<String> {
+        let V::Ptr(Some(Base::Mem(i)), off) = p else { return None };
+        let n = self.store_size(t)?;
+        let len = self.mems[i].bytes.len() as u64;
+        (n > 0 && (off < 0 || off as u64 + n > len)).then(|| format!("memory access failed: attempting to access {n} bytes, but got a pointer at or beyond the end of the allocation (size {len})"))
+    }
+
     fn uninit_read(&self, p: V, t: TypeId) -> Option<String> {
         let (i, off) = self.mem_at(p)?;
         if !matches!(self.ty(t), Type::Int(n) if *n <= 128) {
@@ -1160,7 +1168,7 @@ impl<'m> Run<'m> {
                     }
                     Op::Load { ptr, atomic: None, align, .. } => {
                         let p = val(self, &locals, *ptr)?;
-                        if let Some(why) = self.forbidden_static(p, false).or_else(|| self.dangling(p)).or_else(|| self.misaligned(p, align.map_or(1, |a| a.bytes()))) {
+                        if let Some(why) = self.forbidden_static(p, false).or_else(|| self.dangling(p)).or_else(|| self.out_of_bounds(p, rty?)).or_else(|| self.misaligned(p, align.map_or(1, |a| a.bytes()))) {
                             self.panic = Some(why);
                             return None;
                         }

@@ -2266,7 +2266,18 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
                     TyKind::Tuple(_) => name.parse::<usize>().map_err(|_| "bad tuple field")?,
                     _ => return Err(format!("field of {}", tcx.display(self.cx.r, base.ty))),
                 };
-                Ok(Pv::Place(self.field(base, 0, i)?))
+                let fp = self.field(base, 0, i)?;
+                // A union's field of an uninhabited type cannot be read: the
+                // bytes there are not a value of it.
+                if self.cx.const_eval
+                    && let TyKind::Adt(d, _) = tcx.kind(base.ty)
+                    && tcx.adts.get(&d).is_some_and(|a| a.kind == AdtKind::Union)
+                    && self.layout(fp.ty).is_ok_and(|l| l.is_uninhabited())
+                {
+                    let t = fp.ty;
+                    return Ok(Pv::Val(self.trap_here(t, "a union field of an uninhabited type")));
+                }
+                Ok(Pv::Place(fp))
             }
             Kind::Index => self.index(n, &kids),
             Kind::StructExpr => self.struct_expr(n, &kids, dest),
@@ -2356,7 +2367,7 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
                 self.dead();
                 Ok(Pv::Val(Operand { ty: tcx.mk(TyKind::Never), v: Val::Zst }))
             }
-            Kind::Return => {
+            Kind::Return | Kind::Become => {
                 let v = match kids.first() {
                     Some(&e) => Pv::Val(self.operand(e)?),
                     None => Pv::Val(self.unit()),
@@ -3827,6 +3838,8 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
         self.check(ok, "panic_bounds_check", vec![Operand { ty: usize_t, v: Val::Imm(iv) }, Operand { ty: usize_t, v: Val::Imm(len) }])?;
         let stride = self.layout(elem)?.size;
         let s = self.usize_const(stride);
+        // An index is unsigned: its byte offset must not wrap (a pointer past the end of memory).
+        self.overflow_check("mul", false, iv, s);
         let off = self.b.mul(iv, s);
         let i8t = self.i8t();
         let addr = self.b.gep(i8t, base.addr, &[off]);

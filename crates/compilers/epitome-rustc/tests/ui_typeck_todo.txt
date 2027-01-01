@@ -51,7 +51,6 @@ closures/generic-typed-nested-closures-59494.rs: wrong diagnostics (missing E030
 closures/local-type-mismatch-attribution-issue-127048.rs: wrong diagnostics (missing ; extra E0277@39)
 coercion/closure-in-array.rs: no diagnostics (missing E0282@5)
 coercion/coerce-block-tail-83783.rs: no diagnostics (missing E0308@7)
-coercion/coerce-expect-unsized-ascribed.rs: wrong diagnostics (missing E0308@9 E0308@10 E0308@12 E0308@14 E0308@15 E0308@16 E0308@18 E0308@19 E0308@20 E0308@22 E0308@23 E0308@24 E0308@26 E0308@27; extra E0282@14)
 coercion/fudge-inference/fn-ret-trait-object-propagated-to-inputs-issue-149379-3.rs#current: wrong diagnostics (missing E0308@34; extra E0277@33)
 coercion/fudge-inference/fn-ret-trait-object-propagated-to-inputs-issue-149379-3.rs#next: wrong diagnostics (missing E0308@34; extra E0277@33)
 coherence/const-errs-dont-conflict-103369.rs: no diagnostics (missing E0080@5 E0080@7)

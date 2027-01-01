@@ -5179,6 +5179,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 if !self.assignable(kids[0]) {
                     self.expr(kids[2], None);
                     // (What is wrong in the left side is said, not also that.)
+                    // (The assignment is `()` all the same: a `bool` wanted of it is still a mismatch.)
                     if tcx.has_error(self.infer.resolve(a)) {
                         // (A destructuring assignment where a `bool` is wanted is still `()`: `if Err(e) = r`.)
                         if self.ast.kind(kids[0]) == Kind::Call && expect.is_some_and(|e| tcx.kind(self.infer.shallow(e)) == TyKind::Bool) {

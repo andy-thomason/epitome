@@ -714,7 +714,7 @@ mod tests {
             "E::Y -> Variant t::a::E::Y",
             "E::X -> Variant t::a::E::X",
             "u32::MAX -> builtin u32 + 1 associated",
-            "inner -> Fn t::{block}::inner",
+            "inner -> Fn t::h::inner",
             "Tr -> Trait t::Tr",
         ] {
             assert!(d.lines().any(|l| l == want), "no `{want}` in:\n{d}");

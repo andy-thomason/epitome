@@ -291,7 +291,8 @@ impl Fx<'_, '_, '_, '_> {
             // The checks of a build without debug assertions.
             "ub_checks" | "contract_checks" | "overflow_checks" | "is_val_statically_known" => {
                 let i8t = self.i8t();
-                let z = self.b.const_int(i8t, 0);
+                // (Evaluating a constant, the preconditions of `unsafe` functions are checked.)
+                let z = self.b.const_int(i8t, (name == "ub_checks" && self.cx.const_eval) as i64);
                 imm(z)
             }
             "needs_drop" => {

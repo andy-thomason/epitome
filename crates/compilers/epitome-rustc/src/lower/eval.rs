@@ -600,6 +600,7 @@ impl Session {
                     match ast.kind(n) {
                         Kind::ConstBlock => roots.push(n),
                         Kind::ArrayType if ast.children(n).len() == 2 => roots.push(ast.children(n)[1]),
+                        Kind::ArrayRepeat if ast.children(n).len() == 2 => roots.push(ast.children(n)[1]),
                         _ => {}
                     }
                 }
@@ -616,6 +617,18 @@ impl Session {
                             && lcx.eval(k, f as u32, kids[1], &Default::default()).and_then(|v| v.int()).is_some_and(|n| n >= (1 << 47) - 1 || n < 0)
                         {
                             out.push(self.diagnostic_at(ast, n, k, ErrorKind::ConstPanic("values of the type are too big for the target architecture".into())));
+                        }
+                        // A `static mut` read while a length is worked out.
+                        if ast.kind(n) == Kind::PathExpr
+                            && let Some(&p) = kids.first()
+                            && let Some(&crate::resolve::Res::Def(d)) = r.res_of(k as usize, f, p)
+                            && r.defs[d.0 as usize].kind == DefKind::Static
+                        {
+                            let sd = &r.defs[d.0 as usize];
+                            let sast = &crates[sd.krate as usize].files[sd.file as usize].ast;
+                            if sast.children(sd.node).iter().any(|&c| sast.kind(c) == Kind::Keyword && sast.token(c).0 == "mut") {
+                                out.push(self.diagnostic_at(ast, n, k, ErrorKind::ConstPanic("constant accesses mutable global memory".into())));
+                            }
                         }
                         st.extend(kids);
                     }

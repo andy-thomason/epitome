@@ -605,6 +605,8 @@ pub(super) struct FnCtxt<'a, 's> {
     /// Method calls whose inherent impl's bounds were not yet of known
     /// types when the method was found.
     late_bounds: FastSet<NodeId>,
+    /// `[e; _]`: the element, and the length to be inferred (`Copy` is asked if it comes to be more than 1).
+    repeat_holes: Vec<(NodeId, Ty, Ty)>,
     /// Bounds `for` and `?` need, judged once the body's types are known.
     pub(super) needed: Vec<Required>,
     /// Negative bounds (`T: !Copy`) of what is used: where, type, trait.
@@ -746,6 +748,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             hole_map: Vec::new(),
             wanted: Vec::new(),
             late_bounds: FastSet::default(),
+            repeat_holes: Vec::new(),
             needed: Vec::new(),
             neg_needed: Vec::new(),
             async_rets: Vec::new(),
@@ -1857,6 +1860,16 @@ impl<'a, 's> FnCtxt<'a, 's> {
         self.process_pending();
         // With another error in the body, what the fallback leaves unmet
         // is not reported.
+        // `[e; _]` whose length came to be more than 1 copies `e`.
+        for (n, elem, arr) in std::mem::take(&mut self.repeat_holes) {
+            if let TyKind::Array(_, len) = self.tcx.kind(self.infer.resolve(arr))
+                && let crate::ty::Const::Value(v) = self.tcx.const_of(self.infer.resolve_const(len))
+                && v > 1
+                && let Some(copy) = self.lang("copy")
+            {
+                self.require(n, elem, copy, Vec::new());
+            }
+        }
         self.check_bounds(&if self.located.is_empty() { Default::default() } else { fallen });
         self.check_needed();
         self.check_negative();
@@ -4383,6 +4396,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let constant = ast.kind(kids[0]) == Kind::PathExpr
                     && matches!(self.res(kids[0]), Some(Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Const | DefKind::AssocConst));
                 // (A length left to be inferred may come to be 0 or 1: not judged.)
+                if hole.is_some()
+                    && !constant
+                    && ast.kind(kids[0]) != Kind::ConstBlock
+                {
+                    let arr = self.mk(TyKind::Array(elem, c));
+                    self.repeat_holes.push((kids[0], elem, arr));
+                }
                 if !matches!(ast.text(kids[1]).trim(), "0" | "1" | "_")
                     && !constant
                     && ast.kind(kids[0]) != Kind::ConstBlock
@@ -8015,6 +8035,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
             Kind::SlicePat => {
                 let st = self.infer.shallow(t);
+                // (Of an array of a known length, `rest @ ..` is an array of what is left.)
+                let rest_len: Option<u128> = match tcx.kind(st) {
+                    TyKind::Array(_, n) => match tcx.const_of(self.infer.resolve_const(n)) {
+                        crate::ty::Const::Value(have) => Some(have.saturating_sub(kids.len() as u128 - 1)),
+                        _ => None,
+                    },
+                    _ => None,
+                };
                 let elem = match tcx.kind(st) {
                     // `[_, _]` with no `..`: an array of that many.
                     TyKind::Array(e, n) => {
@@ -8064,7 +8092,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     }
                     // `rest @ ..` binds the rest as a slice.
                     if ast.kind(k) == Kind::IdentPat && self.kids(k).iter().any(|&c| ast.kind(c) == Kind::RestPat) {
-                        let sl = self.mk(TyKind::Slice(elem));
+                        let sl = match rest_len {
+                            Some(n) => self.mk(TyKind::Array(elem, tcx.konst(crate::ty::Const::Value(n)))),
+                            None => self.mk(TyKind::Slice(elem)),
+                        };
                         self.pat(k, sl, bm, by_ref);
                         continue;
                     }

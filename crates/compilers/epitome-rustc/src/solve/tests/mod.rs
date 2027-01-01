@@ -1,6 +1,9 @@
 //! Unit tests of the solver skeleton, on a toy environment.
 //! Goals and impls are written as text (`parse.rs`), or built with constructors.
 
+mod canon;
+mod eval_canon;
+mod graph;
 mod parse;
 
 use super::*;

@@ -6,7 +6,9 @@
 //! reduce them, commit the winner, answer `Yes`, `Maybe` or `No`) without
 //! canonicalization, a search graph, projections or builtin traits.
 
+use super::canon::{CanonicalGoal, CanonicalResponse, canonicalize_goal, canonicalize_response, instantiate_goal, instantiate_response};
 use super::goal::{Goal, PredKind};
+use super::graph::{Delegate, SearchGraph};
 use super::infer_api::{InferDelegate, Snap, Universe, children, with_children};
 use super::response::{Certainty, MaybeCause, Response, Solution};
 use super::assemble::{CandidateSource, ImplLookup};
@@ -47,6 +49,12 @@ pub struct Evaluator<'a, 's, D: InferDelegate> {
     pub picked: Option<CandidateSource>,
     /// While a candidate runs: a unification failed only where an unnormalized alias is in it.
     pub(super) alias_doubt: bool,
+    /// Traits whose cycles are coinductive (the auto traits).
+    coinductive: Vec<DefId>,
+    /// The search graph of the canonical path (`evaluate_canonical`).
+    graph: SearchGraph,
+    /// Nested goals go through canonicalization and the graph.
+    canonical: bool,
 }
 
 enum Source {
@@ -56,12 +64,50 @@ enum Source {
 
 impl<'a, 's, D: InferDelegate> Evaluator<'a, 's, D> {
     pub fn new(tcx: &'a TyCtxt<'s>, delegate: &'a mut D, envs: &'a EnvInterner, impls: &'a [ToyImpl]) -> Self {
-        Evaluator { tcx, delegate, envs, impls, lookup: None, fuel: FUEL, picked: None, alias_doubt: false }
+        Evaluator { tcx, delegate, envs, impls, lookup: None, fuel: FUEL, picked: None, alias_doubt: false, coinductive: Vec::new(), graph: SearchGraph::default(), canonical: false }
     }
 
     /// An evaluator over the real tables of `tcx` (`TyCtxt::impls`, traits, ...): its impls are found by `lookup`.
     pub fn real(tcx: &'a TyCtxt<'s>, delegate: &'a mut D, envs: &'a EnvInterner, lookup: &'a dyn ImplLookup) -> Self {
-        Evaluator { tcx, delegate, envs, impls: &[], lookup: Some(lookup), fuel: FUEL, picked: None, alias_doubt: false }
+        Evaluator { tcx, delegate, envs, impls: &[], lookup: Some(lookup), fuel: FUEL, picked: None, alias_doubt: false, coinductive: Vec::new(), graph: SearchGraph::default(), canonical: false }
+    }
+    /// Makes cycles through these traits coinductive (as for auto traits).
+    pub fn with_coinductive(mut self, traits: Vec<DefId>) -> Self {
+        self.coinductive = traits;
+        self
+    }
+
+    /// Replaces the search graph (to choose its depth and policy).
+    pub fn with_graph(mut self, g: SearchGraph) -> Self {
+        self.graph = g;
+        self
+    }
+
+    /// Takes the search graph out (leaving a fresh one).
+    pub fn take_graph(&mut self) -> SearchGraph {
+        std::mem::take(&mut self.graph)
+    }
+
+    pub fn graph(&self) -> &SearchGraph {
+        &self.graph
+    }
+
+    /// Like `evaluate`, but the goal and every nested goal are canonicalized
+    /// and go through the search graph: cycles, caching and overflow are the
+    /// graph's.
+    pub fn evaluate_canonical(&mut self, goal: Goal) -> Response {
+        let saved = std::mem::replace(&mut self.canonical, true);
+        let r = self.eval_graph(goal);
+        self.canonical = saved;
+        r
+    }
+
+    fn eval_graph(&mut self, goal: Goal) -> Response {
+        let (cg, originals) = canonicalize_goal(self.tcx, &*self.delegate, goal);
+        let mut g = std::mem::take(&mut self.graph);
+        let cr = g.evaluate_goal(self, cg);
+        self.graph = g;
+        instantiate_response(self.tcx, &mut *self.delegate, &originals, &cr).unwrap_or(Response::No)
     }
 
     /// Proves `goal`. Anything but a `Trait` goal is `Maybe(Ambiguity)`.
@@ -172,7 +218,7 @@ impl<'a, 's, D: InferDelegate> Evaluator<'a, 's, D> {
                     let wargs: Vec<Ty> = wargs.iter().map(|&a| self.subst(a, &vars)).collect();
                     let list = self.tcx.list(wargs);
                     let nested = Goal::trait_goal(goal.env, t, *wtr, list);
-                    match self.eval(nested, depth + 1) {
+                    match if self.canonical { self.eval_graph(nested) } else { self.eval(nested, depth + 1) } {
                         Response::No => return Some(Response::No),
                         Response::Ok(s) => certainty = certainty.and(s.certainty),
                     }
@@ -194,5 +240,26 @@ impl<'a, 's, D: InferDelegate> Evaluator<'a, 's, D> {
         }
         let cs: Vec<Ty> = cs.into_iter().map(|c| self.subst(c, vars)).collect();
         self.tcx.mk(with_children(self.tcx, k, &cs))
+    }
+}
+
+impl<D: InferDelegate> Delegate for Evaluator<'_, '_, D> {
+    fn is_coinductive(&self, g: &CanonicalGoal) -> bool {
+        matches!(g.goal.pred, PredKind::Trait { tr, .. } if self.coinductive.contains(&tr))
+    }
+
+    fn compute(&mut self, graph: &mut SearchGraph, cg: CanonicalGoal) -> CanonicalResponse {
+        // The graph being used is the one the caller holds: nested goals
+        // reach it through `self.graph` meanwhile.
+        std::mem::swap(&mut self.graph, graph);
+        let saved = std::mem::replace(&mut self.canonical, true);
+        let snap = self.delegate.snapshot();
+        let (goal, vars) = instantiate_goal(self.tcx, &mut *self.delegate, &cg);
+        let r = self.eval(goal, 0);
+        let out = canonicalize_response(self.tcx, &*self.delegate, &vars, &r);
+        self.delegate.rollback(snap);
+        self.canonical = saved;
+        std::mem::swap(&mut self.graph, graph);
+        out
     }
 }

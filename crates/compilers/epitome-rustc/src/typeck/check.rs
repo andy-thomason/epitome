@@ -5680,7 +5680,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 .iter()
                 .map(|&t| {
                     let r = self.infer.resolve(t);
-                    if !matches!(tcx.kind(r), TyKind::Dyn(_)) && super::wf::is_unsized(tcx, &self.env, self.owner, r, 0) { t } else { r }
+                    if !matches!(tcx.kind(r), TyKind::Dyn(_)) && super::wf::is_unsized(tcx, &self.env, self.owner, r, 0) || !tcx.has_infer(r) && !tcx.has_error(r) && super::wf::violations(tcx, &self.env, self.owner, r) > 0 { t } else { r }
                 })
                 .collect::<Vec<Ty>>()
         });
@@ -5808,6 +5808,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         let p = self.probe();
                         let before = self.located.len();
                         if self.coerce(a, t, hint) && self.located.len() == before && self.infer.unify(want, hint) {
+                            continue;
+                        }
+                        // `&(1,)` where `&(dyn Send,)` is said: a tuple is no unsizing, and the expectation is held to.
+                        let tuple_dyn = matches!(self.tcx.kind(self.infer.shallow(hint)), TyKind::Ref(_, x) if matches!(self.tcx.kind(self.infer.shallow(x)), TyKind::Tuple(l) if self.tcx.tys(l).last().is_some_and(|&y| matches!(self.tcx.kind(self.infer.shallow(y)), TyKind::Dyn(_)))));
+                        if tuple_dyn && self.located.len() > before {
+                            self.rollback(p);
+                            self.coerce(a, t, want);
                             continue;
                         }
                         self.located.truncate(before);

@@ -51,8 +51,6 @@ closures/deduce-signature/obligation-with-leaking-placeholders.rs#next: no diagn
 closures/generic-typed-nested-closures-59494.rs: wrong diagnostics (missing E0308@21; extra E0282@19)
 closures/local-type-mismatch-attribution-issue-127048.rs: wrong diagnostics (missing ; extra E0277@39)
 coercion/coerce-block-tail-83783.rs: no diagnostics (missing E0308@7)
-coercion/fudge-inference/fn-ret-trait-object-propagated-to-inputs-issue-149379-3.rs#current: wrong diagnostics (missing E0308@34; extra E0277@33)
-coercion/fudge-inference/fn-ret-trait-object-propagated-to-inputs-issue-149379-3.rs#next: wrong diagnostics (missing E0308@34; extra E0277@33)
 coherence/const-errs-dont-conflict-103369.rs: no diagnostics (missing E0080@5 E0080@7)
 coherence/deep-bad-copy-reason.rs: no diagnostics (missing E0204@38)
 coherence/occurs-check/associated-type.rs#next: no diagnostics (missing E0119@32)

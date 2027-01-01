@@ -29,7 +29,10 @@ short) has to do to work like LLVM. They are split into two halves:
   gates; relocations, registers and object-file identities as data; and
   RISC-V RV64, the second machine; inline assembly's constraints and
   modifiers as data; operands written by name; and AMD's R600
-  (Evergreen) and gfx1151 (RDNA 3.5), for assembly.
+  (Evergreen), gfx1151 (RDNA 3.5) and gfx950 (CDNA4), for assembly.
+- [Emulators from machine descriptions](../../crates/emu/DESIGN.md):
+  executors generated from what a description says its instructions do, and
+  the emulated MI355X (gfx950).
 - [x86-64: a plan](x86.md): how x86 instructions are written in a
   description, and what the code generator must learn first.
 - [SVE and SME](sve.md): AArch64's scalable vectors and predicates in
@@ -113,6 +116,7 @@ how they were found in
 | [Intel 64 and IA-32 Architectures Software Developer's Manual](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html), [AMD64 Architecture Programmer's Manual](https://www.amd.com/en/search/documentation/hub.html) and the [System V x86-64 psABI](https://gitlab.com/x86-psABIs/x86-64-ABI) | The planned x86-64 description: encodings, semantics, the convention and relocations (`x86.md`) |
 | Arm's A-profile Architecture Machine Readable Specification (AARCHMRS, open-source package, BSD 3-clause) | Checking the AArch64 description's encodings and mnemonics, and the bit layouts of entries generated from it (`isel.md`) |
 | [AMD Machine-Readable GPU ISA Specification](https://gpuopen.com/machine-readable-isa/) (RDNA 3.5, `amdgpu_isa_rdna3_5.xml`, MIT) | The gfx1151 (RDNA 3.5) description: encodings, fields, opcodes and operand types (`targets.md`) |
+| The same specification of CDNA4 (`amdgpu_isa_cdna4.xml`, MIT), and AMD's CDNA4 instruction set architecture reference | The gfx950 (CDNA4) description: encodings and operands from the first, what instructions do from the second's pseudocode (`targets.md`) |
 | [AMD Evergreen Family Instruction Set Architecture: Instructions and Microcode](https://www.x.org/docs/AMD/old/AMD_Evergreen-Family_Instruction_Set_Architecture.pdf) (2011) | The R600 (Evergreen) description: microcode formats and opcodes (`targets.md`) |
 | [Using the New Pass Manager](https://llvm.org/docs/NewPassManager.html) | Pass manager design and pipeline syntax |
 | [The LLVM Target-Independent Code Generator](https://llvm.org/docs/CodeGenerator.html) | Codegen phases, data structures, SelectionDAG, register allocation, MC layer |

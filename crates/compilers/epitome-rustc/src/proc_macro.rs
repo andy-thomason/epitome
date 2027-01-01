@@ -313,9 +313,25 @@ pub fn to_wire(tokens: &[Token], base: u32, map: Option<&crate::source::SourceMa
     };
     // Whether token `i` has the next one right after it in the source.
     let glued = |i: usize| -> u32 { (tokens.get(i + 1).is_some_and(|n| tokens[i].touches(*n)) as u32) << 8 };
+    let mut skip = 0usize;
     for (i, t) in tokens.iter().enumerate() {
+        if skip > 0 {
+            skip -= 1;
+            continue;
+        }
         let span = base + i as u32;
         let c = t.0.as_bytes()[0];
+        if crate::expand::is_synthetic(*t) && t.0 == ":" && tokens.get(i + 1).is_some_and(|n| crate::expand::is_synthetic(*n) && n.0 == ":") && tokens.get(i + 2).is_some_and(|n| n.is_ident()) {
+            leaf(&mut recs, 2 | glued(i + 2), span, "$crate");
+            skip = 2;
+            continue;
+        }
+        // A `$crate` a macro_rules body wrote is one identifier to a proc macro:
+        // `crate` (this crate's), or `::name` (another's) as expansion made it.
+        if crate::expand::is_synthetic(*t) && t.0 == "crate" {
+            leaf(&mut recs, 2 | glued(i), span, "$crate");
+            continue;
+        }
         if matches!(c, b'(' | b'[' | b'{') && close[i] != usize::MAX {
             let code = match c {
                 b'(' => 1,

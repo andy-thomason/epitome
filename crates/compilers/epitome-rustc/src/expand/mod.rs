@@ -767,6 +767,28 @@ impl<'x, 's> Expander<'x, 's> {
             }
             return;
         }
+        // An item an expansion made: its attribute macros and derives see it
+        // as it is, before the macros in it are expanded.
+        let parent = match place {
+            Place::Items => Some(Kind::Mod),
+            Place::Stmts(_) => Some(Kind::Block),
+            _ => None,
+        };
+        let derives = file.ast.children(n).iter().any(|&a| file.ast.kind(a) == Kind::Attribute && file.ast.child(a, Kind::Path).is_some_and(|p| file.ast.text(p) == "derive"));
+        if let Some(parent) = parent
+            && derives
+            && let Some(nodes) = self.expand_item_attrs(file, n, parent)
+        {
+            for m in nodes {
+                if m == n {
+                    self.walk_child(file, n, scope, depth);
+                    out.push(n);
+                } else {
+                    self.walk_new(file, m, place, scope, depth + 1, out);
+                }
+            }
+            return;
+        }
         self.walk_child(file, n, scope, depth);
         out.push(n);
     }
@@ -1007,6 +1029,25 @@ impl<'x, 's> Expander<'x, 's> {
         match result {
             Ok((text, spans)) => match lex_text(self.session, &format!("<{name}!>"), text) {
                 Ok(mut t) => {
+                    // `$crate`, as a macro wrote it as one identifier, is the `crate` after the `$` the lexer made of it.
+                    let mut spans = spans;
+                    if t.windows(2).any(|w| w[0].0 == "$" && w[1].0 == "crate") {
+                        let keep: Vec<bool> = (0..t.len()).map(|i| !(t[i].0 == "$" && t.get(i + 1).is_some_and(|n| n.0 == "crate"))).collect();
+                        if let Some(sp) = spans.as_mut()
+                            && sp.len() == t.len()
+                        {
+                            let mut j = 0;
+                            sp.retain(|_| {
+                                j += 1;
+                                keep[j - 1]
+                            });
+                        }
+                        let mut j = 0;
+                        t.retain(|_| {
+                            j += 1;
+                            keep[j - 1]
+                        });
+                    }
                     // What the macro wrote is in its crate's edition.
                     let pm_crate = self.macros.defs.iter().find(|d| matches!(&d.kind, MacroKind::Proc(l, _) if l == lib)).map(|d| d.krate);
                     if let (Some(k), Some(first)) = (pm_crate, t.first()) {
@@ -1015,6 +1056,30 @@ impl<'x, 's> Expander<'x, 's> {
                             self.session.add_proc_edition(text, self.editions[k]);
                         }
                     }
+                    // Punctuation a macro wrote one character at a time may lex as one token (`>>=`,
+                    // a lifetime): one span for each.
+                    let spans = spans.map(|sp| {
+                        if sp.len() == t.len() {
+                            return sp;
+                        }
+                        let mut out = Vec::with_capacity(t.len());
+                        let mut at = 0usize;
+                        for tok in t.iter() {
+                            let take = if tok.is_lifetime() {
+                                2
+                            } else if tok.is_punct() && !matches!(tok.0, "(" | "[" | "{" | ")" | "]" | "}") {
+                                tok.0.chars().count()
+                            } else {
+                                1
+                            };
+                            match sp.get(at) {
+                                Some(&x) => out.push(x),
+                                None => return sp,
+                            }
+                            at += take;
+                        }
+                        if at == sp.len() { out } else { sp }
+                    });
                     if let Some(spans) = spans
                         && spans.len() == t.len()
                     {
@@ -1057,7 +1122,18 @@ impl<'x, 's> Expander<'x, 's> {
         file.ast.set_children(item, &kept);
         let text = crate::pretty::pretty_node(&file.ast, item);
         file.ast.set_children(item, &kids);
-        lex_text(self.session, "<item>", text).ok()
+        let printed = lex_text(self.session, "<item>", text).ok()?;
+        // Where the tokens printed are the item's own, as written, those are what the macro is given:
+        // an error in what it gives back is then where it was written.
+        if file.ast.is_original(item) {
+            let (first, end) = (file.ast.node(item).first as usize, file.ast.node(item).end as usize);
+            let skipped: Vec<(usize, usize)> = skip.iter().map(|&a| (file.ast.node(a).first as usize, file.ast.node(a).end as usize)).collect();
+            let own: Vec<Token<'s>> = (first..end).filter(|i| !skipped.iter().any(|&(a, b)| a <= *i && *i < b)).map(|i| file.ast.tokens[i]).collect();
+            if own.len() == printed.len() && own.iter().zip(&printed).all(|(a, b)| a.0 == b.0) {
+                return Some(own);
+            }
+        }
+        Some(printed)
     }
 
     /// Expands attribute macros and derives on `item`, a child of a node

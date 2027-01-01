@@ -816,6 +816,10 @@ fn written_bounds(tcx: &TyCtxt, env: &Env, out: &mut Vec<Bound>) {
                 && std::iter::once(t).chain(&args[1..]).all(|&a| plain_consts(tcx, a))
                 && !ast.text(n).starts_with("for")
                 && !nodes.iter().any(|&b| ast.text(b).contains("for<"))
+                // (A lifetime parameter in the clause makes it no global one: `Wrap<'a>: Associate` is assumed.)
+                && !ast.child(node, Kind::WhereClause).is_some_and(|w| ast.text(w).replace("'static", "").contains('\''))
+                // (Nor one written through `Self::Assoc`, which an impl gives a type of its own.)
+                && !ast.child(node, Kind::WhereClause).is_some_and(|w| ast.text(w).contains("Self::"))
                 // (An impl of the trait for the same sort of type may still hold, or be ambiguous: not judged.)
                 && !tcx.impls.iter().any(|x| {
                     x.trait_ref.as_ref().is_some_and(|r| r.def == tr.def)

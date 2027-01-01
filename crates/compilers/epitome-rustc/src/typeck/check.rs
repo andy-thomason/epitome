@@ -4316,7 +4316,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let c = hole.unwrap_or_else(|| l.konst(kids[1]));
                 let constant = ast.kind(kids[0]) == Kind::PathExpr
                     && matches!(self.res(kids[0]), Some(Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Const | DefKind::AssocConst));
-                if !matches!(ast.text(kids[1]).trim(), "0" | "1")
+                // (A length left to be inferred may come to be 0 or 1: not judged.)
+                if !matches!(ast.text(kids[1]).trim(), "0" | "1" | "_")
                     && !constant
                     && ast.kind(kids[0]) != Kind::ConstBlock
                     && let Some(copy) = self.lang("copy")
@@ -5568,7 +5569,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// (`String: AddAssign<&str>`).
     fn op_rhs_by_coercion(&mut self, rhs: NodeId, tr: DefId, a: Ty, b: Ty) -> Option<Ty> {
         let tcx = self.tcx;
-        if !matches!(tcx.kind(self.norm(b)), TyKind::Ref(..)) {
+        // (A function item or closure is taken for a pointer: `S[bar]` of `Index<fn()>`.)
+        if !matches!(tcx.kind(self.norm(b)), TyKind::Ref(..) | TyKind::FnDef(..) | TyKind::Closure(..)) {
             return None;
         }
         let p = self.probe();
@@ -5580,7 +5582,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 return None;
             }
         };
-        if !matches!(tcx.kind(want), TyKind::Ref(..)) || tcx.has_infer(want) {
+        if !matches!(tcx.kind(want), TyKind::Ref(..) | TyKind::FnPtr(..)) || tcx.has_infer(want) {
             self.rollback(p);
             return None;
         }
@@ -7160,7 +7162,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         // After a statement that diverges, a block with
                         // nothing expected of it is `!` whatever its tail.
                         let free = expect.is_none_or(|e| self.infer.var_kind(self.infer.shallow(e)) == Some(VarKind::General));
-                        if diverges && free {
+                        // (A tail that is a type of its own, a struct, stands: `panic!(); MyStruct` is that.)
+                        let plain = matches!(self.tcx.kind(self.infer.shallow(t)), TyKind::Adt(..));
+                        if diverges && free && !plain {
                             return self.mk(TyKind::Never);
                         }
                         return t;

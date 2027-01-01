@@ -867,6 +867,20 @@ impl<'s> Walk<'_, 's> {
             .filter(|&&c| matches!(ast.kind(c), Kind::NamedFields | Kind::TupleFields | Kind::Variant))
             .flat_map(|&c| ast.tokens_of(c).iter().map(|t| t.0))
             .collect();
+        // `P::T` of `P: IntoRef<'a>`: the projection holds the lifetime of the bound.
+        let field_tokens: Vec<&str> = ast
+            .children(n)
+            .iter()
+            .filter(|&&c| matches!(ast.kind(c), Kind::NamedFields | Kind::TupleFields | Kind::Variant))
+            .flat_map(|&c| ast.tokens_of(c).iter().map(|t| t.0))
+            .collect();
+        for &q in ast.children(g) {
+            let Some(x) = (ast.kind(q) == Kind::TypeParam).then(|| ast.child(q, Kind::Name)).flatten() else { continue };
+            let pname = ast.token(x).0;
+            if field_tokens.windows(3).any(|w| w[0] == pname && w[1] == ":" && w[2] == ":") {
+                used.extend(ast.tokens_of(q).iter().map(|t| t.0).filter(|t| t.starts_with('\'')));
+            }
+        }
         // `S: Iterator<Item = T>` with `S` used: `T` is settled by it.
         for &q in ast.children(g) {
             if ast.kind(q) != Kind::TypeParam || !ast.child(q, Kind::Name).is_some_and(|x| used.contains(ast.token(x).0)) {
@@ -874,7 +888,7 @@ impl<'s> Walk<'_, 's> {
             }
             let mut stack = ast.children(q).to_vec();
             while let Some(c) = stack.pop() {
-                if ast.kind(c) == Kind::AssocConstraint {
+                if matches!(ast.kind(c), Kind::AssocConstraint | Kind::RetType) {
                     used.extend(ast.tokens_of(c).iter().map(|t| t.0));
                 } else {
                     stack.extend_from_slice(ast.children(c));
@@ -894,7 +908,7 @@ impl<'s> Walk<'_, 's> {
                 }
                 let mut stack = kids[1..].to_vec();
                 while let Some(c) = stack.pop() {
-                    if ast.kind(c) == Kind::AssocConstraint {
+                    if matches!(ast.kind(c), Kind::AssocConstraint | Kind::RetType) {
                         used.extend(ast.tokens_of(c).iter().map(|t| t.0));
                     } else {
                         stack.extend_from_slice(ast.children(c));

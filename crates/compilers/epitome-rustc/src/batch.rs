@@ -835,10 +835,15 @@ pub fn check<'s>(session: &'s Session, library: &Path, tests: &[&Test], want: Wa
     if !standalone && tests.iter().any(|t| names_detect(&t.path) || t.aux.iter().any(|a| names_detect(&a.path))) {
         std_crates.insert(2, "std_detect");
     }
-    let mut roots: Vec<CrateRoot> = std_crates
-        .iter()
-        .map(|n| CrateRoot::new(*n, library.join(n).join("src/lib.rs")).edition(Edition::E2024))
-        .collect();
+    let names_hash = |p: &Path| std::fs::read_to_string(p).is_ok_and(|t| t.contains("HashMap") || t.contains("HashSet") || t.contains("hash_map") || t.contains("hash_set"));
+    let with_hash = !standalone && tests.iter().any(|t| names_hash(&t.path) || t.aux.iter().any(|a| names_hash(&a.path)));
+    let mut roots: Vec<CrateRoot> = Vec::new();
+    for n in &std_crates {
+        if *n == "std" && with_hash {
+            roots.extend(crate::sysroot::hashbrown_root());
+        }
+        roots.push(CrateRoot::new(*n, library.join(n).join("src/lib.rs")).edition(Edition::E2024));
+    }
     let mut aux_index: BTreeMap<String, usize> = BTreeMap::new();
     for a in tests.iter().flat_map(|t| &t.aux) {
         if !aux_index.contains_key(a.name.as_str()) {

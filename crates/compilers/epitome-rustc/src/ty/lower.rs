@@ -227,6 +227,7 @@ impl<'l, 'c, 's> Lower<'l, 'c, 's> {
                 let t = self.ty(kids[1]);
                 let path = field_path(&ast.text(kids[2]));
                 let Some((v, f)) = self.tcx.field_index(t, &path) else { return self.err(ErrorKind::FieldOfNotFound) };
+                self.tcx.field_of_uses.lock().unwrap().insert((self.k, self.file, n), (t, path.clone()));
                 let Some(&frt) = self.tcx.lang.get("field_representing_type") else { return self.err(ErrorKind::NoFieldRepresentingType) };
                 let c = |cx: &mut Self, x: u32| {
                     let k = cx.tcx.konst(Const::Value(x as u128));

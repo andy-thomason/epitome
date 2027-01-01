@@ -33,30 +33,6 @@ impl Session {
         lines
     }
 
-    /// The files with a `reuse Tr::*` in an inherent impl, which defines functions
-    /// the resolver does not list (so a call of one is not missed).
-    pub fn glob_reuse_files(&self, crates: &[ParsedCrate<'_>], only: &[u32]) -> FastSet<(u32, String)> {
-        let mut out = FastSet::default();
-        for &k in only {
-            for file in &crates[k as usize].files {
-                let ast = &file.ast;
-                let mut stack = vec![ast.root];
-                while let Some(n) = stack.pop() {
-                    stack.extend_from_slice(ast.children(n));
-                    if ast.kind(n) != Kind::Delegation || !ast.children(n).iter().any(|&c| ast.kind(c) == Kind::UseGlob) {
-                        continue;
-                    }
-                    if let Some(a) = ast.tokens_of(n).first()
-                        && let Some(x) = self.sources.find(a.0).map(|s| s.locate(a.0))
-                    {
-                        out.insert((k, x.name));
-                    }
-                }
-            }
-        }
-        out
-    }
-
     /// The line spans of the functions written in each file of crates `only`
     /// (an error in another function does not spoil a body's inference).
     pub fn fn_spans(&self, crates: &[ParsedCrate<'_>], only: &[u32]) -> FastMap<(u32, String), Vec<(usize, usize)>> {
@@ -96,7 +72,7 @@ impl Session {
         // (And it is the resolver that says what does not resolve.)
         found.retain(|d| {
             d.kind != ErrorKind::UnresolvedPath
-                && last.get(&(d.krate, d.file.as_str(), d.line)).is_none_or(|&c| d.code == crate::error::Code::E0061 || d.code == crate::error::Code::E0308 && d.col as usize > c + 3 || d.code == crate::error::Code::E0599 && d.col as usize > c)
+                && last.get(&(d.krate, d.file.as_str(), d.line)).is_none_or(|&c| d.code == crate::error::Code::E0061 || d.kind == ErrorKind::CondNotBool || d.code == crate::error::Code::E0308 && d.col as usize > c + 3 || d.code == crate::error::Code::E0599 && d.col as usize > c)
         });
         let named: FastSet<u32> = names.iter().map(|d| d.krate).collect();
         found.extend(names);
@@ -120,7 +96,10 @@ impl Session {
             match inner {
                 Some(&(a, b)) => {
                     !others.iter().any(|o| o.0 == d.krate && o.1 == d.file && a <= o.2 && o.2 <= b)
-                        && !all.iter().any(|o| o.krate == d.krate && o.file == d.file && o.line <= line && !(a <= o.line && o.line <= b) && !matches!(o.code, crate::error::Code::E0308 | crate::error::Code::E0282 | crate::error::Code::E0658) && o.kind != ErrorKind::UnresolvedPath && !crate::typeck::is_name_error(o.code))
+                        && !all.iter().any(|o| o.krate == d.krate && o.file == d.file && o.line <= line && !(a <= o.line && o.line <= b)
+                            // (What is wrong in another function is not this one's.)
+                            && !(o.code == crate::error::Code::E0277 && spans.get(&(o.krate, o.file.clone())).is_some_and(|v| v.iter().any(|s| s.0 <= o.line && o.line <= s.1 && !(s.0 <= line && line <= s.1))))
+                            && !matches!(o.code, crate::error::Code::E0308 | crate::error::Code::E0282 | crate::error::Code::E0658) && o.kind != ErrorKind::UnresolvedPath && !crate::typeck::is_name_error(o.code))
                 }
                 None => !named.contains(&d.krate) && !others.iter().any(|o| o.0 == d.krate && o.1 == d.file && (o.2, o.3) <= (d.line, d.col as u32)),
             }

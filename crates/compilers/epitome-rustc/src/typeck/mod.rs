@@ -1362,7 +1362,7 @@ pub fn quiet_ambiguity(session: &Session, crates: &[ParsedCrate<'_>], only: &[u3
         matches!(c, E0403 | E0404 | E0405 | E0407 | E0408 | E0411 | E0412 | E0415 | E0416 | E0422 | E0423 | E0424 | E0425 | E0426 | E0428 | E0429 | E0430 | E0431 | E0432 | E0433 | E0434 | E0435 | E0531 | E0532 | E0574 | E0575 | E0576 | E0603)
     };
     let named: FastSet<u32> = diags.iter().filter(|d| by_name(d.code)).map(|d| d.krate).collect();
-    let others: Vec<(u32, String, usize, usize)> = diags.iter().filter(|d| !matches!(d.code, E0282 | E0658 | E0061 | E0530)).map(|d| (d.krate, d.file.clone(), d.line, d.col as usize)).collect();
+    let others: Vec<(u32, String, usize, usize)> = diags.iter().filter(|d| !matches!(d.code, E0282 | E0658 | E0061 | E0530 | E0392)).map(|d| (d.krate, d.file.clone(), d.line, d.col as usize)).collect();
     let diags_before = diags.clone();
     diags.retain(|d| {
         if d.code != E0282 {
@@ -1383,7 +1383,10 @@ pub fn quiet_ambiguity(session: &Session, crates: &[ParsedCrate<'_>], only: &[u3
                     && !impls.get(&(o.krate, o.file.clone())).is_some_and(|v| v.contains(&o.line));
                 !diags_before.iter().any(in_item)
                 && !others.iter().any(|o| o.0 == d.krate && o.1 == d.file && a <= o.2 && o.2 <= b)
-                    && !diags_before.iter().any(|o| o.krate == d.krate && o.file == d.file && o.line <= d.line && !(a <= o.line && o.line <= b) && !(by_name(o.code) || o.code == E0308 || o.code == E0282 || o.code == E0658 || o.code == E0029))
+                    && !diags_before.iter().any(|o| o.krate == d.krate && o.file == d.file && o.line <= d.line && !(a <= o.line && o.line <= b)
+                        // (What is wrong in another function is not this one's.)
+                        && !(o.code == E0277 && spans.get(&(o.krate, o.file.clone())).is_some_and(|v| v.iter().any(|s| s.0 <= o.line && o.line <= s.1 && !(s.0 <= d.line && d.line <= s.1))))
+                        && !(by_name(o.code) || o.code == E0308 || o.code == E0282 || o.code == E0658 || o.code == E0029 || o.code == E0392))
             }
             None => !named.contains(&d.krate) && !others.iter().any(|o| o.0 == d.krate && o.1 == d.file && o.2 <= d.line),
         }
@@ -1439,8 +1442,6 @@ pub fn quiet_ambiguity(session: &Session, crates: &[ParsedCrate<'_>], only: &[u3
     let many: FastSet<(u32, String, usize)> = diags.iter().filter(|d| matches!(d.kind, ErrorKind::ManyTraits | ErrorKind::DynWithoutTrait)).map(|d| (d.krate, d.file.clone(), d.line)).collect();
     diags.retain(|d| d.kind != ErrorKind::TraitNotImplemented || !many.contains(&(d.krate, d.file.clone(), d.line)));
     // The functions a glob `reuse` defines are not listed: none is missed in its file.
-    let globs = session.glob_reuse_files(crates, only);
-    diags.retain(|d| !matches!(d.kind, ErrorKind::MethodNotFound | ErrorKind::AssocItemNotFound) || !globs.contains(&(d.krate, d.file.clone())));
     // A method of a trait that was not one (`impl Alias for S`) is not missed.
     let not_trait: FastSet<(u32, String)> = diags.iter().filter(|d| d.code == E0404).map(|d| (d.krate, d.file.clone())).collect();
     diags.retain(|d| d.kind != ErrorKind::MethodNotFound || !not_trait.contains(&(d.krate, d.file.clone())));
@@ -1460,7 +1461,14 @@ pub fn quiet_ambiguity(session: &Session, crates: &[ParsedCrate<'_>], only: &[u3
     diags.retain(|d| !matches!(d.kind, ErrorKind::TraitNotImplemented | ErrorKind::TraitAlsoNotImplemented(_)) || !bad_cpt.contains(&(d.krate, d.file.clone(), d.line)) || field_sized.contains(&(d.krate, d.file.clone(), d.line, d.col as usize)));
     // An `impl Trait` where it is not allowed (E0562) has no type to be
     // mismatched with.
-    let bad_impl: FastSet<(u32, String)> = diags.iter().filter(|d| matches!(d.code, E0562 | E0261 | E0405 | E0404 | E0201) && d.kind != ErrorKind::ReuseTwice).map(|d| (d.krate, d.file.clone())).collect();
+    // (A lifetime in the block of a `reuse` is in a body: the types there are not errors.)
+    let in_reuse_block = |d: &crate::borrowck::Diagnostic| {
+        d.code == E0261
+            && std::fs::read_to_string(&d.file).is_ok_and(|t| {
+                t.lines().nth(d.line.saturating_sub(1)).is_some_and(|l| l.trim_start().starts_with("reuse ") && l.find('{').is_some_and(|b| b + 1 < d.col as usize))
+            })
+    };
+    let bad_impl: FastSet<(u32, String)> = diags.iter().filter(|d| matches!(d.code, E0562 | E0261 | E0405 | E0404 | E0201) && d.kind != ErrorKind::ReuseTwice && !in_reuse_block(d)).map(|d| (d.krate, d.file.clone())).collect();
     diags.retain(|d| d.kind != ErrorKind::MismatchedTypes || !bad_impl.contains(&(d.krate, d.file.clone())));
     // An impl that is not allowed (E0210) or overlaps (E0119) says nothing of the bounds its header names.
     let bad_header: Vec<(u32, String, usize)> = diags.iter().filter(|d| matches!(d.code, E0210 | E0119)).map(|d| (d.krate, d.file.clone(), d.line)).collect();
@@ -1485,7 +1493,7 @@ pub fn quiet_ambiguity(session: &Session, crates: &[ParsedCrate<'_>], only: &[u3
             || !bad_args.contains(&(d.krate, d.file.clone(), d.line))
             || std::fs::read_to_string(&d.file).is_ok_and(|t| t.lines().nth(d.line.saturating_sub(1)).is_some_and(|l| l.trim_start().starts_with("let ") || l.trim_start().starts_with("as ")))
     });
-    let undeclared: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.code == E0261).map(|d| (d.krate, d.file.clone(), d.line)).collect();
+    let undeclared: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.code == E0261 && !in_reuse_block(d)).map(|d| (d.krate, d.file.clone(), d.line)).collect();
     diags.retain(|d| d.kind != ErrorKind::TraitNotImplemented || !undeclared.contains(&(d.krate, d.file.clone(), d.line)));
     // A count of arguments that is wrong is said instead of their sorts, and a bare trait object is
     // said instead of its bounds.
@@ -1575,7 +1583,7 @@ pub fn quiet_ambiguity(session: &Session, crates: &[ParsedCrate<'_>], only: &[u3
     let lost_import: FastSet<(u32, String, usize)> = diags.iter().filter(|d| matches!(d.code, E0432 | E0433)).map(|d| (d.krate, d.file.clone(), d.line)).collect();
     diags.retain(|d| d.code != E0658 || !lost_import.contains(&(d.krate, d.file.clone(), d.line)));
     // A type with an undeclared lifetime is an error type wherever it is used.
-    let lost_lifetime: FastSet<(u32, String)> = diags.iter().filter(|d| d.code == E0261).map(|d| (d.krate, d.file.clone())).collect();
+    let lost_lifetime: FastSet<(u32, String)> = diags.iter().filter(|d| d.code == E0261 && !in_reuse_block(d)).map(|d| (d.krate, d.file.clone())).collect();
     diags.retain(|d| d.kind != ErrorKind::TraitNotImplemented || !lost_lifetime.contains(&(d.krate, d.file.clone())));
     // Overlapping impls (E0119) leave their methods uncompared with the trait.
     let overlap2: FastSet<(u32, String)> = diags.iter().filter(|d| d.code == E0119).map(|d| (d.krate, d.file.clone())).collect();

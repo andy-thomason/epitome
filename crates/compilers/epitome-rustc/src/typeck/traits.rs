@@ -63,7 +63,7 @@ impl Select {
 }
 
 /// How deep impls' `where` clauses are checked, and projections followed.
-const MAX_DEPTH: u32 = 4;
+const MAX_DEPTH: u32 = 6;
 /// How deep an associated type that is another projection is followed.
 const MAX_PROJ_NEST: u32 = 64;
 
@@ -535,6 +535,35 @@ impl<'a, 's> FnCtxt<'a, 's> {
         self.is_builtin_marker(tr, t)
     }
 
+    /// Of `FieldRepresentingType<T, V, F>` with known `V` and `F`: `T` and the type of that field.
+    fn field_of(&self, t: Ty) -> Option<(Ty, Ty)> {
+        let tcx = self.tcx;
+        let TyKind::Adt(d, l) = tcx.kind(self.infer.resolve(t)) else { return None };
+        if tcx.lang.get("field_representing_type") != Some(&d) {
+            return None;
+        }
+        let a = tcx.tys(l);
+        let num = |x: Ty| match tcx.kind(x) {
+            TyKind::ConstArg(c) => match tcx.const_of(c) {
+                crate::ty::Const::Value(v) => Some(v as usize),
+                _ => None,
+            },
+            _ => None,
+        };
+        let (base, v, f) = (*a.first()?, num(*a.get(1)?)?, num(*a.get(2)?)?);
+        let base = self.infer.resolve(base);
+        let ft = match tcx.kind(base) {
+            TyKind::Tuple(l) => *tcx.tys(l).get(f)?,
+            TyKind::Adt(ad, al) => {
+                let adt = tcx.adts.get(&ad)?;
+                let fd = adt.variants.get(v)?.fields.get(f)?;
+                crate::ty::collect::subst(tcx, fd.ty, &tcx.all_params(ad), &tcx.tys(al))
+            }
+            _ => return None,
+        };
+        Some((base, ft))
+    }
+
     fn is_builtin_marker(&self, tr: DefId, t: Ty) -> bool {
         let tcx = self.tcx;
         let is = |name: &str| tcx.lang.get(name) == Some(&tr);
@@ -880,6 +909,27 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
             }
             return if ambiguous { Select::Ambiguous } else { Select::Yes(Source::Builtin(None)) };
+        }
+        // The compiler's own impl of `Field`, for the type of a field of a sized struct or tuple
+        // that is not packed, whose type is sized.
+        if tcx.lang.get("field") == Some(&tr)
+            && let Some((base, ft)) = self.field_of(t)
+        {
+            let plain = match tcx.kind(base) {
+                TyKind::Tuple(_) => true,
+                TyKind::Adt(d, _) => {
+                    let def = &self.r.defs[d.0 as usize];
+                    let ast = &self.env.crates[def.krate as usize].files[def.file as usize].ast;
+                    tcx.adts.get(&d).is_some_and(|a| a.kind == crate::ty::AdtKind::Struct)
+                        && !ast.children(def.node).iter().any(|&a| ast.kind(a) == Kind::Attribute && ast.text(a).contains("repr") && ast.text(a).contains("packed"))
+                }
+                _ => false,
+            };
+            let (b, f) = (self.infer.resolve(base), self.infer.resolve(ft));
+            if !plain || super::wf::is_unsized(tcx, &self.env, self.owner, b, 0) || super::wf::is_unsized(tcx, &self.env, self.owner, f, 0) {
+                return Select::No;
+            }
+            return Select::Yes(Source::Builtin(None));
         }
         if self.is_builtin_marker(tr, t) {
             return Select::Yes(Source::Builtin(None));
@@ -1821,6 +1871,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
         if tcx.lang.get("metadata_type") == Some(&assoc) {
             return self.pointee_metadata(t, 0);
         }
+        // `FieldRepresentingType<T, V, F>`: the base, and the field's type.
+        if tcx.lang.get("field_base") == Some(&assoc) {
+            return self.field_of(t).map(|x| x.0);
+        }
+        if tcx.lang.get("field_type") == Some(&assoc) {
+            return self.field_of(t).map(|x| x.1);
+        }
         // A `gen` block's `Item`.
         if let TyKind::GenBlock(_, y, _, a) = tcx.kind(t)
             && let Some(tr) = self.trait_of(assoc)
@@ -2380,6 +2437,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 && args.iter().any(|&a| tcx.has_infer(a))
                 && !matches!(tcx.kind(rt), TyKind::Opaque(..) | TyKind::Dyn(_))
                 && !args.iter().all(|&a| self.only_numeric_infer(a))
+                // (An argument that is a type with unknowns inside, as `S<?C>`
+                // in `T<?U>: From<S<?C>>`, rules impls out by its head.)
+                && (args.iter().any(|&a| self.infer.var_kind(self.infer.shallow(a)).is_some() || !matches!(tcx.kind(self.infer.shallow(a)), TyKind::Adt(..)))
+                    || !tcx.lang.get("from").is_some_and(|f| tcx.generics[f.0 as usize].parent == Some(tr)))
             {
                 i += 1;
                 continue;
@@ -2632,6 +2693,30 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// Whether trait `tr` is in scope in the body: by name in its module
     /// (or the blocks and impls around it), or in the prelude.
     pub(super) fn in_scope(&mut self, tr: DefId) -> bool {
+        if self.in_scope_by_name(tr) {
+            return true;
+        }
+        // A trait alias in scope brings in the traits it names.
+        let aliases: Vec<DefId> = (0..self.r.defs.len() as u32).map(DefId).filter(|d| self.r.defs[d.0 as usize].kind == DefKind::TraitAlias).collect();
+        aliases.into_iter().any(|a| self.alias_names(a, tr, 0) && self.in_scope_by_name(a))
+    }
+
+    /// Whether trait alias `a` names `tr`, through aliases too.
+    fn alias_names(&self, a: DefId, tr: DefId, depth: u32) -> bool {
+        let def = &self.r.defs[a.0 as usize];
+        let ast = &self.env.crates[def.krate as usize].files[def.file as usize].ast;
+        let Some(bounds) = ast.child(def.node, Kind::Bounds) else { return false };
+        depth < 6
+            && ast.children(bounds).iter().any(|&b| {
+                ast.child(b, Kind::Path).is_some_and(|p| match self.r.res_of(def.krate as usize, def.file as usize, p) {
+                    Some(&Res::Def(t)) if t == tr => true,
+                    Some(&Res::Def(t)) if self.r.defs[t.0 as usize].kind == DefKind::TraitAlias => self.alias_names(t, tr, depth + 1),
+                    _ => false,
+                })
+            })
+    }
+
+    fn in_scope_by_name(&mut self, tr: DefId) -> bool {
         let r = self.r;
         let name = r.defs[tr.0 as usize].name;
         let mut found = false;
@@ -3513,7 +3598,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
     pub(super) fn can_use(&self, d: DefId) -> bool {
         let crates = self.env.crates;
         let c = self.r.defs[d.0 as usize].krate;
+        // (A library crate that lists no dependencies, as `hashbrown` under `std`, is a dependency of the `std` a test names: its impls apply.)
         c == self.k
+            || crates[c as usize].deps.is_none()
             || crates[self.k as usize].deps.as_ref().is_none_or(|deps| deps.contains(&crates[c as usize].name))
     }
 

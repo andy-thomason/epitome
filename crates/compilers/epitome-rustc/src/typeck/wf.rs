@@ -51,7 +51,7 @@ fn writes_maybe(ast: &Ast, n: NodeId) -> bool {
 }
 
 /// Whether trait `tr` is `Sized` or has it as a supertrait.
-fn implies_sized(tcx: &TyCtxt, tr: DefId, depth: u32) -> bool {
+pub(super) fn implies_sized(tcx: &TyCtxt, tr: DefId, depth: u32) -> bool {
     tcx.lang.get("sized") == Some(&tr)
         || depth < 8 && tcx.traits.get(&tr).is_some_and(|t| t.supertraits.iter().any(|s| implies_sized(tcx, s.def, depth + 1)))
 }

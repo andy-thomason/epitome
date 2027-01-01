@@ -1206,6 +1206,19 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let tcx = self.tcx;
         let s = self.probe();
         let limit = [i, j].iter().map(|&x| self.region_limits(tcx.impls[x].def)).max().unwrap_or(0);
+        // Two impls of function pointers that differ in their regions (`for<'a, 'b> fn(&'a u8, &'b u8)` and
+        // `for<'a> fn(&'a u8, &'a u8)`) are said to conflict by a lint, not an error; regions are not kept in types.
+        {
+            let head = |x: usize| {
+                let d = &self.r.defs[tcx.impls[x].def.0 as usize];
+                let text = self.env.crates[d.krate as usize].files[d.file as usize].ast.text(d.node).to_string();
+                text.split('{').next().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ")
+            };
+            let (a, b) = (head(i), head(j));
+            if a != b && a.contains("fn(") && b.contains("fn(") && tcx.all_params(tcx.impls[i].def).is_empty() && tcx.all_params(tcx.impls[j].def).is_empty() {
+                return false;
+            }
+        }
         let mut headers = Vec::new();
         let mut preds = Vec::new();
         for x in [i, j] {
@@ -1241,6 +1254,49 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
             both = self.infer.unify(a, b);
         }
+        // What an opaque type stands for has its bounds: a type that lacks one, for sure, is not it.
+        for (v, o) in std::mem::take(&mut self.opaque_blurs) {
+            let (v, TyKind::Opaque(oid, _)) = (self.infer.resolve(v), tcx.kind(o)) else { continue };
+            if both && self.infer.var_kind(v).is_none() {
+                for b in tcx.opaque(oid).bounds.clone() {
+                    let ba = tcx.tys(b.args).to_vec();
+                    if !self.select(v, b.def, &ba, 1).holds() && self.settled_here(v, &ba, b.def, k) {
+                        both = false;
+                    }
+                }
+            }
+        }
+        // A parameter is `Sized` unless it says `?Sized`: what is not sized is no argument for it.
+        for (_, params, args) in &preds {
+            for (&q, &a) in params.iter().zip(args) {
+                if both
+                    && !tcx.params[q.0 as usize].is_const
+                    && !super::wf::relaxed(tcx, &self.env, q)
+                    && super::wf::is_unsized(tcx, &self.env, self.owner, self.infer.resolve(a), 0)
+                {
+                    both = false;
+                }
+            }
+        }
+        // `where (): Mirror<Assoc = T>`: the projection, as it comes out, is that type.
+        for (def, params, args) in &preds {
+            for p in &tcx.predicates[def.0 as usize] {
+                if both && let Pred::Projection(pt, assoc, pargs, ty) = p {
+                    let pt = self.infer.resolve(subst(tcx, *pt, params, args));
+                    if self.infer.var_kind(pt).is_some() {
+                        continue;
+                    }
+                    let pargs: Vec<Ty> = tcx.tys(*pargs).into_iter().map(|x| subst(tcx, x, params, args)).collect();
+                    let want = subst(tcx, *ty, params, args);
+                    let proj = self.mk(TyKind::Projection(*assoc, tcx.list(pargs)));
+                    let got = self.normalize(proj, 1);
+                    let got = self.infer.shallow(got);
+                    if !matches!(tcx.kind(got), TyKind::Projection(..)) && !self.infer.unify(got, want) {
+                        both = false;
+                    }
+                }
+            }
+        }
         for (def, params, args) in &preds {
             for p in &expand_assoc_bounds(tcx, &tcx.predicates[def.0 as usize]) {
                 if both && let Pred::Trait(pt, ptr) = p {
@@ -1271,6 +1327,22 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     } else if tcx.traits.get(&ptr.def).is_some_and(|x| x.is_auto) { !self.auto_fails(pt, ptr.def, &mut Vec::new()) } else { self.select(pt, ptr.def, &pa, 1).holds() };
                     if !holds && (self.settled_here(pt, &pa, ptr.def, k) || pa.iter().any(|&a| self.names_local(a, k, 0))) {
                         both = false;
+                    }
+                    // What the bound brings with it (`U: Sub<T>` is `U: Super`): one of those that fails for sure
+                    // is as good.
+                    if both && !alias {
+                        let mut more = Vec::new();
+                        self.elaborate(pt, &TraitRef { def: ptr.def, args: tcx.list(pa.clone()), bindings: Vec::new(), assoc_bounds: Vec::new() }, &mut more);
+                        for q in more.into_iter().skip(1) {
+                            let Pred::Trait(qt, qtr) = q else { continue };
+                            let qa = tcx.tys(qtr.args).to_vec();
+                            if tcx.traits.get(&qtr.def).is_some_and(|x| x.is_auto) || self.infer.var_kind(self.infer.shallow(qt)).is_some() {
+                                continue;
+                            }
+                            if !self.select(qt, qtr.def, &qa, 1).holds() && self.settled_here(qt, &qa, qtr.def, k) {
+                                both = false;
+                            }
+                        }
                     }
                     // (With `with_negative_coherence`, a negative impl says it does not hold.)
                     if both && negative && self.negated(pt, &pa, ptr.def, limit) {
@@ -1449,7 +1521,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     _ => self.blurred(n, depth + 1),
                 }
             }
-            TyKind::Opaque(..) => self.infer.fresh(),
+            TyKind::Opaque(..) => {
+                let v = self.infer.fresh();
+                self.opaque_blurs.push((v, t));
+                v
+            }
             TyKind::Adt(d, l) => {
                 let l: Vec<Ty> = tcx.tys(l).into_iter().map(|x| self.blurred(x, depth + 1)).collect();
                 self.mk(TyKind::Adt(d, tcx.list(l)))
@@ -1495,6 +1571,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // reference.)
         self.r.defs[tr.0 as usize].krate == k && !self.open_in_fundamental(t, 0) && !args.iter().any(|&a| self.open_in_fundamental(a, 0))
             || ["sized", "fn", "fn_mut", "fn_once", "copy"].iter().any(|l| tcx.lang.get(l) == Some(&tr)) && self.is_primitive(t)
+            // (No impl of these can be written: the compiler gives them.)
+            || ["tuple_trait", "fn_ptr_trait"].iter().any(|l| tcx.lang.get(l) == Some(&tr))
+            // (A trait that needs `Self: Sized`, of what is not.)
+            || super::wf::implies_sized(tcx, tr, 0) && super::wf::is_unsized(tcx, &self.env, self.owner, self.infer.resolve(t), 0)
             // (A local type: unless a downstream crate's own type is to come in an argument
             // behind a `Box` or reference, `A: Trait2<Box<_>>`.)
             || self.names_local(t, k, 0) && !args.iter().any(|&a| self.open_in_fundamental(a, 0))

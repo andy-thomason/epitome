@@ -471,6 +471,8 @@ pub(super) struct FnCtxt<'a, 's> {
     pub(super) select_nesting: u32,
     /// Selections left for the outermost one running (a blow-up is ambiguous).
     pub(super) select_fuel: u32,
+    /// Coherence: the variables standing for opaque types, with the types they are.
+    pub(super) opaque_blurs: Vec<(Ty, Ty)>,
     /// The `(type, trait)` selections in progress, and whether one came back to itself.
     pub(super) select_stack: Vec<(Ty, DefId)>,
     pub(super) select_cycle: bool,
@@ -715,6 +717,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             foreign_captured: Default::default(),
             select_nesting: 0,
             select_fuel: 0,
+            opaque_blurs: Vec::new(),
             select_stack: Vec::new(),
             select_cycle: false,
             projecting: false,

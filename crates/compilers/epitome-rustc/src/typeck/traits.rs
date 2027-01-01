@@ -1845,10 +1845,20 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     let pa = self.full_trait_args(ptr.def, pt, pa);
                     // (Selection takes an auto trait to hold: `impl<T: Send> Foo for T` does not apply to `*mut ()`.)
                     if tcx.traits.get(&ptr.def).is_some_and(|x| x.is_auto) && pa.is_empty() && !self.in_auto && {
-                        self.in_auto = true;
-                        let f = self.auto_fails(pt, ptr.def, &mut Vec::new());
-                        self.in_auto = false;
-                        f
+                        let key = self.infer.resolve(pt);
+                        let cacheable = !tcx.has_infer(key) && !tcx.has_error(key);
+                        match cacheable.then(|| self.auto_cache.get(&(key, ptr.def)).copied()).flatten() {
+                            Some(f) => f,
+                            None => {
+                                self.in_auto = true;
+                                let f = self.auto_fails(pt, ptr.def, &mut Vec::new());
+                                self.in_auto = false;
+                                if cacheable {
+                                    self.auto_cache.insert((key, ptr.def), f);
+                                }
+                                f
+                            }
+                        }
                     } {
                         return None;
                     }

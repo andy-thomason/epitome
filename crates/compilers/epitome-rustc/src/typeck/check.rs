@@ -573,6 +573,9 @@ pub(super) struct FnCtxt<'a, 's> {
     coroutine_attr: bool,
     /// Inside `auto_fails` (whose impl matching must not ask it again).
     pub(super) in_auto: bool,
+    /// What `auto_fails` said of a type with no inference variable: an auto trait of a cyclic type is
+    /// asked again and again by `impl_matches`, and the answers multiply.
+    pub(super) auto_cache: FastMap<(Ty, DefId), bool>,
     /// The expression a call being checked calls (its path's `where`
     /// clauses are the call's to oblige).
     callee: Option<NodeId>,
@@ -747,6 +750,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             coroutine: None,
             coroutine_attr: false,
             in_auto: false,
+            auto_cache: FastMap::default(),
             callee: None,
             diverging: Vec::new(),
             splatted: false,

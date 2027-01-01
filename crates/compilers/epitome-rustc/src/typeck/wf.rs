@@ -121,6 +121,7 @@ fn takes_unsized(tcx: &TyCtxt, env: &Env, p: ParamId, pointee_only: bool) -> boo
     // (A bound the parameter is given by an alias's, `where (): Alias<T>`, says it has a size.)
     let owner_def = tcx.params[p.0 as usize].owner;
     if !pointee_only
+        && tcx.predicates[owner_def.0 as usize].iter().any(|q| matches!(q, Pred::Trait(_, tr) if env.r.defs[tr.def.0 as usize].kind == crate::resolve::DefKind::TraitAlias))
         && tcx.predicates[owner_def.0 as usize].iter().any(|q| matches!(q, Pred::Trait(t, tr) if tcx.lang.get("sized") == Some(&tr.def) && matches!(tcx.kind(*t), TyKind::Param(x) if x == p)))
     {
         return false;

@@ -49,6 +49,12 @@ pub struct Evaluator<'a, 's, D: InferDelegate> {
     pub picked: Option<CandidateSource>,
     /// While a candidate runs: a unification failed only where an unnormalized alias is in it.
     pub(super) alias_doubt: bool,
+    /// The (type, trait) pairs of structural builtin goals being proven (`builtin.rs`): a repeat is a coinductive cycle.
+    pub(super) auto_stack: Vec<(Ty, DefId)>,
+    /// Structural goals proven without a cycle assumption (and with no variable): not proven again.
+    pub(super) auto_done: std::collections::HashSet<(super::EnvId, Ty, DefId)>,
+    /// How many times a goal was taken to hold by a cycle (`auto_stack`).
+    pub(super) auto_hits: u32,
     /// Traits whose cycles are coinductive (the auto traits).
     coinductive: Vec<DefId>,
     /// The search graph of the canonical path (`evaluate_canonical`).
@@ -64,12 +70,12 @@ enum Source {
 
 impl<'a, 's, D: InferDelegate> Evaluator<'a, 's, D> {
     pub fn new(tcx: &'a TyCtxt<'s>, delegate: &'a mut D, envs: &'a EnvInterner, impls: &'a [ToyImpl]) -> Self {
-        Evaluator { tcx, delegate, envs, impls, lookup: None, fuel: FUEL, picked: None, alias_doubt: false, coinductive: Vec::new(), graph: SearchGraph::default(), canonical: false }
+        Evaluator { tcx, delegate, envs, impls, lookup: None, fuel: FUEL, picked: None, alias_doubt: false, auto_stack: Vec::new(), auto_done: Default::default(), auto_hits: 0, coinductive: Vec::new(), graph: SearchGraph::default(), canonical: false }
     }
 
     /// An evaluator over the real tables of `tcx` (`TyCtxt::impls`, traits, ...): its impls are found by `lookup`.
     pub fn real(tcx: &'a TyCtxt<'s>, delegate: &'a mut D, envs: &'a EnvInterner, lookup: &'a dyn ImplLookup) -> Self {
-        Evaluator { tcx, delegate, envs, impls: &[], lookup: Some(lookup), fuel: FUEL, picked: None, alias_doubt: false, coinductive: Vec::new(), graph: SearchGraph::default(), canonical: false }
+        Evaluator { tcx, delegate, envs, impls: &[], lookup: Some(lookup), fuel: FUEL, picked: None, alias_doubt: false, auto_stack: Vec::new(), auto_done: Default::default(), auto_hits: 0, coinductive: Vec::new(), graph: SearchGraph::default(), canonical: false }
     }
     /// Makes cycles through these traits coinductive (as for auto traits).
     pub fn with_coinductive(mut self, traits: Vec<DefId>) -> Self {

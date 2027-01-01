@@ -16,6 +16,7 @@
 //! * `goal`: `Goal`, `PredKind`, `EnvId` (an interned param env);
 //! * `response`: `Certainty`, `MaybeCause`, `Response`, `Solution`;
 //! * `infer_api`: the `InferDelegate` trait and `FakeInfer`;
+//! * `builtin`: the compiler's own impls (`Sized`, auto traits, `Copy`/`Clone`, `Fn*`, ...) and bounds on variables;
 //! * `eval`: `Evaluator::evaluate` for `Trait` goals with `ParamEnv` and
 //!   `Impl` candidates only.
 //!
@@ -26,6 +27,7 @@
 //! `ty::Pred` has no order to sort by.
 
 pub mod assemble;
+pub mod builtin;
 pub mod diff;
 pub mod canon;
 pub mod eval;

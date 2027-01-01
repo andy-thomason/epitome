@@ -6,7 +6,8 @@
 //! A line is `file:line: goal: old=.. new=..`, appended to the file (one
 //! `write` each, so that the batch's child processes may share it); a line
 //! already written by this process is not written again but counted. At the
-//! end (`finish`) a line `# summary ...` with the counters is appended.
+//! A line `# test <crate> <path>` comes before the first line of each crate
+//! (in one `write` with it). At the end (`finish`) a line `# summary ...` with the counters is appended.
 
 use std::collections::HashSet;
 use std::io::Write;
@@ -44,12 +45,19 @@ impl std::fmt::Display for Answer {
 pub struct Sink {
     file: Mutex<std::fs::File>,
     seen: Mutex<HashSet<String>>,
+    /// The test (crate and file) of the last line written: a `# test ..` line is written when it changes.
+    last_test: Mutex<String>,
     /// Every `select` the checker made, and those asked of the new solver (the outermost).
     pub selects: AtomicU64,
     pub compared: AtomicU64,
     pub disagree: AtomicU64,
     pub unique: AtomicU64,
     pub panics: AtomicU64,
+    /// Compared as agreeing: the old `Yes` (an impl selected) and the new `Maybe` with that impl picked and only its nested goals in doubt.
+    pub selected: AtomicU64,
+    /// Disagreements where the old solver could not tell (`Maybe`), the self type is a variable and the new one says `Yes`
+    /// (a bound on the variable through its supertraits; counted in `disagree` too).
+    pub improved: AtomicU64,
 }
 
 static SINK: OnceLock<Option<Sink>> = OnceLock::new();
@@ -60,7 +68,7 @@ pub fn sink() -> Option<&'static Sink> {
         let path = std::env::var_os("EPITOME_SOLVER_DIFF").filter(|p| !p.is_empty())?;
         let file = std::fs::OpenOptions::new().create(true).append(true).open(path).ok()?;
         install_panic_filter();
-        Some(Sink { file: Mutex::new(file), seen: Mutex::new(HashSet::new()), selects: 0.into(), compared: 0.into(), disagree: 0.into(), unique: 0.into(), panics: 0.into() })
+        Some(Sink { file: Mutex::new(file), seen: Mutex::new(HashSet::new()), last_test: Mutex::new(String::new()), selects: 0.into(), compared: 0.into(), disagree: 0.into(), unique: 0.into(), panics: 0.into(), selected: 0.into(), improved: 0.into() })
     })
     .as_ref()
 }
@@ -81,7 +89,7 @@ fn install_panic_filter() {
 
 impl Sink {
     /// Records one comparison.
-    pub fn record(&self, at: &str, goal: &str, old: Answer, new: Answer) {
+    pub fn record(&self, test: &str, at: &str, goal: &str, old: Answer, new: Answer) {
         self.compared.fetch_add(1, Ordering::Relaxed);
         if new == Answer::Panic {
             self.panics.fetch_add(1, Ordering::Relaxed);
@@ -97,12 +105,20 @@ impl Sink {
             return;
         }
         self.unique.fetch_add(1, Ordering::Relaxed);
-        let _ = self.file.lock().unwrap().write_all(line.as_bytes());
+        // (A `# test` line and its first line go in one `write`, so that they stay together.)
+        let mut last = self.last_test.lock().unwrap();
+        let text = if *last != test {
+            *last = test.to_string();
+            format!("# test {test}\n{line}")
+        } else {
+            line
+        };
+        let _ = self.file.lock().unwrap().write_all(text.as_bytes());
     }
 
     fn summary(&self) -> String {
         let g = |a: &AtomicU64| a.load(Ordering::Relaxed);
-        format!("# summary pid={} select_calls={} compared={} disagree={} unique={} panics={}\n", std::process::id(), g(&self.selects), g(&self.compared), g(&self.disagree), g(&self.unique), g(&self.panics))
+        format!("# summary pid={} select_calls={} compared={} disagree={} unique={} panics={} selected={} improved={}\n", std::process::id(), g(&self.selects), g(&self.compared), g(&self.disagree), g(&self.unique), g(&self.panics), g(&self.selected), g(&self.improved))
     }
 }
 

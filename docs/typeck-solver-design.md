@@ -311,10 +311,28 @@ new regression.
    preference (`solve/prefer.rs`), a recursive evaluation with a depth limit and
    fuel (`Evaluator::real`), and the differential mode (`solve/diff.rs`,
    `EPITOME_SOLVER_DIFF=FILE` / `--solver-diff FILE`, outermost `select` calls
-   only; `FnCtxt::select` became a wrapper of `select_old`). Not yet: the
+   only; `FnCtxt::select` became a wrapper of `select_old`). Not yet (2A): the
    `Builtin` answers, projection where clauses (assumed to hold), `T: Sized`
-   where clauses of impls (skipped), obligations on variables as clauses.
+   where clauses of impls (skipped), obligations on variables as clauses (all done in 2C, except projections).
    Correction: `Evaluator` has two lifetimes (`&'a TyCtxt<'s>`) as `TyCtxt` is invariant.
+   **2C DONE (builtin candidates, `solve/builtin.rs`)**: `Sized`/`MetaSized`/`PointeeSized`
+   by the shape of the type (a real builtin: the stage-2 hack that skipped `T: Sized` where
+   clauses of impls is gone); auto traits structural and coinductive (`auto_stack`), with an
+   explicit impl, positive or negative (`ImplLookup::negative_impls_of`), overriding them (the
+   builtin answers `No` when an impl for the type exists, so a fallback builtin no longer makes
+   the impl ambiguous), proven parts memoized; `Copy`/`Clone` of tuples, arrays, pattern types,
+   closures (by what they hold: `InferDelegate::closure_upvars`), function items and pointers and
+   `!` (a fallback again: an impl for the type that is not a blanket one wins); `Fn*`/`AsyncFn*`
+   of closures, function items (also tuple-struct and variant constructors) and pointers, the
+   argument tuple unified with the goal's; `Tuple`, `FnPtr`, `Destruct` and the other markers,
+   `Unsize` (array to slice, to `dyn`), `Coroutine`, `Future` of an `async` block, `Iterator` of a
+   `gen` block. Bounds on inference variables (the checker's `obligations`) are visible through
+   `InferDelegate::var_bounds`: a goal whose self type is an unbound variable holds if a bound on it
+   (or a supertrait of one) says so, else it is ambiguous; the bridge gives none while the old
+   solver checks the obligations themselves (`skip_assumed`). The differential log gained `# test
+   <crate> <file>` marker lines, and a `selected` counter (the old `Yes`, an impl selected with its
+   clauses left pending, against the new `Maybe` with that impl picked) and an `improved` counter
+   (old `Maybe`, new `Yes` for a variable with a bound: supertraits).
 3. **Projections**: `NormalizesTo`, `AliasRelate`, alias bounds, GATs, RPITIT.
    Differential again.
 4. **Body integration**: `ObligationCtxt` in `FnCtxt`; end-of-body
@@ -333,6 +351,35 @@ new regression.
 
 Rough size: the new module is of the order 5,000-7,000 lines and removes of the
 order 6,000 from `traits.rs`, `obligations.rs` and the filters, after stage 7.
+
+### Known old-solver leniencies (differential log, stage 2C)
+
+Where the new solver differs from `select_old` and the new one is the one to keep. Each is pinned by a
+test in `solve/tests/builtin.rs`.
+
+* **`Yes` for an impl whose `where` clause is in doubt** (`u8: Into<?N>`, `Range<?3>: Iterator`): the old
+  `Yes` means "this impl is selected, its clauses pending"; the new answer is `Maybe` with the impl picked.
+  The differential mode counts the pair as agreeing (`selected`).
+* **`Yes` where a nested clause fails**: `&str: Error` (needs `str: Error`), `&mut [?N]: Iterator`,
+  `!: TryFrom<u64>` (needs `!: From<u64>`), `dyn Tr: Sized`, `[T]: Sized`. The old solver does not look
+  through a reference or a blanket impl's clause when a variable or an unsized type is inside.
+* **`Maybe` for a variable with a bound on a supertrait**: `?0: FnOnce<A>` with `?0: FnMut<A>` registered;
+  the old `assumed` only compares the same trait. The new one elaborates (`improved`).
+* **Two bounds that fit arguments not yet known** (`#0: Tr<u8>` and `#0: Tr<u16>` for `#0: Tr<?U>`): the old
+  solver says it holds and fixes nothing, the new one floats (ambiguous), as the guide does.
+* **Closures of other bodies are `Clone`/`Copy`/auto** without a look at what they hold (old); the new
+  solver answers `Maybe` unless `closure_upvars` knows them.
+* **Auto traits through a variable** (`Vec<?0>: Send` is `Yes` in the old solver, `Maybe` in the new).
+* **`Maybe` where several impls differ only by specialization** (`Vec<T>: SpecExtend<..>`,
+  `TryFrom`'s blanket impl beside the specific one): the old solver picks the most specific; the new one
+  has no specialization rule yet (stage 6+). Old `Maybe(Ambiguous)` where the new `Yes` is right appears
+  for `usize: TryFrom<u64>` and kin (the old solver does not rule out the blanket impl's `where` clause).
+* **Item-level checks** (`W: Write`, `I: Iterator` with file-level locations): the old solver is given bounds
+  by its item context that the body's environment of the bridge lacks.
+
+Open, for the projection stage: an environment clause or impl argument naming an alias the goal has normalized
+(`F: FnMut<(B, <Self as Iterator>::Item)>` against `F: FnMut<(?, T)>`), and a rigid alias in a clause
+(`<I as Iterator>::Item: Clone` making `bool: Clone` doubtful) are answered `Maybe` (`alias_doubt`).
 
 ## 8. Risks
 

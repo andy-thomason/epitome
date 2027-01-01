@@ -388,20 +388,21 @@ fn a_reference_impl_checks_what_it_refers_to() {
     assert!(t.eval("&[u16]: Error").is_no());
 }
 
-// ---- builtin stub and where clauses left out ----
+// ---- builtin and where clauses left out (more in `builtin.rs`) ----
 
 #[test]
-fn a_builtin_goal_is_ambiguous_for_now() {
+fn a_builtin_goal_is_answered() {
     let mut t = Toy::real("lang sized Sized");
-    assert_eq!(t.eval("u8: Sized").certainty(), amb());
+    assert!(t.eval("u8: Sized").is_yes());
     assert_eq!(t.picked, Some(CandidateSource::Builtin(BuiltinKind::Sized)));
+    assert!(t.eval("str: Sized").is_no());
 }
 
 #[test]
 fn a_trivial_builtin_is_preferred_before_impls() {
     let mut t = Toy::real("lang sized Sized\nimpl Sized for u8");
     assert_eq!(t.candidates("u8: Sized").len(), 2);
-    assert_eq!(t.eval("u8: Sized").certainty(), amb());
+    assert!(t.eval("u8: Sized").is_yes());
     assert_eq!(t.picked, Some(CandidateSource::Builtin(BuiltinKind::Sized)));
 }
 
@@ -410,15 +411,9 @@ fn an_auto_trait_is_builtin_beside_its_impls() {
     let mut t = Toy::real("auto Send\nimpl Send for u8");
     let c = t.candidates("u8: Send");
     assert_eq!(c.len(), 2);
-    // (The impl holds, the builtin stub does not know: they disagree.)
-    assert_eq!(t.eval("u8: Send").certainty(), amb());
-    assert_eq!(t.picked, None);
-}
-
-#[test]
-fn sized_where_clauses_of_impls_are_left_out() {
-    let mut t = Toy::real("lang sized Sized\nimpl<1> Tr for Vec<$0> where $0: Sized");
-    assert!(t.eval("Vec<u8>: Tr").is_yes());
+    // The impl says all there is: the builtin gives way (it used to make the goal ambiguous).
+    assert!(t.eval("u8: Send").is_yes());
+    assert!(matches!(t.picked, Some(CandidateSource::Impl(_))));
 }
 
 #[test]

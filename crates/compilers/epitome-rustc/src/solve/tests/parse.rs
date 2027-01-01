@@ -14,6 +14,13 @@
 //! and types `#N` (a parameter of the body), `?iN`/`?fN` (an integer or float
 //! variable), `@A<T>` (the alias `<T as _>::A`), `dyn Tr<A>`, `opaque:Name`,
 //! `i32`, `f64`.
+//!
+//! For the builtin traits (`tests/builtin.rs`), more declarations: `struct
+//! Name<N> { T, U }` (fields may use `$0..`), `fn K<N>(A, B) -> R` (the
+//! function item `fndefK<..>`; `unsafe fn` too), and more types: `!`, `[T; 3]`,
+//! `fnptr(A, B) -> R` (`unsafe_fnptr`), `closureK(A) -> R`, `asyncblockK -> T`,
+//! `fndefK<A>`, `pat(T)`. `impl !Tr for T` is a negative impl. `Toy::upvars`
+//! says what a closure holds, `Toy::var_bound` adds a bound on a variable.
 
 use crate::resolve::DefId;
 use crate::solve::*;
@@ -95,7 +102,7 @@ impl Toy {
         let mut t = Toy { tcx, raw, inf: FakeInfer::new(tcx), envs: EnvInterner::new(), clauses: Vec::new(), impls: Vec::new(), names: HashMap::new(), vars: Vec::new(), real, opaques: HashMap::new(), base: 0, num_vars: HashMap::new(), picked: None, fuel: None, auto: Vec::new(), graph: SearchGraph::default() };
         for line in text.lines().filter(|l| !l.trim().is_empty()) {
             let first = line.split_whitespace().next().unwrap_or("");
-            if real && matches!(first, "trait" | "auto" | "lang" | "assoc" | "opaque") {
+            if real && matches!(first, "trait" | "auto" | "lang" | "assoc" | "opaque" | "struct" | "fn" | "unsafe") {
                 t.decl(line);
                 continue;
             }
@@ -174,8 +181,62 @@ impl Toy {
                 let o = tcx.new_opaque(crate::ty::OpaqueDef { owner, bounds: vec![TraitRef { def: tr, args: self.tcx.list(args), bindings: vec![], assoc_bounds: vec![] }], neg_bounds: vec![], maybe_sized: false, const_bounds: vec![] });
                 self.opaques.insert(n, o);
             }
+            "struct" => {
+                let n = p.ident();
+                let d = self.def(&n);
+                let k = self.count(&mut p);
+                self.base = self.tcx.params.len() as u32;
+                let own: Vec<ParamId> = (0..k).map(|_| self.new_param(d)).collect();
+                tcx.generics[d.0 as usize].own = own;
+                assert!(p.eat("{"));
+                let mut fields = Vec::new();
+                while !p.eat("}") {
+                    let ty = self.ty(&mut p);
+                    fields.push(crate::ty::FieldDef { name: "f", ty });
+                    p.eat(",");
+                }
+                tcx.adts.insert(d, crate::ty::AdtDef { kind: crate::ty::AdtKind::Struct, variants: vec![crate::ty::VariantDef { def: None, name: "S", kind: crate::ty::CtorKind::Named, fields }] });
+            }
+            "fn" | "unsafe" => {
+                let unsafety = kw == "unsafe";
+                if unsafety {
+                    assert_eq!(p.ident(), "fn");
+                }
+                let k: u32 = p.ident().parse().unwrap();
+                let d = DefId(3000 + k);
+                let n = self.count(&mut p);
+                self.base = self.tcx.params.len() as u32;
+                let own: Vec<ParamId> = (0..n).map(|_| self.new_param(d)).collect();
+                tcx.generics[d.0 as usize].own = own;
+                let (inputs, output) = self.sig_text(&mut p);
+                let sig = crate::ty::FnSig { inputs: self.tcx.list(inputs), output, unsafety, variadic: false, abi: crate::ty::Abi::Rust, splat: None };
+                tcx.fn_sig[d.0 as usize] = Some(self.tcx.sig(sig));
+            }
             _ => panic!("bad declaration {line}"),
         }
+    }
+
+    /// `<N>`: a count of parameters, or 0.
+    fn count(&mut self, p: &mut P) -> u32 {
+        if p.eat("<") {
+            let n = p.ident().parse().unwrap();
+            assert!(p.eat(">"));
+            n
+        } else {
+            0
+        }
+    }
+
+    /// `(A, B) -> R`: inputs and output (`()` if there is no `->`).
+    fn sig_text(&mut self, p: &mut P) -> (Vec<Ty>, Ty) {
+        assert!(p.eat("("));
+        let mut inputs = Vec::new();
+        while !p.eat(")") {
+            inputs.push(self.ty(p));
+            p.eat(",");
+        }
+        let output = if p.eat("->") { self.ty(p) } else { self.tcx.mk(TyKind::Tuple(self.tcx.list(vec![]))) };
+        (inputs, output)
     }
 
     pub fn def(&mut self, n: &str) -> DefId {
@@ -201,12 +262,24 @@ impl Toy {
             }
             return tcx.mk(TyKind::Tuple(tcx.list(v)));
         }
+        if p.eat("&mut ") {
+            let t = self.ty(p);
+            return tcx.mk(TyKind::Ref(Mutbl::Mut, t));
+        }
         if p.eat("&") {
             let t = self.ty(p);
             return tcx.mk(TyKind::Ref(Mutbl::Not, t));
         }
+        if p.eat("!") {
+            return tcx.mk(TyKind::Never);
+        }
         if p.eat("[") {
             let t = self.ty(p);
+            if p.eat(";") {
+                let n: u128 = p.ident().parse().unwrap();
+                assert!(p.eat("]"));
+                return tcx.mk(TyKind::Array(t, tcx.konst(crate::ty::Const::Value(n))));
+            }
             assert!(p.eat("]"));
             return tcx.mk(TyKind::Slice(t));
         }
@@ -244,6 +317,37 @@ impl Toy {
             "u64" => return tcx.mk(TyKind::Uint(UintTy::U64)),
             "i32" => return tcx.mk(TyKind::Int(crate::ty::IntTy::I32)),
             "f64" => return tcx.mk(TyKind::Float(crate::ty::FloatTy::F64)),
+            "fnptr" | "unsafe_fnptr" => {
+                let (inputs, output) = self.sig_text(p);
+                let sig = crate::ty::FnSig { inputs: tcx.list(inputs), output, unsafety: name == "unsafe_fnptr", variadic: false, abi: crate::ty::Abi::Rust, splat: None };
+                return tcx.mk(TyKind::FnPtr(tcx.sig(sig)));
+            }
+            "pat" => {
+                assert!(p.eat("("));
+                let t = self.ty(p);
+                assert!(p.eat(")"));
+                let c = tcx.konst(crate::ty::Const::Value(1));
+                return tcx.mk(TyKind::Pat(t, c, c));
+            }
+            n if n.starts_with("closure") && n[7..].parse::<u32>().is_ok() => {
+                let k: u32 = n[7..].parse().unwrap();
+                let (inputs, output) = self.sig_text(p);
+                let sig = crate::ty::FnSig { inputs: tcx.list(inputs), output, unsafety: false, variadic: false, abi: crate::ty::Abi::Rust, splat: None };
+                let c = tcx.closure_id((0, 0, crate::ast::NodeId(k)));
+                return tcx.mk(TyKind::Closure(c, tcx.sig(sig), tcx.list(vec![])));
+            }
+            n if n.starts_with("asyncblock") && n[10..].parse::<u32>().is_ok() => {
+                let k: u32 = n[10..].parse().unwrap();
+                assert!(p.eat("->"));
+                let out = self.ty(p);
+                let c = tcx.closure_id((0, 0, crate::ast::NodeId(k)));
+                return tcx.mk(TyKind::AsyncBlock(c, out, tcx.list(vec![])));
+            }
+            n if n.starts_with("fndef") && n[5..].parse::<u32>().is_ok() => {
+                let k: u32 = n[5..].parse().unwrap();
+                let args = self.args(p);
+                return tcx.mk(TyKind::FnDef(DefId(3000 + k), tcx.list(args)));
+            }
             "dyn" => {
                 let (d, a) = self.bound(p);
                 let tr = TraitRef { def: d, args: tcx.list(a), bindings: vec![], assoc_bounds: vec![] };
@@ -295,6 +399,7 @@ impl Toy {
             let own: Vec<ParamId> = (0..params).map(|_| self.new_param(def)).collect();
             self.tcx_mut().generics[def.0 as usize].own = own;
         }
+        let negative = p.eat("!");
         let (tr, args) = self.bound(&mut p);
         assert_eq!(p.ident(), "for");
         let self_ty = self.ty(&mut p);
@@ -316,7 +421,7 @@ impl Toy {
             let m = self.tcx_mut();
             let tref = |d: DefId, a: &[Ty]| TraitRef { def: d, args: tcx.list(a.to_vec()), bindings: vec![], assoc_bounds: vec![] };
             m.impl_index.insert(def, m.impls.len());
-            m.impls.push(ImplDef { def, self_ty, trait_ref: Some(tref(tr, &args)), negative: false, partial: false });
+            m.impls.push(ImplDef { def, self_ty, trait_ref: Some(tref(tr, &args)), negative, partial: false });
             m.predicates[def.0 as usize] = wheres.iter().map(|(t, d, a)| Pred::Trait(*t, tref(*d, a))).collect();
         }
         ToyImpl { params, self_ty, tr, args, wheres }
@@ -341,6 +446,30 @@ impl Toy {
         let (d, a) = self.bound(&mut p);
         assert!(p.at_end());
         (t, d, a)
+    }
+
+    /// What the closure `text` holds (`closure1(u8) -> u8`), for the traits that look inside it.
+    pub fn upvars(&mut self, closure: &str, held: &[&str]) {
+        let c = self.parse_ty(closure);
+        let held: Vec<Ty> = held.iter().map(|h| self.parse_ty(h)).collect();
+        let (TyKind::Closure(id, ..) | TyKind::AsyncBlock(id, ..)) = self.tcx.kind(c) else { panic!("not a closure") };
+        self.inf.upvars.insert(id, held);
+    }
+
+    /// A bound on a variable, as the checker's obligations (`?0: Fn<(u8,)>`).
+    pub fn var_bound(&mut self, text: &str) {
+        let (t, d, a) = self.goal_parts(text);
+        let tr = TraitRef { def: d, args: self.tcx.list(a), bindings: vec![], assoc_bounds: vec![] };
+        self.inf.bounds.push(Pred::Trait(t, tr));
+    }
+
+    /// Evaluates a goal built by hand (real path).
+    pub fn eval_goal(&mut self, goal: Goal) -> Response {
+        let scan = ScanImpls(self.tcx);
+        let mut ev = Evaluator::real(self.tcx, &mut self.inf, &self.envs, &scan);
+        let r = ev.evaluate(goal);
+        self.picked = ev.picked;
+        r
     }
 
     /// The goal `T: Trait<A>` (in the environment so far).

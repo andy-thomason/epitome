@@ -74,7 +74,14 @@ fn structural_types_agree_in_canonical_mode() {
 fn a_nested_goal_fixes_a_variable_in_canonical_mode() {
     // `Wrap<?0>: Tr` needs `?0: Tr`, which is ambiguous; but `Pair<?0>` pins it by the header.
     let mut t = Toy::new("impl Tr for Pair<u8>\nimpl<1> Tr2 for Holder<$0> where Pair<$0>: Tr");
-    assert!(t.eval_canon("Holder<?0>: Tr2").certainty().is_some());
+    let r = t.eval_canon("Holder<?0>: Tr2");
+    // The variable is fixed by the nested goal `Pair<?0>: Tr`, whose only impl is `Pair<u8>`.
+    assert!(r.is_yes());
+    assert_eq!(t.show("?0"), "u8");
+    // Without the impl pinning it the variable stays open.
+    let mut t = Toy::new("impl Tr for Pair<u8>\nimpl Tr for Pair<u16>\nimpl<1> Tr2 for Holder<$0> where Pair<$0>: Tr");
+    assert_eq!(t.eval_canon("Holder<?0>: Tr2").certainty(), Some(Certainty::Maybe(MaybeCause::Ambiguity)));
+    assert_eq!(t.show("?0"), "?0");
 }
 
 #[test]

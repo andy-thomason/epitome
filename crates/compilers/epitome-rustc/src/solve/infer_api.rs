@@ -5,7 +5,7 @@
 //! are left out until there is something to record.
 
 use super::goal::Goal;
-use crate::ty::{Ty, TyCtxt, TyKind};
+use crate::ty::{ClosureId, Pred, Ty, TyCtxt, TyKind};
 
 /// Unification failed: the types cannot be equal.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -44,6 +44,17 @@ pub trait InferDelegate {
     /// The universe an unbound variable lives in (`Universe(0)` by default).
     fn universe_of(&self, _t: Ty) -> Universe {
         Universe(0)
+    }
+    /// The bounds registered on the unbound variable `t` (the checker's
+    /// obligations: `?2: FnOnce<?0>`): what a goal whose self type is that
+    /// variable may assume. None by default.
+    fn var_bounds(&self, _t: Ty) -> Vec<Pred> {
+        Vec::new()
+    }
+    /// The types a closure (or `async` block) holds, for the traits that look
+    /// inside it (`Clone`, `Copy`, the auto traits); `None` if not known.
+    fn closure_upvars(&self, _c: ClosureId) -> Option<Vec<Ty>> {
+        None
     }
 }
 
@@ -101,11 +112,15 @@ pub struct FakeInfer<'a> {
     universes: u32,
     /// The universe each variable was made in.
     var_universes: Vec<Universe>,
+    /// Bounds on variables, as the checker's obligations (`var_bounds`).
+    pub bounds: Vec<Pred>,
+    /// What each closure holds (`closure_upvars`).
+    pub upvars: std::collections::HashMap<ClosureId, Vec<Ty>>,
 }
 
 impl<'a> FakeInfer<'a> {
     pub fn new(tcx: &'a TyCtxt<'a>) -> Self {
-        FakeInfer { tcx, bound: Vec::new(), kinds: Vec::new(), log: Vec::new(), snaps: Vec::new(), universes: 0, var_universes: Vec::new() }
+        FakeInfer { tcx, bound: Vec::new(), kinds: Vec::new(), log: Vec::new(), snaps: Vec::new(), universes: 0, var_universes: Vec::new(), bounds: Vec::new(), upvars: Default::default() }
     }
 
     fn occurs(&self, v: u32, t: Ty) -> bool {
@@ -257,5 +272,14 @@ impl InferDelegate for FakeInfer<'_> {
             Some(v) => self.var_universes[v as usize],
             None => Universe(0),
         }
+    }
+
+    fn var_bounds(&self, t: Ty) -> Vec<Pred> {
+        let Some(v) = self.var_of(t) else { return Vec::new() };
+        self.bounds.iter().filter(|p| matches!(p, Pred::Trait(x, _) if self.var_of(*x) == Some(v))).cloned().collect()
+    }
+
+    fn closure_upvars(&self, c: ClosureId) -> Option<Vec<Ty>> {
+        self.upvars.get(&c).cloned()
     }
 }

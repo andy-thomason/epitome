@@ -583,7 +583,7 @@ pub(super) struct FnCtxt<'a, 's> {
     ret_failed: Option<Ty>,
     /// The variable standing for each opaque type this body defines (its
     /// hidden type), one for all its uses, and the opaque type.
-    defined: FastMap<crate::ty::OpaqueId, (Ty, Ty)>,
+    pub(super) defined: FastMap<crate::ty::OpaqueId, (Ty, Ty)>,
     /// Further uses of a defined opaque type with other arguments: the variable and the type.
     defined_more: Vec<(Ty, Ty)>,
     /// Variables a `!` was coerced to: unknown at the end, they are `!`
@@ -4456,7 +4456,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 });
                 let c = hole.unwrap_or_else(|| l.konst(kids[1]));
                 let constant = ast.kind(kids[0]) == Kind::PathExpr
-                    && matches!(self.res(kids[0]), Some(Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Const | DefKind::AssocConst));
+                    && (matches!(self.res(kids[0]), Some(Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Const | DefKind::AssocConst))
+                        || ast.children(kids[0]).first().is_some_and(|&pn| matches!(self.res(pn), Some(Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Const | DefKind::AssocConst))));
                 // (A length left to be inferred may come to be 0 or 1: not judged.)
                 if hole.is_some()
                     && !constant

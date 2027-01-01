@@ -314,12 +314,46 @@ impl<'c, 's> Walker<'c, 's> {
             self.all_inv(p);
             return;
         }
-        let Some(res) = self.r.res_of(self.krate, self.file, p).cloned() else { return };
+        let Some(res) = self.r.res_of(self.krate, self.file, p).cloned() else {
+            // `P::T`, not resolved by name: of the parameter `P`.
+            let segs: Vec<NodeId> = ast.children(p).iter().copied().filter(|&s| ast.kind(s) == Kind::Segment).collect();
+            if segs.len() >= 2
+                && let Some(pi) = self.params.iter().position(|q| q.kind == ParamKind::Type && q.name == ast.text(segs[0]))
+            {
+                let node = self.params[pi].node;
+                self.all_inv(p);
+                self.generic(node, &Self::inv());
+                let mut stack = ast.children(node).to_vec();
+                while let Some(c) = stack.pop() {
+                    if ast.kind(c) == Kind::Lifetime {
+                        self.lifetime(c, &Self::inv());
+                    } else {
+                        stack.extend_from_slice(ast.children(c));
+                    }
+                }
+            }
+            return;
+        };
         let last = ast.children(p).iter().rev().copied().find(|&s| ast.kind(s) == Kind::Segment);
         match res {
             Res::Generic(n) => self.generic(n, cur),
             Res::SelfTy(..) => self.self_ty(cur),
-            Res::Partial(..) => self.all_inv(p),
+            Res::Partial(b, _) => {
+                self.all_inv(p);
+                // `P::T` is `<P as Tr<'a>>::T`: the lifetimes of `P`'s bounds are in it, invariantly.
+                if let Res::Generic(n) = *b
+                    && ast.kind(n) == Kind::TypeParam
+                {
+                    let mut stack = ast.children(n).to_vec();
+                    while let Some(c) = stack.pop() {
+                        if ast.kind(c) == Kind::Lifetime {
+                            self.lifetime(c, &Self::inv());
+                        } else {
+                            stack.extend_from_slice(ast.children(c));
+                        }
+                    }
+                }
+            }
             Res::Def(d) => {
                 let kind = self.r.defs[d.0 as usize].kind;
                 if matches!(kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::TypeAlias) {

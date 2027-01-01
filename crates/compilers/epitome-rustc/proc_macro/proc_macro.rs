@@ -246,7 +246,7 @@ impl Span {
     }
 
     pub fn recover_proc_macro_span(id: usize) -> Span {
-        STATE.with(|st| st.borrow().saved.get(id).copied()).unwrap_or_else(|| panic!("proc_macro::Span::recover_proc_macro_span: no span {id}"))
+        STATE.with(|st| st.borrow().saved.get(id).copied()).unwrap_or_else(Span::call_site)
     }
 
     /// A diagnostic at `self`.
@@ -1063,7 +1063,7 @@ pub struct Ident {
 /// Panics, as rustc's `Ident::new` does, if `string` is not an identifier.
 fn check_ident(string: &str) {
     let mut chars = string.chars();
-    let ok = match chars.next() {
+    let ok = string == "$crate" || match chars.next() {
         Some(c) => (c == '_' || c.is_alphabetic()) && chars.all(|c| c == '_' || c.is_alphanumeric() || matches!(c, '\u{b7}' | '\u{387}' | '\u{1369}'..='\u{1371}' | '\u{19da}') || !c.is_ascii() && nfc::combining_class(c) != 0),
         None => false,
     };

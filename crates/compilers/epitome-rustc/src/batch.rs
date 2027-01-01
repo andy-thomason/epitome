@@ -543,6 +543,8 @@ pub fn aux_crates(
         return Err("auxiliary crates");
     }
     let mut pm = Vec::new();
+    // (The macro crates made so far, by source: a later one may call their macros.)
+    let mut pm_srcs: Vec<(String, PathBuf, Edition)> = Vec::new();
     for (name, file, proc_macro) in files {
         let path = dir.join(file);
         let text = std::fs::read_to_string(&path).map_err(|_| "auxiliary crates")?;
@@ -587,8 +589,10 @@ pub fn aux_crates(
             if !nested.is_empty() {
                 return Err("proc-macro crates with auxiliary crates");
             }
-            let libs: Vec<(String, PathBuf, Edition)> = out.iter().filter(|a| !a.lang).map(|a| (a.name.clone(), a.path.clone(), a.edition)).collect();
+            let mut libs: Vec<(String, PathBuf, Edition)> = out.iter().filter(|a| !a.lang).map(|a| (a.name.clone(), a.path.clone(), a.edition)).collect();
+            libs.extend(pm_srcs.iter().cloned());
             pm.push((name.clone(), build(&path, name, edition, &libs)?));
+            pm_srcs.push((name.clone(), path.clone(), edition));
             continue;
         }
         let nested_pm = aux_crates(dir, &nested, base, out, depth + 1, build)?;

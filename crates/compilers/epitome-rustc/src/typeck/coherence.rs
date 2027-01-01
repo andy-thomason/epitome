@@ -1015,7 +1015,33 @@ impl<'a, 's> Cx<'a, 's> {
                 let Some(&Res::Def(d)) = self.r.res_of(k as usize, f as usize, p) else { continue };
                 // (A trait alias is the traits it names.)
                 if self.r.defs[d.0 as usize].kind == DefKind::TraitAlias {
-                    plain += self.plain_traits(d, 0);
+                    let n_plain = self.plain_traits(d, 0);
+                    plain += n_plain;
+                    // An alias of the one trait, whose associated types it leaves out.
+                    let (aa, anode) = self.ast(d);
+                    let (ak, af) = (self.r.defs[d.0 as usize].krate as usize, self.r.defs[d.0 as usize].file as usize);
+                    if n_plain == 1
+                        && ast.children(bounds).iter().filter(|&&x| ast.child(x, Kind::Path).is_some()).count() == 1
+                        && let Some(abounds) = aa.child(anode, Kind::Bounds)
+                        && let [ab] = aa.children(abounds)
+                        && let Some(ap) = aa.child(*ab, Kind::Path)
+                        && let Some(&Res::Def(td)) = self.r.res_of(ak, af, ap)
+                        && self.r.defs[td.0 as usize].kind == DefKind::Trait
+                        && !self.tcx.traits.get(&td).is_some_and(|t| t.is_auto)
+                    {
+                        let (other, item) = self.ast(td);
+                        let given: Vec<&str> = aa.tokens_of(ap).iter().map(|t| t.0).collect();
+                        let sugar = aa.children(ap).iter().any(|&s| aa.child(s, Kind::FnSugar).is_some());
+                        let top: Vec<&str> = other
+                            .children(item)
+                            .iter()
+                            .filter(|&&m| other.kind(m) == Kind::TypeAlias || other.kind(m) == Kind::Const && keyword(other, m, "type"))
+                            .filter_map(|&m| other.child(m, Kind::Name).map(|x| other.token(x).0))
+                            .collect();
+                        if !sugar && self.unspecified(td, &given, &top, 0) && self.dyn_compatible(td, 0) {
+                            self.out.push(self.session.diagnostic_at(ast, b, k, ErrorKind::AssocNotGiven));
+                        }
+                    }
                     continue;
                 }
                 if self.r.defs[d.0 as usize].kind != DefKind::Trait || self.tcx.traits.get(&d).is_some_and(|t| t.is_auto) {

@@ -2889,7 +2889,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
     fn arm_expect_plain(&self, expect: Option<Ty>) -> bool {
         let Some(e) = expect.map(|e| self.infer.resolve(e)) else { return false };
         let tcx = self.tcx;
-        !tcx.has_infer(e) && !tcx.has_error(e) && matches!(tcx.kind(e), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char | TyKind::Adt(..) | TyKind::Dyn(_))
+        !tcx.has_infer(e) && !tcx.has_error(e) && matches!(tcx.kind(e), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char | TyKind::Adt(..))
     }
 
     fn arm_to_expected(&mut self, n: NodeId, t: Ty, expect: Option<Ty>) -> Ty {
@@ -2897,9 +2897,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let Some(e) = expect.map(|e| self.infer.resolve(e)) else { return t };
         let plain = !tcx.has_infer(e)
             && !tcx.has_error(e)
-            && (matches!(tcx.kind(e), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char | TyKind::Adt(..) | TyKind::Dyn(_)) || matches!(tcx.kind(e), TyKind::Tuple(l) if tcx.tys(l).is_empty()))
+            && (matches!(tcx.kind(e), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char | TyKind::Adt(..)) || matches!(tcx.kind(e), TyKind::Tuple(l) if tcx.tys(l).is_empty()))
             && matches!(tcx.kind(self.infer.shallow(t)), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char | TyKind::Tuple(_) | TyKind::Adt(..) | TyKind::Str | TyKind::Ref(..))
-            && (!matches!(tcx.kind(e), TyKind::Adt(..) | TyKind::Dyn(_)) || matches!(tcx.kind(self.infer.shallow(t)), TyKind::Adt(..)));
+            && (!matches!(tcx.kind(e), TyKind::Adt(..)) || matches!(tcx.kind(self.infer.shallow(t)), TyKind::Adt(..)));
         if plain {
             let ok = self.coerce(n, t, e);
             let _ = ok;

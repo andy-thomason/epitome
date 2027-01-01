@@ -4494,6 +4494,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         self.rollback(p);
                     }
                 }
+                // `&f as &fn()`: a reference to a function item is no reference to a pointer.
+                if let (TyKind::Ref(_, x), TyKind::Ref(_, y)) = (tcx.kind(src_norm), tcx.kind(self.infer.shallow(target)))
+                    && matches!(tcx.kind(self.infer.shallow(x)), TyKind::FnDef(..))
+                    && matches!(tcx.kind(self.infer.shallow(y)), TyKind::FnPtr(_))
+                {
+                    self.err(n, ErrorKind::NonPrimitiveCast);
+                    return tcx.error();
+                }
                 // A splatted function is no pointer to one that is not.
                 if let (TyKind::FnDef(d, _), TyKind::FnPtr(sig)) = (tcx.kind(src_norm), tcx.kind(self.infer.shallow(target)))
                     && tcx.fn_sig.get(d.0 as usize).copied().flatten().is_some_and(|x| tcx.sig_of(x).splat != tcx.sig_of(sig).splat)

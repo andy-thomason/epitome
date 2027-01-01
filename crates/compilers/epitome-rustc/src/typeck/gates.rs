@@ -594,6 +594,17 @@ impl Walk<'_, '_> {
             let d = self.session.diagnostic_at(ast, n, self.k, ErrorKind::Unstable);
             self.out.push(d);
         }
+        // An attribute on the tail expression of a block (a call): not a statement.
+        if kind == Kind::Block
+            && !self.enabled.contains("stmt_expr_attributes")
+            && let Some(&t) = ast.children(n).last()
+            && ast.kind(t) == Kind::AttrExpr
+            && ast.is_original(t)
+            && ast.children(t).last().is_some_and(|&c| matches!(ast.kind(c), Kind::Call | Kind::MethodCall | Kind::MacroCall))
+        {
+            let d = self.session.diagnostic_at(ast, t, self.k, ErrorKind::Unstable);
+            self.out.push(d);
+        }
         // An attribute on an expression in an array length, a match arm's
         // body or a `let`'s value.
         if kind == Kind::AttrExpr && matches!(parent, Kind::ArrayType | Kind::MatchArm | Kind::LetStmt) && ast.is_original(n) && !self.enabled.contains("stmt_expr_attributes") {
@@ -762,7 +773,7 @@ impl Walk<'_, '_> {
             // `dyn Fn`: the trait's parameters, left out.
             Kind::Path
                 if !matches!(parent, Kind::PathExpr | Kind::PathPat | Kind::StructExpr | Kind::StructPat | Kind::TupleStructPat | Kind::UseTree | Kind::Use | Kind::MacroCall)
-                    && ast.is_original(n)
+                    && (ast.is_original(n) || crate::borrowck::passed_in_token(ast, ast.node(n).first as usize))
                     && ast.children(n).iter().rev().find(|&&c| ast.kind(c) == Kind::Segment).is_some_and(|&sg| ast.child(sg, Kind::GenericArgs).is_none() && ast.child(sg, Kind::FnSugar).is_none())
                     && matches!(self.r.res_of(k, f, n), Some(&Res::Def(d)) if self.r.defs[d.0 as usize].kind == DefKind::Trait && matches!(self.r.defs[d.0 as usize].name, "Fn" | "FnMut" | "FnOnce")) =>
             {

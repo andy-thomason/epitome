@@ -198,7 +198,6 @@ pattern/usefulness/issue-119493-type-error-ice.rs: no diagnostics (missing E0425
 pattern/usefulness/issue-119778-type-error-ice.rs: wrong diagnostics (missing E0425@5 E0658@9; extra E0308@11 E0308@12)
 pin-ergonomics/pinned-drop-unsafety-check.rs: no diagnostics (missing E0133@14 E0133@20)
 proc-macro/issue-79148.rs: no diagnostics (missing E0364@9)
-proc-macro/span-from-proc-macro.rs: before type check: error: proc macro `other_error_from_bang`: the macro reached code that Epitome cannot compile yet (an illegal instruction) (span-from-proc-macro.rs:17:5)
 query-system/query-cycle-printing-issue-151226.rs: wrong diagnostics (missing ; extra E0392@1)
 reborrow/coerce-shared-field-region-obligation.rs: wrong diagnostics (missing E0308@29; extra E0277@16)
 reborrow/pin_mut_coerce_shared.rs: no diagnostics (missing E0308@13)

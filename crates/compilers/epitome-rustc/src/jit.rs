@@ -189,7 +189,7 @@ fn compile(pm: &Path, src: &Path, main: &Path, name: &str, edition: &str, libs: 
         eprintln!("jit: libs {:?}", libs);
     }
     for l in libs {
-        if std::fs::read_to_string(&l.1).is_ok_and(|t| t.contains("#[proc_macro")) {
+        if std::fs::read_to_string(&l.1).is_ok_and(|t| scan_macros(&t).iter().any(|m| !m.func.is_empty())) {
             let host = JitHost::build_with(&l.1, &l.0, &l.2, &[])?;
             let key = PathBuf::from(format!("{}#nested", l.1.display()));
             options.proc_macro_jit.0.push((key.clone(), Arc::new(host)));

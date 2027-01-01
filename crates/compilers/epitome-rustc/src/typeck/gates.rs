@@ -759,6 +759,15 @@ impl Walk<'_, '_> {
             {
                 want("unboxed_closures")
             }
+            // `dyn Fn`: the trait's parameters, left out.
+            Kind::Path
+                if !matches!(parent, Kind::PathExpr | Kind::PathPat | Kind::StructExpr | Kind::StructPat | Kind::TupleStructPat | Kind::UseTree | Kind::Use | Kind::MacroCall)
+                    && ast.is_original(n)
+                    && ast.children(n).iter().rev().find(|&&c| ast.kind(c) == Kind::Segment).is_some_and(|&sg| ast.child(sg, Kind::GenericArgs).is_none() && ast.child(sg, Kind::FnSugar).is_none())
+                    && matches!(self.r.res_of(k, f, n), Some(&Res::Def(d)) if self.r.defs[d.0 as usize].kind == DefKind::Trait && matches!(self.r.defs[d.0 as usize].name, "Fn" | "FnMut" | "FnOnce")) =>
+            {
+                want("unboxed_closures")
+            }
             Kind::Path if matches!(self.r.res_of(k, f, n), None | Some(Res::PrimTy(_))) => match ast.text(n).as_str() {
                 "f16" => want("f16"),
                 "f128" => want("f128"),

@@ -177,7 +177,17 @@ impl Session {
                             unbound_in.insert((r.modules[r.imports[i].module.0 as usize].normal.0 as usize, n));
                         }
                     }
-                    ImportKind::Glob => glob = true,
+                    // (One of a module that is not there says that, and leaves no names unknown.)
+                    ImportKind::Glob => {
+                        let imp = &r.imports[i];
+                        let first = imp.path.first().copied().unwrap_or("");
+                        let lost = imp.path.len() > 1
+                            && !matches!(first, "crate" | "self" | "super" | "Self" | "")
+                            && !imp.rooted
+                            && r.path_start(&imp.path, imp.rooted, imp.module, k, imp.edition).is_none_or(|(_, used)| used == 0)
+                            && r.lookup(imp.module, first, Ns::Type, imp.module).is_none();
+                        glob |= !lost;
+                    }
                 }
             }
             for &i in &failed {
@@ -273,7 +283,16 @@ impl Session {
                         }
                     }
                 }
+                let prefix = kind == ErrorKind::UnresolvedPrefix;
                 out.push(self.diagnostic_at(ast, at, k, kind));
+                // The name it would bind, used by an import inside the module: the
+                // resolution of that is found inconsistent with this.
+                if prefix
+                    && let ImportKind::Single(n) = imp.kind
+                    && r.imports.iter().any(|o| o.krate == k && o.module != imp.module && o.path.first() == Some(&n) && r.modules[o.module.0 as usize].block && r.modules[o.module.0 as usize].normal == imp.module)
+                {
+                    out.push(self.diagnostic_at(ast, at, k, ErrorKind::UnresolvedImport));
+                }
             }
             for (f, file) in crates[k as usize].files.iter().enumerate() {
                 let ast = &file.ast;
@@ -541,6 +560,11 @@ impl Session {
                         ErrorKind::UnresolvedPath if value && names.len() > 1 && crates[k as usize].edition < Edition::E2021 => dyn_path(r, crates, module, &names).unwrap_or(kind),
                         _ => kind,
                     };
+                    // (Through the private module, a name that is not there.)
+                    if kind == ErrorKind::PrivateName && private_walk(r, k, module, rooted, &names, crates[k as usize].edition).1 {
+                        let d = self.diagnostic_at(ast, n, k, ErrorKind::UnresolvedPrefix);
+                        out.push(d);
+                    }
                     let d = self.diagnostic_at(ast, n, k, kind);
                     if r.ctx_of(ast.token(n).0) != 0 { expanded.push(d) } else { out.push(d) }
                 }
@@ -590,7 +614,7 @@ fn find(r: &Resolver, ast: &Ast, at: (u32, u32), n: NodeId, module: ModId, out: 
         return;
     }
     let module = r.module_of.get(&(at.0, at.1, n)).copied().unwrap_or(module);
-    if kind == Kind::Path && r.res_of(at.0 as usize, at.1 as usize, n).is_none() {
+    if kind == Kind::Path && (r.res_of(at.0 as usize, at.1 as usize, n).is_none() || r.private_paths.contains(&(at.0, at.1, n))) {
         out.push((n, module));
     }
     // (A macro's path that names none is the expander's error.)
@@ -648,6 +672,12 @@ fn dyn_path(r: &Resolver, crates: &[ParsedCrate<'_>], module: ModId, names: &[&s
 
 /// Whether a path fails only because a name on it is private.
 fn private(r: &Resolver, k: u32, module: ModId, rooted: bool, names: &[&str], edition: Edition) -> bool {
+    private_walk(r, k, module, rooted, names, edition).0
+}
+
+/// Whether a path fails because a name on it is private, and whether it
+/// goes on to name a module that has no next segment (past the private one).
+fn private_walk(r: &Resolver, k: u32, module: ModId, rooted: bool, names: &[&str], edition: Edition) -> (bool, bool) {
     let start = if rooted || matches!(names.first(), Some(&("crate" | "self" | "super"))) {
         r.path_start(names, rooted, module, k, edition)
     } else {
@@ -659,7 +689,7 @@ fn private(r: &Resolver, k: u32, module: ModId, rooted: bool, names: &[&str], ed
         }
         found.map(|m| (m, 1)).or_else(|| r.path_start(names, rooted, module, k, edition))
     };
-    let Some((mut cur, used)) = start else { return false };
+    let Some((mut cur, used)) = start else { return (false, false) };
     let mut hidden = false;
     for (i, &name) in names.iter().enumerate().skip(used) {
         let spaces: &[Ns] = match i + 1 == names.len() {
@@ -675,15 +705,15 @@ fn private(r: &Resolver, k: u32, module: ModId, rooted: bool, names: &[&str], ed
                     hidden = true;
                     res
                 }
-                None => return hidden,
+                None => return (hidden, hidden && i + 1 < names.len()),
             },
         };
         match r.module_of_res(&res) {
             Some(m) => cur = m,
-            None => return hidden,
+            None => return (hidden, false),
         }
     }
-    hidden
+    (hidden, false)
 }
 
 /// What a name not found is if something around it has it: a generic

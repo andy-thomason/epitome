@@ -204,6 +204,9 @@ pub struct Resolver<'s> {
     pub file_modules: Vec<Vec<ModId>>,
     /// Modules made by `mod`, `enum`, `trait` and blocks, by where they are.
     pub module_of: FastMap<(u32, u32, NodeId), ModId>,
+    /// Paths that name something their module cannot see: `res` has what
+    /// they name (as rustc keeps it after E0603), but they are errors.
+    pub private_paths: crate::hash::FastSet<(u32, u32, NodeId)>,
     pub imports: Vec<Import<'s>>,
     /// Imports that never resolved.
     pub failed_imports: Vec<usize>,
@@ -563,7 +566,12 @@ impl<'s> Resolver<'s> {
                 let target = self.follow(start, &segs[used..segs.len() - 1], from)?;
                 self.lookup(target, segs[segs.len() - 1], Ns::Macro, if from_crate || private { target } else { m })
             };
-            let (start, used) = self.path_start(segs, rooted, m, krate, edition)?;
+            // (`$crate` of a crate the user's is not a dependent of, as a library's macro in std.)
+            let (start, used) = match self.path_start(segs, rooted, m, krate, edition) {
+                Some(x) => x,
+                None if from_crate => (self.crate_root(segs[0])?, 1),
+                None => return None,
+            };
             match by_path(start, used) {
                 Some(r) => r,
                 // `krate::mac!()` in 2015 with `krate` an extern crate given

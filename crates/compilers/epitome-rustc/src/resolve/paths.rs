@@ -28,7 +28,7 @@ const ANY_CTX: u32 = u32::MAX;
 pub(super) fn resolve_paths<'s>(session: &Session, r: &mut Resolver<'s>, crates: &[ParsedCrate<'s>]) {
     let jobs: Vec<(usize, usize)> =
         crates.iter().enumerate().flat_map(|(k, c)| (0..c.files.len()).map(move |i| (k, i))).collect();
-    type FileRes = (usize, usize, Vec<Option<Res>>);
+    type FileRes = (usize, usize, Vec<Option<Res>>, Vec<NodeId>);
     let out: Mutex<Vec<FileRes>> = Mutex::new(Vec::new());
     let rr: &Resolver<'s> = r;
     pool::run(session.threads(), jobs, |(k, i), _| {
@@ -42,15 +42,20 @@ pub(super) fn resolve_paths<'s>(session: &Session, r: &mut Resolver<'s>, crates:
             ribs: Vec::new(),
             out: vec![None; f.ast.nodes.len()],
             fallback: false,
+            lenient: false,
+            hidden: Vec::new(),
         };
         w.walk(f.ast.root);
-        out.lock().unwrap().push((k, i, w.out));
+        out.lock().unwrap().push((k, i, w.out, w.hidden));
     });
     let mut res: Vec<Vec<Vec<Option<Res>>>> =
         crates.iter().map(|c| (0..c.files.len()).map(|_| Vec::new()).collect()).collect();
-    for (k, i, m) in out.into_inner().unwrap() {
+    let mut private_paths = crate::hash::FastSet::default();
+    for (k, i, m, h) in out.into_inner().unwrap() {
         res[k][i] = m;
+        private_paths.extend(h.into_iter().map(|n| (k as u32, i as u32, n)));
     }
+    r.private_paths = private_paths;
     r.res = res;
 }
 
@@ -74,6 +79,10 @@ struct Walker<'w, 's> {
     /// Resolving a macro 2.0's path where it was called, after not finding
     /// it where the macro is: the call site's prelude is not the macro's.
     fallback: bool,
+    /// Following a path ignoring what its modules hide, to keep what it names.
+    lenient: bool,
+    /// The paths that only that found.
+    hidden: Vec<NodeId>,
 }
 
 /// One segment of a path: its name.
@@ -223,7 +232,12 @@ impl<'w, 's> Walker<'w, 's> {
         let (cur, used) = if rooted || matches!(first, "crate" | "self" | "super") {
             let root = self.ast.child(path, Kind::PathRoot).map(|n| self.ast.token(n));
             let edition = self.r.path_edition(self.krate, root);
-            self.r.path_start(&names, rooted, self.module, self.krate, edition)?
+            // (`$crate` of a crate the program has no name for: a library's macro in std.)
+            match self.r.path_start(&names, rooted, self.module, self.krate, edition) {
+                Some(x) => x,
+                None if rooted && root.is_some_and(crate::expand::is_synthetic) => (self.r.crate_root(first)?, 1),
+                None => return None,
+            }
         } else {
             let res = self.lookup_name(first, Ns::Type, true)?;
             match self.r.module_of_res(&res) {
@@ -251,12 +265,13 @@ impl<'w, 's> Walker<'w, 's> {
         let last = names.len() - 1;
         for (i, &name) in names.iter().enumerate().skip(used) {
             let want = if i == last { ns } else { Ns::Type };
-            let found = self.r.lookup(cur, name, want, self.module).or_else(|| {
+            let from = if self.lenient { cur } else { self.module };
+            let found = self.r.lookup(cur, name, want, from).or_else(|| {
                 // The last segment of a path in one namespace may name the
                 // other: `Struct { }` and `Enum::Unit`.
                 if i == last && ns != Ns::Macro {
                     let other = if ns == Ns::Value { Ns::Type } else { Ns::Value };
-                    self.r.lookup(cur, name, other, self.module)
+                    self.r.lookup(cur, name, other, from)
                 } else {
                     None
                 }
@@ -305,6 +320,14 @@ impl<'w, 's> Walker<'w, 's> {
         self.fallback = tried && res.is_none();
         let res = res.or_else(|| self.resolve_path(path, ns));
         self.fallback = false;
+        // A path only a private name in the way hides keeps what it names
+        // (so the errors that follow are found); the resolver says E0603.
+        let res = res.or_else(|| {
+            self.lenient = true;
+            let kept = self.resolve_path(path, ns);
+            self.lenient = false;
+            kept.filter(|k| !matches!(k, Res::Partial(..))).inspect(|_| self.hidden.push(path))
+        });
         if let Some(res) = res {
             self.out[path.0 as usize] = Some(res);
         }

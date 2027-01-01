@@ -30,3 +30,17 @@ Second pass: `impl-trait/dyn-impl-type-mismatch` and `methods/call_method_unknow
 `consts/` that are not in the todo (run-pass tests with `-O` or aux crates, E0080 from `promote_borrowed_field`)
 fail identically with the binaries from before #613 (night17-c, night15-c): not a regression of the
 out-of-bounds load check; they are harness-mode artefacts of the bare `--batch` run.
+
+Third pass (all fixed; see git log of PR #618): c-variadic const eval (`va_start`/`va_arg`/`va_copy`/`va_end` with
+handles stored in the `VaList` memory, `image.rs`), shared-borrow provenance (`FROZEN` offset mark set by
+`epitome.const.freeze` at a borrow of a type with no `UnsafeCell`, stripped at every use, a write through it is E0080),
+`TypeId` bytes (`Mem::tid`: reading part of one, or a reference made of one, is E0080), `global_asm!` const operands,
+field defaults, `Vec::from([foo])` (bounds waiting on a call's arguments are settled before the result is coerced),
+`function-pointer/signature-mismatch` (a fn pointer with a reference parameter does not meet one with an unknown one),
+`issue-62529-3` (a value against a projection of a concrete type that does not reduce is a bound that fails).
+
+Still open: `typeck/issue-116864` (the E0277 is the declaration's: `impl FnMutFut<&BAZ::Param, ()>` as `FnMut(&i32)` under
+`for<'any>` is judged with the where clause `BAZ: Baz<Param = i32>` before normalising, and the call's E0308 should
+not be said; needs the impl-trait argument's supertrait bounds normalised in the param env), `error-codes/E0308-2`
+(region equality of `&'a (dyn T + 'static)` and `&'x (dyn T + 'x)` in the supertrait check), `generic-typed-nested-closures-59494`
+(rustc's E0308 is "recursive type with infinite-size name" of the nested closure/opaque types, not an occurs-check failure).

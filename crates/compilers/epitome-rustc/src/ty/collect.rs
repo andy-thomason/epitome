@@ -155,6 +155,10 @@ pub(super) fn collect<'s>(crates: &[ParsedCrate<'s>], r: &Resolver<'s>) -> TyCtx
             && let def = &env.r.defs[imp.0 as usize]
             && let Some(&st) = tcx.self_ty.get(&(def.krate, def.file, def.node))
             && let Some(sig) = tcx.fn_sig[d.0 as usize]
+            // (A target without a `self` takes its first argument as it is.)
+            && let tdef = &env.r.defs[target.0 as usize]
+            && let tast = env.ast(tdef.krate, tdef.file)
+            && tast.child(tdef.node, Kind::Params).is_some_and(|p| tast.child(p, Kind::SelfParam).is_some())
         {
             let mut f = tcx.sig_of(sig);
             let mut ins: Vec<Ty> = tcx.tys(f.inputs).into_iter().collect();

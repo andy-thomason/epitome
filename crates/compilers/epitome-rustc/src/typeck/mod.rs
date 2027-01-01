@@ -1438,6 +1438,9 @@ pub fn quiet_ambiguity(session: &Session, crates: &[ParsedCrate<'_>], only: &[u3
     // A trait object with two traits has no bounds to speak of on that line.
     let many: FastSet<(u32, String, usize)> = diags.iter().filter(|d| matches!(d.kind, ErrorKind::ManyTraits | ErrorKind::DynWithoutTrait)).map(|d| (d.krate, d.file.clone(), d.line)).collect();
     diags.retain(|d| d.kind != ErrorKind::TraitNotImplemented || !many.contains(&(d.krate, d.file.clone(), d.line)));
+    // The functions a glob `reuse` defines are not listed: none is missed in its file.
+    let globs = session.glob_reuse_files(crates, only);
+    diags.retain(|d| !matches!(d.kind, ErrorKind::MethodNotFound | ErrorKind::AssocItemNotFound) || !globs.contains(&(d.krate, d.file.clone())));
     // A method of a trait that was not one (`impl Alias for S`) is not missed.
     let not_trait: FastSet<(u32, String)> = diags.iter().filter(|d| d.code == E0404).map(|d| (d.krate, d.file.clone())).collect();
     diags.retain(|d| d.kind != ErrorKind::MethodNotFound || !not_trait.contains(&(d.krate, d.file.clone())));

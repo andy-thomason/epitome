@@ -1606,11 +1606,6 @@ define double @CVTSITOFPI64SD(i64 "reg"="r64" %n) "enc"="11110010 | rex(1, d, 0,
   ret double %r
 }
 
-define double @CVTUITOFPI32SD(i32 "reg"="r32" %n) "enc"="11110010 | rex(1, d, 0, n) | 00001111 | 00101010 | rr(d, n)" "asm"="cvtsi2sd {n:r64}, {d}" "nodecode" {
-  %r = uitofp i32 %n to double
-  ret double %r
-}
-
 define i32 @CVTTFPTOSISDI32(double "reg"="d" %n) "enc"="11110010 | rex(0, d, 0, n) | 00001111 | 00101100 | rr(d, n)" "asm"="cvttsd2si {n}, {d}" "dclass"="r32" "nodecode" {
   %r = fptosi double %n to i32
   ret i32 %r
@@ -1794,11 +1789,6 @@ define float @CVTSITOFPI32SS(i32 "reg"="r32" %n) "enc"="11110011 | rex(0, d, 0, 
 
 define float @CVTSITOFPI64SS(i64 "reg"="r64" %n) "enc"="11110011 | rex(1, d, 0, n) | 00001111 | 00101010 | rr(d, n)" "asm"="cvtsi2ss {n}, {d}" "nodecode" {
   %r = sitofp i64 %n to float
-  ret float %r
-}
-
-define float @CVTUITOFPI32SS(i32 "reg"="r32" %n) "enc"="11110011 | rex(1, d, 0, n) | 00001111 | 00101010 | rr(d, n)" "asm"="cvtsi2ss {n:r64}, {d}" "nodecode" {
-  %r = uitofp i32 %n to float
   ret float %r
 }
 

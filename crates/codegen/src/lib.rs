@@ -38,6 +38,7 @@ pub mod object;
 pub mod peephole;
 pub mod prepare;
 pub mod regalloc;
+pub mod results;
 pub mod runtime;
 pub mod scalable;
 pub mod sme;
@@ -474,7 +475,15 @@ pub fn compile(t: &Target, m: &mut Module, opts: &Options) -> Result<Compiled, S
         threads,
         || skeleton.clone(),
         |m, j| {
-            let mut cx = Ctx { m, dl: &dl, t, features: Default::default(), hfa: abi.hfa, tls_call: opts.tls_call.clone() };
+            let mut cx = Ctx {
+                m,
+                dl: &dl,
+                t,
+                features: Default::default(),
+                hfa: abi.hfa,
+                results: abi.result_counts,
+                tls_call: opts.tls_call.clone(),
+            };
             let _counted = chop.enter(j);
             compile_function(t, &abi, &mut cx, &jobs[j].1, opts)
         },
@@ -512,7 +521,8 @@ pub fn compile(t: &Target, m: &mut Module, opts: &Options) -> Result<Compiled, S
         }
         funcs.push(mf);
     }
-    let cx = Ctx { m, dl: &dl, t, features: Default::default(), hfa: abi.hfa, tls_call: None };
+    let cx =
+        Ctx { m, dl: &dl, t, features: Default::default(), hfa: abi.hfa, results: abi.result_counts, tls_call: None };
     let min_os = min_os_version(&String::from_utf8_lossy(cx.m.triple.as_deref().unwrap_or_default()));
     // A machine without globals has no data: `fits` has rejected every
     // function that would use some, so what is left is unused.

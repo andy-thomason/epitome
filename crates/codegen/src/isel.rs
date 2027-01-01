@@ -384,6 +384,8 @@ impl<'a, 'b> Sel<'a, 'b> {
             out_size: 0,
             abi: abi.clone(),
             dynamic_stack: false,
+            align: 1,
+            probe: crate::frame::probe_of(cx.m, &f.fn_attrs),
             eh: None,
             pool: Vec::new(),
         };
@@ -2355,12 +2357,27 @@ impl<'a, 'b> Sel<'a, 'b> {
         let sret = attrs.iter().any(|x| matches!(x, Attr::Type { name, .. } if name == "sret"));
         let wide = has_mark(attrs, crate::wide::WIDE);
         let ty = self.ty_of(v);
-        let part =
-            |size, fp| crate::abi::Part { size, fp, sret: false, wide: false, hfa: false, byval: false, pred: false };
+        let part = |size, fp| crate::abi::Part {
+            size,
+            fp,
+            sret: false,
+            wide: false,
+            hfa: false,
+            byval: false,
+            align: 0,
+            pred: false,
+        };
         // A struct passed in memory: 8-byte pieces of it, on the stack.
         if let Some(size) = self.byval_size(attrs) {
+            let align = attrs
+                .iter()
+                .find_map(|x| match x {
+                    Attr::Int { name, value, .. } if name == "align" => Some(*value),
+                    _ => None,
+                })
+                .unwrap_or(0);
             return (0..size.div_ceil(8))
-                .map(|q| crate::abi::Part { byval: true, ..part((size - 8 * q).min(8), false) })
+                .map(|q| crate::abi::Part { byval: true, align, ..part((size - 8 * q).min(8), false) })
                 .collect();
         }
         // A half's bits, passed where a half is.
@@ -2431,6 +2448,17 @@ impl<'a, 'b> Sel<'a, 'b> {
             );
         }
         self.parts_of(ty).map(|n| self.mf.abi.results(n))
+    }
+
+    /// An error if `ty`, a result's, is an aggregate (of a shape the
+    /// convention's registers do not hold), not a value in one register.
+    fn one_register(&self, ty: TypeId) -> Result<(), String> {
+        match self.cx.m.types.get(ty) {
+            Type::Array { .. } | Type::Struct { .. } | Type::Named(_) => {
+                self.err("a result of more values than the convention has registers for")
+            }
+            _ => Ok(()),
+        }
     }
 
     fn result_parts(&self, ty: TypeId) -> Option<usize> {
@@ -2581,15 +2609,29 @@ impl<'a, 'b> Sel<'a, 'b> {
             9..=16 => 2,
             17..=32 => 4,
             33..=64 => 8,
-            _ => 16,
+            b => (b as u64 / 8).next_power_of_two().max(16),
         }
     }
 
+    /// The load or store (`"load"`, `"store"`) of an argument on the stack,
+    /// of `size` bytes: a vector wider than 16 bytes by its class's.
+    fn stack_arg_access(&self, what: &str, size: u64, fp: bool) -> Result<usize, String> {
+        let m = &self.t.machine;
+        let name = match size {
+            32.. if fp => m.value_class(Holds::Vector, 8 * size as u32).map_or("none", |c| m.def(c).name.as_str()),
+            _ => mem_size(size, fp),
+        };
+        self.t.role(&format!("{what}.{name}")).ok_or_else(|| {
+            format!("@{}: no instruction to {what} an argument of {size} bytes on the stack", self.fname)
+        })
+    }
+
     /// A store of `r`, `size` bytes wide, at `off` from the stack pointer.
-    fn store_to_stack(&mut self, r: Reg, size: u64, off: i64, fp: bool) {
-        let role = format!("store.{}", mem_size(size, fp));
+    fn store_to_stack(&mut self, r: Reg, size: u64, off: i64, fp: bool) -> Result<(), String> {
+        let st = self.stack_arg_access("store", size, fp)?;
         let sp = self.t.machine.sp;
-        self.push(MInst::new(self.t.by_role(&role), vec![MOp::Reg(r), MOp::Reg(Reg::P(sp)), MOp::Imm(off)]));
+        self.push(MInst::new(st, vec![MOp::Reg(r), MOp::Reg(Reg::P(sp)), MOp::Imm(off)]));
+        Ok(())
     }
 
     /// Inline assembly: its operands in registers (of the classes their
@@ -3133,6 +3175,7 @@ impl<'a, 'b> Sel<'a, 'b> {
         }
         let (part_locs, stack) = self.mf.abi.assign_parts(&shapes, named);
         self.mf.out_size = self.mf.out_size.max(stack);
+        self.mf.align = self.mf.align.max(self.mf.abi.args_align(&shapes, &part_locs));
         // Each argument in registers, extended as its attributes say; a
         // small struct in one register per part.
         let mut regs = Vec::new();
@@ -3217,7 +3260,7 @@ impl<'a, 'b> Sel<'a, 'b> {
                     } else {
                         sizes[k]
                     };
-                    self.store_to_stack(r, if fps[k] { sizes[k] } else { size }, off, fps[k]);
+                    self.store_to_stack(r, if fps[k] { sizes[k] } else { size }, off, fps[k])?;
                 }
                 crate::abi::ArgLoc::Reg(p) => in_regs.push((p, r)),
             }
@@ -3310,6 +3353,7 @@ impl<'a, 'b> Sel<'a, 'b> {
                 }
                 return Ok(());
             }
+            self.one_register(self.f.locals[r.index()].ty)?;
             let d = self.vreg_of(r);
             if has_mark(&call.ret_attrs, prepare::HALF) {
                 let from = self.mf.abi.fp_result;
@@ -3558,6 +3602,7 @@ impl<'a, 'b> Sel<'a, 'b> {
                 Op::Ret(v) => {
                     let mut result = None;
                     if let Some(v) = v {
+                        self.one_register(self.ty_of(*v))?;
                         let bits = self.vbits(*v);
                         let class = self.class_of(*v);
                         let mut r = self.reg_for(*v, class)?;
@@ -4020,7 +4065,7 @@ impl<'a, 'b> Sel<'a, 'b> {
                 crate::abi::ArgLoc::Reg(r) => self.push(MInst::copy(Reg::V(d), Reg::P(r))),
                 crate::abi::ArgLoc::Stack(off) => {
                     let fp = shapes[k][0].fp && !half;
-                    let ld = self.t.by_role(&format!("load.{}", mem_size(sizes[k], fp)));
+                    let ld = self.stack_arg_access("load", sizes[k], fp)?;
                     let sp = self.t.machine.sp;
                     self.push(MInst::new(ld, vec![MOp::Reg(Reg::V(d)), MOp::Reg(Reg::P(sp)), MOp::Incoming(off)]));
                 }
@@ -4046,6 +4091,13 @@ impl<'a, 'b> Sel<'a, 'b> {
             self.mf.blocks[self.bmap[&b]].succs = succs;
         }
         self.emit_phi_copies()?;
+        // A frame aligned to more than the stack pointer is keeps the
+        // caller's stack in the frame pointer, then not for values.
+        self.mf.align = self.mf.slots.iter().map(|s| s.align as i64).fold(self.mf.align, i64::max);
+        if crate::frame::realigns(self.t, &self.mf) {
+            let fp = self.mf.abi.fp;
+            self.mf.abi.reserved.push(fp);
+        }
         Ok(self.mf)
     }
 }

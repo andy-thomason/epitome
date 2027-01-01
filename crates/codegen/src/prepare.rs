@@ -46,6 +46,8 @@ pub struct Ctx<'a> {
     /// Whether the convention passes homogeneous floating-point aggregates
     /// in floating-point registers (`Abi::hfa`).
     pub hfa: bool,
+    /// Where the convention returns several values (`Abi::result_counts`).
+    pub results: Option<crate::results::Counts>,
     /// See `Options::tls_call`.
     pub tls_call: Option<String>,
 }
@@ -274,6 +276,7 @@ pub fn prepare(cx: &mut Ctx, f: &Function, fname: &str) -> Result<Function, Stri
     thread_locals(cx, &mut f);
     const_exprs(cx, &mut f);
     addresses_as_ints(&mut f);
+    crate::results::lower(cx, &mut f).map_err(|e| format!("@{fname}: {e}"))?;
     half_as_int(cx, &mut f).map_err(|e| format!("@{fname}: {e}"))?;
     crate::x87::lower(cx, &mut f).map_err(|e| format!("@{fname}: {e}"))?;
     identity_bitcasts(&mut f);
@@ -1412,7 +1415,7 @@ fn vector_abi(cx: &mut Ctx, ty: TypeId) -> Option<VectorAbi> {
 }
 
 /// A shuffle of `a` and `b` taking `lanes`, of type `ty`.
-fn shuffle_lanes(cx: &mut Ctx, s: &mut Seq, a: Value, b: Value, lanes: &[u32], ty: TypeId) -> Value {
+pub(crate) fn shuffle_lanes(cx: &mut Ctx, s: &mut Seq, a: Value, b: Value, lanes: &[u32], ty: TypeId) -> Value {
     let i32t = cx.m.types.int(32);
     let elems: Vec<ConstId> = lanes
         .iter()
@@ -1789,7 +1792,7 @@ fn wide_mask_bits(cx: &mut Ctx, f: &mut Function) {
 /// logic: a shuffle of masks is a shuffle of them sign-extended to the
 /// width of the comparison that made them (so that what uses it sees the
 /// same width), compared with zero again; a select of one mask or another
-/// by a mask is `(c & t) | (!c & e)`. And `llvm.vector.partial.reduce.add`,
+/// by a mask, or by one boolean, is `(c & t) | (!c & e)`. And `llvm.vector.partial.reduce.add`,
 /// which may add the input's lanes into the accumulator's in any way: the
 /// accumulator plus each of the input's parts of its width.
 fn mask_logic(cx: &mut Ctx, f: &mut Function) {
@@ -1886,8 +1889,20 @@ fn mask_logic(cx: &mut Ctx, f: &mut Function) {
                     }
                 }
                 Op::Select { cond, then_value, else_value, .. }
-                    if mask_len(cx, rt).is_some() && mask_len(cx, cx.value_ty(s.f, cond)).is_some() =>
+                    if mask_len(cx, rt).is_some()
+                        && (mask_len(cx, cx.value_ty(s.f, cond)).is_some() || cx.value_ty(s.f, cond) == i1) =>
                 {
+                    // (By one boolean: by a splat of it, a mask of any width.)
+                    let cond = if cx.value_ty(s.f, cond) == i1 {
+                        let p = Value::Const(cx.m.consts.intern(Constant { ty: rt, kind: ConstKind::Poison }));
+                        let i64t = cx.m.types.int(64);
+                        let index = cx.int(i64t, 0);
+                        let one = s.op(Op::InsertElement { vector: p, element: cond, index }, rt);
+                        let lanes = vec![0; mask_len(cx, rt).unwrap() as usize];
+                        shuffle_lanes(cx, &mut s, one, p, &lanes, rt)
+                    } else {
+                        cond
+                    };
                     let ones = cx.m.consts.intern(Constant { ty: i1, kind: ConstKind::Int(ApInt::from_i64(1, -1)) });
                     let all = Value::Const(cx.m.consts.intern(Constant { ty: rt, kind: ConstKind::Splat(ones) }));
                     let t = s.bin(BinOp::And, cond, then_value, rt);
@@ -4095,11 +4110,18 @@ fn cycles(f: &Function) -> Vec<Option<usize>> {
 
 /// A dynamic alloca (`alloca T, i32 %n`) becomes one of bytes,
 /// `alloca i8, i64 %size`, its size rounded up to keep `sp` 16-aligned.
+/// One aligned to more than 16 bytes is that much bigger, and its address
+/// rounded up in it. Where the function wants its stack's pages touched
+/// (`frame::probe_of`), a loop touches the new memory's, from the top.
 fn lower_dynamic_allocas(cx: &mut Ctx, f: &mut Function) -> Result<(), String> {
     let i8t = cx.m.types.int(8);
     let i64t = cx.m.types.int(64);
-    let blocks: Vec<BlockId> = f.layout.clone();
-    for b in blocks {
+    let i1 = cx.m.types.int(1);
+    let probe = crate::frame::probe_of(cx.m, &f.fn_attrs);
+    let mut next = 0;
+    while next < f.layout.len() {
+        let mut b = f.layout[next];
+        next += 1;
         let mut k = 0;
         while k < f.blocks[b.index()].insts.len() {
             let i = f.blocks[b.index()].insts[k];
@@ -4120,21 +4142,71 @@ fn lower_dynamic_allocas(cx: &mut Ctx, f: &mut Function) -> Result<(), String> {
             };
             let size = cx.int(i64t, elem);
             let bytes = s.bin(BinOp::Mul, n, size, i64t);
-            let fifteen = cx.int(i64t, 15);
-            let up = s.bin(BinOp::Add, bytes, fifteen, i64t);
+            let over = align.map_or(16, Align::bytes).max(16) as i64;
+            let slack = cx.int(i64t, 15 + (over - 16));
+            let up = s.bin(BinOp::Add, bytes, slack, i64t);
             let mask = cx.int(i64t, -16);
             let rounded = s.bin(BinOp::And, up, mask, i64t);
             let new = std::mem::take(&mut s.new);
-            f.insts[i.index()].op = Op::Alloca {
-                inalloca,
-                ty: i8t,
-                count: Some(rounded),
-                align: Some(align.unwrap_or(Align::of(16)).max(Align::of(16))),
-                addrspace,
-            };
-            let n = new.len();
+            f.insts[i.index()].op =
+                Op::Alloca { inalloca, ty: i8t, count: Some(rounded), align: Some(Align::of(16)), addrspace };
+            let count = new.len();
             f.blocks[b.index()].insts.splice(k..k, new);
-            k += n + 1;
+            k += count + 1;
+            let Some(r) = f.insts[i.index()].result else { continue };
+            let ptr_ty = f.locals[r.index()].ty;
+            let raw = Value::Local(r);
+            if over > 16 {
+                let mut s = Seq { f, new: Vec::new() };
+                let at = s.cast(CastOp::PtrToInt, raw, i64t);
+                let up = cx.int(i64t, over - 16);
+                let at = s.bin(BinOp::Add, at, up, i64t);
+                let mask = cx.int(i64t, -over);
+                let at = s.bin(BinOp::And, at, mask, i64t);
+                let p = s.cast(CastOp::IntToPtr, at, ptr_ty);
+                let new = std::mem::take(&mut s.new);
+                f.replace_uses(raw, p);
+                // (But not the one it was made from.)
+                if let Op::Cast { value, .. } = &mut f.insts[new[0].index()].op {
+                    *value = raw;
+                }
+                let count = new.len();
+                f.blocks[b.index()].insts.splice(k..k, new);
+                k += count;
+            }
+            if let Some(page) = probe {
+                // b:    ...; br (size < page), done, lp
+                // lp:   off = phi [size, b], [down, lp]; down = off - page;
+                //       store 0, raw + down; br (down >= page), lp, done
+                let done = f.split_block(b, k, None);
+                let lp = f.add_block(None);
+                let pos = f.layout.iter().position(|&x| x == done).unwrap();
+                f.layout.insert(pos, lp);
+                let page = cx.int(i64t, page);
+                let small = Op::ICmp { pred: ICmpPred::Ult, samesign: false, lhs: rounded, rhs: page };
+                let mut s = Seq { f, new: Vec::new() };
+                let small = s.op(small, i1);
+                let pre = std::mem::take(&mut s.new);
+                let phi = s.f.add_inst(Op::Phi { fmf: FastMath::default(), incoming: vec![] }, Some((None, i64t)));
+                let off = s.f.result(phi);
+                let down = s.bin(BinOp::Sub, off, page, i64t);
+                let at = s.op(gep8(i8t, raw, down), ptr_ty);
+                let zero = cx.int(i8t, 0);
+                s.op_void(Op::Store { volatile: true, atomic: None, value: zero, ptr: at, align: None });
+                let more = s.op(Op::ICmp { pred: ICmpPred::Uge, samesign: false, lhs: down, rhs: page }, i1);
+                let body = std::mem::take(&mut s.new);
+                f.insts[phi.index()].op =
+                    Op::Phi { fmf: FastMath::default(), incoming: vec![(rounded, b), (down, lp)] };
+                f.blocks[b.index()].insts.extend(pre);
+                f.push_inst(b, Op::CondBr { cond: small, then_dest: done, else_dest: lp }, None);
+                f.blocks[lp.index()].insts.push(phi);
+                f.blocks[lp.index()].insts.extend(body);
+                f.push_inst(lp, Op::CondBr { cond: more, then_dest: lp, else_dest: done }, None);
+                // (The rest of the block, in turn.)
+                b = done;
+                next = f.layout.iter().position(|&x| x == done).unwrap() + 1;
+                k = 0;
+            }
         }
     }
     Ok(())
@@ -4641,6 +4713,16 @@ fn constant_offsets_last(cx: &mut Ctx, f: &mut Function) {
     }
 }
 
+/// Whether attributes of an argument or result have it extended to its
+/// register, and if so as a signed value.
+fn extended(attrs: &[Attr]) -> Option<bool> {
+    attrs.iter().find_map(|a| match a {
+        Attr::Word(w) if w == "signext" => Some(true),
+        Attr::Word(w) if w == "zeroext" => Some(false),
+        _ => None,
+    })
+}
+
 /// The register width an odd-sized integer lives in.
 fn container(bits: u32) -> Option<u32> {
     match bits {
@@ -4700,10 +4782,24 @@ fn promote_odd(cx: &mut Ctx, f: &mut Function) -> Result<(), String> {
             let mut new: Vec<InstId> = Vec::new();
             // What a store stores, before its constant is widened below:
             // a store of an `i24` constant writes three bytes, not four.
+            // And how wide what an operation reads is, which a constant's
+            // wider type would no longer say.
             let stored_bits = match &f.insts[i.index()].op {
                 Op::Store { value, .. } => Some(bits_of(cx, f, &orig, *value)),
                 _ => None,
             };
+            let read_bits = match &f.insts[i.index()].op {
+                Op::Binary { lhs: v, .. } | Op::ICmp { lhs: v, .. } | Op::Cast { value: v, .. } | Op::Ret(Some(v)) => {
+                    bits_of(cx, f, &orig, *v)
+                }
+                _ => 64,
+            };
+            let arg_bits: Vec<u32> = f.insts[i.index()].op.call().map_or(Vec::new(), |c| {
+                c.args
+                    .iter()
+                    .map(|a| if let Value::Metadata(_) = a.value { 64 } else { bits_of(cx, f, &orig, a.value) })
+                    .collect()
+            });
             // Constants of odd widths become constants of the wider type.
             let mut op = f.insts[i.index()].op.clone();
             op.for_each_value_mut(|v| {
@@ -4858,7 +4954,7 @@ fn promote_odd(cx: &mut Ctx, f: &mut Function) -> Result<(), String> {
             }
             match &mut op {
                 Op::Binary { op: bop, flags, lhs, rhs, .. } => {
-                    let bits = bits_of(cx, f, &orig, *lhs);
+                    let bits = read_bits;
                     if container(bits).is_some() {
                         *flags = IntFlags::NONE;
                         match bop {
@@ -4879,13 +4975,23 @@ fn promote_odd(cx: &mut Ctx, f: &mut Function) -> Result<(), String> {
                     }
                 }
                 Op::ICmp { pred, lhs, rhs, .. } => {
-                    let bits = bits_of(cx, f, &orig, *lhs);
+                    let bits = read_bits;
                     let signed = matches!(pred, ICmpPred::Sgt | ICmpPred::Sge | ICmpPred::Slt | ICmpPred::Sle);
                     *lhs = fix(cx, f, *lhs, bits, signed);
                     *rhs = fix(cx, f, *rhs, bits, signed);
                 }
+                // Converted to a float: all of its register is read. (From
+                // one, the low bits are the result's.)
+                Op::Cast { op: cop @ (CastOp::SIToFP | CastOp::UIToFP), flags, value, .. } => {
+                    let from = read_bits;
+                    if container(from).is_some() {
+                        *flags = IntFlags::NONE;
+                        *value = fix(cx, f, *value, from, *cop == CastOp::SIToFP);
+                    }
+                }
+                Op::Cast { op: CastOp::FPToSI | CastOp::FPToUI, .. } => {}
                 Op::Cast { op: cop, flags, value, .. } => {
-                    let from = bits_of(cx, f, &orig, *value);
+                    let from = read_bits;
                     let to_ty = f.locals[res.unwrap().index()].ty;
                     let to = match cx.m.types.get(to_ty) {
                         Type::Int(b) => *b,
@@ -4906,6 +5012,20 @@ fn promote_odd(cx: &mut Ctx, f: &mut Function) -> Result<(), String> {
                         } else if from_w > to && matches!(cop, CastOp::ZExt | CastOp::SExt) {
                             *cop = CastOp::Trunc;
                         }
+                    }
+                }
+                // What is passed or returned extended (`signext`): to all of
+                // the register it now has.
+                Op::Call(call) | Op::Invoke { call, .. } => {
+                    for (a, bits) in call.args.iter_mut().zip(arg_bits) {
+                        if let Some(signed) = extended(&a.attrs) {
+                            a.value = fix(cx, f, a.value, bits, signed);
+                        }
+                    }
+                }
+                Op::Ret(Some(v)) => {
+                    if let Some(signed) = extended(&f.ret_attrs) {
+                        *v = fix(cx, f, *v, read_bits, signed);
                     }
                 }
                 _ => {}
@@ -6776,6 +6896,7 @@ fn lower_const_divs(cx: &mut Ctx, f: &mut Function) {
 
 fn legalize_fp(cx: &mut Ctx, f: &mut Function) -> Result<(), String> {
     let i32t = cx.m.types.int(32);
+    let i64t = cx.m.types.int(64);
     let i1 = cx.m.types.int(1);
     let blocks: Vec<BlockId> = f.layout.clone();
     for b in blocks {
@@ -6793,11 +6914,30 @@ fn legalize_fp(cx: &mut Ctx, f: &mut Function) -> Result<(), String> {
             match s.f.insts[i.index()].op.clone() {
                 Op::Cast { op: op @ (CastOp::SIToFP | CastOp::UIToFP), value, .. } => {
                     let from = bits_of(cx, cx.value_ty(s.f, value));
-                    if from < 32 {
+                    let to = crate::target::head_bits(cx.m, s.f.locals[res.unwrap().index()].ty);
+                    // Without an instruction for an unsigned 32-bit one
+                    // (x86, before AVX-512), the signed conversion of twice
+                    // the bits. (Extended: the register's high half may hold
+                    // anything.) A narrower one, zero-extended to 32 bits,
+                    // is not negative, and the signed conversion does.
+                    let signed = op == CastOp::SIToFP
+                        || (from <= 32
+                            && !cx.selects_head(|h| matches!(h, Head::Cast(CastOp::UIToFP, 32, t) if *t == to)));
+                    let wide = if from < 32 {
+                        Some(i32t)
+                    } else if from == 32 && op == CastOp::UIToFP && signed {
+                        Some(i64t)
+                    } else {
+                        None
+                    };
+                    if let Some(wide) = wide {
                         let ext = if op == CastOp::SIToFP { CastOp::SExt } else { CastOp::ZExt };
-                        let w = s.cast(ext, value, i32t);
-                        if let Op::Cast { value, .. } = &mut s.f.insts[i.index()].op {
+                        let w = s.cast(ext, value, wide);
+                        if let Op::Cast { op, value, .. } = &mut s.f.insts[i.index()].op {
                             *value = w;
+                            if signed {
+                                *op = CastOp::SIToFP;
+                            }
                         }
                     }
                 }

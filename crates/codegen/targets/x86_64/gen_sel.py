@@ -542,10 +542,11 @@ def floats():
               f'01100110 | rex({w}, n, 0, d) | 00001111 | 01111110 | rr(n, d)', f'{mv} {{n}}, {{d}}',
               [f'%r = bitcast {ty} %n to {ity}', f'ret {ity} %r'], f' "role"="move.{icls}.{cls}"')
         # Conversions from integers (cvtsi2sd: signed; an unsigned 32-bit
-        # value is its 64-bit register, zero-extended).
-        for src, w, ext in [('i32', 0, 'sitofp'), ('i64', 1, 'sitofp'), ('i32', 1, 'uitofp')]:
+        # value is zero-extended and converted as 64 bits, which
+        # prepare.rs's legalize_fp does where there is no entry for it).
+        for src, w, ext in [('i32', 0, 'sitofp'), ('i64', 1, 'sitofp')]:
             scls = 'r64' if src == 'i64' else 'r32'
-            n = '{n:r64}' if (src == 'i32' and w == 1) else '{n}'
+            n = '{n}'
             entry(ty, f'CVT{ext.upper()}{src.upper()}{T}', [f'{src} "reg"="{scls}" %n'],
                   f'{pre}rex({w}, d, 0, n) | 00001111 | 00101010 | rr(d, n)', f'cvtsi2{sfx} {n}, {{d}}',
                   [f'%r = {ext} {src} %n to {ty}', f'ret {ty} %r'])

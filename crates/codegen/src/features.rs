@@ -59,7 +59,7 @@ fn with_implied(t: &Target, f: &str) -> Features {
     out
 }
 
-fn string_attr(m: &Module, attrs: &[Attr], key: &str) -> Option<String> {
+pub(crate) fn string_attr(m: &Module, attrs: &[Attr], key: &str) -> Option<String> {
     for a in attrs {
         match a {
             Attr::Str { key: k, value: Some(v) } if k == key.as_bytes() => {

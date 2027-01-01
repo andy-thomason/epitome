@@ -1,0 +1,229 @@
+# rust-lang/rust a69a63265cfd9e006d43137f98301b8d274ad4c9 on x86_64-linux
+# The check-pass-typeck UI tests that do not pass yet, and why (tests/ui_check_pass.rs).
+asm/naked-functions/ffi.rs: unexpected E0308@10
+associated-consts/issue-110933.rs: unexpected E0637@14
+associated-inherent-types/dispatch-on-self-type-0.rs: unexpected E0277@33 E0308@33
+associated-inherent-types/dispatch-on-self-type-1.rs: unexpected E0277@29 E0277@30 E0277@31 E0308@29 E0308@30 E0308@31
+associated-item/issue-105449.rs: unexpected E0277@10
+associated-type-bounds/all-generics-lookup.rs: unexpected E0220@25
+associated-type-bounds/associated-item-through-where-clause.rs: unexpected E0220@17
+associated-type-bounds/bad-bounds-on-assoc-in-trait.rs: unexpected E0277@40 E0277@40 E0277@40
+associated-type-bounds/entails-sized-dyn-compatibility.rs: unexpected E0038@7 E0038@10 E0038@13 E0038@16 E0038@19 E0038@22
+associated-type-bounds/implied-from-self-where-clause.rs: unexpected E0220@10 E0277@18
+associated-type-bounds/order-dependent-bounds-issue-54121.rs: unexpected E0308@44
+associated-type-bounds/return-type-notation/higher-ranked-bound-works.rs: unexpected E0220@35 E0220@38 E0277@28 E0277@29
+associated-type-bounds/return-type-notation/namespace-conflict.rs: unexpected E0277@39 E0277@40
+associated-type-bounds/return-type-notation/path-constrained-in-method.rs: unexpected E0220@17
+associated-type-bounds/return-type-notation/path-self-qself.rs: unexpected E0220@12 E0220@20
+associated-type-bounds/return-type-notation/path-works.rs: unexpected E0220@16
+associated-type-bounds/return-type-notation/trait-alias.rs: unexpected E0220@11
+associated-types/associated-types-normalize-in-bounds-ufcs.rs: unexpected E0195@24 E0195@28
+associated-types/associated-types-normalize-in-bounds.rs: unexpected E0195@26 E0195@33
+associated-types/cache/elision.rs: unexpected E0195@16
+associated-types/impl-trait-member-type-resolution-57399.rs: unexpected E0308@18
+associated-types/issue-37883.rs: unexpected E0308@23
+async-await/higher-ranked-auto-trait-3.rs#assumptions: unexpected E0277@56 E0277@56 E0277@56 E0277@56 E0277@56 E0277@56 E0277@65 E0277@65 E0277@65 E0277@65 E0277@65 E0277@65
+async-await/higher-ranked-auto-trait-3.rs#no_assumptions: unexpected E0277@56 E0277@56 E0277@56 E0277@56 E0277@56 E0277@56 E0277@65 E0277@65 E0277@65 E0277@65 E0277@65 E0277@65
+async-await/higher-ranked-auto-trait-6.rs#assumptions: unexpected E0308@23
+async-await/return-type-notation/super-method-bound.rs: unexpected E0220@18
+attributes/dont-dup-expr-attrs.rs: unexpected E0308@56
+attributes/issue-115264-pat-field.rs: unexpected E0027@13
+attributes/z-crate-attr/comments.rs: unexpected E0658@4
+attributes/z-crate-attr/shebang.rs: unexpected E0658@5
+borrowck/async-reference-generality.rs: unexpected E0392@6 E0392@6
+cast/ptr-to-trait-obj-ok.rs: unexpected E0606@44 E0606@58
+cfg/cfg-false-feature.rs: unexpected E0658@11 E0658@17
+cfg/expanded-cfg.rs: unexpected E0658@12
+codegen/target-cpus.rs: unexpected E0601@4
+coercion/coerce-issue-49593-box-never.rs: unexpected E0277@23 E0277@27
+coercion/fake-sized-ptr-cast.rs: unexpected E0606@13
+coercion/issue-101066.rs: unexpected E0308@12
+coercion/leak_check_fndef_lub.rs: unexpected E0277@23
+coercion/lub_coercion_handles_safety.rs: unexpected E0277@42 E0308@41
+coherence/coherence-negative-impls-copy.rs: unexpected E0117@29
+coherence/orphan-check-projections-not-covering.rs#classic: unexpected E0119@27
+coherence/orphan-check-projections-not-covering.rs#next: unexpected E0119@27
+conditional-compilation/cfg_accessible-private.rs: unexpected E0428@15 E0428@18 E0428@20
+conditional-compilation/inner-cfg-non-inline-mod.rs: unexpected E0428@5
+const-generics/associated-const-bindings/dyn-compat-basic.rs: unexpected E0220@27
+const-generics/associated-const-bindings/supertraits.rs: unexpected E0220@22
+const-generics/gca/coherence-ok.rs: unexpected E0119@13
+const-generics/gca/dyn-non-type-assoc-const-binding.rs: unexpected E0038@11
+const-generics/generic_arg_infer/paren_infer.rs: unexpected E0747@22 E0747@23
+const-generics/generic_const_exprs/const_kind_expr/relate_ty_with_infer_1.rs: unexpected E0282@25
+const-generics/generic_const_exprs/poly-const-uneval-ice-106423.rs: unexpected E0277@18
+const-generics/issues/issue-88119.rs: unexpected E0277@14
+const-generics/mgca/adt_expr_infers_from_value.rs: unexpected E0282@38
+const-generics/mgca/multi_braced_direct_const_args.rs: unexpected E0277@13
+const-generics/mgca/paren.rs: unexpected E0573@31 E0747@23 E0747@27 E0747@31
+const-generics/overlapping_impls.rs: unexpected E0119@35 E0592@14
+consts/const-eval/issue-55541.rs: unexpected E0117@12
+consts/const-eval/issue-70804-fn-subtyping.rs: unexpected E0308@7
+coroutine/clone-rpit.rs#current: unexpected E0277@12
+coroutine/clone-rpit.rs#next: unexpected E0277@12
+coroutine/gen_block_is_fused_iter.rs#next: unexpected E0277@9 E0277@13 E0277@17
+coroutine/gen_block_is_fused_iter.rs#old: unexpected E0277@9 E0277@13 E0277@17
+delegation/generics/const-type-ice-154334.rs: unexpected E0277@12
+derives/clone-include-gat-hrtb.rs: unexpected E0261@10 E0261@19 E0261@24
+derives/derive-hygiene.rs: unexpected E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119 E0119@119
+derives/derive-marker-tricky.rs: unexpected E0277@12
+derives/derive-renamed.rs: unexpected E0277@10
+derives/deriving-with-helper.rs: unexpected E0277@33
+dyn-compatibility/assoc_type_bounds_sized.rs: unexpected E0191@22
+dyn-compatibility/elaborated-predicates-ordering.rs: unexpected E0191@24 E0191@25
+dyn-compatibility/item-bounds-can-reference-self.rs: unexpected E0038@9
+editions/edition-imports-virtual-2015-ambiguity.rs: unexpected E0425@16
+explain/basic.rs: unexpected E0601@2
+explain/ensure-color-always-works.rs: unexpected E0601@2
+explain/explanation-code-rendering-edge-case-regression.rs: unexpected E0601@3
+explain/no-E-prefix.rs: unexpected E0601@2
+feature-gates/soft-feature-gate-try_blocks.rs: unexpected E0658@10
+fmt/indoc-issue-106408.rs: unexpected E0308@8
+generic-associated-types/issue-89352.rs: unexpected E0195@21
+higher-ranked/leak-check/leak-check-in-selection-2.rs#next: unexpected E0282@18
+higher-ranked/leak-check/leak-check-in-selection-2.rs#old: unexpected E0282@18
+higher-ranked/leak-check/leak-check-in-selection-4-hr-nested.rs#next: unexpected E0282@28
+higher-ranked/leak-check/leak-check-in-selection-4-hr-nested.rs#old: unexpected E0282@28
+higher-ranked/leak-check/leak-check-in-selection-5-ambig.rs#next: unexpected E0282@27
+higher-ranked/leak-check/leak-check-in-selection-5-ambig.rs#old: unexpected E0282@27
+higher-ranked/leak-check/leak-check-in-selection-7-coherence.rs: unexpected E0119@18
+higher-ranked/trait-bounds/issue-90177.rs: unexpected E0191@15
+hygiene/trait_items-2.rs: unexpected E0308@13 E0308@18 E0428@17
+hygiene/traits-in-scope.rs: unexpected E0599@50 E0599@52
+hygiene/transparent-basic.rs: unexpected E0426@15
+impl-trait/different_where_bounds.rs: unexpected E0277@15
+impl-trait/in-trait/nested-rpitit.rs: unexpected E0277@7 E0277@29 E0277@30
+impl-trait/in-trait/signature-mismatch.rs#success: unexpected E0195@44 E0195@60 E0195@87
+impl-trait/method/method-resolution2.rs#current: unexpected E0277@22 E0308@28
+impl-trait/method/method-resolution5-deref-no-constrain.rs#next: unexpected E0308@20
+impl-trait/nested-hkl-lifetime.rs: unexpected E0282@28
+impl-trait/non-defining-uses/ambiguous-ops.rs#next: unexpected E0277@94 E0277@106 E0308@94 E0308@106 E0368@31 E0369@17 E0614@57 E0614@69
+impl-trait/rpit/dyn-in-nested-rpit.rs#current: unexpected E0277@17
+impl-trait/rpit/dyn-in-nested-rpit.rs#next: unexpected E0277@17
+impl-trait/rpit/precise-capture-155151.rs#next: unexpected E0308@16
+implied-bounds/dyn-erasure-no-tait.rs: unexpected E0392@12 E0392@12
+implied-bounds/implied-bounds-on-trait-hierarchy-2.rs: unexpected E0277@13
+imports/ambiguous-import-visibility-module.rs: unexpected E0365@18
+imports/ambiguous-panic-pick-std.rs: unexpected E0308@10
+inline-const/macro-with-const.rs: unexpected E0308@19
+keyword/soup.rs: unexpected E0308@22
+lexer/ident_normalization.rs: unexpected E0261@18 E0261@18
+lifetimes/raw/lifetimes-eq.rs: unexpected E0261@6
+lifetimes/raw/static-lt.rs: unexpected E0261@6
+lint/force-warn/ice-free.rs: unexpected E0365@5
+lint/missing-debug-implementations-lint/impl-debug-for-project.rs: unexpected E0117@7 E0117@16
+lint/unused/unused-field-in-pat-field.rs: unexpected E0027@13
+lub-glb/old-lub-glb-hr-noteq2.rs#noleak: unexpected E0308@25
+macros/expr_2021_implicit_in_2024.rs: unexpected E0658@10
+macros/std-2024-macros.rs: unexpected E0658@11
+methods/fulfillment-disqualifies-method.rs#current: unexpected E0599@31
+methods/fulfillment-disqualifies-method.rs#next: unexpected E0599@31
+mir/important-higher-ranked-regions.rs: unexpected E0308@23
+never_type/regress/address-of-never.rs: unexpected E0308@14
+new-range/enabled.rs: unexpected E0308@15 E0308@16 E0308@17 E0308@18
+nll/issue-32382-index-assoc-type-with-lifetime.rs: unexpected E0195@28 E0195@32 E0195@36
+nll/issue-52078.rs: unexpected E0195@19
+nll/member-constraints/non-root-universe-existential-1.rs#current: unexpected E0277@25
+nll/member-constraints/non-root-universe-existential-1.rs#next: unexpected E0277@25
+parser/bad-recover-ty-after-impl.rs: unexpected E0404@8
+pattern/deref-patterns/const-pats-do-not-mislead-inference.rs#deref_patterns: unexpected E0277@28 E0277@34 E0277@46
+pattern/usefulness/issue-65413-constants-and-slices-exhaustiveness.rs: unexpected E0004@9
+pin-ergonomics/impl-unpin-extern-type.rs: unexpected E0117@16
+pin-ergonomics/pinned-drop-sugar-no-core.rs: unexpected E0053@71
+pin-ergonomics/pinned-drop-sugar.rs: unexpected E0053@16 E0053@20 E0053@24 E0053@28
+privacy/import-list-stem-visibility-issue-119126.rs: unexpected E0365@8 E0365@9
+proc-macro/edition-imports-2018.rs: unexpected E0432@17 E0433@17
+proc-macro/expr-stmt-nonterminal-tokens.rs: unexpected E0428@22
+proc-macro/macro_rules_edition_from_pm.rs#edition2021: unexpected E0658@16 E0658@24
+proc-macro/macro_rules_edition_from_pm.rs#edition2024: unexpected E0658@16 E0658@24
+proc-macro/modules-in-input.rs: unexpected E0425@33 E0425@42
+reborrow/coerce-shared-normalize.rs: unexpected E0117@54
+regions/regions-trait-1.rs: unexpected E0195@20
+repeat-expr/can-have-side-effects-consider-element.rs: unexpected E0572@16
+resolve/name-collision-in-trait-fn-sig.rs: unexpected E0415@10
+resolve/non-macro-attrs-accepted.rs: unexpected E0027@30
+rfcs/rfc-0000-never_patterns/typeck.rs#pass: unexpected E0408@15 E0408@16
+rfcs/rfc-0000-never_patterns/use-bindings.rs: unexpected E0408@11 E0408@13 E0408@15 E0408@19 E0408@22 E0408@27 E0408@27
+rust-2021/future-prelude-collision-turbofish.rs: unexpected E0107@23 E0277@9
+rust-2021/future-prelude-collision.rs: unexpected E0599@90
+rust-2021/inherent-dyn-collision.rs: unexpected E0277@42
+rust-2024/unsafe-before_exec.rs#e2021: unexpected E0133@13
+self/arbitrary_self_types_dispatch_to_vtable.rs: unexpected E0038@32
+self/arbitrary_self_types_pin_lifetime-async.rs: unexpected E0658@23
+self/arbitrary_self_types_pin_lifetime.rs: unexpected E0658@22
+self/dispatch-from-dyn-layout-3.rs: unexpected E0038@16
+self/dyn-dispatch-requires-supertrait-norm.rs: unexpected E0038@36
+self/dyn-dispatch-requires-supertrait.rs: unexpected E0038@36
+self/self-ctor-nongeneric.rs: unexpected E0401@8 E0401@12
+sized-hierarchy/incomplete-inference-issue-143992.rs#current: unexpected E0308@26
+sized-hierarchy/incomplete-inference-issue-143992.rs#next: unexpected E0308@26
+sized/infer_var_subtyping.rs#current: unexpected E0277@13
+sized/infer_var_subtyping.rs#next: unexpected E0277@13
+specialization/assoc-ty-graph-cycle.rs: unexpected E0119@23
+specialization/issue-35376.rs: unexpected E0046@29
+specialization/issue-36804.rs: unexpected E0046@22
+specialization/min_specialization/allow_internal_unstable.rs: unexpected E0119@17
+specialization/min_specialization/specialize-associated-type.rs: unexpected E0119@31
+specialization/source-impl-requires-constraining-predicates.rs#current: unexpected E0308@22
+specialization/source-impl-requires-constraining-predicates.rs#next: unexpected E0308@22
+specialization/trait-alias-specialization-issue-74809.rs: unexpected E0119@38
+stability-attribute/default-body-stability-ok-enables.rs: unexpected E0046@12 E0046@14
+symbol-names/const-generics.rs#legacy: unexpected E0592@21
+symbol-names/const-generics.rs#v0: unexpected E0592@21
+test-attrs/decl-macro-test.rs: unexpected E0428@10
+tool-attributes/crate-attr.rs: unexpected E0433@6
+traits/alias/default-trait-bounds.rs#pass: unexpected E0277@19 E0277@25
+traits/alias/more-default-trait-bounds.rs#pass: unexpected E0277@20 E0277@25 E0277@34 E0277@39
+traits/const-traits/associated-const-stability.rs: unexpected E0277@21 E0658@18
+traits/const-traits/function-pointer-does-not-require-const.rs: unexpected E0277@11
+traits/const-traits/static-const-trait-bound.rs: unexpected E0277@16
+traits/issue-66768.rs: unexpected E0392@132
+traits/next-solver/alias-relate/alias_eq_cant_be_furthur_normalized.rs: unexpected E0277@24
+traits/next-solver/alias-relate/deeply-nested-no-hang.rs: unexpected E0119@20
+traits/next-solver/assembly/ambiguity-due-to-uniquification-3.rs#current: unexpected E0277@23 E0277@30 E0277@31
+traits/next-solver/assembly/ambiguity-due-to-uniquification-3.rs#next: unexpected E0277@23 E0277@30 E0277@31
+traits/next-solver/coercion/unsize-coercion-recursion-limit.rs: unexpected E0277@20 E0308@22
+traits/next-solver/coherence/coherence-unknowable-does-not-eagerly-normalize.rs: unexpected E0119@26
+traits/next-solver/coherence/negative-coherence-bounds.rs: unexpected E0046@33
+traits/next-solver/cycles/leak-check-coinductive-cycle.rs: unexpected E0282@32
+traits/next-solver/cycles/provisional-result-done.rs: unexpected E0282@32
+traits/next-solver/method/path_lookup_wf_constraints.rs: unexpected E0282@34
+traits/next-solver/non-wf-ret.rs: unexpected E0277@44
+traits/next-solver/normalize/indirectly-constrained-term.rs#current: unexpected E0119@42
+traits/next-solver/normalize/indirectly-constrained-term.rs#next: unexpected E0119@42
+traits/next-solver/opaques/duplicate-opaque-type-entries.rs#current: unexpected E0277@23
+traits/next-solver/opaques/duplicate-opaque-type-entries.rs#next: unexpected E0277@23
+traits/next-solver/opaques/implied-bounds-opaque-hidden-in-closure-sig.rs#next: unexpected E0277@35
+traits/next-solver/opaques/non-defining-use-hir-typeck.rs: unexpected E0277@25
+traits/next-solver/opaques/wrong-typing-mode-ice-2.rs: unexpected E0308@13 E0308@14
+traits/next-solver/overflow-discards-constraints.rs: unexpected E0282@69
+traits/next-solver/supertrait-alias-1.rs: unexpected E0277@21
+traits/next-solver/supertrait-alias-3.rs: unexpected E0038@31
+traits/next-solver/supertrait-alias-4.rs: unexpected E0038@21 E0038@23
+traits/non_lifetime_binders/sized-late-bound-issue-114872.rs: unexpected E0277@9
+traits/trait-upcasting/upcast-defining-opaque.rs#current: unexpected E0308@22
+traits/trait-upcasting/upcast-defining-opaque.rs#next: unexpected E0308@22
+transmutability/enums/niche_optimization.rs: unexpected E0277@52 E0277@54 E0277@55 E0277@56 E0277@57 E0277@76 E0277@77 E0277@78 E0277@79 E0277@99 E0277@100 E0277@101 E0277@102 E0277@122 E0277@123 E0277@124 E0277@125 E0277@126 E0277@153 E0277@154 E0277@155 E0277@164
+transmutability/enums/repr/should_handle_all.rs: unexpected E0277@31 E0277@32
+transmutability/enums/uninhabited_optimization.rs: unexpected E0277@29
+transmutability/references/accept_assume_lifetime_extension.rs: unexpected E0277@36 E0277@40 E0277@50 E0277@62 E0277@72
+transmutability/references/accept_unexercised_lifetime_extension.rs: unexpected E0277@32 E0277@64
+transmutability/unions/init_as_uninit.rs: unexpected E0277@22 E0277@23 E0277@24 E0277@25
+transmutability/unions/repr/should_handle_align.rs: unexpected E0277@44 E0277@45
+transmutability/unions/repr/should_handle_all.rs: unexpected E0277@29 E0277@30
+transmutability/unions/repr/should_handle_packed.rs: unexpected E0277@44 E0277@45
+transmutability/unions/should_permit_intersecting_if_validity_is_assumed.rs: unexpected E0277@51
+type-alias-impl-trait/defining-use-submodule.rs: unexpected E0425@14 E0425@20 E0425@31
+type-alias-impl-trait/issue-65679-inst-opaque-ty-from-val-twice.rs: unexpected E0308@14 E0308@15
+type-alias-impl-trait/issue-96572-unconstrained.rs#default: unexpected E0308@76 E0308@87
+type-alias-impl-trait/issue-96572-unconstrained.rs#edition2021: unexpected E0308@76 E0308@87
+type-alias-impl-trait/nested-tait-inference.rs#next: unexpected E0277@18
+type-alias-impl-trait/self-referential-2.rs#next: unexpected E0277@11
+type/pattern_types/const_generics.rs#current: unexpected E0207@13
+type/pattern_types/const_generics.rs#next: unexpected E0207@13
+union/union_wild_or_wild.rs: unexpected E0133@7
+unsafe/issue-106126-good-path-bug.rs: unexpected E0133@10
+unsafe/place-expr-safe.rs: unexpected E0133@5 E0133@9 E0133@13
+unsized/issue-40231-1.rs: unexpected E0392@41
+unsized/issue-97732.rs: unexpected E0308@20
+unsized/unsize-coerce-multiple-adt-params.rs: unexpected E0308@26

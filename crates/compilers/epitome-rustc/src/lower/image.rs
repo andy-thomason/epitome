@@ -53,6 +53,8 @@ struct Mem {
     dead: bool,
     /// Bytes that are part of a pointer cut in two by a copy.
     frags: Vec<u64>,
+    /// Where a `TypeId` lies (16 bytes from each): not bytes to read as integers.
+    tid: Vec<u64>,
     /// Made by `const_allocate` (1), and once `const_make_global` has been
     /// called on it (2).
     heap: u8,
@@ -76,6 +78,8 @@ pub(crate) struct Alloc {
     pub ptrs: Vec<(u64, Ref, i64)>,
     /// A block of stack memory whose function has returned.
     pub dead: bool,
+    /// Where a `TypeId` lies (16 bytes from each).
+    pub tid: Vec<u64>,
 }
 
 #[derive(Clone)]
@@ -148,7 +152,7 @@ pub(crate) fn run(m: &Module, job: Job) -> Result<Image, Stop> {
     let dl = DataLayout::parse(&String::from_utf8_lossy(m.data_layout.as_deref().unwrap_or_default())).map_err(|_| Stop::Unsupported)?;
     let mut r = Run { m, dl, mems: Vec::new(), globals: BTreeMap::new(), target: job.target, pending: job.pending, mutable: job.mutable, steps: 0, depth: 0, va_frames: Vec::new(), va_lists: Vec::new(), panic: None, at: None, sites: Vec::new() };
     let t = r.mems.len();
-    r.mems.push(Mem { bytes: vec![0; job.size as usize], ptrs: BTreeMap::new(), global: Some(job.target), writable: true, init: vec![false; job.size as usize], align: 0, stack: false, dead: false, frags: Vec::new(), heap: 0 });
+    r.mems.push(Mem { bytes: vec![0; job.size as usize], ptrs: BTreeMap::new(), global: Some(job.target), writable: true, init: vec![false; job.size as usize], align: 0, stack: false, dead: false, frags: Vec::new(), tid: Vec::new(), heap: 0 });
     r.globals.insert(job.target, t);
     if r.call(job.init, Vec::new()).is_none() {
         // An error in what the program's own code calls is where its
@@ -218,7 +222,7 @@ impl Run<'_> {
                 };
                 ptrs.push((off, to, add));
             }
-            allocs.push(Alloc { bytes: mem.bytes.clone(), init: mem.init.clone(), align: mem.align, ptrs, dead: mem.dead });
+            allocs.push(Alloc { bytes: mem.bytes.clone(), init: mem.init.clone(), align: mem.align, ptrs, dead: mem.dead, tid: mem.tid.clone() });
         }
         Some(Image { allocs })
     }
@@ -369,7 +373,7 @@ impl<'m> Run<'m> {
         }
         let GlobalKind::Variable(v) = &self.m.global(g).kind else { return Some(Base::Global(g)) };
         let size = self.size(v.ty).filter(|&s| s <= LARGEST)? as usize;
-        let mut mem = Mem { bytes: vec![0; size], ptrs: BTreeMap::new(), global: Some(g), writable: false, init: vec![true; size], align: v.align.unwrap_or(0), stack: false, dead: false, frags: Vec::new(), heap: 0 };
+        let mut mem = Mem { bytes: vec![0; size], ptrs: BTreeMap::new(), global: Some(g), writable: false, init: vec![true; size], align: v.align.unwrap_or(0), stack: false, dead: false, frags: Vec::new(), tid: Vec::new(), heap: 0 };
         if let Some(c) = v.init {
             self.serialize(c, &mut mem, 0)?;
         } else {
@@ -678,7 +682,7 @@ impl<'m> Run<'m> {
                     return Err("unsupported".into());
                 }
                 let i = self.mems.len();
-                self.mems.push(Mem { bytes: vec![0; size as usize], ptrs: BTreeMap::new(), global: None, writable: true, init: vec![false; size as usize], align: align.max(1) as u64, stack: false, dead: false, frags: Vec::new(), heap: 1 });
+                self.mems.push(Mem { bytes: vec![0; size as usize], ptrs: BTreeMap::new(), global: None, writable: true, init: vec![false; size as usize], align: align.max(1) as u64, stack: false, dead: false, frags: Vec::new(), tid: Vec::new(), heap: 1 });
                 Ok(Some(V::Ptr(Some(Base::Mem(i)), 0)))
             }
             "const_deallocate" => {
@@ -845,7 +849,12 @@ impl<'m> Run<'m> {
         if !self.mems[i].writable || off + n > self.mems[i].bytes.len() as u64 {
             return None;
         }
+        let is_id = n == 16 && matches!(v, V::Int(x) if TYPE_IDS.lock().unwrap().contains(&x));
         let mem = &mut self.mems[i];
+        mem.tid.retain(|&o| o + 16 <= off || off + n <= o);
+        if is_id {
+            mem.tid.push(off);
+        }
         let stale: Vec<u64> = mem.ptrs.range(off.saturating_sub(7)..off + n).map(|x| *x.0).collect();
         for s in stale {
             mem.ptrs.remove(&s);
@@ -905,7 +914,10 @@ impl<'m> Run<'m> {
                 frags.extend((o.max(soff)..(o + 8).min(soff + n)).map(|b| b - soff));
             }
         }
+        let ids: Vec<u64> = self.mems[si].tid.iter().copied().filter(|&o| o >= soff && o + 16 <= soff + n).map(|o| o - soff + doff).collect();
         let mem = &mut self.mems[di];
+        mem.tid.retain(|&o| o + 16 <= doff || doff + n <= o);
+        mem.tid.extend(ids);
         let stale: Vec<u64> = mem.ptrs.range(doff.saturating_sub(7)..doff + n).map(|x| *x.0).collect();
         for s in stale {
             // What is left of a pointer written over in part is a fragment.
@@ -1192,7 +1204,7 @@ impl<'m> Run<'m> {
                         };
                         let size = self.size(*ty)?.checked_mul(n).filter(|&s| s <= LARGEST)?;
                         let i = self.mems.len();
-                        self.mems.push(Mem { bytes: vec![0; size as usize], ptrs: BTreeMap::new(), global: None, writable: true, init: vec![false; size as usize], align: align.map_or(0, |a| a.bytes()), stack: true, dead: false, frags: Vec::new(), heap: 0 });
+                        self.mems.push(Mem { bytes: vec![0; size as usize], ptrs: BTreeMap::new(), global: None, writable: true, init: vec![false; size as usize], align: align.map_or(0, |a| a.bytes()), stack: true, dead: false, frags: Vec::new(), tid: Vec::new(), heap: 0 });
                         Some(V::Ptr(Some(Base::Mem(i)), 0))
                     }
                     Op::Load { ptr, atomic: None, align, .. } => {
@@ -1200,6 +1212,13 @@ impl<'m> Run<'m> {
                         if let Some(why) = self.forbidden_static(p, false).or_else(|| self.dangling(p)).or_else(|| self.out_of_bounds(p, rty?)).or_else(|| self.misaligned(p, align.map_or(1, |a| a.bytes()))) {
                             self.panic = Some(why);
                             return None;
+                        }
+                        if let Some((i, off)) = self.mem_at(p) {
+                            let n = self.store_size(rty?)?;
+                            if self.mems[i].tid.iter().any(|&o| off < o + 16 && o < off + n && !(off == o && n == 16)) {
+                                self.panic = Some("unable to turn pointer into integer".to_string());
+                                return None;
+                            }
                         }
                         if let Some(why) = self.partial_pointer(p, rty?) {
                             self.panic = Some(why);

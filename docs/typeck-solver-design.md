@@ -411,7 +411,152 @@ Net: the checker loses about 7,500 lines and the solver adds about 7,500, so
 the crate stays about the same size, but with one entry point, one algorithm
 and unit tests for the solver on its own.
 
-## 11. Sources
+## 12. Data structures
+
+Types (`Ty`), lists (`List`) and predicates (`Pred`) are the existing interned
+handles from `ty/`. New structures are small, `Copy` where possible, and keyed
+by interned ids so they hash cheaply (`FastMap`/`FastSet`).
+
+### 12.1 Goals and responses
+
+```rust
+#[derive(Copy, Clone, Eq, Hash)]
+pub struct Goal { pub env: EnvId, pub pred: PredId }   // both interned
+
+pub enum PredKind {
+    Trait { self_ty: Ty, tr: DefId, args: List },           // T: Tr<args>
+    Projection { alias: AliasTy, term: Term },              // <T as Tr>::A == term
+    NormalizesTo { alias: AliasTy, term: Term },            // one-step, term unconstrained
+    AliasRelate { a: Term, b: Term, dir: Dir },             // deferred alias equality
+    WellFormed(Term),
+    Outlives(Region, Region),                               // recorded, not solved
+    ConstEvaluatable(ConstId),
+    Subtype(Ty, Ty), Coerce(Ty, Ty),
+}
+
+pub enum Certainty { Yes, Maybe(MaybeCause) }               // MaybeCause = Ambiguity | Overflow
+pub enum Response  { No, Ok(Box<Solution>) }
+pub struct Solution {
+    certainty: Certainty,
+    var_values: CanonicalVarValues,        // what each input variable became
+    external: ExternalConstraints,         // regions, opaque uses, nested goals left
+}
+```
+
+`EnvId` interns a sorted, elaborated list of clauses (supertraits expanded), so
+two goals with the same environment compare equal by one integer.
+
+### 12.2 Canonical forms
+
+```rust
+pub struct CanonicalGoal { goal: Goal, vars: CanonicalVarInfos /* kind + universe */ }
+pub struct CanonicalResponse { resp: Response, vars: CanonicalVarInfos }
+pub enum CanonicalVarKind { Ty(Universe), Const(Universe), Region(Universe),
+                            PlaceholderTy(..), PlaceholderRegion(..) }
+pub struct Universe(u32);
+```
+
+Existential variables become `Bound(index)` in a canonical value; placeholders
+stay universal. All regions in an input become distinct existentials in the
+highest universe. `CanonicalGoal` is the **cache key**: it hashes by structure.
+
+### 12.3 The search graph
+
+```rust
+pub struct SearchGraph {
+    stack: Vec<StackEntry>,                       // goals being evaluated
+    global_cache: FastMap<CanonicalGoal, CacheEntry>,
+    provisional: FastMap<CanonicalGoal, Provisional>,   // results inside a cycle
+}
+struct StackEntry {
+    goal: CanonicalGoal, depth: u32, available_depth: u32,
+    cycle_head_of: SmallSet<StackIdx>,            // heads this entry participates in
+    provisional_result: Option<CanonicalResponse>,
+    encountered_overflow: bool, coinductive: bool,
+}
+struct CacheEntry { resp: CanonicalResponse, reached_depth: u32,
+                    participants: Vec<CanonicalGoal> /* cycle members */ }
+```
+
+Only cycle roots are written to `global_cache`. A root's entry is usable only if
+none of its `participants` is currently on `stack`.
+
+### 12.4 Evaluation state
+
+```rust
+pub struct EvalCtxt<'a, D> {
+    delegate: &'a mut D,                 // InferDelegate: unification, snapshots, universes
+    graph: &'a mut SearchGraph,
+    env: EnvId, depth: u32, max_universe: Universe,
+    nested: Vec<Goal>,                   // added, not yet proven
+    opaques: OpaqueStorage,              // hidden types defined so far
+    trace: Option<ProofBuilder>,         // on only when diagnostics are requested
+}
+pub struct Candidate { source: CandidateSource, result: CanonicalResponse }
+pub enum CandidateSource {
+    Impl(ImplId), ParamEnv(ClauseIdx, Global: bool), AliasBound(ItemBound),
+    Builtin(BuiltinKind), CoherenceUnknown,
+}
+```
+
+`candidates: SmallVec<[Candidate; 4]>` is built per goal; `prefer.rs` reduces it
+and `merge` yields the response or `Maybe`.
+
+### 12.5 Normalization and opaques
+
+```rust
+pub enum AliasState { Rigid, Ambiguous, Unnormalized }      // per alias occurrence
+pub enum TypingMode { Coherence, Analysis { defining: DefSet }, PostAnalysis }
+pub struct OpaqueStorage { defined: FastMap<OpaqueKey /*def + args*/, Ty /*hidden*/>,
+                           member_constraints: Vec<MemberConstraint> }
+```
+
+### 12.6 Proof tree and diagnostics
+
+```rust
+pub struct ProofTree { nodes: Vec<Node> }                   // arena
+pub struct Node { goal: CanonicalGoal, candidate: Option<CandidateSource>,
+                  result: Response, children: SmallVec<[NodeIdx; 4]> }
+pub struct Obligation { goal: Goal, cause: NodeId /*AST node*/, why: ErrorKind,
+                        proof: Option<ProofId> }
+```
+
+`report.rs` walks the tree from a failed `Obligation` to the **deepest failing
+leaf** (for the note) and maps the root result to a code.
+
+### 12.7 Policy
+
+```rust
+pub struct SolverPolicy {
+    pub normalize: Normalize,          // Lazy | Eager
+    pub alias_eq: AliasEq,             // AliasRelate | Structural
+    pub inductive_cycle: CycleRule,    // Overflow | Error
+    pub overflow: OverflowRule,        // Maybe | Error
+    pub param_env_over_impl: PrefRule, // Always | NonGlobalOnly
+    pub opaque_in_body: OpaqueRule,    // Define | Infer
+}
+```
+
+Plain data with no behaviour, read at the decision points in `prefer.rs`,
+`graph.rs`, `normalize.rs` and `opaque.rs`.
+
+### 12.8 The inference delegate
+
+```rust
+pub trait InferDelegate {
+    fn fresh_ty(&mut self, u: Universe) -> Ty;   fn fresh_region(&mut self, u: Universe) -> Region;
+    fn unify(&mut self, a: Term, b: Term) -> Result<Vec<Goal>, NoSolution>;
+    fn snapshot(&mut self) -> Snap;  fn rollback(&mut self, s: Snap);  fn commit(&mut self, s: Snap);
+    fn resolve(&self, t: Ty) -> Ty;  fn shallow(&self, t: Ty) -> Ty;
+    fn enter_universe(&mut self) -> Universe;
+    fn record_region_obligation(&mut self, c: RegionConstraint);
+}
+```
+
+`typeck/infer.rs` implements it over the existing variable tables; a
+`FakeInfer` in `solve/tests` implements it for unit tests.
+
+## 13. Sources
 
 Rust compiler developer guide (rustc-dev-guide.rust-lang.org), read for this
 document:

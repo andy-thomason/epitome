@@ -471,6 +471,8 @@ pub(super) struct FnCtxt<'a, 's> {
     pub(super) select_nesting: u32,
     /// Selections left for the outermost one running (a blow-up is ambiguous).
     pub(super) select_fuel: u32,
+    /// Coherence: the variables standing for opaque types, with the types they are.
+    pub(super) opaque_blurs: Vec<(Ty, Ty)>,
     /// The `(type, trait)` selections in progress, and whether one came back to itself.
     pub(super) select_stack: Vec<(Ty, DefId)>,
     pub(super) select_cycle: bool,
@@ -720,6 +722,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
             foreign_captured: Default::default(),
             select_nesting: 0,
             select_fuel: 0,
+            opaque_blurs: Vec::new(),
             select_stack: Vec::new(),
             select_cycle: false,
             projecting: false,
@@ -2532,7 +2535,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
 
     pub(super) fn coerce(&mut self, n: NodeId, got: Ty, want: Ty) -> bool {
         // What is wanted may be a projection (`Self::Item` of a known type): worked out, so that an array of a length not yet known meets it.
-        let want = if matches!(self.tcx.kind(want), TyKind::Projection(..)) && self.tcx.has_infer(self.infer.resolve(got)) { self.norm(want) } else { want };
+                let want = if matches!(self.tcx.kind(want), TyKind::Projection(..)) && self.tcx.has_infer(self.infer.resolve(got)) { self.norm(want) } else { want };
         // A result that is a projection not yet worked out (`a.bar()` of
         // `Self::T`) is known by now: before it is taken for what is wanted.
         if !self.pending.is_empty()
@@ -2768,7 +2771,10 @@ impl<'a, 's> FnCtxt<'a, 's> {
             return false;
         }
         let at = self.value_node(n);
-        let why = if self.fails_dyn_bound(g, w) { ErrorKind::TraitNotImplemented } else { ErrorKind::MismatchedTypes };
+        // A projection of a type that was not known when it was wanted (`<?T as Tr>::Out`): the bound it comes from is what fails.
+        let was_open = !tcx.has_infer(g)
+            && matches!(tcx.kind(w), TyKind::Projection(_, l) if tcx.tys(l).first().is_some_and(|&x| !matches!(tcx.kind(self.infer.resolve(x)), TyKind::Param(_) | TyKind::Projection(..) | TyKind::Opaque(..) | TyKind::Infer(_))));
+        let why = if was_open || self.fails_dyn_bound(g, w) { ErrorKind::TraitNotImplemented } else { ErrorKind::MismatchedTypes };
         self.err(at, why);
         false
     }
@@ -6466,6 +6472,19 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// dereferences are adjustments of `base_node`.
     fn field(&mut self, n: NodeId, base_node: NodeId, base: Ty, name: &str) -> Ty {
         let tcx = self.tcx;
+        // A trait written where a value is wanted was said (E0423): no more of it.
+        {
+            let mut b = base_node;
+            while self.ast.kind(b) == Kind::Paren {
+                b = *self.ast.children(b).last().unwrap();
+            }
+            if self.ast.kind(b) == Kind::PathExpr
+                && let Some(&p) = self.ast.children(b).first()
+                && matches!(self.res(p), Some(&Res::Def(d)) if self.r.defs[d.0 as usize].kind == DefKind::Trait)
+            {
+                return tcx.error();
+            }
+        }
         let steps = self.autoderef(base);
         // A field this body cannot see (`Box`'s own, outside `alloc`) is
         // passed over for one further along, if there is one.

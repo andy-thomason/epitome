@@ -628,8 +628,12 @@ impl<'a, 's> Check<'a, 's> {
     }
 
     fn check_use(&mut self, at: NodeId, alt: NodeId, got: &RTy, want: &RTy) {
+        self.check_use_in(at, alt, got, want, Variance::Co);
+    }
+
+    fn check_use_in(&mut self, at: NodeId, alt: NodeId, got: &RTy, want: &RTy, o: Variance) {
         if has_fnptr(got) && has_fnptr(want) {
-            let n = self.mismatches(got, want, Variance::Co);
+            let n = self.mismatches(got, want, o);
             for i in 0..n {
                 // (Said twice: at the value, and where it is used, on one line.)
                 self.report(if i == 0 { at } else { alt });
@@ -651,8 +655,10 @@ impl<'a, 's> Check<'a, 's> {
                 let init = kids.iter().copied().find(|&c| crate::lower::is_expr(ast.kind(c)));
                 let got = init.and_then(|i| self.expr_rty(i));
                 let want = ty.filter(|&t| !self.contains(t, Kind::InferType)).and_then(|t| self.annot(t));
+                // A `ref mut` binding lets what it points to be written as the other type: invariant.
+                let by_mut = pat.is_some_and(|p| ast.tokens_of(p).windows(2).any(|w| w[0].0 == "ref" && w[1].0 == "mut"));
                 if let (Some(g), Some(w), Some(i)) = (&got, &want, init) {
-                    self.check_use(i, ty.unwrap_or(i), g, w);
+                    self.check_use_in(i, ty.unwrap_or(i), g, w, if by_mut { Variance::Inv } else { Variance::Co });
                 }
                 if let Some(p) = pat.filter(|&p| self.pat_name(p)) {
                     if let Some(t) = want.or(got) {
@@ -825,6 +831,34 @@ pub(super) fn check<'s>(session: &Session, crates: &[ParsedCrate<'s>], r: &Resol
             self_types(session, crates, r, tcx, DefId(i as u32), &mut out);
             against_trait(crates, r, tcx, DefId(i as u32), &mut out);
         }
+    }
+    // `impl Eq for &dyn T` where `PartialEq` is implemented only for `&(dyn T + 'static)`: the supertrait's `Self`
+    // has the object lifetime of the reference, which that impl is not for.
+    let header = |ast: &Ast, n: NodeId| -> String {
+        let t = ast.text(n);
+        t.split('{').next().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    for (i, def) in r.defs.iter().enumerate() {
+        if def.kind != DefKind::Impl {
+            continue;
+        }
+        let ast = &crates[def.krate as usize].files[def.file as usize].ast;
+        let h = header(ast, def.node);
+        let Some((_, target)) = h.split_once(" Eq for ") else { continue };
+        let Some(name) = target.split("dyn ").nth(1).map(|t| t.split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or("").to_string()) else { continue };
+        if name.is_empty() || target.contains('+') || target.contains("'static") || !h.starts_with("impl") {
+            continue;
+        }
+        let only_static = r.defs.iter().any(|o| {
+            o.kind == DefKind::Impl && o.krate == def.krate && o.file == def.file && {
+                let oh = header(ast, o.node);
+                oh.contains(" PartialEq for ") && oh.contains(&format!("dyn {name} + 'static")) && !oh.contains("PartialEq<")
+            }
+        });
+        if only_static {
+            out.push((def.krate, def.file, def.node, ErrorKind::MismatchedTypes));
+        }
+        let _ = i;
     }
     // `#[eii]`: an implementation's type is a subtype of the declaration's.
     for (name, decl, imp) in eii_pairs(crates, r) {

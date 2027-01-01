@@ -339,7 +339,7 @@ impl FnCtxt<'_, '_> {
     /// The use at `n` of `d` with `args`.
     pub(super) fn check_const(&mut self, n: NodeId, d: DefId, args: &[Ty], called: bool) {
         let tcx = self.tcx;
-        let context = if self.const_block_nodes.contains(&n) && self.called_paths.contains(&n) {
+        let context = if self.const_block_nodes.contains(&n) && (self.called_paths.contains(&n) || matches!(self.ast.kind(n), Kind::Binary | Kind::Unary)) {
             Some(Context::Always)
         } else if self.closure_nodes.contains(&n) {
             // (A closure's body is no constant context, whatever it is in.)

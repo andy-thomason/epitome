@@ -579,6 +579,13 @@ impl<'s> Resolver<'s> {
                     _ => break,
                 }
             }
+            // A name an import here failed to bind is not then found some other way.
+            if found.is_none() && self.failed_imports.iter().any(|&i| {
+                let imp = &self.imports[i];
+                imp.krate == krate && self.modules[imp.module.0 as usize].normal == self.modules[m.0 as usize].normal && matches!(imp.kind, ImportKind::Single(n) if n == name)
+            }) {
+                return None;
+            }
             found
                 .or_else(|| self.preludes[krate as usize].and_then(|p| self.lookup(p, name, Ns::Macro, m)))
                 // (A helper of a `local_inner_macros` macro: at the

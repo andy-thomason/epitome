@@ -628,8 +628,12 @@ impl<'a, 's> Check<'a, 's> {
     }
 
     fn check_use(&mut self, at: NodeId, alt: NodeId, got: &RTy, want: &RTy) {
+        self.check_use_in(at, alt, got, want, Variance::Co);
+    }
+
+    fn check_use_in(&mut self, at: NodeId, alt: NodeId, got: &RTy, want: &RTy, o: Variance) {
         if has_fnptr(got) && has_fnptr(want) {
-            let n = self.mismatches(got, want, Variance::Co);
+            let n = self.mismatches(got, want, o);
             for i in 0..n {
                 // (Said twice: at the value, and where it is used, on one line.)
                 self.report(if i == 0 { at } else { alt });
@@ -651,8 +655,10 @@ impl<'a, 's> Check<'a, 's> {
                 let init = kids.iter().copied().find(|&c| crate::lower::is_expr(ast.kind(c)));
                 let got = init.and_then(|i| self.expr_rty(i));
                 let want = ty.filter(|&t| !self.contains(t, Kind::InferType)).and_then(|t| self.annot(t));
+                // A `ref mut` binding lets what it points to be written as the other type: invariant.
+                let by_mut = pat.is_some_and(|p| ast.tokens_of(p).windows(2).any(|w| w[0].0 == "ref" && w[1].0 == "mut"));
                 if let (Some(g), Some(w), Some(i)) = (&got, &want, init) {
-                    self.check_use(i, ty.unwrap_or(i), g, w);
+                    self.check_use_in(i, ty.unwrap_or(i), g, w, if by_mut { Variance::Inv } else { Variance::Co });
                 }
                 if let Some(p) = pat.filter(|&p| self.pat_name(p)) {
                     if let Some(t) = want.or(got) {

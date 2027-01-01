@@ -304,7 +304,8 @@ fn try_import_in(r: &mut Resolver, i: usize, look: ModId) -> Outcome {
                         if ns == Ns::Macro && r.textual_export(target, last) {
                             continue;
                         }
-                        if let Some(res) = r.lookup(target, last, ns, m) {
+                        // (What the importing module cannot see is not imported, though a macro 2.0 wrote the path.)
+                        if let Some(res) = r.lookup(target, last, ns, if m != home { home } else { m }) {
                             found.push((ns, res));
                         }
                     }

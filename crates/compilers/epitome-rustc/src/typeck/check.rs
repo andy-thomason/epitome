@@ -6431,6 +6431,19 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// dereferences are adjustments of `base_node`.
     fn field(&mut self, n: NodeId, base_node: NodeId, base: Ty, name: &str) -> Ty {
         let tcx = self.tcx;
+        // A trait written where a value is wanted was said (E0423): no more of it.
+        {
+            let mut b = base_node;
+            while self.ast.kind(b) == Kind::Paren {
+                b = *self.ast.children(b).last().unwrap();
+            }
+            if self.ast.kind(b) == Kind::PathExpr
+                && let Some(&p) = self.ast.children(b).first()
+                && matches!(self.res(p), Some(&Res::Def(d)) if self.r.defs[d.0 as usize].kind == DefKind::Trait)
+            {
+                return tcx.error();
+            }
+        }
         let steps = self.autoderef(base);
         // A field this body cannot see (`Box`'s own, outside `alloc`) is
         // passed over for one further along, if there is one.

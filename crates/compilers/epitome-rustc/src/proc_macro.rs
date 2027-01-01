@@ -199,18 +199,23 @@ pub fn scan_macros(src: &str) -> Vec<HostMacro> {
     let mut out = Vec::new();
     let mut pending: Option<(String, ProcMacroKind)> = None;
     for line in src.lines() {
-        let l = line.trim();
+        let mut l = line.trim();
         if l.starts_with("//") {
             continue;
         }
         if let Some(rest) = l.strip_prefix("#[proc_macro_derive(") {
             let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
             pending = Some((name, ProcMacroKind::Derive));
-        } else if l.starts_with("#[proc_macro_attribute]") {
+            // (The function may follow on the same line.)
+            l = rest.split_once(")]").map_or("", |x| x.1).trim();
+        } else if let Some(rest) = l.strip_prefix("#[proc_macro_attribute]") {
             pending = Some((String::new(), ProcMacroKind::Attr));
-        } else if l.starts_with("#[proc_macro]") {
+            l = rest.trim();
+        } else if let Some(rest) = l.strip_prefix("#[proc_macro]") {
             pending = Some((String::new(), ProcMacroKind::FuncLike));
-        } else if let Some(i) = l.find("fn ")
+            l = rest.trim();
+        }
+        if let Some(i) = l.find("fn ")
             && let Some((name, kind)) = pending.take_if(|_| l.starts_with("pub fn ") || l.starts_with("fn "))
         {
             let func: String = l[i + 3..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();

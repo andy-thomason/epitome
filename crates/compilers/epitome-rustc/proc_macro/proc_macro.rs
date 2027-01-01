@@ -246,7 +246,7 @@ impl Span {
     }
 
     pub fn recover_proc_macro_span(id: usize) -> Span {
-        STATE.with(|st| st.borrow().saved.get(id).copied()).unwrap_or_else(|| panic!("proc_macro::Span::recover_proc_macro_span: no span {id}"))
+        STATE.with(|st| st.borrow().saved.get(id).copied()).unwrap_or_else(Span::call_site)
     }
 
     /// A diagnostic at `self`.

@@ -39,6 +39,7 @@ pub mod gpu;
 pub mod memory;
 pub mod mfma;
 pub mod valu;
+pub mod valu64;
 pub mod rt;
 
 pub use cpu::{Cpu, Stop};

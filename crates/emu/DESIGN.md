@@ -22,7 +22,7 @@ the rest is `asm_only`, entries written for the assembler and disassembler):
 | aarch64 | 15,665 | 11,242 | 4,423 | 270 |
 | x86_64 | 34,793 | 32,773 | 2,020 | 189 |
 | gfx1151 | 16,342 | 16,342 | 0 | 0 |
-| gfx950 | 3,408 | 2,497 | 650 | 870 |
+| gfx950 | 3,408 | 2,263 | 650 | 1,104 |
 | r600 | 766 | 766 | 0 | 0 |
 
 What stops the rest, by count: vector values (aarch64 3,048, x86 1,591),
@@ -488,12 +488,24 @@ cndmask, exp, log, rcp, rsq, sqrt, floor, ceil, trunc, fract, rndne, the integer
 arithmetic. Also: the memory is kept in pages copied whole, the decoded instructions can be cached
 (`Gpu::cache_decoding`: a kernel's loop is decoded once), and `v_mfma_f32_16x16x4_f32` has a fast path.
 
+#### The vector unit on 64-bit values (`valu64.rs`)
+
+The same for 64-bit values, 234 entries: double-precision arithmetic, rounding, conversions, `ldexp`
+and `frexp`, the helpers of a division and `v_trig_preop_f64`; the comparisons of doubles and integers,
+with the `v_cmpx_*` that write EXEC, and `v_cmp_class_f64`; shifts, `v_lshl_add_u64`, `v_mad_u64_u32` and
+`v_mad_i64_i32`; and the operations on two singles (`v_pk_fma_f32`, ..). `mul:` and `div:` do nothing on a
+double, as the hardware has it where denormals are kept (`valu.rs` does apply them to singles).
+
+AMD's pseudocode was checked for each, and is followed but for the division helpers, where it cannot be
+right as printed: `v_div_scale_f64` scales a divisor near the largest number up by 2^128, which makes it
+an infinity; `v_div_fmas_f64` scales back by 2^64, which undoes no scaling; and the overflow case of
+`v_div_fixup_f64` has a condition that cannot hold. `crates/emu/tests/gfx950_valu64.rs` runs the sequence
+llc writes for a division and wants the nearest quotient for 64,000 pairs, of all exponents.
+
 #### Gaps in the gfx950 description met on the way (not fixed)
 
 Each is a place where the description or the assembler does not take what AMD's tools do:
 
-- The vector operations on 64-bit values (`v_add_f64`, `v_fma_f64`, `v_lshlrev_b64`,
-  `v_cmp_lt_f64_e64`) assemble but have no meaning yet: neither `sem_gfx950.py` nor `valu.rs` does them.
 - `v_readlane_b32`, `v_readfirstlane_b32`, `v_writelane_b32` (and other VGPR-only sources): the
   source enum lists each VGPR twice (as 0..255 and as 256..511) and the entry's guard wants the
   second, so no spelling assembles; and they have no body. Reductions across lanes therefore go

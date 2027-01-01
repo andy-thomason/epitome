@@ -15,8 +15,10 @@
 //! modifiers (bit 9 of the source field is "negate", bit 10 "absolute value", as the
 //! description numbers them), `clamp` and `omod` are done.
 //!
-//! Not done: `v_cmpx_*` (they write EXEC), the SDWA and DPP forms, the 16-bit and
-//! 64-bit float forms, and denormal and NaN-payload details.
+//! Not done: `v_cmpx_*` (they write EXEC), the SDWA and DPP forms, the 16-bit float
+//! forms, and denormal and NaN-payload details. The 64-bit ones are in `valu64.rs`.
+
+use std::cmp::Ordering;
 
 use crate::error::Error;
 use crate::rt::Wave;
@@ -46,7 +48,7 @@ pub enum Cmp {
 }
 
 impl Cmp {
-    fn parse(s: &str) -> Option<Cmp> {
+    pub fn parse(s: &str) -> Option<Cmp> {
         Some(match s {
             "F" => Cmp::F,
             "LT" => Cmp::Lt,
@@ -69,22 +71,37 @@ impl Cmp {
     }
 
     fn test(self, a: f32, b: f32) -> bool {
+        self.holds(a.partial_cmp(&b))
+    }
+
+    pub fn test64(self, a: f64, b: f64) -> bool {
+        self.holds(a.partial_cmp(&b))
+    }
+
+    /// Whether it holds of two values in this order.
+    pub fn test_ord(self, order: Ordering) -> bool {
+        self.holds(Some(order))
+    }
+
+    /// As `test_ord`; no order is a NaN among them.
+    fn holds(self, order: Option<Ordering>) -> bool {
+        let (lt, eq, gt) = (order == Some(Ordering::Less), order == Some(Ordering::Equal), order == Some(Ordering::Greater));
         match self {
             Cmp::F => false,
-            Cmp::Lt => a < b,
-            Cmp::Eq => a == b,
-            Cmp::Le => a <= b,
-            Cmp::Gt => a > b,
-            Cmp::Lg => a < b || a > b,
-            Cmp::Ge => a >= b,
-            Cmp::O => !a.is_nan() && !b.is_nan(),
-            Cmp::U => a.is_nan() || b.is_nan(),
-            Cmp::Nge => !(a >= b),
-            Cmp::Nlg => !(a < b || a > b),
-            Cmp::Ngt => !(a > b),
-            Cmp::Nle => !(a <= b),
-            Cmp::Neq => !(a == b),
-            Cmp::Nlt => !(a < b),
+            Cmp::Lt => lt,
+            Cmp::Eq => eq,
+            Cmp::Le => lt || eq,
+            Cmp::Gt => gt,
+            Cmp::Lg => lt || gt,
+            Cmp::Ge => gt || eq,
+            Cmp::O => order.is_some(),
+            Cmp::U => order.is_none(),
+            Cmp::Nge => !(gt || eq),
+            Cmp::Nlg => !(lt || gt),
+            Cmp::Ngt => !gt,
+            Cmp::Nle => !(lt || eq),
+            Cmp::Neq => !eq,
+            Cmp::Nlt => !lt,
             Cmp::Tru => true,
         }
     }

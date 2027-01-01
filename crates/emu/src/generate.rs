@@ -51,9 +51,9 @@ pub fn generate(name: &str, t: &Target, builtin: Option<&str>, flavor: Flavor) -
             }
         }
         let sem = sem_of(t, i);
-        // The single-precision float operations, by name (`valu.rs`).
+        // The float operations and others on 64-bit values, by name (`valu.rs`, `valu64.rs`).
         if flavor == Flavor::Gfx && sem.is_none() {
-            if let Some(code) = instr_valu(t, i) {
+            if let Some(code) = instr_valu(t, i).or_else(|| instr_valu64(t, i)) {
                 report.generated += 1;
                 let _ = write!(fns, "{code}");
                 let _ = writeln!(arms, "        {i} => Some(e{i} as {exec}),");
@@ -158,6 +158,41 @@ fn instr_valu(t: &Target, idx: usize) -> Option<String> {
         a = fmt(a),
         b = fmt(b),
         c = fmt(c),
+        lit = fmt(lit),
+        mods = fmt(mods),
+    ))
+}
+
+/// As `instr_valu`, for the operations on 64-bit values `valu64.rs` does.
+fn instr_valu64(t: &Target, idx: usize) -> Option<String> {
+    let ins = &t.instrs[idx];
+    let mut parts = ins.name.split('.');
+    let (base, enc) = (parts.next()?, parts.next()?);
+    if !matches!(enc, "VOP1" | "VOP2" | "VOP3" | "VOPC" | "VOP3_SDST_ENC" | "VOP3P") {
+        return None;
+    }
+    let (op, exec) = crate::valu64::Op::parse(base)?;
+    let at = |n: &str| ins.operands.iter().position(|o| o.name == n);
+    let fmt = |x: Option<usize>| x.map_or("crate::valu::NONE".to_string(), |i| i.to_string());
+    let (d, sd, lit, mods) = (at("vdst"), at("sdst"), at("lit"), at("mods"));
+    let b_vgpr = at("src1").is_none() && at("vsrc1").is_some();
+    let src = [at("src0"), at("src1").or(at("vsrc1")), at("src2")];
+    // Every source the operation reads must be an operand, or the first the literal.
+    if (0..op.arity()).any(|k| src[k].is_none() && (k > 0 || lit.is_none())) {
+        return None;
+    }
+    if (!op.is_cmp() && d.is_none()) || (op.has_carry() && sd.is_none()) {
+        return None;
+    }
+    Some(format!(
+        "// {name}\nfn e{idx}(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {{\n    const SPEC: crate::valu64::Spec = crate::valu64::Spec {{ op: crate::valu64::Op::{ops}, exec: {exec}, d: {d}, sd: {sd}, src: [{a}, {b}, {c}], lit: {lit}, mods: {mods}, b_vgpr: {b_vgpr} }};\n    crate::valu64::run(s, \"{name}\", &SPEC, o.v)?;\n    Ok(s.flow())\n}}\n\n",
+        name = ins.name,
+        ops = format!("{op:?}").replace('(', "(crate::valu::Cmp::"),
+        d = fmt(d),
+        sd = fmt(sd),
+        a = fmt(src[0]),
+        b = fmt(src[1]),
+        c = fmt(src[2]),
         lit = fmt(lit),
         mods = fmt(mods),
     ))

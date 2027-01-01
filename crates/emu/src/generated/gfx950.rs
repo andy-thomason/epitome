@@ -4,8 +4,8 @@ use crate::{error::Error, memory::Memory, rt::*};
 
 /// The register that reads as zero, by physical number.
 pub const ZERO: Option<u8> = None;
-/// 870 of 3408 instructions have an executor.
-pub const GENERATED: usize = 870;
+/// 1104 of 3408 instructions have an executor.
+pub const GENERATED: usize = 1104;
 /// The description's instruction names, hashed: `lookup` is for this description only.
 pub const SIGNATURE: u64 = 0x1b0189ff1e2fbb19;
 
@@ -411,6 +411,12 @@ pub fn lookup(i: usize) -> Option<WaveExec> {
         590 => Some(e590 as WaveExec),
         592 => Some(e592 as WaveExec),
         593 => Some(e593 as WaveExec),
+        596 => Some(e596 as WaveExec),
+        597 => Some(e597 as WaveExec),
+        598 => Some(e598 as WaveExec),
+        599 => Some(e599 as WaveExec),
+        600 => Some(e600 as WaveExec),
+        601 => Some(e601 as WaveExec),
         602 => Some(e602 as WaveExec),
         603 => Some(e603 as WaveExec),
         604 => Some(e604 as WaveExec),
@@ -423,6 +429,30 @@ pub fn lookup(i: usize) -> Option<WaveExec> {
         611 => Some(e611 as WaveExec),
         612 => Some(e612 as WaveExec),
         613 => Some(e613 as WaveExec),
+        629 => Some(e629 as WaveExec),
+        630 => Some(e630 as WaveExec),
+        631 => Some(e631 as WaveExec),
+        632 => Some(e632 as WaveExec),
+        633 => Some(e633 as WaveExec),
+        634 => Some(e634 as WaveExec),
+        647 => Some(e647 as WaveExec),
+        648 => Some(e648 as WaveExec),
+        649 => Some(e649 as WaveExec),
+        650 => Some(e650 as WaveExec),
+        651 => Some(e651 as WaveExec),
+        652 => Some(e652 as WaveExec),
+        653 => Some(e653 as WaveExec),
+        654 => Some(e654 as WaveExec),
+        655 => Some(e655 as WaveExec),
+        656 => Some(e656 as WaveExec),
+        657 => Some(e657 as WaveExec),
+        658 => Some(e658 as WaveExec),
+        659 => Some(e659 as WaveExec),
+        660 => Some(e660 as WaveExec),
+        661 => Some(e661 as WaveExec),
+        662 => Some(e662 as WaveExec),
+        663 => Some(e663 as WaveExec),
+        664 => Some(e664 as WaveExec),
         665 => Some(e665 as WaveExec),
         666 => Some(e666 as WaveExec),
         667 => Some(e667 as WaveExec),
@@ -450,9 +480,18 @@ pub fn lookup(i: usize) -> Option<WaveExec> {
         692 => Some(e692 as WaveExec),
         693 => Some(e693 as WaveExec),
         694 => Some(e694 as WaveExec),
+        695 => Some(e695 as WaveExec),
+        696 => Some(e696 as WaveExec),
+        697 => Some(e697 as WaveExec),
+        698 => Some(e698 as WaveExec),
+        699 => Some(e699 as WaveExec),
+        700 => Some(e700 as WaveExec),
         701 => Some(e701 as WaveExec),
         702 => Some(e702 as WaveExec),
         703 => Some(e703 as WaveExec),
+        704 => Some(e704 as WaveExec),
+        705 => Some(e705 as WaveExec),
+        706 => Some(e706 as WaveExec),
         713 => Some(e713 as WaveExec),
         714 => Some(e714 as WaveExec),
         719 => Some(e719 as WaveExec),
@@ -461,8 +500,18 @@ pub fn lookup(i: usize) -> Option<WaveExec> {
         723 => Some(e723 as WaveExec),
         725 => Some(e725 as WaveExec),
         726 => Some(e726 as WaveExec),
+        728 => Some(e728 as WaveExec),
+        729 => Some(e729 as WaveExec),
+        730 => Some(e730 as WaveExec),
+        731 => Some(e731 as WaveExec),
+        732 => Some(e732 as WaveExec),
+        733 => Some(e733 as WaveExec),
+        734 => Some(e734 as WaveExec),
+        735 => Some(e735 as WaveExec),
+        736 => Some(e736 as WaveExec),
         747 => Some(e747 as WaveExec),
         748 => Some(e748 as WaveExec),
+        749 => Some(e749 as WaveExec),
         825 => Some(e825 as WaveExec),
         826 => Some(e826 as WaveExec),
         837 => Some(e837 as WaveExec),
@@ -541,7 +590,16 @@ pub fn lookup(i: usize) -> Option<WaveExec> {
         1083 => Some(e1083 as WaveExec),
         1085 => Some(e1085 as WaveExec),
         1086 => Some(e1086 as WaveExec),
+        1104 => Some(e1104 as WaveExec),
+        1222 => Some(e1222 as WaveExec),
         1223 => Some(e1223 as WaveExec),
+        1231 => Some(e1231 as WaveExec),
+        1313 => Some(e1313 as WaveExec),
+        1314 => Some(e1314 as WaveExec),
+        1315 => Some(e1315 as WaveExec),
+        1316 => Some(e1316 as WaveExec),
+        1317 => Some(e1317 as WaveExec),
+        1318 => Some(e1318 as WaveExec),
         1326 => Some(e1326 as WaveExec),
         1327 => Some(e1327 as WaveExec),
         1371 => Some(e1371 as WaveExec),
@@ -596,8 +654,68 @@ pub fn lookup(i: usize) -> Option<WaveExec> {
         1468 => Some(e1468 as WaveExec),
         1517 => Some(e1517 as WaveExec),
         1518 => Some(e1518 as WaveExec),
+        1519 => Some(e1519 as WaveExec),
+        1520 => Some(e1520 as WaveExec),
+        1521 => Some(e1521 as WaveExec),
+        1522 => Some(e1522 as WaveExec),
+        1523 => Some(e1523 as WaveExec),
+        1524 => Some(e1524 as WaveExec),
+        1525 => Some(e1525 as WaveExec),
+        1526 => Some(e1526 as WaveExec),
+        1527 => Some(e1527 as WaveExec),
+        1528 => Some(e1528 as WaveExec),
+        1529 => Some(e1529 as WaveExec),
+        1530 => Some(e1530 as WaveExec),
+        1531 => Some(e1531 as WaveExec),
+        1532 => Some(e1532 as WaveExec),
+        1533 => Some(e1533 as WaveExec),
+        1534 => Some(e1534 as WaveExec),
+        1535 => Some(e1535 as WaveExec),
+        1536 => Some(e1536 as WaveExec),
+        1537 => Some(e1537 as WaveExec),
+        1538 => Some(e1538 as WaveExec),
+        1539 => Some(e1539 as WaveExec),
+        1540 => Some(e1540 as WaveExec),
+        1541 => Some(e1541 as WaveExec),
+        1542 => Some(e1542 as WaveExec),
+        1543 => Some(e1543 as WaveExec),
+        1544 => Some(e1544 as WaveExec),
+        1545 => Some(e1545 as WaveExec),
+        1546 => Some(e1546 as WaveExec),
         1547 => Some(e1547 as WaveExec),
         1548 => Some(e1548 as WaveExec),
+        1549 => Some(e1549 as WaveExec),
+        1550 => Some(e1550 as WaveExec),
+        1551 => Some(e1551 as WaveExec),
+        1552 => Some(e1552 as WaveExec),
+        1553 => Some(e1553 as WaveExec),
+        1554 => Some(e1554 as WaveExec),
+        1555 => Some(e1555 as WaveExec),
+        1556 => Some(e1556 as WaveExec),
+        1557 => Some(e1557 as WaveExec),
+        1558 => Some(e1558 as WaveExec),
+        1559 => Some(e1559 as WaveExec),
+        1560 => Some(e1560 as WaveExec),
+        1561 => Some(e1561 as WaveExec),
+        1562 => Some(e1562 as WaveExec),
+        1563 => Some(e1563 as WaveExec),
+        1564 => Some(e1564 as WaveExec),
+        1565 => Some(e1565 as WaveExec),
+        1566 => Some(e1566 as WaveExec),
+        1567 => Some(e1567 as WaveExec),
+        1568 => Some(e1568 as WaveExec),
+        1569 => Some(e1569 as WaveExec),
+        1570 => Some(e1570 as WaveExec),
+        1571 => Some(e1571 as WaveExec),
+        1572 => Some(e1572 as WaveExec),
+        1573 => Some(e1573 as WaveExec),
+        1574 => Some(e1574 as WaveExec),
+        1575 => Some(e1575 as WaveExec),
+        1576 => Some(e1576 as WaveExec),
+        1577 => Some(e1577 as WaveExec),
+        1578 => Some(e1578 as WaveExec),
+        1579 => Some(e1579 as WaveExec),
+        1580 => Some(e1580 as WaveExec),
         1582 => Some(e1582 as WaveExec),
         1583 => Some(e1583 as WaveExec),
         1585 => Some(e1585 as WaveExec),
@@ -694,6 +812,122 @@ pub fn lookup(i: usize) -> Option<WaveExec> {
         1802 => Some(e1802 as WaveExec),
         1803 => Some(e1803 as WaveExec),
         1804 => Some(e1804 as WaveExec),
+        1805 => Some(e1805 as WaveExec),
+        1806 => Some(e1806 as WaveExec),
+        1807 => Some(e1807 as WaveExec),
+        1808 => Some(e1808 as WaveExec),
+        1809 => Some(e1809 as WaveExec),
+        1810 => Some(e1810 as WaveExec),
+        1811 => Some(e1811 as WaveExec),
+        1812 => Some(e1812 as WaveExec),
+        1813 => Some(e1813 as WaveExec),
+        1814 => Some(e1814 as WaveExec),
+        1815 => Some(e1815 as WaveExec),
+        1816 => Some(e1816 as WaveExec),
+        1817 => Some(e1817 as WaveExec),
+        1818 => Some(e1818 as WaveExec),
+        1819 => Some(e1819 as WaveExec),
+        1820 => Some(e1820 as WaveExec),
+        1821 => Some(e1821 as WaveExec),
+        1822 => Some(e1822 as WaveExec),
+        1823 => Some(e1823 as WaveExec),
+        1824 => Some(e1824 as WaveExec),
+        1825 => Some(e1825 as WaveExec),
+        1826 => Some(e1826 as WaveExec),
+        1827 => Some(e1827 as WaveExec),
+        1828 => Some(e1828 as WaveExec),
+        1829 => Some(e1829 as WaveExec),
+        1830 => Some(e1830 as WaveExec),
+        1831 => Some(e1831 as WaveExec),
+        1832 => Some(e1832 as WaveExec),
+        1833 => Some(e1833 as WaveExec),
+        1834 => Some(e1834 as WaveExec),
+        1835 => Some(e1835 as WaveExec),
+        1836 => Some(e1836 as WaveExec),
+        1839 => Some(e1839 as WaveExec),
+        1840 => Some(e1840 as WaveExec),
+        1841 => Some(e1841 as WaveExec),
+        1842 => Some(e1842 as WaveExec),
+        1843 => Some(e1843 as WaveExec),
+        1844 => Some(e1844 as WaveExec),
+        1847 => Some(e1847 as WaveExec),
+        1848 => Some(e1848 as WaveExec),
+        1849 => Some(e1849 as WaveExec),
+        1850 => Some(e1850 as WaveExec),
+        1851 => Some(e1851 as WaveExec),
+        1852 => Some(e1852 as WaveExec),
+        1853 => Some(e1853 as WaveExec),
+        1854 => Some(e1854 as WaveExec),
+        1855 => Some(e1855 as WaveExec),
+        1856 => Some(e1856 as WaveExec),
+        1857 => Some(e1857 as WaveExec),
+        1858 => Some(e1858 as WaveExec),
+        1859 => Some(e1859 as WaveExec),
+        1860 => Some(e1860 as WaveExec),
+        1861 => Some(e1861 as WaveExec),
+        1862 => Some(e1862 as WaveExec),
+        1863 => Some(e1863 as WaveExec),
+        1864 => Some(e1864 as WaveExec),
+        1865 => Some(e1865 as WaveExec),
+        1866 => Some(e1866 as WaveExec),
+        1867 => Some(e1867 as WaveExec),
+        1868 => Some(e1868 as WaveExec),
+        1869 => Some(e1869 as WaveExec),
+        1870 => Some(e1870 as WaveExec),
+        1871 => Some(e1871 as WaveExec),
+        1872 => Some(e1872 as WaveExec),
+        1873 => Some(e1873 as WaveExec),
+        1874 => Some(e1874 as WaveExec),
+        1875 => Some(e1875 as WaveExec),
+        1876 => Some(e1876 as WaveExec),
+        1877 => Some(e1877 as WaveExec),
+        1878 => Some(e1878 as WaveExec),
+        1879 => Some(e1879 as WaveExec),
+        1880 => Some(e1880 as WaveExec),
+        1881 => Some(e1881 as WaveExec),
+        1882 => Some(e1882 as WaveExec),
+        1883 => Some(e1883 as WaveExec),
+        1884 => Some(e1884 as WaveExec),
+        1885 => Some(e1885 as WaveExec),
+        1886 => Some(e1886 as WaveExec),
+        1887 => Some(e1887 as WaveExec),
+        1888 => Some(e1888 as WaveExec),
+        1889 => Some(e1889 as WaveExec),
+        1890 => Some(e1890 as WaveExec),
+        1891 => Some(e1891 as WaveExec),
+        1892 => Some(e1892 as WaveExec),
+        1893 => Some(e1893 as WaveExec),
+        1894 => Some(e1894 as WaveExec),
+        1895 => Some(e1895 as WaveExec),
+        1896 => Some(e1896 as WaveExec),
+        1897 => Some(e1897 as WaveExec),
+        1898 => Some(e1898 as WaveExec),
+        1899 => Some(e1899 as WaveExec),
+        1900 => Some(e1900 as WaveExec),
+        1901 => Some(e1901 as WaveExec),
+        1902 => Some(e1902 as WaveExec),
+        1903 => Some(e1903 as WaveExec),
+        1904 => Some(e1904 as WaveExec),
+        1905 => Some(e1905 as WaveExec),
+        1906 => Some(e1906 as WaveExec),
+        1907 => Some(e1907 as WaveExec),
+        1908 => Some(e1908 as WaveExec),
+        1909 => Some(e1909 as WaveExec),
+        1910 => Some(e1910 as WaveExec),
+        1911 => Some(e1911 as WaveExec),
+        1912 => Some(e1912 as WaveExec),
+        1913 => Some(e1913 as WaveExec),
+        1914 => Some(e1914 as WaveExec),
+        1915 => Some(e1915 as WaveExec),
+        1916 => Some(e1916 as WaveExec),
+        1917 => Some(e1917 as WaveExec),
+        1918 => Some(e1918 as WaveExec),
+        1919 => Some(e1919 as WaveExec),
+        1920 => Some(e1920 as WaveExec),
+        1921 => Some(e1921 as WaveExec),
+        1925 => Some(e1925 as WaveExec),
+        1926 => Some(e1926 as WaveExec),
+        1927 => Some(e1927 as WaveExec),
         1928 => Some(e1928 as WaveExec),
         1929 => Some(e1929 as WaveExec),
         1930 => Some(e1930 as WaveExec),
@@ -11628,6 +11862,48 @@ fn e593(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     return Ok(s.flow());
 }
 
+// V_CVT_I32_F64.VOP1
+fn e596(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CvtI32F64, exec: false, d: 0, sd: crate::valu::NONE, src: [1, crate::valu::NONE, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CVT_I32_F64.VOP1", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CVT_I32_F64.VOP1.lit.lit
+fn e597(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CvtI32F64, exec: false, d: 0, sd: crate::valu::NONE, src: [crate::valu::NONE, crate::valu::NONE, crate::valu::NONE], lit: 1, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CVT_I32_F64.VOP1.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CVT_I32_F64.VOP3
+fn e598(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CvtI32F64, exec: false, d: 0, sd: crate::valu::NONE, src: [1, crate::valu::NONE, crate::valu::NONE], lit: crate::valu::NONE, mods: 2, b_vgpr: false };
+    crate::valu64::run(s, "V_CVT_I32_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CVT_F64_I32.VOP1
+fn e599(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CvtF64I32, exec: false, d: 0, sd: crate::valu::NONE, src: [1, crate::valu::NONE, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CVT_F64_I32.VOP1", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CVT_F64_I32.VOP1.lit.lit
+fn e600(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CvtF64I32, exec: false, d: 0, sd: crate::valu::NONE, src: [crate::valu::NONE, crate::valu::NONE, crate::valu::NONE], lit: 1, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CVT_F64_I32.VOP1.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CVT_F64_I32.VOP3
+fn e601(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CvtF64I32, exec: false, d: 0, sd: crate::valu::NONE, src: [1, crate::valu::NONE, crate::valu::NONE], lit: crate::valu::NONE, mods: 2, b_vgpr: false };
+    crate::valu64::run(s, "V_CVT_F64_I32.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
 // V_CVT_F32_I32.VOP1
 fn e602(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::CvtF32I32, d: 0, a: 1, b: crate::valu::NONE, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
@@ -11709,6 +11985,174 @@ fn e612(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 fn e613(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::CvtI32F32, d: 0, a: 1, b: crate::valu::NONE, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 2, b_vgpr: false };
     crate::valu::run(s, "V_CVT_I32_F32.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CVT_F32_F64.VOP1
+fn e629(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CvtF32F64, exec: false, d: 0, sd: crate::valu::NONE, src: [1, crate::valu::NONE, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CVT_F32_F64.VOP1", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CVT_F32_F64.VOP1.lit.lit
+fn e630(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CvtF32F64, exec: false, d: 0, sd: crate::valu::NONE, src: [crate::valu::NONE, crate::valu::NONE, crate::valu::NONE], lit: 1, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CVT_F32_F64.VOP1.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CVT_F32_F64.VOP3
+fn e631(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CvtF32F64, exec: false, d: 0, sd: crate::valu::NONE, src: [1, crate::valu::NONE, crate::valu::NONE], lit: crate::valu::NONE, mods: 2, b_vgpr: false };
+    crate::valu64::run(s, "V_CVT_F32_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CVT_F64_F32.VOP1
+fn e632(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CvtF64F32, exec: false, d: 0, sd: crate::valu::NONE, src: [1, crate::valu::NONE, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CVT_F64_F32.VOP1", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CVT_F64_F32.VOP1.lit.lit
+fn e633(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CvtF64F32, exec: false, d: 0, sd: crate::valu::NONE, src: [crate::valu::NONE, crate::valu::NONE, crate::valu::NONE], lit: 1, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CVT_F64_F32.VOP1.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CVT_F64_F32.VOP3
+fn e634(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CvtF64F32, exec: false, d: 0, sd: crate::valu::NONE, src: [1, crate::valu::NONE, crate::valu::NONE], lit: crate::valu::NONE, mods: 2, b_vgpr: false };
+    crate::valu64::run(s, "V_CVT_F64_F32.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CVT_U32_F64.VOP1
+fn e647(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CvtU32F64, exec: false, d: 0, sd: crate::valu::NONE, src: [1, crate::valu::NONE, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CVT_U32_F64.VOP1", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CVT_U32_F64.VOP1.lit.lit
+fn e648(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CvtU32F64, exec: false, d: 0, sd: crate::valu::NONE, src: [crate::valu::NONE, crate::valu::NONE, crate::valu::NONE], lit: 1, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CVT_U32_F64.VOP1.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CVT_U32_F64.VOP3
+fn e649(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CvtU32F64, exec: false, d: 0, sd: crate::valu::NONE, src: [1, crate::valu::NONE, crate::valu::NONE], lit: crate::valu::NONE, mods: 2, b_vgpr: false };
+    crate::valu64::run(s, "V_CVT_U32_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CVT_F64_U32.VOP1
+fn e650(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CvtF64U32, exec: false, d: 0, sd: crate::valu::NONE, src: [1, crate::valu::NONE, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CVT_F64_U32.VOP1", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CVT_F64_U32.VOP1.lit.lit
+fn e651(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CvtF64U32, exec: false, d: 0, sd: crate::valu::NONE, src: [crate::valu::NONE, crate::valu::NONE, crate::valu::NONE], lit: 1, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CVT_F64_U32.VOP1.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CVT_F64_U32.VOP3
+fn e652(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CvtF64U32, exec: false, d: 0, sd: crate::valu::NONE, src: [1, crate::valu::NONE, crate::valu::NONE], lit: crate::valu::NONE, mods: 2, b_vgpr: false };
+    crate::valu64::run(s, "V_CVT_F64_U32.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_TRUNC_F64.VOP1
+fn e653(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Trunc, exec: false, d: 0, sd: crate::valu::NONE, src: [1, crate::valu::NONE, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_TRUNC_F64.VOP1", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_TRUNC_F64.VOP1.lit.lit
+fn e654(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Trunc, exec: false, d: 0, sd: crate::valu::NONE, src: [crate::valu::NONE, crate::valu::NONE, crate::valu::NONE], lit: 1, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_TRUNC_F64.VOP1.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_TRUNC_F64.VOP3
+fn e655(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Trunc, exec: false, d: 0, sd: crate::valu::NONE, src: [1, crate::valu::NONE, crate::valu::NONE], lit: crate::valu::NONE, mods: 2, b_vgpr: false };
+    crate::valu64::run(s, "V_TRUNC_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CEIL_F64.VOP1
+fn e656(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Ceil, exec: false, d: 0, sd: crate::valu::NONE, src: [1, crate::valu::NONE, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CEIL_F64.VOP1", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CEIL_F64.VOP1.lit.lit
+fn e657(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Ceil, exec: false, d: 0, sd: crate::valu::NONE, src: [crate::valu::NONE, crate::valu::NONE, crate::valu::NONE], lit: 1, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CEIL_F64.VOP1.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CEIL_F64.VOP3
+fn e658(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Ceil, exec: false, d: 0, sd: crate::valu::NONE, src: [1, crate::valu::NONE, crate::valu::NONE], lit: crate::valu::NONE, mods: 2, b_vgpr: false };
+    crate::valu64::run(s, "V_CEIL_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_RNDNE_F64.VOP1
+fn e659(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::RndNe, exec: false, d: 0, sd: crate::valu::NONE, src: [1, crate::valu::NONE, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_RNDNE_F64.VOP1", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_RNDNE_F64.VOP1.lit.lit
+fn e660(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::RndNe, exec: false, d: 0, sd: crate::valu::NONE, src: [crate::valu::NONE, crate::valu::NONE, crate::valu::NONE], lit: 1, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_RNDNE_F64.VOP1.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_RNDNE_F64.VOP3
+fn e661(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::RndNe, exec: false, d: 0, sd: crate::valu::NONE, src: [1, crate::valu::NONE, crate::valu::NONE], lit: crate::valu::NONE, mods: 2, b_vgpr: false };
+    crate::valu64::run(s, "V_RNDNE_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_FLOOR_F64.VOP1
+fn e662(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Floor, exec: false, d: 0, sd: crate::valu::NONE, src: [1, crate::valu::NONE, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_FLOOR_F64.VOP1", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_FLOOR_F64.VOP1.lit.lit
+fn e663(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Floor, exec: false, d: 0, sd: crate::valu::NONE, src: [crate::valu::NONE, crate::valu::NONE, crate::valu::NONE], lit: 1, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_FLOOR_F64.VOP1.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_FLOOR_F64.VOP3
+fn e664(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Floor, exec: false, d: 0, sd: crate::valu::NONE, src: [1, crate::valu::NONE, crate::valu::NONE], lit: crate::valu::NONE, mods: 2, b_vgpr: false };
+    crate::valu64::run(s, "V_FLOOR_F64.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
@@ -11901,6 +12345,48 @@ fn e694(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     Ok(s.flow())
 }
 
+// V_RCP_F64.VOP1
+fn e695(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Rcp, exec: false, d: 0, sd: crate::valu::NONE, src: [1, crate::valu::NONE, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_RCP_F64.VOP1", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_RCP_F64.VOP1.lit.lit
+fn e696(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Rcp, exec: false, d: 0, sd: crate::valu::NONE, src: [crate::valu::NONE, crate::valu::NONE, crate::valu::NONE], lit: 1, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_RCP_F64.VOP1.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_RCP_F64.VOP3
+fn e697(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Rcp, exec: false, d: 0, sd: crate::valu::NONE, src: [1, crate::valu::NONE, crate::valu::NONE], lit: crate::valu::NONE, mods: 2, b_vgpr: false };
+    crate::valu64::run(s, "V_RCP_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_RSQ_F64.VOP1
+fn e698(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Rsq, exec: false, d: 0, sd: crate::valu::NONE, src: [1, crate::valu::NONE, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_RSQ_F64.VOP1", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_RSQ_F64.VOP1.lit.lit
+fn e699(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Rsq, exec: false, d: 0, sd: crate::valu::NONE, src: [crate::valu::NONE, crate::valu::NONE, crate::valu::NONE], lit: 1, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_RSQ_F64.VOP1.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_RSQ_F64.VOP3
+fn e700(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Rsq, exec: false, d: 0, sd: crate::valu::NONE, src: [1, crate::valu::NONE, crate::valu::NONE], lit: crate::valu::NONE, mods: 2, b_vgpr: false };
+    crate::valu64::run(s, "V_RSQ_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
 // V_SQRT_F32.VOP1
 fn e701(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Sqrt, d: 0, a: 1, b: crate::valu::NONE, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
@@ -11919,6 +12405,27 @@ fn e702(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
 fn e703(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::Sqrt, d: 0, a: 1, b: crate::valu::NONE, c: crate::valu::NONE, lit: crate::valu::NONE, mods: 2, b_vgpr: false };
     crate::valu::run(s, "V_SQRT_F32.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_SQRT_F64.VOP1
+fn e704(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Sqrt, exec: false, d: 0, sd: crate::valu::NONE, src: [1, crate::valu::NONE, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_SQRT_F64.VOP1", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_SQRT_F64.VOP1.lit.lit
+fn e705(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Sqrt, exec: false, d: 0, sd: crate::valu::NONE, src: [crate::valu::NONE, crate::valu::NONE, crate::valu::NONE], lit: 1, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_SQRT_F64.VOP1.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_SQRT_F64.VOP3
+fn e706(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Sqrt, exec: false, d: 0, sd: crate::valu::NONE, src: [1, crate::valu::NONE, crate::valu::NONE], lit: crate::valu::NONE, mods: 2, b_vgpr: false };
+    crate::valu64::run(s, "V_SQRT_F64.VOP3", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
@@ -12470,6 +12977,69 @@ fn e726(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     return Ok(s.flow());
 }
 
+// V_FREXP_EXP_I32_F64.VOP1
+fn e728(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::FrexpExp, exec: false, d: 0, sd: crate::valu::NONE, src: [1, crate::valu::NONE, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_FREXP_EXP_I32_F64.VOP1", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_FREXP_EXP_I32_F64.VOP1.lit.lit
+fn e729(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::FrexpExp, exec: false, d: 0, sd: crate::valu::NONE, src: [crate::valu::NONE, crate::valu::NONE, crate::valu::NONE], lit: 1, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_FREXP_EXP_I32_F64.VOP1.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_FREXP_EXP_I32_F64.VOP3
+fn e730(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::FrexpExp, exec: false, d: 0, sd: crate::valu::NONE, src: [1, crate::valu::NONE, crate::valu::NONE], lit: crate::valu::NONE, mods: 2, b_vgpr: false };
+    crate::valu64::run(s, "V_FREXP_EXP_I32_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_FREXP_MANT_F64.VOP1
+fn e731(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::FrexpMant, exec: false, d: 0, sd: crate::valu::NONE, src: [1, crate::valu::NONE, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_FREXP_MANT_F64.VOP1", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_FREXP_MANT_F64.VOP1.lit.lit
+fn e732(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::FrexpMant, exec: false, d: 0, sd: crate::valu::NONE, src: [crate::valu::NONE, crate::valu::NONE, crate::valu::NONE], lit: 1, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_FREXP_MANT_F64.VOP1.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_FREXP_MANT_F64.VOP3
+fn e733(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::FrexpMant, exec: false, d: 0, sd: crate::valu::NONE, src: [1, crate::valu::NONE, crate::valu::NONE], lit: crate::valu::NONE, mods: 2, b_vgpr: false };
+    crate::valu64::run(s, "V_FREXP_MANT_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_FRACT_F64.VOP1
+fn e734(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Fract, exec: false, d: 0, sd: crate::valu::NONE, src: [1, crate::valu::NONE, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_FRACT_F64.VOP1", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_FRACT_F64.VOP1.lit.lit
+fn e735(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Fract, exec: false, d: 0, sd: crate::valu::NONE, src: [crate::valu::NONE, crate::valu::NONE, crate::valu::NONE], lit: 1, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_FRACT_F64.VOP1.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_FRACT_F64.VOP3
+fn e736(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Fract, exec: false, d: 0, sd: crate::valu::NONE, src: [1, crate::valu::NONE, crate::valu::NONE], lit: crate::valu::NONE, mods: 2, b_vgpr: false };
+    crate::valu64::run(s, "V_FRACT_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
 // V_MOV_B64.VOP1
 fn e747(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
@@ -12498,6 +13068,13 @@ fn e748(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     continue 'lane;
     }
     return Ok(s.flow());
+}
+
+// V_MOV_B64.VOP3
+fn e749(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Mov, exec: false, d: 0, sd: crate::valu::NONE, src: [1, crate::valu::NONE, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_MOV_B64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
 }
 
 // V_PRNG_B32.VOP1
@@ -13760,10 +14337,73 @@ fn e1086(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     Ok(s.flow())
 }
 
+// V_LSHL_ADD_U64.VOP3
+fn e1104(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::LshlAdd, exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, 3], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_LSHL_ADD_U64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_LDEXP_F64.VOP3
+fn e1222(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Ldexp, exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_LDEXP_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
 // V_MUL_LO_U32.VOP3
 fn e1223(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     const SPEC: crate::valu::Spec = crate::valu::Spec { op: crate::valu::Op::MulLoU32, d: 0, a: 1, b: 2, c: crate::valu::NONE, lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
     crate::valu::run(s, "V_MUL_LO_U32.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_TRIG_PREOP_F64.VOP3
+fn e1231(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::TrigPreop, exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_TRIG_PREOP_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_CLASS_F64.VOP3
+fn e1313(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Class, exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CMP_CLASS_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_CLASS_F64.VOPC
+fn e1314(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Class, exec: false, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMP_CLASS_F64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_CLASS_F64.VOPC.lit.lit
+fn e1315(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Class, exec: false, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMP_CLASS_F64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_CLASS_F64.VOP3
+fn e1316(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Class, exec: true, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CMPX_CLASS_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_CLASS_F64.VOPC
+fn e1317(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Class, exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_CLASS_F64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_CLASS_F64.VOPC.lit.lit
+fn e1318(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Class, exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_CLASS_F64.VOPC.lit.lit", &SPEC, o.v)?;
     Ok(s.flow())
 }
 
@@ -14225,6 +14865,202 @@ fn e1518(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     return Ok(s.flow());
 }
 
+// V_CMP_LT_F64.VOPC
+fn e1519(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Lt), exec: false, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMP_LT_F64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_LT_F64.VOPC.lit.lit
+fn e1520(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Lt), exec: false, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMP_LT_F64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_EQ_F64.VOPC
+fn e1521(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Eq), exec: false, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMP_EQ_F64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_EQ_F64.VOPC.lit.lit
+fn e1522(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Eq), exec: false, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMP_EQ_F64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_LE_F64.VOPC
+fn e1523(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Le), exec: false, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMP_LE_F64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_LE_F64.VOPC.lit.lit
+fn e1524(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Le), exec: false, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMP_LE_F64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_GT_F64.VOPC
+fn e1525(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Gt), exec: false, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMP_GT_F64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_GT_F64.VOPC.lit.lit
+fn e1526(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Gt), exec: false, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMP_GT_F64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_LG_F64.VOPC
+fn e1527(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Lg), exec: false, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMP_LG_F64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_LG_F64.VOPC.lit.lit
+fn e1528(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Lg), exec: false, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMP_LG_F64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_GE_F64.VOPC
+fn e1529(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Ge), exec: false, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMP_GE_F64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_GE_F64.VOPC.lit.lit
+fn e1530(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Ge), exec: false, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMP_GE_F64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_O_F64.VOPC
+fn e1531(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::O), exec: false, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMP_O_F64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_O_F64.VOPC.lit.lit
+fn e1532(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::O), exec: false, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMP_O_F64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_U_F64.VOPC
+fn e1533(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::U), exec: false, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMP_U_F64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_U_F64.VOPC.lit.lit
+fn e1534(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::U), exec: false, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMP_U_F64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_NGE_F64.VOPC
+fn e1535(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Nge), exec: false, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMP_NGE_F64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_NGE_F64.VOPC.lit.lit
+fn e1536(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Nge), exec: false, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMP_NGE_F64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_NLG_F64.VOPC
+fn e1537(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Nlg), exec: false, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMP_NLG_F64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_NLG_F64.VOPC.lit.lit
+fn e1538(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Nlg), exec: false, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMP_NLG_F64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_NGT_F64.VOPC
+fn e1539(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Ngt), exec: false, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMP_NGT_F64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_NGT_F64.VOPC.lit.lit
+fn e1540(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Ngt), exec: false, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMP_NGT_F64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_NLE_F64.VOPC
+fn e1541(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Nle), exec: false, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMP_NLE_F64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_NLE_F64.VOPC.lit.lit
+fn e1542(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Nle), exec: false, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMP_NLE_F64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_NEQ_F64.VOPC
+fn e1543(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Neq), exec: false, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMP_NEQ_F64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_NEQ_F64.VOPC.lit.lit
+fn e1544(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Neq), exec: false, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMP_NEQ_F64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_NLT_F64.VOPC
+fn e1545(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Nlt), exec: false, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMP_NLT_F64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_NLT_F64.VOPC.lit.lit
+fn e1546(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Nlt), exec: false, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMP_NLT_F64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
 // V_CMP_TRU_F64.VOPC
 fn e1547(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     let mut mask_out: u64 = 0;
@@ -14253,6 +15089,230 @@ fn e1548(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     }
     s.setsreg(3, mask_out);
     return Ok(s.flow());
+}
+
+// V_CMPX_F_F64.VOPC
+fn e1549(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::F), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_F_F64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_F_F64.VOPC.lit.lit
+fn e1550(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::F), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_F_F64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_LT_F64.VOPC
+fn e1551(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Lt), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_LT_F64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_LT_F64.VOPC.lit.lit
+fn e1552(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Lt), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_LT_F64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_EQ_F64.VOPC
+fn e1553(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Eq), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_EQ_F64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_EQ_F64.VOPC.lit.lit
+fn e1554(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Eq), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_EQ_F64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_LE_F64.VOPC
+fn e1555(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Le), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_LE_F64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_LE_F64.VOPC.lit.lit
+fn e1556(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Le), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_LE_F64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_GT_F64.VOPC
+fn e1557(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Gt), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_GT_F64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_GT_F64.VOPC.lit.lit
+fn e1558(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Gt), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_GT_F64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_LG_F64.VOPC
+fn e1559(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Lg), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_LG_F64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_LG_F64.VOPC.lit.lit
+fn e1560(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Lg), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_LG_F64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_GE_F64.VOPC
+fn e1561(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Ge), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_GE_F64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_GE_F64.VOPC.lit.lit
+fn e1562(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Ge), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_GE_F64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_O_F64.VOPC
+fn e1563(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::O), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_O_F64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_O_F64.VOPC.lit.lit
+fn e1564(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::O), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_O_F64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_U_F64.VOPC
+fn e1565(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::U), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_U_F64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_U_F64.VOPC.lit.lit
+fn e1566(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::U), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_U_F64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_NGE_F64.VOPC
+fn e1567(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Nge), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_NGE_F64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_NGE_F64.VOPC.lit.lit
+fn e1568(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Nge), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_NGE_F64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_NLG_F64.VOPC
+fn e1569(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Nlg), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_NLG_F64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_NLG_F64.VOPC.lit.lit
+fn e1570(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Nlg), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_NLG_F64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_NGT_F64.VOPC
+fn e1571(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Ngt), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_NGT_F64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_NGT_F64.VOPC.lit.lit
+fn e1572(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Ngt), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_NGT_F64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_NLE_F64.VOPC
+fn e1573(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Nle), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_NLE_F64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_NLE_F64.VOPC.lit.lit
+fn e1574(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Nle), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_NLE_F64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_NEQ_F64.VOPC
+fn e1575(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Neq), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_NEQ_F64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_NEQ_F64.VOPC.lit.lit
+fn e1576(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Neq), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_NEQ_F64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_NLT_F64.VOPC
+fn e1577(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Nlt), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_NLT_F64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_NLT_F64.VOPC.lit.lit
+fn e1578(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Nlt), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_NLT_F64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_TRU_F64.VOPC
+fn e1579(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Tru), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_TRU_F64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_TRU_F64.VOPC.lit.lit
+fn e1580(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Tru), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_TRU_F64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
 }
 
 // V_CMP_F_I16.VOPC
@@ -16077,6 +17137,818 @@ fn e1804(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
     }
     s.setsreg(3, mask_out);
     return Ok(s.flow());
+}
+
+// V_CMPX_F_I64.VOPC
+fn e1805(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpI(crate::valu::Cmp::F), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_F_I64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_F_I64.VOPC.lit.lit
+fn e1806(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpI(crate::valu::Cmp::F), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_F_I64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_LT_I64.VOPC
+fn e1807(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpI(crate::valu::Cmp::Lt), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_LT_I64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_LT_I64.VOPC.lit.lit
+fn e1808(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpI(crate::valu::Cmp::Lt), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_LT_I64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_EQ_I64.VOPC
+fn e1809(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpI(crate::valu::Cmp::Eq), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_EQ_I64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_EQ_I64.VOPC.lit.lit
+fn e1810(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpI(crate::valu::Cmp::Eq), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_EQ_I64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_LE_I64.VOPC
+fn e1811(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpI(crate::valu::Cmp::Le), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_LE_I64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_LE_I64.VOPC.lit.lit
+fn e1812(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpI(crate::valu::Cmp::Le), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_LE_I64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_GT_I64.VOPC
+fn e1813(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpI(crate::valu::Cmp::Gt), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_GT_I64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_GT_I64.VOPC.lit.lit
+fn e1814(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpI(crate::valu::Cmp::Gt), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_GT_I64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_NE_I64.VOPC
+fn e1815(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpI(crate::valu::Cmp::Lg), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_NE_I64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_NE_I64.VOPC.lit.lit
+fn e1816(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpI(crate::valu::Cmp::Lg), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_NE_I64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_GE_I64.VOPC
+fn e1817(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpI(crate::valu::Cmp::Ge), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_GE_I64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_GE_I64.VOPC.lit.lit
+fn e1818(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpI(crate::valu::Cmp::Ge), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_GE_I64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_T_I64.VOPC
+fn e1819(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpI(crate::valu::Cmp::Tru), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_T_I64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_T_I64.VOPC.lit.lit
+fn e1820(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpI(crate::valu::Cmp::Tru), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_T_I64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_F_U64.VOPC
+fn e1821(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpU(crate::valu::Cmp::F), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_F_U64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_F_U64.VOPC.lit.lit
+fn e1822(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpU(crate::valu::Cmp::F), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_F_U64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_LT_U64.VOPC
+fn e1823(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpU(crate::valu::Cmp::Lt), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_LT_U64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_LT_U64.VOPC.lit.lit
+fn e1824(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpU(crate::valu::Cmp::Lt), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_LT_U64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_EQ_U64.VOPC
+fn e1825(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpU(crate::valu::Cmp::Eq), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_EQ_U64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_EQ_U64.VOPC.lit.lit
+fn e1826(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpU(crate::valu::Cmp::Eq), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_EQ_U64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_LE_U64.VOPC
+fn e1827(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpU(crate::valu::Cmp::Le), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_LE_U64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_LE_U64.VOPC.lit.lit
+fn e1828(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpU(crate::valu::Cmp::Le), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_LE_U64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_GT_U64.VOPC
+fn e1829(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpU(crate::valu::Cmp::Gt), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_GT_U64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_GT_U64.VOPC.lit.lit
+fn e1830(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpU(crate::valu::Cmp::Gt), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_GT_U64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_NE_U64.VOPC
+fn e1831(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpU(crate::valu::Cmp::Lg), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_NE_U64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_NE_U64.VOPC.lit.lit
+fn e1832(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpU(crate::valu::Cmp::Lg), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_NE_U64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_GE_U64.VOPC
+fn e1833(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpU(crate::valu::Cmp::Ge), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_GE_U64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_GE_U64.VOPC.lit.lit
+fn e1834(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpU(crate::valu::Cmp::Ge), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_GE_U64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_T_U64.VOPC
+fn e1835(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpU(crate::valu::Cmp::Tru), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [0, 1, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_T_U64.VOPC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_T_U64.VOPC.lit.lit
+fn e1836(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpU(crate::valu::Cmp::Tru), exec: true, d: crate::valu::NONE, sd: crate::valu::NONE, src: [crate::valu::NONE, 1, crate::valu::NONE], lit: 0, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_CMPX_T_U64.VOPC.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_FMAC_F64.VOP2
+fn e1839(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Fmac, exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_FMAC_F64.VOP2", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_FMAC_F64.VOP2.lit.lit
+fn e1840(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Fmac, exec: false, d: 0, sd: crate::valu::NONE, src: [crate::valu::NONE, 2, crate::valu::NONE], lit: 1, mods: crate::valu::NONE, b_vgpr: true };
+    crate::valu64::run(s, "V_FMAC_F64.VOP2.lit.lit", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_FMAC_F64.VOP3
+fn e1841(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Fmac, exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_FMAC_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_FMA_F64.VOP3
+fn e1842(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Fma, exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, 3], lit: crate::valu::NONE, mods: 4, b_vgpr: false };
+    crate::valu64::run(s, "V_FMA_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_DIV_FIXUP_F64.VOP3
+fn e1843(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::DivFixup, exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, 3], lit: crate::valu::NONE, mods: 4, b_vgpr: false };
+    crate::valu64::run(s, "V_DIV_FIXUP_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_DIV_FMAS_F64.VOP3
+fn e1844(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::DivFmas, exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, 3], lit: crate::valu::NONE, mods: 4, b_vgpr: false };
+    crate::valu64::run(s, "V_DIV_FMAS_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_ADD_F64.VOP3
+fn e1847(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Add, exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_ADD_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_MUL_F64.VOP3
+fn e1848(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Mul, exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_MUL_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_MIN_F64.VOP3
+fn e1849(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Min, exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_MIN_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_MAX_F64.VOP3
+fn e1850(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::Max, exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_MAX_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_LSHLREV_B64.VOP3
+fn e1851(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::LshlRev, exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_LSHLREV_B64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_LSHRREV_B64.VOP3
+fn e1852(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::LshrRev, exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_LSHRREV_B64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_ASHRREV_I64.VOP3
+fn e1853(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::AshrRev, exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_ASHRREV_I64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_PK_FMA_F32.VOP3P
+fn e1854(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::PkFma, exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, 3], lit: crate::valu::NONE, mods: 4, b_vgpr: false };
+    crate::valu64::run(s, "V_PK_FMA_F32.VOP3P", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_PK_MUL_F32.VOP3P
+fn e1855(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::PkMul, exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_PK_MUL_F32.VOP3P", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_PK_ADD_F32.VOP3P
+fn e1856(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::PkAdd, exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_PK_ADD_F32.VOP3P", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_PK_MOV_B32.VOP3P
+fn e1857(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::PkMov, exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_PK_MOV_B32.VOP3P", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_F_F64.VOP3
+fn e1858(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::F), exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_CMP_F_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_LT_F64.VOP3
+fn e1859(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Lt), exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_CMP_LT_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_EQ_F64.VOP3
+fn e1860(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Eq), exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_CMP_EQ_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_LE_F64.VOP3
+fn e1861(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Le), exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_CMP_LE_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_GT_F64.VOP3
+fn e1862(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Gt), exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_CMP_GT_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_LG_F64.VOP3
+fn e1863(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Lg), exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_CMP_LG_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_GE_F64.VOP3
+fn e1864(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Ge), exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_CMP_GE_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_O_F64.VOP3
+fn e1865(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::O), exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_CMP_O_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_U_F64.VOP3
+fn e1866(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::U), exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_CMP_U_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_NGE_F64.VOP3
+fn e1867(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Nge), exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_CMP_NGE_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_NLG_F64.VOP3
+fn e1868(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Nlg), exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_CMP_NLG_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_NGT_F64.VOP3
+fn e1869(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Ngt), exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_CMP_NGT_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_NLE_F64.VOP3
+fn e1870(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Nle), exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_CMP_NLE_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_NEQ_F64.VOP3
+fn e1871(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Neq), exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_CMP_NEQ_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_NLT_F64.VOP3
+fn e1872(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Nlt), exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_CMP_NLT_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_TRU_F64.VOP3
+fn e1873(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Tru), exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_CMP_TRU_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_F_F64.VOP3
+fn e1874(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::F), exec: true, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_CMPX_F_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_LT_F64.VOP3
+fn e1875(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Lt), exec: true, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_CMPX_LT_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_EQ_F64.VOP3
+fn e1876(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Eq), exec: true, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_CMPX_EQ_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_LE_F64.VOP3
+fn e1877(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Le), exec: true, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_CMPX_LE_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_GT_F64.VOP3
+fn e1878(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Gt), exec: true, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_CMPX_GT_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_LG_F64.VOP3
+fn e1879(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Lg), exec: true, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_CMPX_LG_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_GE_F64.VOP3
+fn e1880(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Ge), exec: true, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_CMPX_GE_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_O_F64.VOP3
+fn e1881(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::O), exec: true, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_CMPX_O_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_U_F64.VOP3
+fn e1882(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::U), exec: true, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_CMPX_U_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_NGE_F64.VOP3
+fn e1883(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Nge), exec: true, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_CMPX_NGE_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_NLG_F64.VOP3
+fn e1884(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Nlg), exec: true, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_CMPX_NLG_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_NGT_F64.VOP3
+fn e1885(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Ngt), exec: true, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_CMPX_NGT_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_NLE_F64.VOP3
+fn e1886(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Nle), exec: true, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_CMPX_NLE_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_NEQ_F64.VOP3
+fn e1887(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Neq), exec: true, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_CMPX_NEQ_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_NLT_F64.VOP3
+fn e1888(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Nlt), exec: true, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_CMPX_NLT_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_TRU_F64.VOP3
+fn e1889(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpF(crate::valu::Cmp::Tru), exec: true, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: 3, b_vgpr: false };
+    crate::valu64::run(s, "V_CMPX_TRU_F64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_F_I64.VOP3
+fn e1890(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpI(crate::valu::Cmp::F), exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CMP_F_I64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_LT_I64.VOP3
+fn e1891(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpI(crate::valu::Cmp::Lt), exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CMP_LT_I64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_EQ_I64.VOP3
+fn e1892(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpI(crate::valu::Cmp::Eq), exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CMP_EQ_I64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_LE_I64.VOP3
+fn e1893(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpI(crate::valu::Cmp::Le), exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CMP_LE_I64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_GT_I64.VOP3
+fn e1894(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpI(crate::valu::Cmp::Gt), exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CMP_GT_I64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_NE_I64.VOP3
+fn e1895(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpI(crate::valu::Cmp::Lg), exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CMP_NE_I64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_GE_I64.VOP3
+fn e1896(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpI(crate::valu::Cmp::Ge), exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CMP_GE_I64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_T_I64.VOP3
+fn e1897(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpI(crate::valu::Cmp::Tru), exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CMP_T_I64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_F_U64.VOP3
+fn e1898(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpU(crate::valu::Cmp::F), exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CMP_F_U64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_LT_U64.VOP3
+fn e1899(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpU(crate::valu::Cmp::Lt), exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CMP_LT_U64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_EQ_U64.VOP3
+fn e1900(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpU(crate::valu::Cmp::Eq), exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CMP_EQ_U64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_LE_U64.VOP3
+fn e1901(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpU(crate::valu::Cmp::Le), exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CMP_LE_U64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_GT_U64.VOP3
+fn e1902(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpU(crate::valu::Cmp::Gt), exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CMP_GT_U64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_NE_U64.VOP3
+fn e1903(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpU(crate::valu::Cmp::Lg), exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CMP_NE_U64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_GE_U64.VOP3
+fn e1904(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpU(crate::valu::Cmp::Ge), exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CMP_GE_U64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMP_T_U64.VOP3
+fn e1905(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpU(crate::valu::Cmp::Tru), exec: false, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CMP_T_U64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_F_I64.VOP3
+fn e1906(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpI(crate::valu::Cmp::F), exec: true, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CMPX_F_I64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_LT_I64.VOP3
+fn e1907(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpI(crate::valu::Cmp::Lt), exec: true, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CMPX_LT_I64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_EQ_I64.VOP3
+fn e1908(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpI(crate::valu::Cmp::Eq), exec: true, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CMPX_EQ_I64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_LE_I64.VOP3
+fn e1909(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpI(crate::valu::Cmp::Le), exec: true, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CMPX_LE_I64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_GT_I64.VOP3
+fn e1910(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpI(crate::valu::Cmp::Gt), exec: true, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CMPX_GT_I64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_NE_I64.VOP3
+fn e1911(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpI(crate::valu::Cmp::Lg), exec: true, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CMPX_NE_I64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_GE_I64.VOP3
+fn e1912(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpI(crate::valu::Cmp::Ge), exec: true, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CMPX_GE_I64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_T_I64.VOP3
+fn e1913(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpI(crate::valu::Cmp::Tru), exec: true, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CMPX_T_I64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_F_U64.VOP3
+fn e1914(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpU(crate::valu::Cmp::F), exec: true, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CMPX_F_U64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_LT_U64.VOP3
+fn e1915(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpU(crate::valu::Cmp::Lt), exec: true, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CMPX_LT_U64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_EQ_U64.VOP3
+fn e1916(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpU(crate::valu::Cmp::Eq), exec: true, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CMPX_EQ_U64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_LE_U64.VOP3
+fn e1917(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpU(crate::valu::Cmp::Le), exec: true, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CMPX_LE_U64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_GT_U64.VOP3
+fn e1918(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpU(crate::valu::Cmp::Gt), exec: true, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CMPX_GT_U64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_NE_U64.VOP3
+fn e1919(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpU(crate::valu::Cmp::Lg), exec: true, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CMPX_NE_U64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_GE_U64.VOP3
+fn e1920(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpU(crate::valu::Cmp::Ge), exec: true, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CMPX_GE_U64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_CMPX_T_U64.VOP3
+fn e1921(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::CmpU(crate::valu::Cmp::Tru), exec: true, d: 0, sd: crate::valu::NONE, src: [1, 2, crate::valu::NONE], lit: crate::valu::NONE, mods: crate::valu::NONE, b_vgpr: false };
+    crate::valu64::run(s, "V_CMPX_T_U64.VOP3", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_DIV_SCALE_F64.VOP3_SDST_ENC
+fn e1925(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::DivScale, exec: false, d: 0, sd: 1, src: [2, 3, 4], lit: crate::valu::NONE, mods: 5, b_vgpr: false };
+    crate::valu64::run(s, "V_DIV_SCALE_F64.VOP3_SDST_ENC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_MAD_U64_U32.VOP3_SDST_ENC
+fn e1926(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::MadU, exec: false, d: 0, sd: 1, src: [2, 3, 4], lit: crate::valu::NONE, mods: 5, b_vgpr: false };
+    crate::valu64::run(s, "V_MAD_U64_U32.VOP3_SDST_ENC", &SPEC, o.v)?;
+    Ok(s.flow())
+}
+
+// V_MAD_I64_I32.VOP3_SDST_ENC
+fn e1927(s: &mut Wave, m: &mut Memory, o: &Ops) -> Result<Flow, Error> {
+    const SPEC: crate::valu64::Spec = crate::valu64::Spec { op: crate::valu64::Op::MadI, exec: false, d: 0, sd: 1, src: [2, 3, 4], lit: crate::valu::NONE, mods: 5, b_vgpr: false };
+    crate::valu64::run(s, "V_MAD_I64_I32.VOP3_SDST_ENC", &SPEC, o.v)?;
+    Ok(s.flow())
 }
 
 // V_MFMA_F32_16X16X32_BF16.VOP3P_MFMA

@@ -5768,6 +5768,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
             self.err(n, if local || self.splatted { ErrorKind::ClosureArgCount } else { ErrorKind::WrongArgCount });
         }
         self.check_each_arg(args, inputs, hints);
+        // What the arguments say settles the bounds waiting on them, as rustc does before the result is coerced to what is expected
+        // (`Vec::from([foo])`: `Vec<fn() {foo}>`, not what the `let` says).
+        if !self.pending_traits.is_empty() && self.ast.kind(n) == Kind::Call && hints.is_some() {
+            self.process_pending();
+        }
         self.pass_constructors(n, args, inputs);
         // As rustc reports them: with the wrong number of arguments, only
         // that (E0061); two or more arguments of the wrong type, one error

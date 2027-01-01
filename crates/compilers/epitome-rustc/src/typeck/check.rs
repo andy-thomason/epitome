@@ -3032,6 +3032,18 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // Two different functions or non-capturing closures (`if c { f }
         // else { g }`): both as a function pointer.
         let fn_like = |k: TyKind| matches!(k, TyKind::FnDef(..) | TyKind::Closure(..) | TyKind::FnPtr(_));
+        // A pointer with a reference parameter (its lifetime is the pointer's own, for any) is more general than
+        // the one the functions before it make, whose parameter there is not known: the two do not meet.
+        if let (TyKind::FnPtr(x), TyKind::FnPtr(y)) = (self.tcx.kind(sa), self.tcx.kind(sb))
+            && sa != sb
+            && {
+                let (xs, ys) = (self.tcx.tys(self.tcx.sig_of(x).inputs), self.tcx.tys(self.tcx.sig_of(y).inputs));
+                xs.len() == ys.len()
+                    && xs.iter().zip(&ys).any(|(&p, &q)| self.infer.var_kind(self.infer.shallow(p)) == Some(VarKind::General) && matches!(self.tcx.kind(self.infer.shallow(q)), TyKind::Ref(..)))
+            }
+        {
+            return self.err(n, ErrorKind::MismatchedTypes);
+        }
         if fn_like(self.tcx.kind(sa)) && fn_like(self.tcx.kind(sb)) && sa != sb {
             let p = self.probe();
             if !self.infer.unify(sa, sb) {
@@ -4503,6 +4515,16 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         // the pointer then coerces.)
                         Some(e) if self.infer.var_kind(e).is_none() => match (tcx.kind(self.infer.shallow(target)), tcx.kind(e)) {
                             (TyKind::Ptr(Mutbl::Mut, x), TyKind::Ptr(Mutbl::Not, y)) => self.infer.unify(x, y),
+                            // (A pointer to take a reference where the one expected has a parameter not known is not the same one: it is more general.)
+                            (TyKind::FnPtr(x), TyKind::FnPtr(y))
+                                if {
+                                    let (xs, ys) = (tcx.tys(tcx.sig_of(x).inputs), tcx.tys(tcx.sig_of(y).inputs));
+                                    xs.len() == ys.len()
+                                        && xs.iter().zip(&ys).any(|(&p, &q)| self.infer.var_kind(self.infer.shallow(q)) == Some(VarKind::General) && matches!(tcx.kind(self.infer.shallow(p)), TyKind::Ref(..)))
+                                } =>
+                            {
+                                false
+                            }
                             _ => self.infer.unify(target, e),
                         },
                         _ => false,

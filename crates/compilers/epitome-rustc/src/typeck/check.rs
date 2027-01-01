@@ -4349,7 +4349,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
             }
             Kind::Array => {
                 let elem = match expect.map(|e| tcx.kind(self.infer.shallow(e))) {
-                    Some(TyKind::Array(t, _) | TyKind::Slice(t)) => {
+                    // (Closures in an array of a type not known yet are each a type of their own: they meet as function pointers.)
+                    Some(TyKind::Array(t, _) | TyKind::Slice(t)) if !(kids.len() > 1 && self.infer.var_kind(self.infer.shallow(t)) == Some(VarKind::General)) => {
                         for &e in &kids {
                             // (A closure in an array of a type parameter's type is not told its signature by that parameter's bounds.)
                             let open = ast.kind(e) == Kind::Closure && self.infer.var_kind(self.infer.shallow(t)) == Some(VarKind::General);
@@ -4362,10 +4363,37 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     // (`[foo, |a| 2]`: function pointers).
                     _ => {
                         let mut acc: Option<Ty> = None;
-                        for &e in &kids {
+                        for (i, &e) in kids.iter().enumerate() {
                             let et = self.expr(e, acc);
                             acc = Some(match acc {
                                 None => et,
+                                // `[&string, "abc"]`: the first is coerced to the second's type (`&String` to `&str`), as the later to the first cannot be.
+                                Some(a) if i == 1
+                                    && matches!((tcx.kind(self.infer.shallow(a)), tcx.kind(self.infer.shallow(et))), (TyKind::Ref(_, x), TyKind::Ref(_, y)) if {
+                                        let (x, y) = (self.infer.shallow(x), self.infer.shallow(y));
+                                        matches!(tcx.kind(y), TyKind::Str | TyKind::Slice(_)) && !matches!(tcx.kind(x), TyKind::Str | TyKind::Slice(_)) && self.infer.var_kind(x).is_none()
+                                    })
+                                    && {
+                                        let p = self.probe();
+                                        let before = self.located.len();
+                                        let ok = self.coerce(e, et, a) && self.located.len() == before;
+                                        self.located.truncate(before);
+                                        self.rollback(p);
+                                        !ok
+                                    }
+                                    && {
+                                        let p = self.probe();
+                                        let before = self.located.len();
+                                        let ok = self.coerce(kids[0], a, et) && self.located.len() == before;
+                                        if !ok {
+                                            self.located.truncate(before);
+                                            self.rollback(p);
+                                        }
+                                        ok
+                                    } =>
+                                {
+                                    et
+                                }
                                 Some(a) => self.join(e, a, et),
                             });
                         }
@@ -4830,7 +4858,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let idx = self.expr(kids[1], None);
                 self.index(n, kids[0], kids[1], base, idx)
             }
-            Kind::StructExpr => self.struct_expr(n, &kids),
+            Kind::StructExpr => self.struct_expr(n, &kids, expect),
             Kind::If => {
                 let bool_ = self.mk(TyKind::Bool);
                 let ct = self.expr(kids[0], Some(bool_));
@@ -6650,7 +6678,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         self.err(n, ErrorKind::IndexNotIndex)
     }
 
-    fn struct_expr(&mut self, n: NodeId, kids: &[NodeId]) -> Ty {
+    fn struct_expr(&mut self, n: NodeId, kids: &[NodeId], expect: Option<Ty>) -> Ty {
         let tcx = self.tcx;
         let path = kids[0];
         // `<Foo as A>::Assoc { br: 2 }`: the struct the type is (failing
@@ -6765,6 +6793,16 @@ impl<'a, 's> FnCtxt<'a, 's> {
             TyKind::Adt(d, l) => (Some(d), tcx.tys(l).to_vec()),
             _ => (None, Vec::new()),
         };
+        // What the type expected says of the arguments: a hint for the fields (`Struct { field: &[1] }` as `Struct<&[u8]>`).
+        let hint_args: Option<Vec<Ty>> = match (d, expect) {
+            (Some(d), Some(e)) if matches!(tcx.kind(self.infer.shallow(e)), TyKind::Adt(d2, _) if d2 == d) => {
+                let p = self.probe();
+                let got = self.infer.unify(adt_ty, e).then(|| args.iter().map(|&a| self.infer.resolve(a)).collect::<Vec<Ty>>());
+                self.rollback(p);
+                got.filter(|v| v.iter().all(|&a| !tcx.has_infer(a) && !tcx.has_error(a)))
+            }
+            _ => None,
+        };
         if let Some(d) = d {
             let given: Vec<(Ty, NodeId)> = kids[1..]
                 .iter()
@@ -6796,6 +6834,22 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     let value = fk.get(1).copied();
                     match (value, want) {
                         (Some(v), Some(w)) => {
+                            let hint = hint_args.as_ref().and_then(|ha| {
+                                let x = variant.as_ref()?.fields.iter().find(|x| x.name == name)?;
+                                let params = d.map(|d| tcx.all_params(d)).unwrap_or_default();
+                                let h = subst(tcx, x.ty, &params, ha);
+                                (h != w && tcx.has_infer(self.infer.resolve(w)) && !super::wf::is_unsized(tcx, &self.env, self.owner, h, 0)).then_some(h)
+                            });
+                            if let Some(h) = hint {
+                                let p = self.probe();
+                                let before = self.located.len();
+                                let t = self.expr(v, Some(h));
+                                if self.coerce(v, t, h) && self.located.len() == before && self.infer.unify(w, h) {
+                                    continue;
+                                }
+                                self.located.truncate(before);
+                                self.rollback(p);
+                            }
                             let t = self.expr(v, Some(w));
                             self.coerce(v, t, w);
                         }

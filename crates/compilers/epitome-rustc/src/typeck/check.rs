@@ -493,6 +493,9 @@ pub(super) struct FnCtxt<'a, 's> {
     yeet_expr: bool,
     /// The `impl Trait`s written in bindings that must be sized.
     sized_written: Vec<(NodeId, Ty)>,
+    /// The `if` that initialises `let x: dyn Trait`, and whether its arms are being judged.
+    bare_dyn_if: Option<NodeId>,
+    dyn_arms: bool,
     /// The hidden types of a function's `impl Trait` return: judged only where they are plainly unsized.
     sized_returned: Vec<(NodeId, Ty)>,
     /// While an `impl Trait` written in a binding is made a variable: where its bounds are required.
@@ -675,6 +678,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
             deref_patterns: features.deref_patterns,
             yeet_expr: features.yeet_expr,
             sized_written: Vec::new(),
+            bare_dyn_if: None,
+            dyn_arms: false,
             sized_returned: Vec::new(),
             require_opaque_at: None,
             impl_trait_in_bindings: features.impl_trait_in_bindings,
@@ -2889,7 +2894,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
     fn arm_expect_plain(&self, expect: Option<Ty>) -> bool {
         let Some(e) = expect.map(|e| self.infer.resolve(e)) else { return false };
         let tcx = self.tcx;
-        !tcx.has_infer(e) && !tcx.has_error(e) && matches!(tcx.kind(e), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char | TyKind::Adt(..))
+        !tcx.has_infer(e) && !tcx.has_error(e) && matches!(tcx.kind(e), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char | TyKind::Adt(..)) || self.dyn_arms && matches!(tcx.kind(e), TyKind::Dyn(_))
     }
 
     fn arm_to_expected(&mut self, n: NodeId, t: Ty, expect: Option<Ty>) -> Ty {
@@ -2897,9 +2902,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let Some(e) = expect.map(|e| self.infer.resolve(e)) else { return t };
         let plain = !tcx.has_infer(e)
             && !tcx.has_error(e)
-            && (matches!(tcx.kind(e), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char | TyKind::Adt(..)) || matches!(tcx.kind(e), TyKind::Tuple(l) if tcx.tys(l).is_empty()))
+            && (matches!(tcx.kind(e), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char | TyKind::Adt(..)) || self.dyn_arms && matches!(tcx.kind(e), TyKind::Dyn(_)) || matches!(tcx.kind(e), TyKind::Tuple(l) if tcx.tys(l).is_empty()))
             && matches!(tcx.kind(self.infer.shallow(t)), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char | TyKind::Tuple(_) | TyKind::Adt(..) | TyKind::Str | TyKind::Ref(..))
-            && (!matches!(tcx.kind(e), TyKind::Adt(..)) || matches!(tcx.kind(self.infer.shallow(t)), TyKind::Adt(..)));
+            && (!matches!(tcx.kind(e), TyKind::Adt(..) | TyKind::Dyn(_)) || matches!(tcx.kind(self.infer.shallow(t)), TyKind::Adt(..)));
         if plain {
             let ok = self.coerce(n, t, e);
             let _ = ok;
@@ -4791,6 +4796,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                                 b
                             }
                         };
+                        self.dyn_arms = self.bare_dyn_if == Some(n);
                         let (then, et) = if self.arm_expect_plain(expect) {
                             let ts = tail_of(self, kids[1]);
                             let before = self.located.len();
@@ -4808,6 +4814,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         } else {
                             (then, et)
                         };
+                        self.dyn_arms = false;
                         // `if c { &[] } else { a_slice }`: the array
                         // reference first, made a slice.
                         if let (TyKind::Ref(_, x), TyKind::Ref(_, y)) = (tcx.kind(self.infer.shallow(then)), tcx.kind(self.infer.shallow(et)))
@@ -7154,6 +7161,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     };
                     let t = match rest.first() {
                         Some(&init) => {
+                            self.bare_dyn_if = ty.filter(|&w| ast.kind(init) == Kind::If && matches!(self.tcx.kind(self.infer.shallow(w)), TyKind::Dyn(_))).map(|_| init);
                             let got = self.expr(init, ty);
                             if self.tcx.kind(self.infer.shallow(got)) == TyKind::Never {
                                 diverges = true;

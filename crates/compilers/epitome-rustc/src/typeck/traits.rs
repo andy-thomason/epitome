@@ -1311,7 +1311,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // `where (): Mirror<Assoc = T>`: the projection, as it comes out, is that type.
         for (def, params, args) in &preds {
             for p in &tcx.predicates[def.0 as usize] {
-                if both && let Pred::Projection(pt, assoc, pargs, ty) = p {
+                if both && let Pred::Projection(pt, assoc, pargs, ty) = p && self.r.defs[assoc.0 as usize].kind == DefKind::AssocType {
                     let pt = self.infer.resolve(subst(tcx, *pt, params, args));
                     if self.infer.var_kind(pt).is_some() {
                         continue;

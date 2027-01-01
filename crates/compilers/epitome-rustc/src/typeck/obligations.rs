@@ -123,6 +123,22 @@ impl FnCtxt<'_, '_> {
         for (ty, tr, args) in bounds_at(self.tcx, d, &self.tcx.all_params(d), args) {
             self.require(at, ty, tr, args);
         }
+        // A `Sized` bound an alias brings in (`T: Alias<A>` needs `A: Sized`): not met by what has no size.
+        if let Some(&sized) = self.tcx.lang.get("sized") {
+            let params = self.tcx.all_params(d);
+            if params.len() == args.len() {
+                for p in self.tcx.predicates[d.0 as usize].clone() {
+                    if let Pred::Trait(t, tr) = p
+                        && tr.def == sized
+                    {
+                        let a = self.infer.resolve(subst(self.tcx, t, &params, args));
+                        if matches!(self.tcx.kind(a), TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(_)) {
+                            self.require(at, a, sized, Vec::new());
+                        }
+                    }
+                }
+            }
+        }
         // `-Zexperimental-default-bounds`: a type parameter has the crate's default trait
         // (`#[lang = "default_trait1"]`) unless it writes `?Trait`; judged of concrete types.
         if let Some(&dt) = self.tcx.lang.get("default_trait1") {

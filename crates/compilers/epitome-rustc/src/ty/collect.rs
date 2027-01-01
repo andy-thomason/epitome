@@ -107,6 +107,73 @@ pub(super) fn collect<'s>(crates: &[ParsedCrate<'s>], r: &Resolver<'s>) -> TyCtx
             tcx.sig_errors += out.failed as usize;
         }
     }
+    // `T: Alias<A>`: what the alias says of its parameters holds of the arguments (`A: Sized`, by the alias's
+    // own bound or by default), as do the bounds it names.
+    for &d in &defs {
+        let mut extra: Vec<Pred> = Vec::new();
+        for p in tcx.predicates[d.0 as usize].clone() {
+            let Pred::Trait(t, tr) = p else { continue };
+            if env.r.defs[tr.def.0 as usize].kind != DefKind::TraitAlias {
+                continue;
+            }
+            let params = tcx.all_params(tr.def);
+            let mut args = vec![t];
+            args.extend(tcx.tys(tr.args));
+            if args.len() != params.len() {
+                continue;
+            }
+            for q in tcx.predicates[tr.def.0 as usize].clone() {
+                if let Pred::Trait(x, qtr) = q {
+                    let x = subst(&tcx, x, &params, &args);
+                    let qargs: Vec<Ty> = tcx.tys(qtr.args).into_iter().map(|a| subst(&tcx, a, &params, &args)).collect();
+                    extra.push(Pred::Trait(x, TraitRef { def: qtr.def, args: tcx.list(qargs), bindings: Vec::new(), assoc_bounds: Vec::new() }));
+                }
+            }
+            if let Some(&sized) = tcx.lang.get("sized") {
+                for (&pp, &a) in params.iter().zip(&args).skip(1) {
+                    if !tcx.params[pp.0 as usize].is_const && !crate::typeck::wf::relaxed(&tcx, &env, pp) && !matches!(tcx.kind(a), TyKind::Error) {
+                        extra.push(Pred::Trait(a, TraitRef { def: sized, args: tcx.list(Vec::new()), bindings: Vec::new(), assoc_bounds: Vec::new() }));
+                    }
+                }
+            }
+        }
+        // (`-Zexperimental-default-bounds`: the alias's default trait on what it is given, unless `?Trait`.)
+        for p in tcx.predicates[d.0 as usize].clone() {
+            let (Pred::Trait(t, tr), Some(&dt)) = (p, tcx.lang.get("default_trait1")) else { continue };
+            if env.r.defs[tr.def.0 as usize].kind != DefKind::TraitAlias {
+                continue;
+            }
+            let params = tcx.all_params(tr.def);
+            let mut args = vec![t];
+            args.extend(tcx.tys(tr.args));
+            if args.len() != params.len() {
+                continue;
+            }
+            let name = env.r.defs[dt.0 as usize].name;
+            let (ak, af, anode) = env.at_of(tr.def);
+            let aast = env.ast(ak, af);
+            for (i, (&pp, &a)) in params.iter().zip(&args).enumerate() {
+                let info = &tcx.params[pp.0 as usize];
+                if info.is_const || matches!(tcx.kind(a), TyKind::Error) {
+                    continue;
+                }
+                let relaxed = if i == 0 {
+                    aast.child(anode, Kind::Bounds).is_some_and(|b| aast.text(b).contains(&format!("?{name}")))
+                } else {
+                    let (k, f, n) = info.at;
+                    env.ast(k, f).text(n).contains(&format!("?{name}"))
+                };
+                if !relaxed {
+                    extra.push(Pred::Trait(a, TraitRef { def: dt, args: tcx.list(Vec::new()), bindings: Vec::new(), assoc_bounds: Vec::new() }));
+                }
+            }
+        }
+        for e in extra {
+            if !tcx.predicates[d.0 as usize].contains(&e) {
+                tcx.predicates[d.0 as usize].push(e);
+            }
+        }
+    }
     // A function a `reuse` defines has the signature, generics and bounds
     // of the function it calls.
     for &d in &defs {

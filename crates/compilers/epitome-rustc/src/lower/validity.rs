@@ -100,6 +100,9 @@ impl V<'_, '_, '_> {
                 let (size, align) = pl.as_ref().map_or((0, 1), |p| (p.size, p.align));
                 let sized = pl.as_ref().is_none_or(|p| p.is_sized());
                 match ptr_at {
+                    None if a.tid.iter().any(|&o| o <= off && off < o + 16) => {
+                        return Some("constructing invalid value: encountered a maybe-null reference".into());
+                    }
                     None => {
                         let v = read(a, off, p)?;
                         if v == 0 {

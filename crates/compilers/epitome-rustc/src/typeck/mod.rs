@@ -1399,6 +1399,8 @@ pub fn quiet_ambiguity(session: &Session, crates: &[ParsedCrate<'_>], only: &[u3
     // A trait object of a trait that cannot be one (E0038), and a `Copy`
     // impl that cannot be (E0204), are said once: what else it makes
     // unsized or unbound is not.
+    // (The bare trait of an `Item = Trait` binding leaves the `impl Iterator` itself to be judged: its own line keeps its errors.)
+    let bare_lines: FastSet<(u32, String, usize)> = diags.iter().filter(|d| d.code == E0782 && std::fs::read_to_string(&d.file).is_ok_and(|t| t.lines().nth(d.line.saturating_sub(1)).is_some_and(|l| l.contains("Item =")))).map(|d| (d.krate, d.file.clone(), d.line)).collect();
     let bad_dyn: FastSet<(u32, String)> = diags.iter().filter(|d| matches!(d.code, E0191 | E0117 | E0106)).map(|d| (d.krate, d.file.clone())).collect();
     // A bare trait (E0782) is an error type where it is written: in the item it is, not the others.
     let bare_spans: Vec<(u32, String, usize, usize)> = diags
@@ -1493,7 +1495,7 @@ pub fn quiet_ambiguity(session: &Session, crates: &[ParsedCrate<'_>], only: &[u3
     diags.retain(|d| {
         d.kind != ErrorKind::TraitNotImplemented
             || !bad_dyn.contains(&(d.krate, d.file.clone()))
-                && !bare_spans.iter().any(|b| b.0 == d.krate && b.1 == d.file && d.line >= b.2 && d.line <= b.3)
+                && (!bare_spans.iter().any(|b| b.0 == d.krate && b.1 == d.file && d.line >= b.2 && d.line <= b.3) || bare_lines.contains(&(d.krate, d.file.clone(), d.line)))
                 && !bad_copy.contains(&(d.krate, d.file.clone(), d.line))
     });
     // A type written with the wrong generics or an undeclared lifetime is an

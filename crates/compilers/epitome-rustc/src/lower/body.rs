@@ -2218,6 +2218,14 @@ impl<'c, 'a, 's, 'm> Fx<'c, 'a, 's, 'm> {
                 let p = self.place(e);
                 self.borrowing = was;
                 let p = p?;
+                // A shared borrow of what has no interior mutability is not to be written through.
+                if self.cx.const_eval && p.meta.is_none() && matches!(tcx.kind(t), TyKind::Ref(Mutbl::Not, _)) && self.frozen(p.ty, 3) {
+                    let ptr = self.ptr_t();
+                    let f = self.b.module().declare(super::image::FREEZE, ptr, &[ptr], false);
+                    if let Some(v) = self.b.call(f, &[p.addr]) {
+                        return Ok(Pv::Val(Operand { ty: t, v: Val::Imm(v) }));
+                    }
+                }
                 Ok(Pv::Val(self.addr_of(p, t)?))
             }
             Kind::Cast => {

@@ -464,11 +464,28 @@ impl Session {
                     // (Through modules of this crate, a name an import of
                     // that module failed to bind.)
                     let mut at = names.len().gt(&1).then(|| r.lookup(module, names[0], Ns::Type, module)).flatten();
+                    let private_failed = std::cell::Cell::new(false);
                     let through_unbound = names.iter().skip(1).any(|name| {
                         let Some(m) = at.as_ref().and_then(|res| r.module_of_res(res)) else { return false };
                         at = r.lookup(m, name, Ns::Type, module);
-                        if r.modules[m.0 as usize].krate == k { unbound_in.contains(&(m.0 as usize, *name)) } else { unbound.contains(name) }
+                        if r.modules[m.0 as usize].krate == k {
+                            let found = unbound_in.contains(&(m.0 as usize, *name));
+                            // (The name a failed import would have bound is there, and private.)
+                            if found && failed.iter().any(|&i| {
+                                let imp = &r.imports[i];
+                                r.modules[imp.module.0 as usize].normal == m && matches!(imp.kind, ImportKind::Single(x) if x == *name) && !r.visible(imp.vis, module)
+                            }) {
+                                private_failed.set(true);
+                            }
+                            found
+                        } else {
+                            unbound.contains(name)
+                        }
                     });
+                    if through_unbound && private_failed.get() {
+                        out.push(self.diagnostic_at(ast, n, k, ErrorKind::PrivateName));
+                        continue;
+                    }
                     let starts_unbound_local = std::iter::successors(Some(module), |&m| r.modules[m.0 as usize].parent.filter(|_| r.modules[m.0 as usize].block)).any(|m| unbound_local.contains(&(m.0, names[0])));
                     if glob && first != "self" || starts_unbound || starts_unbound_local || through_unbound {
                         continue;

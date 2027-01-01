@@ -3045,6 +3045,18 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // Two different functions or non-capturing closures (`if c { f }
         // else { g }`): both as a function pointer.
         let fn_like = |k: TyKind| matches!(k, TyKind::FnDef(..) | TyKind::Closure(..) | TyKind::FnPtr(_));
+        // A pointer with a reference parameter (its lifetime is the pointer's own, for any) is more general than
+        // the one the functions before it make, whose parameter there is not known: the two do not meet.
+        if let (TyKind::FnPtr(x), TyKind::FnPtr(y)) = (self.tcx.kind(sa), self.tcx.kind(sb))
+            && sa != sb
+            && {
+                let (xs, ys) = (self.tcx.tys(self.tcx.sig_of(x).inputs), self.tcx.tys(self.tcx.sig_of(y).inputs));
+                xs.len() == ys.len()
+                    && xs.iter().zip(&ys).any(|(&p, &q)| self.infer.var_kind(self.infer.shallow(p)) == Some(VarKind::General) && matches!(self.tcx.kind(self.infer.shallow(q)), TyKind::Ref(..)))
+            }
+        {
+            return self.err(n, ErrorKind::MismatchedTypes);
+        }
         if fn_like(self.tcx.kind(sa)) && fn_like(self.tcx.kind(sb)) && sa != sb {
             let p = self.probe();
             if !self.infer.unify(sa, sb) {
@@ -4529,6 +4541,16 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         // the pointer then coerces.)
                         Some(e) if self.infer.var_kind(e).is_none() => match (tcx.kind(self.infer.shallow(target)), tcx.kind(e)) {
                             (TyKind::Ptr(Mutbl::Mut, x), TyKind::Ptr(Mutbl::Not, y)) => self.infer.unify(x, y),
+                            // (A pointer to take a reference where the one expected has a parameter not known is not the same one: it is more general.)
+                            (TyKind::FnPtr(x), TyKind::FnPtr(y))
+                                if {
+                                    let (xs, ys) = (tcx.tys(tcx.sig_of(x).inputs), tcx.tys(tcx.sig_of(y).inputs));
+                                    xs.len() == ys.len()
+                                        && xs.iter().zip(&ys).any(|(&p, &q)| self.infer.var_kind(self.infer.shallow(q)) == Some(VarKind::General) && matches!(tcx.kind(self.infer.shallow(p)), TyKind::Ref(..)))
+                                } =>
+                            {
+                                false
+                            }
                             _ => self.infer.unify(target, e),
                         },
                         _ => false,
@@ -5773,7 +5795,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 .iter()
                 .map(|&t| {
                     let r = self.infer.resolve(t);
-                    if !matches!(tcx.kind(r), TyKind::Dyn(_)) && super::wf::is_unsized(tcx, &self.env, self.owner, r, 0) { t } else { r }
+                    if !matches!(tcx.kind(r), TyKind::Dyn(_)) && super::wf::is_unsized(tcx, &self.env, self.owner, r, 0) || !tcx.has_infer(r) && !tcx.has_error(r) && super::wf::violations(tcx, &self.env, self.owner, r) > 0 { t } else { r }
                 })
                 .collect::<Vec<Ty>>()
         });
@@ -5806,6 +5828,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
             self.err(n, if local || self.splatted { ErrorKind::ClosureArgCount } else { ErrorKind::WrongArgCount });
         }
         self.check_each_arg(args, inputs, hints);
+        // What the arguments say settles the bounds waiting on them, as rustc does before the result is coerced to what is expected
+        // (`Vec::from([foo])`: `Vec<fn() {foo}>`, not what the `let` says).
+        if !self.pending_traits.is_empty() && self.ast.kind(n) == Kind::Call && hints.is_some() {
+            self.process_pending();
+        }
         self.pass_constructors(n, args, inputs);
         // As rustc reports them: with the wrong number of arguments, only
         // that (E0061); two or more arguments of the wrong type, one error
@@ -5901,6 +5928,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         let p = self.probe();
                         let before = self.located.len();
                         if self.coerce(a, t, hint) && self.located.len() == before && self.infer.unify(want, hint) {
+                            continue;
+                        }
+                        // `&(1,)` where `&(dyn Send,)` is said: a tuple is no unsizing, and the expectation is held to.
+                        let tuple_dyn = matches!(self.tcx.kind(self.infer.shallow(hint)), TyKind::Ref(_, x) if matches!(self.tcx.kind(self.infer.shallow(x)), TyKind::Tuple(l) if self.tcx.tys(l).last().is_some_and(|&y| matches!(self.tcx.kind(self.infer.shallow(y)), TyKind::Dyn(_)))));
+                        if tuple_dyn && self.located.len() > before {
+                            self.rollback(p);
+                            self.coerce(a, t, want);
                             continue;
                         }
                         self.located.truncate(before);
@@ -6983,11 +7017,59 @@ impl<'a, 's> FnCtxt<'a, 's> {
             self.process_pending();
         }
         let params = kids.iter().copied().find(|&c| ast.kind(c) == Kind::ClosureParams).map(|p| self.kids(p)).unwrap_or_default();
+        // The next solver does not take a closure's signature from a blanket impl's `Fn(&T)`
+        // bound on what the trait is asked of: the closure's argument is one lifetime, not any.
+        if self.env.crates[self.k as usize].next_solver
+            && expected_inputs.is_none()
+            && let Some(e) = expect.map(|e| self.infer.shallow(e))
+            && self.infer.var_kind(e).is_some()
+            && params.iter().any(|&p| self.kids(p).len() < 2)
+        {
+            let fns: Vec<DefId> = ["fn", "fn_mut", "fn_once"].iter().filter_map(|l| self.lang(l)).collect();
+            let wanted: Vec<DefId> = self
+                .obligations
+                .iter()
+                .filter_map(|p| match p {
+                    Pred::Trait(pt, tr) if self.infer.shallow(*pt) == e && !fns.contains(&tr.def) => Some(tr.def),
+                    _ => None,
+                })
+                .collect();
+            let higher = wanted.iter().any(|&tr| {
+                tcx.impls.iter().any(|i| {
+                    i.trait_ref.as_ref().is_some_and(|t| t.def == tr)
+                        && matches!(tcx.kind(i.self_ty), TyKind::Param(_))
+                        && tcx.predicates[i.def.0 as usize].iter().any(|q| {
+                            matches!(q, Pred::Trait(x, qtr) if *x == i.self_ty && fns.contains(&qtr.def)
+                                && tcx.tys(qtr.args).first().is_some_and(|&a| matches!(tcx.kind(a), TyKind::Tuple(l) if tcx.tys(l).iter().any(|&y| matches!(tcx.kind(y), TyKind::Ref(..))))))
+                        })
+                })
+            });
+            if higher {
+                self.require_failed(n);
+            }
+        }
         let mut inputs = Vec::new();
         for (i, &p) in params.iter().enumerate() {
             let pk = self.kids(p);
             let t = match pk.get(1) {
-                Some(&ty) => self.written_ty(ty),
+                Some(&ty) => {
+                    let w = self.written_ty(ty);
+                    // The next solver says a closure that takes what the bound does not is not
+                    // the `Fn` the bound asks for (the old one, of the arguments, with no code).
+                    if self.env.crates[self.k as usize].next_solver
+                        && let Some(&e) = expected_inputs.as_ref().and_then(|v| v.get(i))
+                        && !tcx.has_error(self.infer.resolve(w))
+                        && !tcx.has_error(self.infer.resolve(e))
+                    {
+                        let s = self.probe();
+                        let fits = self.infer.unify(w, e);
+                        self.rollback(s);
+                        if !fits {
+                            self.require_failed(n);
+                        }
+                    }
+                    w
+                }
                 None => expected_inputs.as_ref().and_then(|v| v.get(i).copied()).unwrap_or_else(|| self.infer.fresh()),
             };
             self.pat(pk[0], t, Mutbl::Not, false);
@@ -7053,6 +7135,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
         };
         let sig = tcx.sig(crate::ty::FnSig { inputs: tcx.list(inputs), output: ret, unsafety: false, variadic: false, abi: crate::ty::Abi::Rust, splat: None });
         self.mk(TyKind::Closure(id, sig, tcx.identity_args(self.owner)))
+    }
+
+    /// A bound that fails, said at `n`.
+    fn require_failed(&mut self, n: NodeId) {
+        self.err(n, ErrorKind::TraitNotImplemented);
     }
 
     /// Whether a slice pattern's element is `..` (or `rest @ ..`).

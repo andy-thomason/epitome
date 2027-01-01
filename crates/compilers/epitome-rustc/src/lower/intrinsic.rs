@@ -64,12 +64,41 @@ impl Fx<'_, '_, '_, '_> {
                 let list = self.imm(args[0])?;
                 let Repr::Imm(it) = self.repr(t)? else { return Err("`va_arg` of a type that is not a scalar".into()) };
                 let triple = self.cx.target.triple;
-                let v = if triple.starts_with("x86_64") && !triple.contains("windows") && !triple.contains("uefi") {
+                let v = if self.cx.const_eval {
+                    let ptr = self.ptr_t();
+                    let f = self.b.module().declare(&format!("{}.{it:?}", super::image::VA_ARG), it, &[ptr], false);
+                    self.b.call(f, &[list]).ok_or("va_arg call")?
+                } else if triple.starts_with("x86_64") && !triple.contains("windows") && !triple.contains("uefi") {
                     self.va_arg_sysv(list, it, matches!(tcx.kind(t), TyKind::Float(_)))
                 } else {
                     self.b.va_arg(list, it)
                 };
                 imm(v)
+            }
+            // The end of a variable argument list, and a copy of one.
+            "va_end" => {
+                if self.cx.const_eval {
+                    let list = self.imm(args[0])?;
+                    let ptr = self.ptr_t();
+                    let void = self.b.module().types.void();
+                    let f = self.b.module().declare(super::image::VA_END, void, &[ptr], false);
+                    self.b.call(f, &[list]);
+                }
+                Ok(Pv::Val(Operand { ty: output, v: Val::Zst }))
+            }
+            "va_copy" => {
+                let src = self.imm(args[0])?;
+                let slot = self.temp(output)?;
+                if self.cx.const_eval {
+                    let ptr = self.ptr_t();
+                    let void = self.b.module().types.void();
+                    let f = self.b.module().declare(super::image::VA_COPY, void, &[ptr, ptr], false);
+                    self.b.call(f, &[slot.addr, src]);
+                } else {
+                    let size = self.layout(output)?.size;
+                    self.memcpy(slot.addr, src, size);
+                }
+                Ok(Pv::Val(Operand { ty: output, v: Val::Mem(slot.addr) }))
             }
             // How many variants an enum has (0 for what is not one).
             "variant_count" => {

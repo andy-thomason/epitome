@@ -81,7 +81,7 @@ impl Session {
             let Some(file) = crates[d.krate as usize].files.iter().find(|x| x.path.to_string_lossy() == d.file.as_str()) else { return true };
             let Some(line) = file.source.text.lines().nth(d.line.saturating_sub(1) as usize) else { return true };
             let (a, b) = (d.col as usize - 1, f.saturating_sub(1));
-            line.get(a..b.min(line.len())).is_none_or(|mid| mid.contains(['=', ';']) && !mid.contains(['<', '[', '(', ',']))
+            line.get(a..b.min(line.len())).is_none_or(|mid| mid.contains(['=', ';']) && !mid.contains(['<', '[', '(', ',']) || mid.contains(" where ") || mid.trim_end().ends_with('(') && mid.contains("::"))
         };
         // (And it is the resolver that says what does not resolve.)
         found.retain(|d| {

@@ -1400,7 +1400,7 @@ pub fn quiet_ambiguity(session: &Session, crates: &[ParsedCrate<'_>], only: &[u3
     // What is made of a type that is not one (a `dyn` of a trait that is not
     // dyn compatible, a lifetime or a field that is not there) where it is
     // written is said once.
-    let not_dyn: FastSet<(u32, String, usize)> = diags.iter().filter(|d| matches!(d.code, E0572 | E0616 | E0435)).map(|d| (d.krate, d.file.clone(), d.line)).collect();
+    let not_dyn: FastSet<(u32, String, usize)> = diags.iter().filter(|d| matches!(d.code, E0616 | E0435)).map(|d| (d.krate, d.file.clone(), d.line)).collect();
     diags.retain(|d| !matches!(d.kind, ErrorKind::TraitNotImplemented | ErrorKind::MismatchedTypes) || !not_dyn.contains(&(d.krate, d.file.clone(), d.line)));
     // An impl whose trait is named with arguments it cannot have (E0107, E0229) is no impl to
     // compare with others (E0119), and a trait of the wrong count of arguments has no items to leave out.

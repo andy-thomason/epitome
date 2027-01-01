@@ -1166,6 +1166,23 @@ impl<'s> Walk<'_, 's> {
                 }
             }
         }
+        // `#[bench]` takes one `&mut Bencher`; an intrinsic of a known
+        // result is declared with it.
+        if ast.is_original(n) && toks.len() == 4 && toks[0] == "#" && self.parent(1) == Some(Kind::Fn) {
+            let f = self.above[self.above.len() - 1];
+            if toks[2] == "bench" && self.session.cfg_of(self.k as usize).is_some_and(|c| c.is_set("test")) {
+                let params = ast.child(f, Kind::Params).map(|p| ast.children(p).to_vec()).unwrap_or_default();
+                let ok = params.len() == 1 && ast.tokens_of(params[0]).iter().any(|t| t.0 == "Bencher");
+                if !ok {
+                    self.report(f, ErrorKind::MismatchedTypes);
+                }
+            } else if toks[2] == "rustc_intrinsic" && ast.child(f, Kind::Block).is_none() && ast.child(f, Kind::RetType).is_none() {
+                let name = ast.child(f, Kind::Name).map(|x| ast.text(x)).unwrap_or_default();
+                if matches!(name.as_str(), "size_of" | "min_align_of" | "align_of" | "needs_drop" | "type_name" | "type_id") {
+                    self.report(f, ErrorKind::MismatchedTypes);
+                }
+            }
+        }
         // `#[derive(a::B)]`, `#[core::bench]`: paths to macros that are not there.
         if ast.is_original(n) && toks.len() >= 3 && toks[0] == "#" {
             // (`::` is two tokens: `:` `:`.)

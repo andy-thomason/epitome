@@ -244,6 +244,22 @@ pub(super) fn check_body<'s>(
             // A constant or static: its value against its type.
             let value = ast.children(item).iter().rev().copied().find(|&c| is_expr(ast.kind(c)))?;
             let t = tcx.type_of(owner).unwrap_or_else(|| tcx.error());
+            // `const A: &_ = 0_u32;`: the `_` is said (E0121) but the value is still checked against the rest.
+            let t = match ast.children(item).iter().copied().filter(|&c| crate::ty::lower::is_type(ast.kind(c))).last() {
+                Some(w) if tcx.has_error(t) && {
+                    let mut stack = vec![w];
+                    let mut hole = false;
+                    while let Some(x) = stack.pop() {
+                        hole |= ast.kind(x) == Kind::InferType;
+                        stack.extend_from_slice(ast.children(x));
+                    }
+                    hole
+                } =>
+                {
+                    cx.written_ty(w)
+                }
+                _ => t,
+            };
             let t = cx.fill_holes(t);
             // (`const C: <T as Tr>::Ty = ..`: the type it is, as a function's is.)
             let t = if has_projection_ty(tcx, t) { cx.normalize(t, 0) } else { t };
@@ -4670,7 +4686,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
             Kind::If => {
                 let bool_ = self.mk(TyKind::Bool);
                 let ct = self.expr(kids[0], Some(bool_));
-                self.coerce(kids[0], ct, bool_);
+                // `if Err(e) = r`: an assignment, wrong whatever the names in it.
+                if ast.kind(kids[0]) == Kind::Binary && ast.children(kids[0]).get(1).is_some_and(|&o| ast.text(o) == "=") && self.infer.shallow(ct) == self.unit() {
+                    self.err(kids[0], ErrorKind::CondNotBool);
+                } else {
+                    self.coerce(kids[0], ct, bool_);
+                }
                 let then = self.expr(kids[1], expect);
                 match kids.get(2) {
                     Some(&e) => {

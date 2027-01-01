@@ -1184,7 +1184,8 @@ impl Session {
             let mut before: FastMap<&str, Vec<(usize, NodeId)>> = FastMap::default();
             for &j in &mine {
                 let imp = &tcx.impls[j];
-                if imp.trait_ref.is_some() || tcx.has_error(imp.self_ty) {
+                // (One with an error in its type, `impl A` for `A<const N>`, is taken for any of the type.)
+                if imp.trait_ref.is_some() || tcx.has_error(imp.self_ty) && !matches!(tcx.kind(imp.self_ty), TyKind::Adt(..)) {
                     continue;
                 }
                 let (ast, item) = cx.ast(imp.def);

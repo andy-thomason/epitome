@@ -65,7 +65,6 @@ const-generics/generic_const_exprs/type-alias-bounds.rs#neg: no diagnostics (mis
 const-generics/ice-unexpected-inference-var-122549.rs: no diagnostics (missing E0046@15 E0308@15)
 const-generics/issues/issue-100313.rs: no diagnostics (missing E0080@18)
 const-generics/issues/issue-79674.rs: no diagnostics (missing E0308@26)
-const-generics/mgca/const-arg-coherence-conflicting-methods.rs: no diagnostics (missing E0592@10)
 const-generics/mgca/macro-const-arg-infer.rs: wrong diagnostics (missing E0121@6 E0747@6; extra E0308@19 E0747@14)
 const-generics/trait-resolution-error-with-const-generics-77919.rs: wrong diagnostics (missing ; extra E0599@3)
 const-ptr/forbidden_slices.rs: wrong diagnostics (missing E0080@57 E0080@62 E0080@67 E0080@72 E0080@85 E0080@87; extra E0308@85 E0308@85 E0308@87)

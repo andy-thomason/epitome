@@ -99,6 +99,17 @@ impl FnCtxt<'_, '_> {
 
     /// Whether trait `tr` is `want` or has it as a supertrait.
     fn includes(&self, tr: DefId, want: DefId, depth: u32) -> bool {
+        // A trait alias has what it writes `[const]` const, and the rest not.
+        if self.r.defs[tr.0 as usize].kind == DefKind::TraitAlias && tr != want {
+            let (k, f, node) = self.env.at_of(tr);
+            let ast = self.env.ast(k, f);
+            let Some(bounds) = ast.child(node, Kind::Bounds) else { return false };
+            return depth < 8
+                && ast.children(bounds).iter().any(|&b| {
+                    (has_keyword(ast, b, &["const"]) || has_keyword(ast, b, &["[const]", "~const"]))
+                        && ast.child(b, Kind::Path).is_some_and(|p| matches!(self.r.res_of(k as usize, f as usize, p), Some(&Res::Def(bt)) if self.includes(bt, want, depth + 1)))
+                });
+        }
         tr == want || depth < 8 && self.tcx.traits.get(&tr).is_some_and(|t| t.supertraits.iter().any(|s| self.includes(s.def, want, depth + 1)))
     }
 

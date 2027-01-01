@@ -103,8 +103,6 @@ consts/normalize-before-const-arg-has-type-goal.rs: wrong diagnostics (missing E
 consts/required-consts/collect-in-dead-fn-behind-assoc-type.rs#noopt: wrong diagnostics (missing ; extra E0308@35)
 consts/required-consts/collect-in-dead-fn-behind-assoc-type.rs#opt: wrong diagnostics (missing ; extra E0308@35)
 consts/size_of-requires-type-annotation-in-const.rs: no diagnostics (missing E0282@4)
-consts/trait_alias.rs#fail: no diagnostics (missing E0277@24)
-consts/trait_alias.rs#next_fail: no diagnostics (missing E0277@24)
 contracts/contract-captures-via-closure-noncopy.rs: no diagnostics (missing E0277@13)
 contracts/requires-bool-expr-with-semicolon.rs: no diagnostics (missing E0308@9)
 contracts/requires-no-final-expression.rs: no diagnostics (missing E0308@9)

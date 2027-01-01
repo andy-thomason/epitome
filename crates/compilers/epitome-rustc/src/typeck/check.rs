@@ -6813,11 +6813,59 @@ impl<'a, 's> FnCtxt<'a, 's> {
             self.process_pending();
         }
         let params = kids.iter().copied().find(|&c| ast.kind(c) == Kind::ClosureParams).map(|p| self.kids(p)).unwrap_or_default();
+        // The next solver does not take a closure's signature from a blanket impl's `Fn(&T)`
+        // bound on what the trait is asked of: the closure's argument is one lifetime, not any.
+        if self.env.crates[self.k as usize].next_solver
+            && expected_inputs.is_none()
+            && let Some(e) = expect.map(|e| self.infer.shallow(e))
+            && self.infer.var_kind(e).is_some()
+            && params.iter().any(|&p| self.kids(p).len() < 2)
+        {
+            let fns: Vec<DefId> = ["fn", "fn_mut", "fn_once"].iter().filter_map(|l| self.lang(l)).collect();
+            let wanted: Vec<DefId> = self
+                .obligations
+                .iter()
+                .filter_map(|p| match p {
+                    Pred::Trait(pt, tr) if self.infer.shallow(*pt) == e && !fns.contains(&tr.def) => Some(tr.def),
+                    _ => None,
+                })
+                .collect();
+            let higher = wanted.iter().any(|&tr| {
+                tcx.impls.iter().any(|i| {
+                    i.trait_ref.as_ref().is_some_and(|t| t.def == tr)
+                        && matches!(tcx.kind(i.self_ty), TyKind::Param(_))
+                        && tcx.predicates[i.def.0 as usize].iter().any(|q| {
+                            matches!(q, Pred::Trait(x, qtr) if *x == i.self_ty && fns.contains(&qtr.def)
+                                && tcx.tys(qtr.args).first().is_some_and(|&a| matches!(tcx.kind(a), TyKind::Tuple(l) if tcx.tys(l).iter().any(|&y| matches!(tcx.kind(y), TyKind::Ref(..))))))
+                        })
+                })
+            });
+            if higher {
+                self.require_failed(n);
+            }
+        }
         let mut inputs = Vec::new();
         for (i, &p) in params.iter().enumerate() {
             let pk = self.kids(p);
             let t = match pk.get(1) {
-                Some(&ty) => self.written_ty(ty),
+                Some(&ty) => {
+                    let w = self.written_ty(ty);
+                    // The next solver says a closure that takes what the bound does not is not
+                    // the `Fn` the bound asks for (the old one, of the arguments, with no code).
+                    if self.env.crates[self.k as usize].next_solver
+                        && let Some(&e) = expected_inputs.as_ref().and_then(|v| v.get(i))
+                        && !tcx.has_error(self.infer.resolve(w))
+                        && !tcx.has_error(self.infer.resolve(e))
+                    {
+                        let s = self.probe();
+                        let fits = self.infer.unify(w, e);
+                        self.rollback(s);
+                        if !fits {
+                            self.require_failed(n);
+                        }
+                    }
+                    w
+                }
                 None => expected_inputs.as_ref().and_then(|v| v.get(i).copied()).unwrap_or_else(|| self.infer.fresh()),
             };
             self.pat(pk[0], t, Mutbl::Not, false);
@@ -6883,6 +6931,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
         };
         let sig = tcx.sig(crate::ty::FnSig { inputs: tcx.list(inputs), output: ret, unsafety: false, variadic: false, abi: crate::ty::Abi::Rust, splat: None });
         self.mk(TyKind::Closure(id, sig, tcx.identity_args(self.owner)))
+    }
+
+    /// A bound that fails, said at `n`.
+    fn require_failed(&mut self, n: NodeId) {
+        self.err(n, ErrorKind::TraitNotImplemented);
     }
 
     /// Whether a slice pattern's element is `..` (or `rest @ ..`).

@@ -134,6 +134,25 @@ impl Walk<'_, '_> {
                     cur = Some(ft);
                 }
             }
+            // `reuse Tr::f { block }` of a function that returns `Self`: the result is
+            // put in the impl's type, by its (tuple) constructor.
+            Kind::Delegation if ast.child(n, Kind::Block).is_some() => {
+                let block = ast.child(n, Kind::Block).unwrap();
+                let target = ast.child(n, Kind::Path).and_then(|p| self.r.res_of(k, f, p));
+                if let Some(&crate::resolve::Res::Def(d)) = target
+                    && self.r.defs[d.0 as usize].kind == DefKind::AssocFn
+                    && let Some(tr) = self.tcx.generics[d.0 as usize].parent
+                    && self.r.defs[tr.0 as usize].kind == DefKind::Trait
+                    && let Some(sig) = self.tcx.fn_sig[d.0 as usize]
+                    && let TyKind::Param(p) = self.tcx.kind(self.tcx.sig_of(sig).output)
+                    && self.tcx.all_params(tr).first() == Some(&p)
+                    && let Some(me) = types[n.0 as usize].and_then(|t| self.adt(t))
+                    && self.r.defs[me.0 as usize].kind == DefKind::Struct
+                    && self.tcx.adts.get(&me).and_then(|a| a.variants.first()).is_some_and(|v| v.fields.iter().any(|x| self.hidden_field(me, x.name, module)))
+                {
+                    found.push((block, ErrorKind::PrivateFieldNamed));
+                }
+            }
             // (What a macro wrote is seen from where the macro is.)
             _ if self.r.def_site_module(ast.token(n).0).is_some() => {}
             Kind::Field if !callee => {

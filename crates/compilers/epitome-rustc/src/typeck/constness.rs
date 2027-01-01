@@ -322,7 +322,7 @@ impl FnCtxt<'_, '_> {
     /// The use at `n` of `d` with `args`.
     pub(super) fn check_const(&mut self, n: NodeId, d: DefId, args: &[Ty]) {
         let tcx = self.tcx;
-        let context = if self.const_block_nodes.contains(&n) && self.called_paths.contains(&n) { Some(Context::Always) } else { self.const_context() };
+        let context = if self.const_block_nodes.contains(&n) && (self.called_paths.contains(&n) || matches!(self.ast.kind(n), Kind::Binary | Kind::Unary)) { Some(Context::Always) } else { self.const_context() };
         let params = tcx.all_params(d);
         if params.len() != args.len() {
             return;

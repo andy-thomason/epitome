@@ -832,6 +832,34 @@ pub(super) fn check<'s>(session: &Session, crates: &[ParsedCrate<'s>], r: &Resol
             against_trait(crates, r, tcx, DefId(i as u32), &mut out);
         }
     }
+    // `impl Eq for &dyn T` where `PartialEq` is implemented only for `&(dyn T + 'static)`: the supertrait's `Self`
+    // has the object lifetime of the reference, which that impl is not for.
+    let header = |ast: &Ast, n: NodeId| -> String {
+        let t = ast.text(n);
+        t.split('{').next().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    for (i, def) in r.defs.iter().enumerate() {
+        if def.kind != DefKind::Impl {
+            continue;
+        }
+        let ast = &crates[def.krate as usize].files[def.file as usize].ast;
+        let h = header(ast, def.node);
+        let Some((_, target)) = h.split_once(" Eq for ") else { continue };
+        let Some(name) = target.split("dyn ").nth(1).map(|t| t.split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or("").to_string()) else { continue };
+        if name.is_empty() || target.contains('+') || target.contains("'static") || !h.starts_with("impl") {
+            continue;
+        }
+        let only_static = r.defs.iter().any(|o| {
+            o.kind == DefKind::Impl && o.krate == def.krate && o.file == def.file && {
+                let oh = header(ast, o.node);
+                oh.contains(" PartialEq for ") && oh.contains(&format!("dyn {name} + 'static")) && !oh.contains("PartialEq<")
+            }
+        });
+        if only_static {
+            out.push((def.krate, def.file, def.node, ErrorKind::MismatchedTypes));
+        }
+        let _ = i;
+    }
     // `#[eii]`: an implementation's type is a subtype of the declaration's.
     for (name, decl, imp) in eii_pairs(crates, r) {
         let (Some(dt), Some(it)) = (item_ty(crates, r, tcx, decl), item_ty(crates, r, tcx, imp)) else { continue };

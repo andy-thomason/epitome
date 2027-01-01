@@ -2269,7 +2269,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
         self.hole_map.clear();
         self.wf_projections(t);
         self.written.push((n, t));
-        let revealed = self.reveal_defined(t);
+        let mut revealed = self.reveal_defined(t);
+        // A projection that works out to an `impl Trait` this body defines (`<Bar as Trait>::Assoc`).
+        if revealed == t && matches!(self.tcx.kind(t), TyKind::Projection(..)) && !self.tcx.has_infer(t) {
+            let nt = self.normalize(t, 0);
+            if nt != t && has_opaque(self.tcx, nt) {
+                revealed = self.reveal_defined(nt);
+            }
+        }
         if revealed != t && matches!(self.tcx.kind(t), TyKind::Opaque(..)) {
             self.opaque_written.push((n, t));
         }
@@ -2334,10 +2341,28 @@ impl<'a, 's> FnCtxt<'a, 's> {
             tcx.list(v)
         };
         match tcx.kind(t) {
-            TyKind::Opaque(o, _) if self.defines(o) => self.opaque_vars(t, true),
+            TyKind::Opaque(o, _) if self.defines(o) => {
+                // (Its arguments as they work out: `Tait<<T as Mirror>::Assoc>` is `Tait<T>`.)
+                let t = if has_projection_ty(tcx, t) || tcx.tys(match tcx.kind(t) { TyKind::Opaque(_, l) => l, _ => unreachable!() }).iter().any(|&x| has_projection_ty(tcx, x)) { self.normalize(t, 0) } else { t };
+                self.opaque_vars(t, true)
+            }
             TyKind::Ref(m, x) => {
                 let x = self.reveal_defined(x);
                 self.mk(TyKind::Ref(m, x))
+            }
+            // `fn(Tait<<T as Mirror<'a>>::Assoc>)`: the parts as they work out, then revealed.
+            TyKind::FnPtr(sg) if {
+                let sig = tcx.sig_of(sg);
+                let one = |x: Ty| has_opaque(tcx, x) || has_projection_ty(tcx, x);
+                one(sig.output) || tcx.tys(sig.inputs).into_iter().any(one)
+            } =>
+            {
+                let mut sig = tcx.sig_of(sg);
+                let inputs: Vec<Ty> = tcx.tys(sig.inputs).into_iter().map(|x| { let x = self.normalize(x, 0); self.reveal_defined(x) }).collect();
+                sig.inputs = tcx.list(inputs);
+                let o = self.normalize(sig.output, 0);
+                sig.output = self.reveal_defined(o);
+                self.mk(TyKind::FnPtr(tcx.sig(sig)))
             }
             TyKind::Ptr(m, x) => {
                 let x = self.reveal_defined(x);
@@ -2400,6 +2425,21 @@ impl<'a, 's> FnCtxt<'a, 's> {
     fn defines(&self, o: crate::ty::OpaqueId) -> bool {
         let alias = self.tcx.opaque(o).owner;
         let a = &self.r.defs[alias.0 as usize];
+        // An impl's associated type `impl Trait`: its impl's own functions define it.
+        if a.kind == DefKind::AssocType {
+            let (pa, pm) = (self.tcx.generics[alias.0 as usize].parent, self.tcx.generics[self.owner.0 as usize].parent);
+            if !(pa.is_some() && pa == pm && pa.is_some_and(|p| self.r.defs[p.0 as usize].kind == DefKind::Impl)) {
+                return false;
+            }
+            // (Only one that its signature mentions: the text before the body.)
+            let me = &self.r.defs[self.owner.0 as usize];
+            let ast = self.ast;
+            let body = ast.children(me.node).iter().find(|&&c| ast.kind(c) == Kind::Block).map(|&c| ast.text(c).len());
+            let text = ast.text(me.node);
+            let cut = body.map_or(text.len(), |b| text.len().saturating_sub(b));
+            let sig = text.get(..cut).unwrap_or(&text);
+            return sig.split(|ch: char| !(ch.is_alphanumeric() || ch == '_')).any(|w| w == a.name);
+        }
         if a.kind != DefKind::TypeAlias {
             return false;
         }
@@ -2570,6 +2610,11 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let got = {
             let r = self.infer.resolve(got);
             if has_opaque(self.tcx, r) { self.normalize(r, 0) } else { got }
+        };
+        // A function pointer with a type-alias `impl Trait` this body defines, in its parts: by its hidden types.
+        let got = {
+            let r = self.infer.resolve(got);
+            if matches!(self.tcx.kind(r), TyKind::FnPtr(_)) && has_opaque_in_fn(self.tcx, r) { self.reveal_defined(r) } else { got }
         };
         // `&[impl Sized; 0]` unsized to `&[i32]` in the function whose `impl Trait` that is: by its hidden type (found here, as it is used).
         let (got, want) = {
@@ -8484,4 +8529,15 @@ fn has_dyn(tcx: &TyCtxt, t: Ty) -> bool {
 
 fn tcx_err(c: &FnCtxt<'_, '_>, t: Ty) -> bool {
     c.tcx.has_error(c.infer.resolve(t))
+}
+
+/// Whether a function pointer's signature has an `impl Trait` in it.
+fn has_opaque_in_fn(tcx: &crate::ty::TyCtxt, t: Ty) -> bool {
+    match tcx.kind(t) {
+        TyKind::FnPtr(sg) => {
+            let sig = tcx.sig_of(sg);
+            has_opaque(tcx, sig.output) || tcx.tys(sig.inputs).into_iter().any(|x| has_opaque(tcx, x))
+        }
+        _ => false,
+    }
 }

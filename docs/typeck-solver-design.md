@@ -317,6 +317,29 @@ new regression.
    Correction: `Evaluator` has two lifetimes (`&'a TyCtxt<'s>`) as `TyCtxt` is invariant.
 3. **Projections**: `NormalizesTo`, `AliasRelate`, alias bounds, GATs, RPITIT.
    Differential again.
+   **3D DONE (measurement only)** (`solve/normalize.rs`): `NormalizesTo` with
+   `Impl` (the impl's associated type with its fresh parameters, its `where`
+   clauses as goals, else the trait's default), `ParamEnv`, `AliasBound`,
+   `Object` and `Builtin` candidates (the builtin ones are stubs answering
+   `Maybe(Ambiguity)`: `Fn*::Output` of closures/fn items/pointers,
+   `Pointee::Metadata`, `DiscriminantKind`, coroutine and `gen` items);
+   `Projection` is an `AliasRelate` of the alias and the term; `AliasRelate`
+   normalizes the alias side one step with a fresh variable and relates again,
+   a rigid alias is equated structurally. `InferDelegate::unify` now replaces
+   each alias by a fresh variable, unifies the rest, and returns an
+   `AliasRelate(alias, variable)` goal per alias (environment `NO_ENV`, filled
+   in by the evaluator); `unify_raw` is the structural one. Impl `where`
+   clauses that are projections are goals. The stage-2 rule (a failed
+   unification with an alias leaves the candidate in doubt) is kept behind
+   `Evaluator::lazy_aliases = false` (`EPITOME_SOLVER_CLASSIC=1` in the
+   differential mode). Rules found: a bound of the environment (or of the
+   alias) that proves the trait goal but names no associated type shadows the
+   impls (the alias stays rigid); an alias with no such bound and a type
+   that names a parameter is rigid too; the self type of a projection is
+   normalized until rigid (`<<I as IntoIterator>::IntoIter as Iterator>::Item`
+   is two steps). Correction: replacing aliases by variables, not zipping the
+   two types, is needed because `zip_children` drops what is no child type
+   (an array's length).
 4. **Body integration**: `ObligationCtxt` in `FnCtxt`; end-of-body
    `select_all_or_error`; E0277/E0282-4 from proof trees. Remove `unmet_bound`'s
    head table, `settle_by_only_impl`, `process_pending`, `late_traits`. Flip the

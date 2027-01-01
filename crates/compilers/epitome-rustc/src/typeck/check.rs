@@ -500,6 +500,9 @@ pub(super) struct FnCtxt<'a, 's> {
     yeet_expr: bool,
     /// The `impl Trait`s written in bindings that must be sized.
     sized_written: Vec<(NodeId, Ty)>,
+    /// The `if` that initialises `let x: dyn Trait`, and whether its arms are being judged.
+    bare_dyn_if: Option<NodeId>,
+    dyn_arms: bool,
     /// The hidden types of a function's `impl Trait` return: judged only where they are plainly unsized.
     sized_returned: Vec<(NodeId, Ty)>,
     /// While an `impl Trait` written in a binding is made a variable: where its bounds are required.
@@ -682,6 +685,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
             deref_patterns: features.deref_patterns,
             yeet_expr: features.yeet_expr,
             sized_written: Vec::new(),
+            bare_dyn_if: None,
+            dyn_arms: false,
             sized_returned: Vec::new(),
             require_opaque_at: None,
             impl_trait_in_bindings: features.impl_trait_in_bindings,
@@ -2924,7 +2929,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
     fn arm_expect_plain(&self, expect: Option<Ty>) -> bool {
         let Some(e) = expect.map(|e| self.infer.resolve(e)) else { return false };
         let tcx = self.tcx;
-        !tcx.has_infer(e) && !tcx.has_error(e) && matches!(tcx.kind(e), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char | TyKind::Adt(..) | TyKind::Dyn(_))
+        !tcx.has_infer(e) && !tcx.has_error(e) && matches!(tcx.kind(e), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char | TyKind::Adt(..)) || self.dyn_arms && matches!(tcx.kind(e), TyKind::Dyn(_))
     }
 
     fn arm_to_expected(&mut self, n: NodeId, t: Ty, expect: Option<Ty>) -> Ty {
@@ -2932,7 +2937,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let Some(e) = expect.map(|e| self.infer.resolve(e)) else { return t };
         let plain = !tcx.has_infer(e)
             && !tcx.has_error(e)
-            && (matches!(tcx.kind(e), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char | TyKind::Adt(..) | TyKind::Dyn(_)) || matches!(tcx.kind(e), TyKind::Tuple(l) if tcx.tys(l).is_empty()))
+            && (matches!(tcx.kind(e), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char | TyKind::Adt(..)) || self.dyn_arms && matches!(tcx.kind(e), TyKind::Dyn(_)) || matches!(tcx.kind(e), TyKind::Tuple(l) if tcx.tys(l).is_empty()))
             && matches!(tcx.kind(self.infer.shallow(t)), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char | TyKind::Tuple(_) | TyKind::Adt(..) | TyKind::Str | TyKind::Ref(..))
             && (!matches!(tcx.kind(e), TyKind::Adt(..) | TyKind::Dyn(_)) || matches!(tcx.kind(self.infer.shallow(t)), TyKind::Adt(..)));
         if plain {
@@ -4313,7 +4318,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 let elem = match expect.map(|e| tcx.kind(self.infer.shallow(e))) {
                     Some(TyKind::Array(t, _) | TyKind::Slice(t)) => {
                         for &e in &kids {
-                            let et = self.expr(e, Some(t));
+                            // (A closure in an array of a type parameter's type is not told its signature by that parameter's bounds.)
+                            let open = ast.kind(e) == Kind::Closure && self.infer.var_kind(self.infer.shallow(t)) == Some(VarKind::General);
+                            let et = self.expr(e, if open { None } else { Some(t) });
                             self.coerce(e, et, t);
                         }
                         t
@@ -4424,6 +4431,34 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 }
                 let fn_ptr = ast.kind(op) == Kind::Closure && matches!(tcx.kind(target), TyKind::FnPtr(_));
                 let src_expect = (fn_ptr || has_dyn(tcx, target)).then_some(target);
+                // `(a + 1) as usize` with `a` not known: that is said at `a`, as rustc does.
+                {
+                    let mut inner = kids[0];
+                    while ast.kind(inner) == Kind::Paren {
+                        inner = *ast.children(inner).last().unwrap_or(&inner);
+                    }
+                    let parts = ast.children(inner).to_vec();
+                    if ast.kind(inner) == Kind::Binary
+                        && parts.len() == 3
+                        && matches!(ast.text(parts[1]).as_str(), "+" | "-" | "*" | "/" | "%")
+                        && ast.kind(parts[0]) == Kind::PathExpr
+                    {
+                        if !self.pending.is_empty() {
+                            self.process_pending();
+                        }
+                        let lt = self.expr(parts[0], None);
+                        // (Not a closure's parameter: what it is comes from where the closure goes.)
+                        let param_of_closure = match self.res(parts[0]).or_else(|| ast.children(parts[0]).first().and_then(|&c| self.res(c))) {
+                            Some(&Res::Local(pat)) => (0..ast.nodes.len() as u32).map(NodeId).any(|cp| {
+                                ast.kind(cp) == Kind::ClosureParams && ast.node(cp).first <= ast.node(pat).first && ast.node(pat).end <= ast.node(cp).end
+                            }),
+                            _ => true,
+                        };
+                        if !param_of_closure && self.infer.var_kind(self.infer.shallow(lt)) == Some(VarKind::General) {
+                            return self.err(parts[0], ErrorKind::TypeLeftUnknown);
+                        }
+                    }
+                }
                 let src = self.expr(kids[0], src_expect);
                 // A number written in the cast (`-1 as usize`) is of the
                 // type it is cast to, as far as it can be one.
@@ -4804,6 +4839,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                                 b
                             }
                         };
+                        self.dyn_arms = self.bare_dyn_if == Some(n);
                         let (then, et) = if self.arm_expect_plain(expect) {
                             let ts = tail_of(self, kids[1]);
                             let before = self.located.len();
@@ -4821,6 +4857,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         } else {
                             (then, et)
                         };
+                        self.dyn_arms = false;
                         // `if c { &[] } else { a_slice }`: the array
                         // reference first, made a slice.
                         if let (TyKind::Ref(_, x), TyKind::Ref(_, y)) = (tcx.kind(self.infer.shallow(then)), tcx.kind(self.infer.shallow(et)))
@@ -7264,6 +7301,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     };
                     let t = match rest.first() {
                         Some(&init) => {
+                            self.bare_dyn_if = ty.filter(|&w| ast.kind(init) == Kind::If && matches!(self.tcx.kind(self.infer.shallow(w)), TyKind::Dyn(_))).map(|_| init);
                             let got = self.expr(init, ty);
                             if self.tcx.kind(self.infer.shallow(got)) == TyKind::Never {
                                 diverges = true;

@@ -382,6 +382,7 @@ impl<'a, 'b> Sel<'a, 'b> {
             slots: Vec::new(),
             frame_size: 0,
             out_size: 0,
+            va_save: 0,
             abi: abi.clone(),
             dynamic_stack: false,
             eh: None,
@@ -2786,10 +2787,15 @@ impl<'a, 'b> Sel<'a, 'b> {
         if let Some(r) = inst.result {
             let regs: Vec<VReg> = results
                 .iter()
-                .map(|(op, class)| {
+                .zip(&result_tys)
+                .map(|((op, class), &ty)| {
                     let MOp::Reg(src) = op else { unreachable!() };
                     let d = self.mf.new_vreg(*class);
-                    self.push(MInst::copy(Reg::V(d), *src));
+                    if self.fp_class(*class) {
+                        self.push(MInst::copy(Reg::V(d), *src));
+                    } else {
+                        self.copy_in(d, *src, ty, &[]);
+                    }
                     d
                 })
                 .collect();
@@ -3214,6 +3220,8 @@ impl<'a, 'b> Sel<'a, 'b> {
                 crate::abi::ArgLoc::Stack(off) => {
                     let size = if !is_named[k] && self.mf.abi.variadic == crate::abi::Variadic::Stack {
                         sizes[k].max(4)
+                    } else if self.mf.abi.stack_extended {
+                        sizes[k].max(8)
                     } else {
                         sizes[k]
                     };
@@ -3305,8 +3313,10 @@ impl<'a, 'b> Sel<'a, 'b> {
             // A small aggregate ([2 x i64], an i128): one register a part.
             if let Some(from_regs) = self.result_regs(self.f.locals[r.index()].ty) {
                 let regs = self.early_regs(r, from_regs.len());
-                for (from, d) in from_regs.into_iter().zip(regs) {
-                    self.push(MInst::copy(Reg::V(d), Reg::P(from)));
+                let ty = self.f.locals[r.index()].ty;
+                let fields = self.fields(ty).filter(|t| t.len() == regs.len());
+                for (k, (from, d)) in from_regs.into_iter().zip(regs).enumerate() {
+                    self.copy_in(d, Reg::P(from), fields.as_ref().map_or(ty, |t| t[k]), &[]);
                 }
                 return Ok(());
             }
@@ -3324,7 +3334,7 @@ impl<'a, 'b> Sel<'a, 'b> {
             } else {
                 self.mf.abi.result
             };
-            self.push(MInst::copy(Reg::V(d), Reg::P(from)));
+            self.copy_in(d, Reg::P(from), rty, &call.ret_attrs);
         }
         Ok(())
     }
@@ -3332,11 +3342,13 @@ impl<'a, 'b> Sel<'a, 'b> {
     /// Narrow arguments and results are extended by the caller (callee for
     /// results) when marked `zeroext` or `signext`, as Apple's ABI asks.
     fn extend_for_abi(&mut self, r: Reg, bits: u32, attrs: &[Attr]) -> Result<Reg, String> {
-        if bits >= 32 {
-            return Ok(r);
-        }
         let has = |w: &str| attrs.iter().any(|a| matches!(a, Attr::Word(x) if x == w));
+        let sign = self.t.machine.narrow == Narrow::Sign;
         let role = match (has("zeroext"), has("signext"), bits) {
+            // (32 bits: sign-extended already where that is how registers
+            // hold them, and elsewhere not asked for.)
+            (true, _, 32) if sign => "zext.32",
+            (_, _, 32..) => return Ok(r),
             (true, _, 1) => "zext.1",
             (true, _, 8) => "zext.8",
             (true, _, 16) => "zext.16",
@@ -3374,6 +3386,20 @@ impl<'a, 'b> Sel<'a, 'b> {
         };
         self.push(MInst::new(ext, vec![MOp::Reg(Reg::V(d)), MOp::Reg(r)]));
         Ok(Reg::V(d))
+    }
+
+    /// Copies a value of type `ty` made elsewhere (an argument, a call's
+    /// result, inline assembly's) from register `s` to `d`. Where registers
+    /// hold 32-bit values sign-extended, this one need not be, unless it is
+    /// marked `signext`.
+    fn copy_in(&mut self, d: VReg, s: Reg, ty: TypeId, attrs: &[Attr]) {
+        let signext = attrs.iter().any(|a| matches!(a, Attr::Word(x) if x == "signext"));
+        if self.t.machine.narrow == Narrow::Sign && !signext && matches!(self.cx.m.types.get(ty), Type::Int(32)) {
+            let ext = self.t.by_role("sext.32");
+            self.push(MInst::new(ext, vec![MOp::Reg(Reg::V(d)), MOp::Reg(s)]));
+            return;
+        }
+        self.push(MInst::copy(Reg::V(d), s));
     }
 
     /// Whether IR instruction `i` is a call of a function that does not
@@ -3876,7 +3902,7 @@ impl<'a, 'b> Sel<'a, 'b> {
         // A variadic function's variable arguments follow its named ones on
         // the stack, 8-aligned, under conventions that put them there.
         if let Type::Function { varargs: true, .. } = self.cx.m.types.get(f.ty) {
-            if self.mf.abi.variadic != crate::abi::Variadic::Stack
+            if self.mf.abi.variadic == crate::abi::Variadic::Named
                 && !self.mf.abi.va_list_aapcs64
                 && !self.mf.abi.va_list_sysv
             {
@@ -3894,6 +3920,29 @@ impl<'a, 'b> Sel<'a, 'b> {
                 .max()
                 .unwrap_or(0);
             self.va_offset = (end + 7) / 8 * 8;
+            // RISC-V: the integer argument registers the named arguments
+            // left, saved right below the stack's arguments (of which there
+            // are none named if any are left): the variable arguments are
+            // then in a row, from the first register's place on.
+            if self.mf.abi.variadic == crate::abi::Variadic::Integer {
+                let args = self.mf.abi.args.clone();
+                let taken = |r: &u8| part_locs.iter().flatten().any(|l| *l == crate::abi::ArgLoc::Reg(*r));
+                let used = args.iter().rposition(taken).map_or(0, |k| k + 1);
+                let left = (args.len() - used) as i64;
+                if left > 0 {
+                    if end > 0 {
+                        return self.err("a variadic function with named arguments on the stack and registers left");
+                    }
+                    self.va_offset = -8 * left;
+                    let align = self.mf.abi.stack_align;
+                    self.mf.va_save = (8 * left + align - 1) / align * align;
+                }
+                let (stx, sp) = (self.t.by_role("store.x"), Reg::P(self.t.machine.sp));
+                for (k, &r) in args[used..].iter().enumerate() {
+                    let at = MOp::Incoming(self.va_offset + 8 * k as i64);
+                    self.push(MInst::new(stx, vec![MOp::Reg(Reg::P(r)), MOp::Reg(sp), at]));
+                }
+            }
             // AAPCS64: the argument registers the named arguments left are
             // saved, x ones in one area and q ones in another, for va_arg
             // to find them (as clang's IR for it does).
@@ -4017,7 +4066,7 @@ impl<'a, 'b> Sel<'a, 'b> {
                 crate::abi::ArgLoc::Reg(r) if half => {
                     self.push(MInst::new(self.t.by_role("move.w.h"), vec![MOp::Reg(Reg::V(d)), MOp::Reg(Reg::P(r))]))
                 }
-                crate::abi::ArgLoc::Reg(r) => self.push(MInst::copy(Reg::V(d), Reg::P(r))),
+                crate::abi::ArgLoc::Reg(r) => self.copy_in(d, Reg::P(r), ty, &p.attrs),
                 crate::abi::ArgLoc::Stack(off) => {
                     let fp = shapes[k][0].fp && !half;
                     let ld = self.t.by_role(&format!("load.{}", mem_size(sizes[k], fp)));

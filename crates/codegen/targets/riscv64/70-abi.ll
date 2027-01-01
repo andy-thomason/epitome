@@ -4,11 +4,14 @@
 ; The RISC-V ELF psABI's LP64D: integer arguments in a0-a7, floating-point
 ; ones in fa0-fa7, stack arguments in 8-byte slots, and variadic arguments
 ; where named ones would go but in the integer registers, floating-point
-; ones too. s0 is the frame pointer; gp and tp are the platform's. t5 and
+; ones too (an __int128 from an even one). Past fa7, floating-point
+; arguments go in the integer registers left; what two registers would hold
+; with one left is split between it and the stack; and a narrow integer on
+; the stack is extended to its slot, as in a register. s0 is the frame pointer; gp and tp are the platform's. t5 and
 ; t6 (and ft9-ft11) are kept for spill code, and t4 for the addresses of
 ; stack slots too far for an offset ("far-scratch").
 
-!abi.lp64d = !{!100, !101, !102, !103, !104, !105, !106, !107, !108, !109, !110, !111, !112, !113, !114, !115, !116, !117, !118}
+!abi.lp64d = !{!100, !101, !102, !103, !104, !105, !106, !107, !108, !109, !110, !111, !112, !113, !114, !115, !116, !117, !118, !119, !120}
 !100 = !{!"args", !"a0-a7"}
 !101 = !{!"result", !"a0"}
 !102 = !{!"clobbers", !"ra", !"t0-t2", !"a0-a7", !"t3-t6"}
@@ -16,7 +19,7 @@
 !104 = !{!"reserved", !"gp", !"tp"}
 !105 = !{!"scratch", !"t5-t6"}
 !106 = !{!"frame", !"s0", !"ra"}
-!107 = !{!"stack-args", !"slots"}
+!107 = !{!"stack-args", !"slots", !"extended"}
 !108 = !{!"variadic", !"integer"}
 !109 = !{!"syntax", !"elf"}
 !110 = !{!"triples", !"riscv64", !"linux", !"elf", !"none"}
@@ -28,3 +31,5 @@
 !116 = !{!"far-scratch", !"t4"}
 !117 = !{!"base", !"s1"}
 !118 = !{!"stack-align", !"16"}
+!119 = !{!"wide-pairs", !"stack16", !"variadic-even"}
+!120 = !{!"overflow", !"split", !"fp-integer"}

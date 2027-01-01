@@ -634,7 +634,20 @@ More of what conventions differ in is data too:
   go, so a later call's stack arguments do not overwrite it.
 - **`wide-pairs`:** `even` if an integer wider than a register (`i128`)
   starts in an even register and at a 16-aligned stack slot (AAPCS64;
-  Apple's convention and RISC-V's take any pair).
+  Apple's convention and RISC-V's take any pair). `stack16` keeps only the
+  second half of that (System V, RISC-V), and `variadic-even` the first
+  only for a variable argument (RISC-V).
+- **`overflow`:** what else an argument does as the registers run out.
+  `split`: one of two registers with one left takes it, and the stack for
+  the rest. `fp-integer`: a floating-point one goes in an integer register
+  once its own are taken. (Both RISC-V's.)
+- **`stack-args` `extended`:** a narrow integer in a stack slot is extended
+  to all of it, as in a register (RISC-V, whose callees may read it all).
+- **`variadic`:** `integer` if variable arguments go where named ones would
+  but never in floating-point registers (RISC-V). A variadic function then
+  saves the integer registers its named arguments left at the top of its
+  frame, right below the caller's stack arguments, so the variable ones
+  are in a row and `va_list` is a pointer to the next, as under Apple's.
 - **`va-list`:** `aapcs64` if a variadic function's `va_list` is AAPCS64's
   record of register save areas. The prologue then saves the argument
   registers the named arguments left, `x` and `q` ones in an area each, and

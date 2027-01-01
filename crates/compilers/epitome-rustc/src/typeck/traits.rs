@@ -2388,7 +2388,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 && !args.iter().all(|&a| self.only_numeric_infer(a))
                 // (An argument that is a type with unknowns inside, as `S<?C>`
                 // in `T<?U>: From<S<?C>>`, rules impls out by its head.)
-                && args.iter().any(|&a| self.infer.var_kind(self.infer.shallow(a)).is_some() || !matches!(tcx.kind(self.infer.shallow(a)), TyKind::Adt(..)))
+                && (args.iter().any(|&a| self.infer.var_kind(self.infer.shallow(a)).is_some() || !matches!(tcx.kind(self.infer.shallow(a)), TyKind::Adt(..)))
+                    || !tcx.lang.get("from").is_some_and(|f| tcx.generics[f.0 as usize].parent == Some(tr)))
             {
                 i += 1;
                 continue;
@@ -2641,6 +2642,30 @@ impl<'a, 's> FnCtxt<'a, 's> {
     /// Whether trait `tr` is in scope in the body: by name in its module
     /// (or the blocks and impls around it), or in the prelude.
     pub(super) fn in_scope(&mut self, tr: DefId) -> bool {
+        if self.in_scope_by_name(tr) {
+            return true;
+        }
+        // A trait alias in scope brings in the traits it names.
+        let aliases: Vec<DefId> = (0..self.r.defs.len() as u32).map(DefId).filter(|d| self.r.defs[d.0 as usize].kind == DefKind::TraitAlias).collect();
+        aliases.into_iter().any(|a| self.alias_names(a, tr, 0) && self.in_scope_by_name(a))
+    }
+
+    /// Whether trait alias `a` names `tr`, through aliases too.
+    fn alias_names(&self, a: DefId, tr: DefId, depth: u32) -> bool {
+        let def = &self.r.defs[a.0 as usize];
+        let ast = &self.env.crates[def.krate as usize].files[def.file as usize].ast;
+        let Some(bounds) = ast.child(def.node, Kind::Bounds) else { return false };
+        depth < 6
+            && ast.children(bounds).iter().any(|&b| {
+                ast.child(b, Kind::Path).is_some_and(|p| match self.r.res_of(def.krate as usize, def.file as usize, p) {
+                    Some(&Res::Def(t)) if t == tr => true,
+                    Some(&Res::Def(t)) if self.r.defs[t.0 as usize].kind == DefKind::TraitAlias => self.alias_names(t, tr, depth + 1),
+                    _ => false,
+                })
+            })
+    }
+
+    fn in_scope_by_name(&mut self, tr: DefId) -> bool {
         let r = self.r;
         let name = r.defs[tr.0 as usize].name;
         let mut found = false;

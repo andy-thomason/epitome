@@ -2329,6 +2329,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 && args.iter().any(|&a| tcx.has_infer(a))
                 && !matches!(tcx.kind(rt), TyKind::Opaque(..) | TyKind::Dyn(_))
                 && !args.iter().all(|&a| self.only_numeric_infer(a))
+                // (An argument that is a type with unknowns inside, as `S<?C>`
+                // in `T<?U>: From<S<?C>>`, rules impls out by its head.)
+                && args.iter().any(|&a| self.infer.var_kind(self.infer.shallow(a)).is_some() || !matches!(tcx.kind(self.infer.shallow(a)), TyKind::Adt(..)))
             {
                 i += 1;
                 continue;

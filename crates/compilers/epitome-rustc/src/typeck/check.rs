@@ -139,7 +139,14 @@ pub(super) fn check_body<'s>(
         Vec::new()
     };
     if kind == DefKind::Impl && reuses.is_empty() {
-        return None;
+        if ast.kind(item) != Kind::Delegation {
+            return None;
+        }
+        // `reuse impl Tr for W { .. }`: what its functions return that holds `Self`
+        // is made of the block's value by `From`.
+        let mut cx = FnCtxt::new(tcx, r, crates, index, owner, k, file);
+        cx.reuse_impl_outputs(owner, item);
+        return Some(cx.finish());
     }
     let mut cx = FnCtxt::new(tcx, r, crates, index, owner, k, file);
     if kind == DefKind::Impl {
@@ -5971,6 +5978,12 @@ impl<'a, 's> FnCtxt<'a, 's> {
         // (A path that did not resolve is said so by the resolver, or by
         // the check of a type's associated function.)
         if !matches!(self.res(path), Some(Res::Def(_))) && ast.child(path, Kind::QSelf).is_none() {
+            // (A function of no parameters: the trait's `&self` is missing.)
+            if let Some((o, f)) = trait_fn
+                && o.child(f, Kind::Params).is_some_and(|p| o.child(p, Kind::SelfParam).is_some())
+            {
+                self.err(item, ErrorKind::SelfOnlyInTrait);
+            }
             // (The block is still the body of the function, of `fn()`.)
             if let Some(b) = block {
                 // (Of a target not found, the block's `self` is not known.)
@@ -5980,7 +5993,16 @@ impl<'a, 's> FnCtxt<'a, 's> {
             return;
         }
         let callee = self.path_value(item, path);
-        let TyKind::FnDef(d, l) = tcx.kind(callee) else { return };
+        let TyKind::FnDef(d, l) = tcx.kind(callee) else {
+            // A target not found gives a function of no parameters: the trait's `&self` is missing.
+            if tcx.kind(callee) == TyKind::Error
+                && let Some((o, f)) = trait_fn
+                && o.child(f, Kind::Params).is_some_and(|p| o.child(p, Kind::SelfParam).is_some())
+            {
+                self.err(item, ErrorKind::SelfOnlyInTrait);
+            }
+            return;
+        };
         let args = tcx.tys(l);
         // The parameters of the function a `reuse` defines are the target's.
         if let Some(m) = tcx.reuse_args.get(&owner)
@@ -6029,6 +6051,13 @@ impl<'a, 's> FnCtxt<'a, 's> {
             if let Some(&a) = args.first() {
                 self.infer.unify(a, st);
             }
+            // (`<T as Tr>::{..}`: the bound of the trait on `T`.)
+            if let Some(trd) = tcx.generics[d.0 as usize].parent
+                && tcx.all_params(trd).len() == 1
+                && !tcx.has_error(st)
+            {
+                self.require(item, st, trd, Vec::new());
+            }
         }
         let Some((inputs, _)) = self.callable_sig(d, l) else { return };
         // A trait impl's function takes its trait's parameters, which the
@@ -6058,20 +6087,84 @@ impl<'a, 's> FnCtxt<'a, 's> {
         let method = def.kind == DefKind::AssocFn
             && target.child(def.node, Kind::Params).is_some_and(|p| target.child(p, Kind::SelfParam).is_some());
         // (Of a target without a `self`, the block's `self` is the first parameter, as it is.)
-        if !method {
+        // (In a trait's impl, it is the receiver the trait's function has.)
+        if !method && !trait_fn.is_some_and(|(o, f)| o.child(f, Kind::Params).is_some_and(|p| o.child(p, Kind::SelfParam).is_some())) {
             self.types.insert(deleg, want);
         }
         let Some(got) = self.delegated_block(b, Some(want), mark) else { return };
+        // A block that is not the trait's `Self` but derefs to one (`Box<F>`
+        // for `F: Trait`) is taken through the derefs.
+        let got = if method
+            && qself.is_none()
+            && let Some(trd) = tcx.generics[d.0 as usize].parent.filter(|p| self.r.defs[p.0 as usize].kind == DefKind::Trait)
+            && !matches!(tcx.kind(self.infer.shallow(got)), TyKind::Ref(..) | TyKind::Infer(_) | TyKind::Error)
+            && let target_self = match tcx.kind(self.infer.shallow(want)) {
+                TyKind::Ref(_, x) => self.infer.shallow(x),
+                _ => self.infer.shallow(want),
+            }
+            && self.infer.var_kind(target_self).is_some()
+        {
+            let n = tcx.all_params(trd).len().min(args.len());
+            let targs: Vec<Ty> = args[1..n].to_vec();
+            let steps = self.autoderef(got);
+            let mut found = got;
+            for (t, _) in steps {
+                if matches!(self.select(t, trd, &targs, 0), Select::Yes(_)) {
+                    found = t;
+                    break;
+                }
+            }
+            found
+        } else {
+            got
+        };
         let g = self.infer.shallow(got);
         if method
-            && qself.is_none()
             && let TyKind::Ref(_, inner) = tcx.kind(self.infer.shallow(want))
             && !matches!(tcx.kind(g), TyKind::Ref(..))
         {
-            self.infer.unify(inner, got);
+            if qself.is_none() {
+                self.infer.unify(inner, got);
+            } else {
+                self.coerce(b, got, inner);
+            }
             return;
         }
         self.coerce(b, got, want);
+    }
+
+    /// Of `reuse impl Tr for W`: each function of `Tr` that returns a type
+    /// with `Self` inside (not `Self` itself) has `R<W>: From<W>` asked.
+    fn reuse_impl_outputs(&mut self, owner: DefId, item: NodeId) {
+        let tcx = self.tcx;
+        let Some(imp) = tcx.impl_index.get(&owner).map(|&n| &tcx.impls[n]) else { return };
+        let Some(tr) = imp.trait_ref.as_ref().map(|t| t.def) else { return };
+        let me = imp.self_ty;
+        if tcx.has_error(me) || tcx.has_infer(me) {
+            return;
+        }
+        let Some(from) = tcx.lang.get("from").and_then(|f| tcx.generics[f.0 as usize].parent) else { return };
+        let params = tcx.all_params(tr);
+        let [self_param] = params[..] else { return };
+        let fns: Vec<DefId> = (0..self.r.defs.len() as u32)
+            .map(DefId)
+            .filter(|&d| self.r.defs[d.0 as usize].kind == DefKind::AssocFn && tcx.generics[d.0 as usize].parent == Some(tr))
+            .collect();
+        for f in fns {
+            let Some(sig) = tcx.fn_sig[f.0 as usize] else { continue };
+            if !tcx.generics[f.0 as usize].own.is_empty() {
+                continue;
+            }
+            let out = tcx.sig_of(sig).output;
+            if matches!(tcx.kind(out), TyKind::Param(p) if p == self_param) {
+                continue;
+            }
+            let mapped = subst(tcx, out, &[self_param], &[me]);
+            if mapped == out {
+                continue;
+            }
+            self.require(item, mapped, from, vec![me]);
+        }
     }
 
     /// The block of a `reuse`, checked; `None` where it names what was not

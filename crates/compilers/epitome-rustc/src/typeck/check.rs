@@ -2783,6 +2783,17 @@ impl<'a, 's> FnCtxt<'a, 's> {
         if self.infer.unify(g, w) {
             return true;
         }
+        // `#![feature(reborrow)]`: what implements `CoerceShared<W>` is coerced to `W`.
+        if let (TyKind::Adt(a, _), TyKind::Adt(b, _)) = (tcx.kind(self.infer.resolve(g)), tcx.kind(self.infer.resolve(w)))
+            && a != b
+            && let Some(&tr) = tcx.lang.get("coerce_shared")
+            && tcx.impls.iter().any(|i| {
+                matches!(tcx.kind(i.self_ty), TyKind::Adt(x, _) if x == a)
+                    && i.trait_ref.as_ref().is_some_and(|r| r.def == tr && tcx.tys(r.args).first().is_some_and(|&t| matches!(tcx.kind(t), TyKind::Adt(y, _) if y == b)))
+            })
+        {
+            return true;
+        }
         // A type made of an error (a closure whose body is one) has been
         // reported already.
         let (g, w) = (self.infer.resolve(g), self.infer.resolve(w));
@@ -8123,7 +8134,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
                                 } else {
                                     self.infer.unify(inner, t)
                                 } && !through_mut;
-                                if kind == Kind::LitPat && !self.in_range_pat && (!fits || derefs != 1) && !tcx.has_error(self.infer.resolve(t)) {
+                                // (`deref_patterns`: a string literal meets the `String` behind the references as well.)
+                                let string = self.deref_patterns && (matches!(tcx.kind(self.infer.resolve(t)), TyKind::Adt(d, _) if self.r.defs[d.0 as usize].name == "String") || tcx.kind(self.infer.resolve(t)) == TyKind::Str);
+                                if kind == Kind::LitPat && !self.in_range_pat && (!fits || derefs != 1) && !string && !tcx.has_error(self.infer.resolve(t)) {
                                     self.err(k, ErrorKind::MismatchedTypes);
                                 }
                             } else if !self.infer.unify(lt, t) && kind == Kind::LitPat && !tcx.has_error(self.infer.resolve(t)) {

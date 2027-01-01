@@ -2647,7 +2647,18 @@ impl<'a, 's> FnCtxt<'a, 's> {
                     let same_abi = own.as_ref().is_none_or(|o| o.abi == s.abi && (!o.unsafety || s.unsafety));
                     // (A splatted parameter makes a different pointer.)
                     let same_splat = own.as_ref().is_none_or(|o| o.splat == s.splat);
+                    // (A function with target features no safe pointer is made of, but where they are on too.)
+                    let features_ok = s.unsafety || {
+                        let feats = |x: DefId| {
+                            let def = &self.r.defs[x.0 as usize];
+                            let a = &self.env.crates[def.krate as usize].files[def.file as usize].ast;
+                            super::unsafety::target_features(a, def.node)
+                        };
+                        let need = feats(d);
+                        need.is_empty() || { let have = feats(self.owner); need.iter().all(|f| have.contains(f)) }
+                    };
                     let ok = same_abi
+                        && features_ok
                         && same_splat
                         && inputs.len() == want_in.len()
                         && inputs.iter().zip(&want_in).all(|(&a, &b)| self.unify_alias(a, b))
@@ -4549,6 +4560,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         self.rollback(p);
                     }
                 }
+                // `&f as &fn()`: a reference to a function item is no reference to a pointer.
+                if let (TyKind::Ref(_, x), TyKind::Ref(_, y)) = (tcx.kind(src_norm), tcx.kind(self.infer.shallow(target)))
+                    && matches!(tcx.kind(self.infer.shallow(x)), TyKind::FnDef(..))
+                    && matches!(tcx.kind(self.infer.shallow(y)), TyKind::FnPtr(_))
+                {
+                    self.err(n, ErrorKind::NonPrimitiveCast);
+                    return tcx.error();
+                }
                 // A splatted function is no pointer to one that is not.
                 if let (TyKind::FnDef(d, _), TyKind::FnPtr(sig)) = (tcx.kind(src_norm), tcx.kind(self.infer.shallow(target)))
                     && tcx.fn_sig.get(d.0 as usize).copied().flatten().is_some_and(|x| tcx.sig_of(x).splat != tcx.sig_of(sig).splat)
@@ -5189,6 +5208,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         x
                     }
                     // (A type not known yet is not one that cannot be dereferenced.)
+                    None if matches!(tcx.kind(s), TyKind::Error) => s,
                     None if self.infer.var_kind(self.infer.shallow(s)) == Some(VarKind::General) => self.err(n, ErrorKind::DerefOfUnknown),
                     None => self.err(n, ErrorKind::DerefNotDeref),
                 },
@@ -7516,9 +7536,21 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 self.positional(&kids, &elems, rest, bm, by_ref);
             }
             Kind::TupleStructPat => {
-                let fields = self.ctor_fields(p, kids[0], t);
+                let mut fields = self.ctor_fields(p, kids[0], t);
                 let pats = &kids[1..];
                 let rest = pats.iter().position(|&c| ast.kind(c) == Kind::RestPat);
+                // A constructor with a field private here is none to match
+                // with (E0532): what it would bind is in error.
+                // (A path that names nothing: what it would bind is in error.)
+                if self.res(kids[0]).is_none() && fields.is_empty() {
+                    fields = vec![self.tcx.error(); pats.len()];
+                }
+                if let Some(&Res::Def(d)) = self.res(kids[0])
+                    && self.r.defs[d.0 as usize].kind == DefKind::Struct
+                    && (0..pats.len().max(fields.len())).any(|i| self.field_hidden(d, i))
+                {
+                    fields = vec![self.tcx.error(); pats.len().max(fields.len())];
+                }
                 // As many patterns as there are fields, or with `..` no more.
                 let constructor = matches!(self.res(kids[0]), Some(Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Struct | DefKind::Variant));
                 let wrong = if rest.is_some() { pats.len() > fields.len() + 1 } else { pats.len() != fields.len() };

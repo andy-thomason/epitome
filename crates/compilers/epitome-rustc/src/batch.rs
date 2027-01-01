@@ -825,6 +825,11 @@ pub fn check<'s>(session: &'s Session, library: &Path, tests: &[&Test], want: Wa
     if !standalone && tests.iter().any(|t| names_pm(&t.path) || t.aux.iter().any(|a| names_pm(&a.path))) {
         std_crates.push("proc_macro");
     }
+    // `std_detect` too, for the macros `std` re-exports (`is_x86_feature_detected!`).
+    let names_detect = |p: &Path| std::fs::read_to_string(p).is_ok_and(|t| t.contains("feature_detected"));
+    if !standalone && tests.iter().any(|t| names_detect(&t.path) || t.aux.iter().any(|a| names_detect(&a.path))) {
+        std_crates.insert(2, "std_detect");
+    }
     let mut roots: Vec<CrateRoot> = std_crates
         .iter()
         .map(|n| CrateRoot::new(*n, library.join(n).join("src/lib.rs")).edition(Edition::E2024))

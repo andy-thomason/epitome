@@ -1396,7 +1396,18 @@ pub fn quiet_ambiguity(session: &Session, crates: &[ParsedCrate<'_>], only: &[u3
     // A trait object of a trait that cannot be one (E0038), and a `Copy`
     // impl that cannot be (E0204), are said once: what else it makes
     // unsized or unbound is not.
-    let bad_dyn: FastSet<(u32, String)> = diags.iter().filter(|d| matches!(d.code, E0191 | E0782 | E0117 | E0106)).map(|d| (d.krate, d.file.clone())).collect();
+    let bad_dyn: FastSet<(u32, String)> = diags.iter().filter(|d| matches!(d.code, E0191 | E0117 | E0106)).map(|d| (d.krate, d.file.clone())).collect();
+    // A bare trait (E0782) is an error type where it is written: in the item it is, not the others.
+    let bare_spans: Vec<(u32, String, usize, usize)> = diags
+        .iter()
+        .filter(|d| d.code == E0782)
+        .map(|d| {
+            let text = std::fs::read_to_string(&d.file).unwrap_or_default();
+            let lines: Vec<&str> = text.lines().collect();
+            let end = (d.line..lines.len()).find(|&i| lines[i].starts_with('}')).map_or(lines.len(), |i| i + 1);
+            (d.krate, d.file.clone(), d.line, end)
+        })
+        .collect();
     // What is made of a type that is not one (a `dyn` of a trait that is not
     // dyn compatible, a lifetime or a field that is not there) where it is
     // written is said once.
@@ -1474,6 +1485,7 @@ pub fn quiet_ambiguity(session: &Session, crates: &[ParsedCrate<'_>], only: &[u3
     diags.retain(|d| {
         d.kind != ErrorKind::TraitNotImplemented
             || !bad_dyn.contains(&(d.krate, d.file.clone()))
+                && !bare_spans.iter().any(|b| b.0 == d.krate && b.1 == d.file && d.line >= b.2 && d.line <= b.3)
                 && !bad_copy.contains(&(d.krate, d.file.clone(), d.line))
     });
     // A type written with the wrong generics or an undeclared lifetime is an

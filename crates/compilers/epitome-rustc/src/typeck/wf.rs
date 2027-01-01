@@ -1123,6 +1123,53 @@ pub(super) fn check_items<'s>(tcx: &TyCtxt<'s>, env: &Env<'_, 's>, index: &Index
             }
             for (a, args) in types {
                 bounds_of(tcx, (k, f, n), d, a, &args, &mut bounds);
+                // A struct given a projection for an argument: what its fields' projections ask of it, of
+                // that (`AuthSession<<U as Authz>::Backend>`'s `<<B as Authn>::User as AuthUser>::Id` needs `U: AuthUser`).
+                if let Some(adt) = tcx.adts.get(&a)
+                    && args.iter().any(|&x| matches!(tcx.kind(x), TyKind::Projection(..)))
+                    && tcx.all_params(a).len() == args.len()
+                {
+                    let ap = tcx.all_params(a);
+                    let mut field_asked = Vec::new();
+                    for fld in adt.variants.iter().flat_map(|v| &v.fields) {
+                        projections(tcx, env, subst(tcx, fld.ty, &ap, &args), &mut field_asked);
+                    }
+                    for (ty, tr, bargs) in field_asked {
+                        bounds.push(Bound { at: (k, f, n), owner: d, ty, tr, args: bargs, why: ErrorKind::TraitNotImplemented, bare: false });
+                    }
+                }
+            }
+            // The bounds of the associated types with parameters of their own (`G::Gat<T::A>`: `T::A: Clone`),
+            // in the fields of the structs it names, and theirs.
+            if matches!(def.kind, DefKind::Fn | DefKind::AssocFn) {
+                let mut todo: Vec<(DefId, Vec<Ty>, u32)> = Vec::new();
+                let mut top = Vec::new();
+                named(tcx, t, &mut top);
+                todo.extend(top.into_iter().map(|(a, b)| (a, b, 0)));
+                let mut seen = 0;
+                while let Some((a, args, depth)) = todo.pop() {
+                    seen += 1;
+                    if seen > 32 || depth > 3 {
+                        break;
+                    }
+                    let Some(adt) = tcx.adts.get(&a) else { continue };
+                    let ap = tcx.all_params(a);
+                    if ap.len() != args.len() {
+                        continue;
+                    }
+                    for fld in adt.variants.iter().flat_map(|v| &v.fields) {
+                        let ft = subst(tcx, fld.ty, &ap, &args);
+                        let mut inner = Vec::new();
+                        named(tcx, ft, &mut inner);
+                        for (ia, iargs) in inner {
+                            if matches!(env.r.defs[ia.0 as usize].kind, DefKind::AssocType) {
+                                bounds_of(tcx, (k, f, n), d, ia, &iargs, &mut bounds);
+                            } else {
+                                todo.push((ia, iargs, depth + 1));
+                            }
+                        }
+                    }
+                }
             }
             let mut asked = Vec::new();
             projections(tcx, env, t, &mut asked);

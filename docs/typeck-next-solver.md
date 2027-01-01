@@ -56,3 +56,19 @@ codes must come out of that one solver.
 Whatever is a plain missing obligation (sized bounds, wf of trait refs in impl
 headers, `?Sized` implicit bounds) is fixed in the shared obligation code, not
 under a next-solver switch, so both solvers' tests benefit.
+
+## Single differences of the `traits/next-solver/*` todo lines
+
+Each differs from the old-solver result in one rule (none is implemented yet):
+
+- `normalize/normalize-param-env-1`, `-3`, `associated-types/issue-54108#next`: a bound of the environment keeps
+  a projection in its arguments un-normalized (`T: Trait<Unit>` is not `T: Trait<()>`); the body's goals are
+  normalized lazily. Epitome adds the normalized bound to the environment (`env_predicates`); skipping that
+  alone under the flag was not enough: the lowering of `type Unit = <() as Add<()>>::Sum` already works it out.
+- `find-param-recursion-issue-152716`: normalizing `<T as Proj<'b>>::Assoc` through a where clause that names
+  itself hits the recursion limit; the goal is then an E0277 on the where clause.
+- `opaques/dont-type_of-tait-in-defining-scope`, `recursive-hidden-type-canonicalization`: in the defining
+  scope an opaque type is an inference variable until its use is seen (E0282 where a method is called on it).
+- `coherence/issue-102048`, `diagnostics/iterator-item-suggest-no-ice`, `issue-118950-root-region`: overlap or
+  a bound through a rigid projection / ambiguous goal is an error where the old solver is silent.
+- `wrong-typing-mode-ice-1`: a const evaluated in the wrong typing mode (E0080).

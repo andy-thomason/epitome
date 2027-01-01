@@ -69,10 +69,16 @@ impl Session {
             let e = last.entry((d.krate, d.file.as_str(), d.line)).or_insert(0);
             *e = (*e).max(d.col as usize);
         }
+        // (The first: what is said before it on its line does not depend on it.)
+        let mut first: FastMap<(u32, &str, usize), usize> = FastMap::default();
+        for d in &names {
+            let e = first.entry((d.krate, d.file.as_str(), d.line)).or_insert(usize::MAX);
+            *e = (*e).min(d.col as usize);
+        }
         // (And it is the resolver that says what does not resolve.)
         found.retain(|d| {
             d.kind != ErrorKind::UnresolvedPath
-                && last.get(&(d.krate, d.file.as_str(), d.line)).is_none_or(|&c| d.code == crate::error::Code::E0061 || d.kind == ErrorKind::CondNotBool || d.code == crate::error::Code::E0308 && d.col as usize > c + 3 || d.code == crate::error::Code::E0599 && d.col as usize > c)
+                && last.get(&(d.krate, d.file.as_str(), d.line)).is_none_or(|&c| d.code == crate::error::Code::E0061 || d.kind == ErrorKind::CondNotBool || d.code == crate::error::Code::E0308 && d.col as usize > c + 3 || d.code == crate::error::Code::E0599 && d.col as usize > c || d.code == crate::error::Code::E0277 && first.get(&(d.krate, d.file.as_str(), d.line)).is_some_and(|&f| (d.col as usize) < f))
         });
         let named: FastSet<u32> = names.iter().map(|d| d.krate).collect();
         found.extend(names);

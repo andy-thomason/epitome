@@ -583,7 +583,7 @@ pub(super) struct FnCtxt<'a, 's> {
     ret_failed: Option<Ty>,
     /// The variable standing for each opaque type this body defines (its
     /// hidden type), one for all its uses, and the opaque type.
-    defined: FastMap<crate::ty::OpaqueId, (Ty, Ty)>,
+    pub(super) defined: FastMap<crate::ty::OpaqueId, (Ty, Ty)>,
     /// Further uses of a defined opaque type with other arguments: the variable and the type.
     defined_more: Vec<(Ty, Ty)>,
     /// Variables a `!` was coerced to: unknown at the end, they are `!`
@@ -4224,6 +4224,21 @@ impl<'a, 's> FnCtxt<'a, 's> {
         tr.is_some_and(|t| self.in_some_block(t))
     }
 
+    /// Whether an inherent method is `#[unstable(feature = ..)]` in another crate, its feature not enabled here:
+    /// a trait's method of the name is taken before it.
+    fn unstable_here(&self, item: DefId) -> bool {
+        let d = &self.r.defs[item.0 as usize];
+        if d.krate == self.k {
+            return false;
+        }
+        let ast = &self.env.crates[d.krate as usize].files[d.file as usize].ast;
+        let Some(a) = ast.children(d.node).iter().copied().find(|&a| ast.kind(a) == Kind::Attribute && ast.child(a, Kind::Path).is_some_and(|p| ast.text_is(p, "unstable"))) else { return false };
+        let text = ast.text(a);
+        let Some(feature) = text.split("feature").nth(1).and_then(|r| r.split('"').nth(1)) else { return false };
+        let here = &self.env.crates[self.k as usize].files.first().map(|f| &f.ast);
+        !here.is_some_and(|h| h.children(h.root).iter().any(|&x| h.kind(x) == Kind::InnerAttribute && h.text(x).contains("feature") && h.text(x).split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == feature)))
+    }
+
     /// Whether an inherent method is private to a module this body is not in.
     fn private_here(&self, item: DefId) -> bool {
         let Some(imp) = self.inherent_impl_of(item) else { return false };
@@ -4282,6 +4297,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
                         && self.has_self(item)
                         // (A private method is passed over for a trait's, found first.)
                         && !(self.private_here(item) && (scoped || self.block_trait_method(recv, name)))
+                        && !(self.unstable_here(item) && self.trait_method(recv, name, true).is_some())
                     {
                         let own = tcx.generics[item.0 as usize].own.len();
                         let mut args = impl_args;
@@ -4516,7 +4532,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 });
                 let c = hole.unwrap_or_else(|| l.konst(kids[1]));
                 let constant = ast.kind(kids[0]) == Kind::PathExpr
-                    && matches!(self.res(kids[0]), Some(Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Const | DefKind::AssocConst));
+                    && (matches!(self.res(kids[0]), Some(Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Const | DefKind::AssocConst))
+                        || ast.children(kids[0]).first().is_some_and(|&pn| matches!(self.res(pn), Some(Res::Def(d)) if matches!(self.r.defs[d.0 as usize].kind, DefKind::Const | DefKind::AssocConst))));
                 // (A length left to be inferred may come to be 0 or 1: not judged.)
                 if hole.is_some()
                     && !constant

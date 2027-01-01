@@ -241,6 +241,8 @@ pub struct Resolver<'s> {
     /// or semi-opaque), sorted: their generic parameters are hygienic
     /// too, not just their locals.
     pub opaque_bodies: Vec<(usize, usize)>,
+    /// `macro_bodies` with the edition of the crate each is written in.
+    pub body_editions: Vec<(usize, usize, Edition)>,
     /// Bodies of macros an expansion of another macro's body defined (candidates, then kept
     /// when inside one of `macro_bodies`): names they define are their own, for items.
     pub nested_bodies: Vec<(usize, usize)>,
@@ -550,7 +552,10 @@ impl<'s> Resolver<'s> {
         let p = t.0.as_ptr() as usize;
         let i = self.builtin_texts.partition_point(|r| r.0 <= p);
         let builtin = i > 0 && p < self.builtin_texts[i - 1].1;
-        if builtin || crate::expand::is_synthetic(t) { Edition::E2018 } else { edition }
+        // (Written in the body of a macro of a crate of a later edition.)
+        let j = self.body_editions.partition_point(|r| r.0 <= p);
+        let from_macro = j > 0 && p < self.body_editions[j - 1].1 && self.body_editions[j - 1].2 >= Edition::E2018;
+        if builtin || from_macro || crate::expand::is_synthetic(t) { Edition::E2018 } else { edition }
     }
 
     /// The macro a call `segs!` in module `m` of crate `krate` names, by

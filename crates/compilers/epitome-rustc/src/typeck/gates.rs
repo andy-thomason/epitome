@@ -594,6 +594,17 @@ impl Walk<'_, '_> {
             let d = self.session.diagnostic_at(ast, n, self.k, ErrorKind::Unstable);
             self.out.push(d);
         }
+        // An attribute on the tail expression of a block (a call): not a statement.
+        if kind == Kind::Block
+            && !self.enabled.contains("stmt_expr_attributes")
+            && let Some(&t) = ast.children(n).last()
+            && ast.kind(t) == Kind::AttrExpr
+            && ast.is_original(t)
+            && ast.children(t).last().is_some_and(|&c| matches!(ast.kind(c), Kind::Call | Kind::MethodCall | Kind::MacroCall))
+        {
+            let d = self.session.diagnostic_at(ast, t, self.k, ErrorKind::Unstable);
+            self.out.push(d);
+        }
         // An attribute on an expression in an array length, a match arm's
         // body or a `let`'s value.
         if kind == Kind::AttrExpr && matches!(parent, Kind::ArrayType | Kind::MatchArm | Kind::LetStmt) && ast.is_original(n) && !self.enabled.contains("stmt_expr_attributes") {
@@ -759,6 +770,15 @@ impl Walk<'_, '_> {
             {
                 want("unboxed_closures")
             }
+            // `dyn Fn`: the trait's parameters, left out.
+            Kind::Path
+                if !matches!(parent, Kind::PathExpr | Kind::PathPat | Kind::StructExpr | Kind::StructPat | Kind::TupleStructPat | Kind::UseTree | Kind::Use | Kind::MacroCall)
+                    && (ast.is_original(n) || crate::borrowck::passed_in_token(ast, ast.node(n).first as usize))
+                    && ast.children(n).iter().rev().find(|&&c| ast.kind(c) == Kind::Segment).is_some_and(|&sg| ast.child(sg, Kind::GenericArgs).is_none() && ast.child(sg, Kind::FnSugar).is_none())
+                    && matches!(self.r.res_of(k, f, n), Some(&Res::Def(d)) if self.r.defs[d.0 as usize].kind == DefKind::Trait && matches!(self.r.defs[d.0 as usize].name, "Fn" | "FnMut" | "FnOnce")) =>
+            {
+                want("unboxed_closures")
+            }
             Kind::Path if matches!(self.r.res_of(k, f, n), None | Some(Res::PrimTy(_))) => match ast.text(n).as_str() {
                 "f16" => want("f16"),
                 "f128" => want("f128"),
@@ -774,7 +794,7 @@ impl Walk<'_, '_> {
         while let Some(&c) = ast.children(leaf).first() {
             leaf = c;
         }
-        if !ast.is_original(leaf) {
+        if !ast.is_original(leaf) && !crate::borrowck::passed_in_token(ast, ast.node(leaf).first as usize) && !self.r.proc_output(ast.token(leaf).0) {
             need.clear();
         }
         // Library items. (What a macro was passed is the caller's; its own
@@ -782,7 +802,7 @@ impl Walk<'_, '_> {
         let written = ast.is_original(n)
             || match kind {
                 Kind::MethodCall => ast.child(n, Kind::Segment).is_some_and(|sg| crate::borrowck::passed_in_token(ast, ast.node(sg).first as usize)),
-                Kind::PathExpr | Kind::Path => crate::borrowck::passed_in_token(ast, ast.node(n).first as usize),
+                Kind::PathExpr | Kind::Path => crate::borrowck::passed_in_token(ast, ast.node(n).first as usize) || self.r.proc_output(ast.token(n).0),
                 _ => false,
             };
         if written {

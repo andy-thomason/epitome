@@ -54,7 +54,7 @@ impl<'s> Check<'_, 's> {
     fn name(&self, n: NodeId) -> Option<(NodeId, Name<'s>)> {
         let at = name_of(self.ast, n)?;
         let t = self.ast.token(at);
-        Some((at, (t.ident_name(), self.r.ctx_of(t.0))))
+        Some((at, (t.ident_name(), self.r.item_ctx_of(t.0))))
     }
 
     /// Records `name` in `seen`; reports it there already.

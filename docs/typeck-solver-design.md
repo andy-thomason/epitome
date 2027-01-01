@@ -337,8 +337,16 @@ document:
   specialization, implied-bounds, hrtb, caching, unsize.
 * Type inference (`type-inference.html`) and coherence.
 
-Page not found or not covering what we need: `/solve/normalization.html` (404;
-the content is at `/normalization.html`), `/traits/associated-types.html` (404),
-fulfillment internals and E0282/E0283/E0284 (not in the pages read; section 4.10
-says how we cover that gap). The guide marks the provisional cache and part of
-canonicalization as TODO.
+Pages not found or not covering what we need: `/solve/normalization.html` and
+`/traits/associated-types.html` return 404 (the content is in
+`/normalization.html`). The guide has no page for expression checking, `FnCtxt`,
+fulfillment, `ObligationCtxt`, or the E0282/E0283/E0284 ambiguity errors
+(section 4.10 says how we cover that gap). It marks the provisional cache and
+part of canonicalization as TODO.
+
+To read before stage 1 (not yet read): `/solve/proof-trees.html` (diagnostics from
+proof trees, closure signature inference) and
+`/solve/sharing-crates-with-rust-analyzer.html` (the abstraction points of the
+next solver: `Interner`, `InferCtxtLike`/`SolverDelegate`,
+`search_graph::{Cx, Delegate}`: the closest thing to an embedding design guide);
+`/typing-parameter-envs.html` (typing modes); `/traits/separate-projection-bounds.html`.

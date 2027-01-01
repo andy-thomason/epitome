@@ -6,9 +6,16 @@
 //! intrinsics). A file with the line `; clang cannot build this` is built
 //! by us only, and its driver checks the results itself (and fails if
 //! they are wrong).
+//!
+//! On x86-64 Linux with what `qemu/mod.rs` needs, they are built and run
+//! for AArch64 Linux too, AArch64's intrinsics included; those with the
+//! line `; for AArch64 Linux` (AAPCS64's `va_list`), only so, and those
+//! with `; for AArch64` (its results in registers), not for x86-64.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+mod qemu;
 
 use epitome_codegen::target::Target;
 use epitome_codegen::{Options, compile};
@@ -58,6 +65,10 @@ fn output(obj: &std::path::Path, main: &std::path::Path, exe: &std::path::Path) 
     Ok(String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
+fn has_line(src: &str, line: &str) -> bool {
+    src.lines().any(|l| l == line)
+}
+
 #[test]
 fn ir_behaves_as_clangs_build() {
     let x86 = cfg!(target_arch = "x86_64") && cfg!(target_os = "linux");
@@ -81,6 +92,11 @@ fn ir_behaves_as_clangs_build() {
         let ll = dir.join(format!("{name}.ll"));
         let main = dir.join(format!("{name}.main.c"));
         let mut ll = ll;
+        // (AArch64's own, and Linux's for it.)
+        let text = std::fs::read_to_string(&ll).unwrap();
+        if has_line(&text, "; for AArch64 Linux") || (x86 && has_line(&text, "; for AArch64")) {
+            continue;
+        }
         // (x86-64's own tests only there.)
         if !x86 && std::fs::read_to_string(&ll).unwrap().contains("target triple = \"x86_64") {
             continue;
@@ -132,6 +148,74 @@ fn ir_behaves_as_clangs_build() {
         };
         if let Err(e) = run() {
             failures.push(format!("{name}: {e}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The same for AArch64 Linux, under qemu.
+#[test]
+fn ir_behaves_as_clangs_build_for_aarch64_linux() {
+    let Some(tools) = qemu::tools() else {
+        eprintln!("needs x86-64 Linux with clang, qemu-aarch64 and rustup's aarch64-unknown-linux-musl; skipping");
+        return;
+    };
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/ir");
+    let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ir-aarch64-linux");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let t = Target::aarch64();
+    let only = std::env::var("EPITOME_IR").ok();
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok()?.file_name().to_str()?.strip_suffix(".ll").map(str::to_string))
+        .filter(|n| only.as_ref().is_none_or(|o| n.contains(o.as_str())))
+        .collect();
+    names.sort();
+    let stub = tmp.join("personality.c");
+    std::fs::write(&stub, "void rust_eh_personality(void) {}\n").unwrap();
+    let mut failures = Vec::new();
+    for name in &names {
+        let main = dir.join(format!("{name}.main.c"));
+        let text = std::fs::read_to_string(dir.join(format!("{name}.ll"))).unwrap();
+        // (Nor module_asm, whose assembly is Mach-O's.)
+        if text.contains("target triple = \"x86_64") || name == "module_asm" {
+            continue;
+        }
+        let src: String = std::iter::once("target triple = \"aarch64-unknown-linux-gnu\"")
+            .chain(text.lines().filter(|l| !l.starts_with("target triple") && !l.starts_with("target datalayout")))
+            .flat_map(|l| [l, "\n"])
+            .collect();
+        // (A way to probe the stack that is macOS's.)
+        let src = src.replace("\"probe-stack\"=\"__chkstk_darwin\"", "");
+        let output = |obj: &Path, exe: &Path| -> Result<String, String> {
+            tools.link(&["-march=armv8.2-a+fp16"], &[&stub, &main, obj], exe)?;
+            let o = Command::new(&tools.qemu).args(["-cpu", "max"]).arg(exe).output().map_err(|e| e.to_string())?;
+            if !o.status.success() {
+                return Err(format!("{} failed: {}", exe.display(), String::from_utf8_lossy(&o.stderr)));
+            }
+            Ok(String::from_utf8_lossy(&o.stdout).into_owned())
+        };
+        let run = || -> Result<(), String> {
+            let ll = tmp.join(format!("{name}.ll"));
+            std::fs::write(&ll, &src).unwrap();
+            let mut m = epitome_ir::parse_module(&src).map_err(|e| format!("{e:?}"))?;
+            let ours = tmp.join(format!("{name}.ours.o"));
+            std::fs::write(&ours, compile(&t, &mut m, &Options::default())?.object_file(&t)?).unwrap();
+            let a = output(&ours, &tmp.join(format!("{name}.ours")))?;
+            if src.lines().any(|l| l == "; clang cannot build this") {
+                return Ok(());
+            }
+            let theirs = tmp.join(format!("{name}.clang.o"));
+            tools.build_ir(&ll, &theirs)?;
+            let b = output(&theirs, &tmp.join(format!("{name}.clang")))?;
+            if a != b {
+                return Err(format!("differs from clang's build:\nours:\n{a}\nclang's:\n{b}"));
+            }
+            Ok(())
+        };
+        match run() {
+            Ok(()) => println!("ok {name}"),
+            Err(e) => failures.push(format!("{name}: {e}")),
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

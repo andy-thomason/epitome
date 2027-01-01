@@ -1227,10 +1227,16 @@ impl Target {
             Some(out)
         };
         // (Entries whose operands are the result, if any, then the
-        // parameters.)
+        // parameters. Not those with "nomatch": their bodies are not what
+        // they do, only of its type, `ret %n` for AArch64's `addv`, which a
+        // plain load is the memory form of.)
         let usable = |ins: &Instr| {
             let f = self.func(ins.func);
-            !ins.asm_only && !ins.second_result && f.has_body && ins.operands.len() == ins.has_result as usize + f.params.len()
+            ins.matchable
+                && !ins.asm_only
+                && !ins.second_result
+                && f.has_body
+                && ins.operands.len() == ins.has_result as usize + f.params.len()
         };
         // Register forms, by what they would be with each register operand
         // read from memory.

@@ -162,6 +162,151 @@ fn leaves_of(
     }
 }
 
+/// A result of a type selection does not know the registers of (`{ [4 x
+/// double] }`, `{ { i64, double }, i32 }`) comes back as its leaves do, one
+/// after another: as a flat struct of them. (A 128-bit integer is two
+/// leaves, its halves.) Homogeneous aggregates it knows, flat structs of
+/// scalars, and the pairs of 64-bit halves are as they are.
+struct FlatResult {
+    ty: TypeId,
+    leaves: Vec<Leaf>,
+}
+
+fn flat_result(cx: &mut Ctx, ty: TypeId) -> Option<FlatResult> {
+    if !complex(cx, ty) || (cx.hfa && crate::prepare::hfa_of(cx.m, ty).is_some()) {
+        return None;
+    }
+    let ls = leaves(cx, ty)?;
+    let is_wide = |cx: &Ctx, l: &Leaf| matches!(cx.m.types.get(l.ty), Type::Int(128));
+    let flat = match cx.m.types.get(ty) {
+        // (None of its fields empty.)
+        Type::Struct { fields, .. } => fields.len() == ls.len(),
+        Type::Array { .. } => false,
+        _ => true,
+    };
+    if flat && ls.iter().all(|l| l.path.len() == 1 && !is_wide(cx, l)) {
+        return None;
+    }
+    let i64t = cx.m.types.int(64);
+    let fields = ls.iter().flat_map(|l| if is_wide(cx, l) { vec![i64t; 2] } else { vec![l.ty] }).collect();
+    Some(FlatResult { ty: cx.m.types.intern(Type::Struct { packed: false, fields }), leaves: ls })
+}
+
+/// Makes each result of such a type, the function's and its calls', the
+/// flat struct of its leaves (`flat_result`), with the aggregate taken
+/// apart before a return and made again after a call.
+pub fn flatten_results(cx: &mut Ctx, f: &mut Function) {
+    let i64t = cx.m.types.int(64);
+    let i128t = cx.m.types.int(128);
+    let fn_ret = |cx: &Ctx, ty: TypeId| match cx.m.types.get(ty) {
+        Type::Function { ret, params, varargs } => Some((*ret, params.clone(), *varargs)),
+        _ => None,
+    };
+    // Calls first: each one's result is a new value, of the flat type.
+    let mut calls: Vec<(InstId, LocalId, LocalId, FlatResult)> = Vec::new();
+    for i in f.insts_in_order().collect::<Vec<_>>() {
+        let Some(r) = f.insts[i.index()].result else { continue };
+        let Some(call) = f.insts[i.index()].op.call() else { continue };
+        let asm = matches!(call.callee, Value::Const(c) if matches!(cx.m.constant(c).kind, ConstKind::InlineAsm(_)));
+        if asm || crate::prepare::callee_name(cx.m, call).is_some_and(|n| n.starts_with("llvm.")) {
+            continue;
+        }
+        let Some((ret, params, varargs)) = fn_ret(cx, call.fn_ty) else { continue };
+        let Some(flat) = flat_result(cx, ret) else { continue };
+        let fn_ty = cx.m.types.intern(Type::Function { ret: flat.ty, params, varargs });
+        f.insts[i.index()].op.call_mut().unwrap().fn_ty = fn_ty;
+        let new = f.add_local(None, flat.ty, LocalDef::Inst(i));
+        f.insts[i.index()].result = Some(new);
+        calls.push((i, r, new, flat));
+    }
+    // Returns: a call's result as it is (a tail call's must be), else the
+    // leaves.
+    if let Some((ret, params, varargs)) = fn_ret(cx, f.ty)
+        && let Some(flat) = flat_result(cx, ret)
+    {
+        f.ty = cx.m.types.intern(Type::Function { ret: flat.ty, params, varargs });
+        for b in f.layout.clone() {
+            let Some(t) = f.terminator(b) else { continue };
+            let Op::Ret(Some(v)) = f.insts[t.index()].op else { continue };
+            if let Some((_, _, new, _)) = calls.iter().find(|c| v == Value::Local(c.1)) {
+                f.insts[t.index()].op = Op::Ret(Some(Value::Local(*new)));
+                continue;
+            }
+            let mut s = Seq { f, new: Vec::new() };
+            let vals = leaves_of(cx, &mut s, &HashMap::new(), v, ret).expect("leaves, as it has a flat type");
+            let mut parts = Vec::new();
+            for (l, v) in flat.leaves.iter().zip(vals) {
+                if l.ty == i128t {
+                    let by = cx.int(i128t, 64);
+                    let high = s.bin(BinOp::LShr, v, by, i128t);
+                    parts.push(s.cast(CastOp::Trunc, v, i64t));
+                    parts.push(s.cast(CastOp::Trunc, high, i64t));
+                } else {
+                    parts.push(v);
+                }
+            }
+            let mut agg = Value::Const(cx.m.consts.intern(Constant { ty: flat.ty, kind: ConstKind::Poison }));
+            for (k, p) in parts.into_iter().enumerate() {
+                agg = s.op(Op::InsertValue { aggregate: agg, element: p, indices: vec![k as u32].into() }, flat.ty);
+            }
+            let new = std::mem::take(&mut s.new);
+            s.f.insts[t.index()].op = Op::Ret(Some(agg));
+            let insts = &mut f.blocks[b.index()].insts;
+            let at = insts.len() - 1;
+            insts.splice(at..at, new);
+        }
+    }
+    // What else uses a call's result has the aggregate made again.
+    for (i, old, new, flat) in calls {
+        let mut used = false;
+        for j in f.insts_in_order().collect::<Vec<_>>() {
+            f.insts[j.index()].op.for_each_value(|v| used |= *v == Value::Local(old));
+        }
+        if !used {
+            continue;
+        }
+        let ty = f.locals[old.index()].ty;
+        let mut s = Seq { f, new: Vec::new() };
+        let mut k = 0;
+        let mut take = |s: &mut Seq, ty: TypeId| {
+            k += 1;
+            s.op(Op::ExtractValue { aggregate: Value::Local(new), indices: vec![k - 1].into() }, ty)
+        };
+        let mut vals = Vec::new();
+        for l in &flat.leaves {
+            if l.ty != i128t {
+                vals.push(take(&mut s, l.ty));
+                continue;
+            }
+            let (low, high) = (take(&mut s, i64t), take(&mut s, i64t));
+            let (low, high) = (s.cast(CastOp::ZExt, low, i128t), s.cast(CastOp::ZExt, high, i128t));
+            let by = cx.int(i128t, 64);
+            let high = s.bin(BinOp::Shl, high, by, i128t);
+            vals.push(s.bin(BinOp::Or, high, low, i128t));
+        }
+        let v = rebuild(cx, &mut s, ty, &vals, &flat.leaves, 0);
+        let after = std::mem::take(&mut s.new);
+        f.replace_uses(Value::Local(old), v);
+        let b = f.inst_blocks()[i.index()].expect("a call in a block");
+        if let Op::Invoke { normal, .. } = f.insts[i.index()].op {
+            // (An invoke's, in a block of its own on its normal edge.)
+            let e = f.add_block(None);
+            let at = f.layout.iter().position(|&x| x == b).unwrap();
+            f.layout.insert(at + 1, e);
+            f.blocks[e.index()].insts.extend(after);
+            f.push_inst(e, Op::Br(normal), None);
+            if let Op::Invoke { normal: n, .. } = &mut f.insts[i.index()].op {
+                *n = e;
+            }
+            f.retarget_phis(normal, b, e);
+        } else {
+            let insts = &mut f.blocks[b.index()].insts;
+            let at = insts.iter().position(|&x| x == i).unwrap() + 1;
+            insts.splice(at..at, after);
+        }
+    }
+}
+
 pub fn scalarize(cx: &mut Ctx, f: &mut Function) -> Result<(), String> {
     let any = f.locals.iter().any(|l| complex(cx, l.ty));
     if !any {

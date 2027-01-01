@@ -1575,8 +1575,8 @@ fn shl_sat(cx: &mut Ctx, s: &mut Seq, x: Value, n: Value, ty: TypeId, signed: bo
     let limit = if signed {
         let zero = cx.int(ty, 0);
         let neg = s.op(Op::ICmp { pred: ICmpPred::Slt, samesign: false, lhs: x, rhs: zero }, i1);
-        let min = cx.int(ty, i64::MIN >> (64 - bits));
-        let max = cx.int(ty, i64::MAX >> (64 - bits));
+        let mut limit = |v| Value::Const(cx.m.consts.intern(Constant { ty, kind: ConstKind::Int(v) }));
+        let (min, max) = (limit(crate::prepare::signed_min(bits)), limit(crate::prepare::signed_max(bits)));
         s.op(Op::Select { cond: neg, then_value: min, else_value: max, fmf: FastMath::default() }, ty)
     } else {
         cx.int(ty, -1)

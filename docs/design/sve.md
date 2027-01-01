@@ -26,6 +26,8 @@ run under qemu (`qemu-aarch64 -cpu max`), static against Rust's musl
   that code right at one length only is caught.
 - `tests/intrinsics.rs`: the generic and AArch64 catalogues under qemu
   too, with its CPU's features (`*-linux-todo.txt`).
+- `tests/ir.rs`: `tests/ir/NAME.ll`, which are not SVE's, built for AArch64
+  Linux and run there as well as for the machine the tests run on.
 
 ## Values in registers (partly done)
 
@@ -67,6 +69,18 @@ which a governing predicate (class `pg`, p0-p7) can be, so that one
 spilled or made again is loaded or made where the instruction can read it
 (the allocator takes a scratch register of the value's class). An
 all-true constant is `ptrue` of its lanes' width, a false one `pfalse`.
+
+## Registers preserved (done)
+
+A function that takes or returns scalable values preserves z8-z23 and
+p4-p15 whole (`scalable-saved` in `70-abi.ll`), where an ordinary one
+preserves d8-d15 only: those it writes, or all of them if it calls
+anything, since a callee may be ordinary (`frame::lower`). They have the
+lowest of the scalable slots, predicates first, eight to a vector length.
+Such a function does not tail-call an ordinary one. Not done: marking such
+functions `STO_AARCH64_VARIANT_PCS` in ELF, which a lazily bound call
+through the PLT needs, and such a save in a frame that moves the stack
+pointer (refused).
 
 ## SVE's intrinsics (done)
 

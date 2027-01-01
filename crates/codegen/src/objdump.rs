@@ -81,6 +81,8 @@ pub struct ImageSymbol {
     pub section: Option<usize>,
     pub global: bool,
     pub weak: bool,
+    /// ELF's `st_other`.
+    pub other: u8,
     pub class: SymbolClass,
 }
 
@@ -151,6 +153,7 @@ impl Image {
                     section,
                     global: s.is_external(),
                     weak: s.desc & macho::N_WEAK_DEF != 0,
+                    other: 0,
                     class: match section {
                         Some(k) if img.sections.get(k).is_some_and(|x| x.code) => SymbolClass::Func,
                         Some(_) => SymbolClass::Object,
@@ -211,6 +214,7 @@ impl Image {
                 section: index(s.shndx),
                 global: s.bind == elf::STB_GLOBAL,
                 weak: s.bind == elf::STB_WEAK,
+                other: s.other,
                 class: match s.sym_type {
                     elf::STT_FUNC => SymbolClass::Func,
                     elf::STT_OBJECT => SymbolClass::Object,
@@ -269,9 +273,12 @@ pub fn symbols(img: &Image) -> String {
             _ => (' ', ' '),
         };
         let section = s.section.map_or("*UND*".to_string(), |k| img.sections[k].name.clone());
+        // (The machine's own bits, as objdump shows them.)
+        let other =
+            if s.other & elf::STO_AARCH64_VARIANT_PCS != 0 { format!("0x{:02x} ", s.other) } else { String::new() };
         let _ = writeln!(
             out,
-            "{:016x} {bind}    {debug}{class} {section}\t{:016x} {}",
+            "{:016x} {bind}    {debug}{class} {section}\t{:016x} {other}{}",
             s.value,
             s.size,
             img.symbol_name(s)

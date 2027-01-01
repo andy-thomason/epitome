@@ -303,6 +303,47 @@ pub fn collect_aliases(cx: &Ctx, abi: &Abi) -> Result<Vec<object::Alias>, String
     Ok(out)
 }
 
+/// The symbols `Compiled::variant_pcs` has: functions defined here, aliases
+/// of them, and declared ones that something here refers to (another that
+/// the assembly named would be an undefined symbol of its own).
+pub fn collect_variant_pcs(cx: &Ctx, abi: &Abi, funcs: &[MFunc], globals: &[GlobalData]) -> Vec<String> {
+    let m = &*cx.m;
+    if abi.syntax != Syntax::Elf || abi.scalable_saved.is_empty() {
+        return Vec::new();
+    }
+    let scalable = |g: GlobalId| match &m.global(g).kind {
+        GlobalKind::Function(f) => crate::isel::passes_scalable(m, f.ty),
+        GlobalKind::Alias { aliasee, .. } => crate::prepare::const_address(cx, *aliasee).is_some_and(|(t, offset)| {
+            offset == 0
+                && matches!(&m.global(t).kind, GlobalKind::Function(f) if crate::isel::passes_scalable(m, f.ty))
+        }),
+        _ => false,
+    };
+    let named: Vec<(GlobalId, String)> = m
+        .global_order
+        .iter()
+        .filter(|&&g| scalable(g))
+        .map(|&g| (g, abi.symbol(&m.global(g).name.clone().unwrap_or_else(|| format!("g{}", g.0)))))
+        .collect();
+    if named.is_empty() {
+        return Vec::new();
+    }
+    let mut here: std::collections::HashSet<String> = funcs.iter().map(|f| abi.symbol(&f.name)).collect();
+    for i in funcs.iter().flat_map(|f| &f.blocks).flat_map(|b| &b.insts) {
+        here.extend(i.ops.iter().filter_map(|o| match o {
+            MOp::Sym(s) => Some(abi.symbol(s)),
+            _ => None,
+        }));
+    }
+    for item in globals.iter().flat_map(|g| &g.items) {
+        if let Item::Addr { symbol, .. } | Item::Rel32 { symbol, .. } = item {
+            here.insert(symbol.clone());
+        }
+    }
+    let alias = |g: GlobalId| matches!(m.global(g).kind, GlobalKind::Alias { .. });
+    named.into_iter().filter(|(g, s)| alias(*g) || here.contains(s)).map(|(_, s)| s).collect()
+}
+
 pub fn print_aliases(aliases: &[object::Alias], out: &mut String) {
     for a in aliases {
         if a.global {

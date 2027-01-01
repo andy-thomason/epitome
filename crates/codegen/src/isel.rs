@@ -384,9 +384,14 @@ impl<'a, 'b> Sel<'a, 'b> {
             out_size: 0,
             abi: abi.clone(),
             dynamic_stack: false,
+            scalable_call: !abi.scalable_saved.is_empty() && passes_scalable(cx.m, f.ty),
             eh: None,
             pool: Vec::new(),
         };
+        // (Registers it need not preserve first.)
+        if mf.scalable_call {
+            mf.abi.fp_clobbers.sort_by_key(|r| abi.scalable_saved.contains(r));
+        }
         // A function whose stack pointer moves addresses its frame from a
         // saved register of the convention's, kept from allocation.
         let dynamic = f.insts.iter().any(|i| match &i.op {
@@ -1747,7 +1752,7 @@ impl<'a, 'b> Sel<'a, 'b> {
         // register's lanes (its width over their number).
         let mask = self.bits(elem) == 1;
         let ebits = if mask {
-            (self.t.machine.classes[class.0 as usize].bits / len).clamp(8, 64)
+            (self.t.machine.classes[class.0 as usize].bits / len.next_power_of_two()).clamp(8, 64)
         } else {
             self.bits(elem).max(8)
         };
@@ -2394,12 +2399,16 @@ impl<'a, 'b> Sel<'a, 'b> {
         }
         // (Where aggregates are not homogeneous ones, a vector of up to a
         // register is a floating-point field: System V's `{ <2 x float>,
-        // float }`, three floats, in xmm0 and xmm1.)
+        // float }`, three floats, in xmm0 and xmm1. Where they are, one of
+        // a d or q register: `{ <2 x i32>, i64 }`.)
         let vector = |t: &TypeId| {
-            !self.mf.abi.hfa
-                && self.is_vector(*t)
+            self.is_vector(*t)
                 && self.cx.vector_bits() > 0
-                && self.bits(*t) <= self.cx.vector_bits()
+                && if self.mf.abi.hfa {
+                    matches!(self.bits(*t), 64 | 128) && prepare::hfa_member(self.cx.m, *t)
+                } else {
+                    self.bits(*t) <= self.cx.vector_bits()
+                }
         };
         if let Some(fields) = self.fields(ty)
             && fields.iter().all(|t| {
@@ -2896,6 +2905,9 @@ impl<'a, 'b> Sel<'a, 'b> {
     fn tail_ret(&self, i: InstId, call: &Call, locs: &[crate::abi::ArgLoc]) -> Option<InstId> {
         if !matches!(call.tail, TailKind::Tail | TailKind::MustTail)
             || locs.iter().any(|l| matches!(l, crate::abi::ArgLoc::Stack(_)))
+            // (A function that preserves the scalable registers, and a
+            // callee that does not.)
+            || (self.mf.scalable_call && !passes_scalable(self.cx.m, call.fn_ty))
         {
             return None;
         }
@@ -3558,6 +3570,13 @@ impl<'a, 'b> Sel<'a, 'b> {
                 Op::Ret(v) => {
                     let mut result = None;
                     if let Some(v) = v {
+                        let ty = self.ty_of(*v);
+                        if matches!(
+                            self.cx.m.types.get(ty),
+                            Type::Struct { .. } | Type::Array { .. } | Type::Named(_)
+                        ) {
+                            return self.err("returning an aggregate of this type is not supported yet");
+                        }
                         let bits = self.vbits(*v);
                         let class = self.class_of(*v);
                         let mut r = self.reg_for(*v, class)?;
@@ -3897,20 +3916,25 @@ impl<'a, 'b> Sel<'a, 'b> {
             // AAPCS64: the argument registers the named arguments left are
             // saved, x ones in one area and q ones in another, for va_arg
             // to find them (as clang's IR for it does).
+            // One that went on the stack left none of its kind, whatever
+            // registers were free (a struct that did not fit in them).
             if self.mf.abi.va_list_aapcs64 {
-                let used = |regs: &[u8]| {
+                let used = |regs: &[u8], fp: bool| {
                     part_locs
                         .iter()
                         .flatten()
-                        .filter_map(|l| match l {
+                        .zip(shapes.iter().flatten())
+                        .filter_map(|(l, part)| match l {
                             crate::abi::ArgLoc::Reg(r) => regs.iter().position(|x| x == r).map(|k| k + 1),
-                            _ => None,
+                            crate::abi::ArgLoc::Stack(_) => {
+                                (part.fp == fp && !part.byval && !part.pred).then_some(regs.len())
+                            }
                         })
                         .max()
                         .unwrap_or(0)
                 };
                 let (args, fp_args) = (self.mf.abi.args.clone(), self.mf.abi.fp_args.clone());
-                let (ngr, nvr) = (used(&args), used(&fp_args));
+                let (ngr, nvr) = (used(&args, false), used(&fp_args, true));
                 let (gr, vr) = (8 * (args.len() - ngr) as i64, 16 * (fp_args.len() - nvr) as i64);
                 self.mf.slots.push(Slot { size: gr.max(8) as u64, align: 8, offset: 0, scalable: false });
                 let gs = self.mf.slots.len() - 1;
@@ -4072,6 +4096,22 @@ pub(crate) fn move_wide_of(t: &Target, wide: bool) -> Option<(usize, usize, u32)
     let fits = |c: u32| t.instrs[movz].fits(&[None, Some((1i64 << c) - 1), Some(0)]);
     let chunk = (1..=32).rev().find(|&c| fits(c))?;
     Some((movz, movk, chunk))
+}
+
+/// Does a function of type `ty` take or return scalable values (vectors or
+/// predicates, or a struct of them returned)?
+pub(crate) fn passes_scalable(m: &Module, ty: TypeId) -> bool {
+    fn scalable(m: &Module, ty: TypeId) -> bool {
+        match m.types.get(ty) {
+            Type::Vector { scalable, .. } => *scalable,
+            Type::Struct { fields, .. } => fields.iter().any(|&t| scalable(m, t)),
+            _ => false,
+        }
+    }
+    match m.types.get(ty) {
+        Type::Function { ret, params, .. } => scalable(m, *ret) || params.iter().any(|&t| scalable(m, t)),
+        _ => false,
+    }
 }
 
 /// Whether `attrs` has our mark `word` (`WIDE`, `HALF`).

@@ -53,10 +53,14 @@
 ;                 is p7, which an instruction's governing predicate
 ;                 (p0-p7) can be, so a spilled or remade one is loaded
 ;                 or made there
+;   scalable-saved  the registers a function that takes or returns SVE's
+;                 values or predicates preserves whole, whatever their
+;                 length (z8-z23, by these names, and p4-p15), though the
+;                 functions it calls may not
 
 ; Apple's arm64 ABI: AAPCS64 with x18 reserved, stack arguments packed,
 ; variadic arguments on the stack.
-!abi.darwin = !{!100, !101, !102, !103, !104, !105, !106, !107, !108, !109, !110, !111, !112, !113, !114, !115, !116, !117, !118, !119, !120, !121, !122, !123, !124}
+!abi.darwin = !{!100, !101, !102, !103, !104, !105, !106, !107, !108, !109, !110, !111, !112, !113, !114, !115, !116, !117, !118, !119, !120, !121, !122, !123, !124, !125}
 !100 = !{!"args", !"x0-x7"}
 !101 = !{!"result", !"x0"}
 !102 = !{!"clobbers", !"x0-x18", !"x30"}
@@ -82,11 +86,12 @@
 !122 = !{!"pred-result", !"p0"}
 !123 = !{!"pred-clobbers", !"p0-p6", !"p8-p15"}
 !124 = !{!"pred-scratch", !"p7"}
+!125 = !{!"scalable-saved", !"d8-d23", !"p4-p15"}
 
 ; The Procedure Call Standard for the Arm 64-bit Architecture, as used by
 ; Linux: x18 is an ordinary temporary, stack arguments take 8-byte slots,
 ; and variadic arguments go where named ones would.
-!abi.aapcs64 = !{!200, !201, !202, !203, !204, !205, !206, !207, !208, !209, !210, !211, !212, !213, !214, !215, !216, !217, !218, !219, !220, !221, !222, !223, !224, !225, !226}
+!abi.aapcs64 = !{!200, !201, !202, !203, !204, !205, !206, !207, !208, !209, !210, !211, !212, !213, !214, !215, !216, !217, !218, !219, !220, !221, !222, !223, !224, !225, !226, !227}
 !200 = !{!"args", !"x0-x7"}
 !201 = !{!"result", !"x0"}
 !202 = !{!"clobbers", !"x0-x18", !"x30"}
@@ -114,3 +119,4 @@
 !224 = !{!"pred-result", !"p0"}
 !225 = !{!"pred-clobbers", !"p0-p6", !"p8-p15"}
 !226 = !{!"pred-scratch", !"p7"}
+!227 = !{!"scalable-saved", !"d8-d23", !"p4-p15"}

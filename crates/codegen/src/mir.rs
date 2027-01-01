@@ -243,6 +243,9 @@ pub struct MFunc {
     /// `sp` moves (dynamic allocas): the frame is addressed from the
     /// convention's `base` register.
     pub dynamic_stack: bool,
+    /// It takes or returns scalable values (SVE's), so preserves the
+    /// convention's `scalable_saved` registers.
+    pub scalable_call: bool,
     /// Exception handling: the personality routine, the types caught, and
     /// the landing pads' actions (see `eh.rs`), if it has landing pads.
     pub eh: Option<EhInfo>,

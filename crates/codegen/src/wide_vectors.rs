@@ -307,7 +307,7 @@ pub fn scalarize(cx: &mut Ctx, f: &mut Function) -> Result<(), String> {
                     let ty = rty.unwrap();
                     let v = match *cx.m.types.get(ty) {
                         Type::Vector { len, elem, scalable: false } if matches!(cx.m.types.get(elem), Type::Int(1)) => {
-                            let w = (128 / len).clamp(8, 64);
+                            let w = (128 / len.next_power_of_two()).clamp(8, 64);
                             let e = cx.m.types.int(w);
                             let it = cx.m.types.intern(Type::Vector { len, elem: e, scalable: false });
                             let wide: Vec<Value> = ls.iter().map(|&x| s.cast(CastOp::SExt, x, e)).collect();

@@ -656,6 +656,9 @@ pub(super) struct FnCtxt<'a, 's> {
     /// The callee expressions of calls.
     pub(super) called_paths: FastSet<NodeId>,
     pub(super) const_block_nodes: FastSet<NodeId>,
+    /// The expressions inside a closure's body (no `const` context of their own).
+    pub(super) closure_nodes: FastSet<NodeId>,
+    in_closure: u32,
     pub(super) pending_at: FastMap<Ty, NodeId>,
     /// Trait predicates on a known type whose trait arguments are still
     /// variables (`NonNull<u8>: From<Unique<?T>>`): selecting the impl
@@ -784,6 +787,8 @@ impl<'a, 's> FnCtxt<'a, 's> {
             in_const_block: 0,
             called_paths: FastSet::default(),
             const_block_nodes: FastSet::default(),
+            closure_nodes: FastSet::default(),
+            in_closure: 0,
             pending_at: FastMap::default(),
             scope_cache: FastMap::default(),
         };
@@ -1275,7 +1280,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
         wanted.extend(trait_consts);
         for (n, d, args) in std::mem::take(&mut self.const_uses) {
             if tcx.all_params(d).len() == args.len() && !skip.contains(&n) && self.called_paths.contains(&n) {
-                self.check_const(n, d, &args);
+                self.check_const(n, d, &args, true);
                 // (`A::from(x)` of a concrete type: `A: From<?T>`, once `x` settled `?T`; not through references, which coerce.)
                 let plain = args.iter().all(|&a| {
                     let r = self.infer.resolve(a);
@@ -1295,7 +1300,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
             if params.len() != args.len() || skip.contains(&n) {
                 continue;
             }
-            self.check_const(n, d, &args);
+            // (A function named but not called asks the `[const]` bounds of its parameters too: it may be a `[const] Fn` argument.)
+            let called = true;
+            self.check_const(n, d, &args, called);
             self.require_item(n, d, &args);
             self.binder_bounds(n, d);
             self.hr_bounds(n, d, &args);
@@ -4335,6 +4342,9 @@ impl<'a, 's> FnCtxt<'a, 's> {
         if self.in_const_block > 0 {
             self.const_block_nodes.insert(n);
         }
+        if self.in_closure > 0 {
+            self.closure_nodes.insert(n);
+        }
         let saved = self.cur_expr.replace(n);
         let t = self.expr_inner(n, expect);
         self.cur_expr = saved;
@@ -5246,7 +5256,14 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 self.diverges_into(o);
                 o
             }
-            Kind::Closure => self.closure(n, &kids, expect),
+            Kind::Closure => {
+                // (A `const` closure is a constant context.)
+                let plain = !ast.text(n).trim_start().starts_with("const");
+                self.in_closure += u32::from(plain);
+                let t = self.closure(n, &kids, expect);
+                self.in_closure -= u32::from(plain);
+                t
+            }
             Kind::MacroCall => self.builtin_call(n, &kids),
             Kind::Await => {
                 let t = self.expr(kids[0], None);

@@ -141,6 +141,22 @@ impl FnCtxt<'_, '_> {
             && let Some(&first) = tcx.tys(l).first()
             && matches!(tcx.kind(self.infer.shallow(first)), TyKind::Param(_))
         {
+            // `type Assoc: const Tr;` holds that of every type it is for.
+            {
+                let (k, f, node) = self.env.at_of(assoc);
+                let mut own = Vec::new();
+                self.const_bounds_of(k, f, node, "Self", &mut own);
+                if own.iter().any(|(_, b, always)| *always && self.includes(*b, tr, 0)) {
+                    return true;
+                }
+            }
+            // `trait A where Self::Assoc: const B`: of every type that has the trait.
+            {
+                let want = format!("Self::{}", self.r.defs[assoc.0 as usize].name);
+                if self.const_bounds(owner_tr).iter().any(|(n, b, always)| *always && n.replace(' ', "") == want && self.includes(*b, tr, 0)) {
+                    return true;
+                }
+            }
             let first = self.infer.shallow(first);
             if !self.const_holds(first, owner_tr, &[], Some(Context::Maybe), depth + 1) {
                 return false;
@@ -171,7 +187,8 @@ impl FnCtxt<'_, '_> {
                 // (Not told: taken to.)
                 return def.bounds.iter().all(|b| !self.includes(b.def, tr, 0)) || context.is_none();
             }
-            return def.const_bounds.iter().any(|&(b, always)| self.includes(b, tr, 0) && (always || context == Some(Context::Maybe)));
+            // (A `[const]` bound of what a function returns holds in a constant too: the type is a concrete one there.)
+            return def.const_bounds.iter().any(|&(b, _)| self.includes(b, tr, 0));
         }
         let s = self.probe();
         let full = self.full_trait_args(tr, t, targs.to_vec());
@@ -320,16 +337,23 @@ impl FnCtxt<'_, '_> {
     }
 
     /// The use at `n` of `d` with `args`.
-    pub(super) fn check_const(&mut self, n: NodeId, d: DefId, args: &[Ty]) {
+    pub(super) fn check_const(&mut self, n: NodeId, d: DefId, args: &[Ty], called: bool) {
         let tcx = self.tcx;
-        let context = if self.const_block_nodes.contains(&n) && (self.called_paths.contains(&n) || matches!(self.ast.kind(n), Kind::Binary | Kind::Unary)) { Some(Context::Always) } else { self.const_context() };
+        let context = if self.const_block_nodes.contains(&n) && (self.called_paths.contains(&n) || matches!(self.ast.kind(n), Kind::Binary | Kind::Unary)) {
+            Some(Context::Always)
+        } else if self.closure_nodes.contains(&n) {
+            // (A closure's body is no constant context, whatever it is in.)
+            None
+        } else {
+            self.const_context()
+        };
         let params = tcx.all_params(d);
         if params.len() != args.len() {
             return;
         }
         let mut needs: Vec<(Ty, DefId, Option<Context>)> = Vec::new();
         for (name, tr, always) in self.const_bounds(d) {
-            if !always && context.is_none() {
+            if !always && context.is_none() || !called {
                 continue;
             }
             if let Some(j) = params.iter().position(|p| tcx.params[p.0 as usize].name == name) {

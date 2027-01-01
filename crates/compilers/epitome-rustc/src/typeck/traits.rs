@@ -2349,7 +2349,7 @@ impl<'a, 's> FnCtxt<'a, 's> {
 
     pub(super) fn normalize(&mut self, t: Ty, depth: u32) -> Ty {
         let tcx = self.tcx;
-        if !has_projection(tcx, t) {
+        if !has_projection(tcx, t) && !super::check::has_opaque(tcx, t) {
             return t;
         }
         match tcx.kind(t) {
@@ -2435,11 +2435,75 @@ impl<'a, 's> FnCtxt<'a, 's> {
                 self.mk(TyKind::GenBlock(c, y, tcx.list(v), a))
             }
             TyKind::Opaque(o, l) => {
-                let v = tcx.tys(l).into_iter().map(|x| self.normalize(x, depth)).collect();
+                let v: Vec<Ty> = tcx.tys(l).into_iter().map(|x| self.normalize(x, depth)).collect();
+                if let Some(r) = self.reveal_trait_opaque(o, &v, depth) {
+                    return r;
+                }
                 self.mk(TyKind::Opaque(o, tcx.list(v)))
             }
             _ => t,
         }
+    }
+
+    /// The `impl Trait` a trait method returns, for a known impl: what the
+    /// impl's method returns.
+    fn reveal_trait_opaque(&mut self, o: crate::ty::OpaqueId, args: &[Ty], depth: u32) -> Option<Ty> {
+        let tcx = self.tcx;
+        let f = tcx.opaque(o).owner;
+        if self.r.defs[f.0 as usize].kind != DefKind::AssocFn || depth > MAX_DEPTH || args.is_empty() {
+            return None;
+        }
+        let tr = self.trait_of(f)?;
+        let ntr = tcx.all_params(tr).len();
+        if args.len() < ntr {
+            return None;
+        }
+        let t = self.infer.shallow(args[0]);
+        if self.infer.var_kind(t).is_some() || matches!(tcx.kind(t), TyKind::Infer(_) | TyKind::Param(_) | TyKind::Projection(..) | TyKind::Opaque(..)) {
+            return None;
+        }
+        let name = self.r.defs[f.0 as usize].name;
+        let s = self.probe();
+        let sel = self.select(t, tr, &args[1..ntr], depth + 1);
+        let Select::Yes(Source::Impl(i, iargs)) = sel else {
+            self.rollback(s);
+            return None;
+        };
+        let (mut item, mut iargs) = (self.impl_item(i, name, Ns::Value), iargs);
+        // A specialising impl that leaves the method out: the impl it specialises gives it.
+        if item.is_none() {
+            for j in self.head_impls(tr, t) {
+                if j == i {
+                    continue;
+                }
+                let Some(it) = self.impl_item(j, name, Ns::Value) else { continue };
+                let s = self.probe();
+                if let Some(a) = self.impl_matches(j, t, &args[1..ntr], depth) {
+                    (item, iargs) = (Some(it), a);
+                    break;
+                }
+                self.rollback(s);
+            }
+        }
+        let item = item?;
+        if self.r.defs[item.0 as usize].kind != DefKind::AssocFn {
+            return None;
+        }
+        let sig = tcx.sig_of(tcx.fn_sig[item.0 as usize]?);
+        let params = tcx.all_params(item);
+        let mut a = iargs;
+        a.extend_from_slice(&args[ntr..]);
+        if a.len() != params.len() {
+            return None;
+        }
+        let impl_out = subst(tcx, sig.output, &params, &a);
+        // The opaque stands for the part of the return type at its place: that part of the impl's.
+        let trait_out = tcx.sig_of(tcx.fn_sig[f.0 as usize]?).output;
+        let out = opaque_counterpart(tcx, trait_out, impl_out, o)?;
+        if super::check::has_opaque(tcx, out) {
+            return None;
+        }
+        Some(self.normalize(out, depth + 1))
     }
 
     /// Tries the pending projections again: those whose types are now
@@ -3829,5 +3893,16 @@ fn pargs_list(p: &Pred) -> crate::ty::List {
     match p {
         Pred::Trait(_, r) => r.args,
         _ => unreachable!(),
+    }
+}
+
+/// The part of `have` at the place where `shape` has opaque type `o`.
+fn opaque_counterpart(tcx: &crate::ty::TyCtxt, shape: Ty, have: Ty, o: crate::ty::OpaqueId) -> Option<Ty> {
+    match (tcx.kind(shape), tcx.kind(have)) {
+        (TyKind::Opaque(p, _), _) if p == o => Some(have),
+        (TyKind::Adt(d, x), TyKind::Adt(e, y)) if d == e => tcx.tys(x).into_iter().zip(tcx.tys(y)).find_map(|(a, b)| opaque_counterpart(tcx, a, b, o)),
+        (TyKind::Tuple(x), TyKind::Tuple(y)) => tcx.tys(x).into_iter().zip(tcx.tys(y)).find_map(|(a, b)| opaque_counterpart(tcx, a, b, o)),
+        (TyKind::Ref(_, a), TyKind::Ref(_, b)) | (TyKind::Ptr(_, a), TyKind::Ptr(_, b)) | (TyKind::Slice(a), TyKind::Slice(b)) | (TyKind::Array(a, _), TyKind::Array(b, _)) => opaque_counterpart(tcx, a, b, o),
+        _ => None,
     }
 }

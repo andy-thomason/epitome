@@ -99,6 +99,9 @@ struct Run<'m> {
     mutable: Option<&'m FastSet<GlobalId>>,
     steps: usize,
     depth: usize,
+    /// The variable arguments of each call in progress, and the lists `va_start` made of them (by where the `VaList` is).
+    va_frames: Vec<Vec<V>>,
+    va_lists: Vec<Option<(Vec<V>, usize)>>,
     /// What the run panicked with, if it did.
     panic: Option<String>,
     at: Option<(u64, u32, u32)>,
@@ -143,7 +146,7 @@ pub(crate) fn run(m: &Module, job: Job) -> Result<Image, Stop> {
         return Err(Stop::Unsupported);
     }
     let dl = DataLayout::parse(&String::from_utf8_lossy(m.data_layout.as_deref().unwrap_or_default())).map_err(|_| Stop::Unsupported)?;
-    let mut r = Run { m, dl, mems: Vec::new(), globals: BTreeMap::new(), target: job.target, pending: job.pending, mutable: job.mutable, steps: 0, depth: 0, panic: None, at: None, sites: Vec::new() };
+    let mut r = Run { m, dl, mems: Vec::new(), globals: BTreeMap::new(), target: job.target, pending: job.pending, mutable: job.mutable, steps: 0, depth: 0, va_frames: Vec::new(), va_lists: Vec::new(), panic: None, at: None, sites: Vec::new() };
     let t = r.mems.len();
     r.mems.push(Mem { bytes: vec![0; job.size as usize], ptrs: BTreeMap::new(), global: Some(job.target), writable: true, init: vec![false; job.size as usize], align: 0, stack: false, dead: false, frags: Vec::new(), heap: 0 });
     r.globals.insert(job.target, t);
@@ -1080,6 +1083,29 @@ impl<'m> Run<'m> {
     }
 
     /// Calls function `g` with `args`: its result, if it gives one.
+    /// A `VaList` in memory holds the number of the list it is (from 1), where `va_start` wrote it:
+    /// a copy of the bytes is a copy of the handle.
+    fn va_write(&mut self, p: V, id: u64) -> Option<()> {
+        let (i, off) = self.mem_at(p)?;
+        let mem = self.mems.get_mut(i)?;
+        if !mem.writable || off + 8 > mem.bytes.len() as u64 {
+            return None;
+        }
+        mem.bytes[off as usize..off as usize + 8].copy_from_slice(&id.to_le_bytes());
+        mem.init[off as usize..off as usize + 8].fill(true);
+        Some(())
+    }
+
+    fn va_read(&self, p: V) -> Option<u64> {
+        let (i, off) = self.mem_at(p)?;
+        let mem = self.mems.get(i)?;
+        if off + 8 > mem.bytes.len() as u64 || !mem.init[off as usize..off as usize + 8].iter().all(|&b| b) {
+            return None;
+        }
+        let id = u64::from_le_bytes(mem.bytes[off as usize..off as usize + 8].try_into().ok()?);
+        (id != 0).then_some(id)
+    }
+
     fn call(&mut self, g: GlobalId, args: Vec<V>) -> Option<Option<V>> {
         let GlobalKind::Function(f) = &self.m.global(g).kind else { return None };
         if !f.has_body {
@@ -1091,7 +1117,9 @@ impl<'m> Run<'m> {
         }
         self.depth += 1;
         let first = self.mems.len();
+        self.va_frames.push(args.get(f.params.len()..).map(|x| x.to_vec()).unwrap_or_default());
         let r = self.body(f, args);
+        self.va_frames.pop();
         self.depth -= 1;
         for m in &mut self.mems[first..] {
             if m.stack {
@@ -1462,6 +1490,45 @@ impl<'m> Run<'m> {
                             return None;
                         } else if name.starts_with("llvm.lifetime") || name.starts_with("llvm.assume") || name.starts_with("llvm.dbg") {
                             None
+                        } else if name == "llvm.va_start" || name.starts_with("llvm.va_start.") {
+                            let list = self.va_frames.last().cloned().unwrap_or_default();
+                            self.va_lists.push(Some((list, 0)));
+                            let id = self.va_lists.len() as u64;
+                            self.va_write(*args.first()?, id)?;
+                            None
+                        } else if name.starts_with(VA_ARG) || name == VA_END || name == VA_COPY {
+                            let not_a_list = |at: V| format!("using {} as variable argument list pointer but it does not point to a variable argument list", if matches!(at, V::Ptr(None, _)) { "a null pointer" } else { "ALLOC$ID" });
+                            // (`va_copy(dst, src)` names the list it copies second.)
+                            let of = if name == VA_COPY { *args.get(1)? } else { *args.first()? };
+                            let id = match self.va_read(of) {
+                                Some(id) if self.va_lists.get(id as usize - 1).is_some_and(|l| l.is_some()) => id as usize - 1,
+                                _ => {
+                                    self.panic = Some(not_a_list(of));
+                                    return None;
+                                }
+                            };
+                            if name.starts_with(VA_ARG) {
+                                let (list, pos) = self.va_lists[id].as_mut()?;
+                                match list.get(*pos).copied() {
+                                    Some(v) => {
+                                        *pos += 1;
+                                        Some(v)
+                                    }
+                                    None => {
+                                        self.panic = Some("more C-variadic arguments read than were passed".to_string());
+                                        return None;
+                                    }
+                                }
+                            } else if name == VA_END {
+                                self.va_lists[id] = None;
+                                None
+                            } else {
+                                let copy = self.va_lists[id].clone();
+                                self.va_lists.push(copy);
+                                let new = self.va_lists.len() as u64;
+                                self.va_write(*args.first()?, new)?;
+                                None
+                            }
                         } else if name.starts_with("llvm.") {
                             let t = self.type_of(f, call.args.first()?.value)?;
                             Some(self.intrinsic(&name, t, rty?, &args)?)
@@ -1487,6 +1554,10 @@ impl<'m> Run<'m> {
 
 /// What `intrinsics::unreachable` calls, for the evaluator to see.
 pub(crate) const UNREACHABLE: &str = "epitome.const.unreachable";
+/// What `va_arg`, `va_end` and `va_copy` call in a constant, for the evaluator to see.
+pub(crate) const VA_ARG: &str = "epitome.const.va_arg";
+pub(crate) const VA_END: &str = "epitome.const.va_end";
+pub(crate) const VA_COPY: &str = "epitome.const.va_copy";
 
 /// Whether `name` is a function that only panics.
 fn is_panic(name: &str) -> bool {

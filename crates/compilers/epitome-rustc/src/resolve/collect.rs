@@ -37,6 +37,8 @@ pub(super) fn collect<'s>(session: &Session, crates: &[ParsedCrate<'s>]) -> Reso
         preludes: vec![None; crates.len()],
         file_modules: Vec::new(),
         module_of: FastMap::default(),
+        private_paths: Default::default(),
+        proc_output: session.proc_editions.lock().unwrap().iter().map(|x| (x.0, x.1)).collect(),
         imports: Vec::new(),
         
         no_prelude: Vec::new(),
@@ -48,7 +50,9 @@ pub(super) fn collect<'s>(session: &Session, crates: &[ParsedCrate<'s>]) -> Reso
         def_site: Vec::new(),
         macro_bodies: Vec::new(),
         dup_names: Default::default(),
+        plain_globs: Default::default(),
         opaque_bodies: Vec::new(),
+        nested_bodies: Vec::new(),
         macro_externs: Vec::new(),
         crate_namespaces: Vec::new(),
         builtin_texts,
@@ -146,6 +150,11 @@ pub(super) fn collect<'s>(session: &Session, crates: &[ParsedCrate<'s>]) -> Reso
     r.def_site.sort_by_key(|x| x.0);
     r.macro_bodies.sort();
     r.opaque_bodies.sort();
+    // A macro an expansion defined has its own body where the text of a written macro's body holds it.
+    let written_bodies = r.macro_bodies.clone();
+    r.nested_bodies.sort();
+    r.nested_bodies.dedup();
+    r.nested_bodies.retain(|&(s, e)| written_bodies.iter().any(|&(a, b)| a <= s && e <= b && (a, b) != (s, e)));
     r
 }
 
@@ -164,10 +173,76 @@ impl<'s> Resolver<'s> {
             block,
             fn_name: None,
             names: FastMap::default(),
+            alt: FastMap::default(),
             globs: Vec::new(),
             anon_traits: Vec::new(),
         });
         id
+    }
+
+    /// The functions an inherent impl's `reuse Tr::*` defines: one for each
+    /// function of `Tr` that the impl does not have by that name.
+    pub(super) fn bind_inherent_globs(&mut self, crates: &[ParsedCrate<'s>]) {
+        let impls: Vec<DefId> = (0..self.defs.len() as u32).map(DefId).filter(|d| self.defs[d.0 as usize].kind == DefKind::Impl).collect();
+        for imp in impls {
+            let def = &self.defs[imp.0 as usize];
+            let (k, f, node, m) = (def.krate, def.file, def.node, def.parent);
+            let Some(sub) = def.module else { continue };
+            let ast = &crates[k as usize].files[f as usize].ast;
+            if ast.kind(node) != Kind::Impl || ast.child(node, Kind::ImplTrait).is_some() {
+                continue;
+            }
+            let Some(m) = m else { continue };
+            for &g in ast.children(node) {
+                if ast.kind(g) != Kind::Delegation || ast.child(g, Kind::UseGlob).is_none() {
+                    continue;
+                }
+                let Some(path) = ast.child(g, Kind::Path) else { continue };
+                // (`<T as Tr>::*`: the trait is the path written after `as`.)
+                let path = match ast.child(path, Kind::QSelf) {
+                    Some(q) => match ast.children(q).get(1).and_then(|&t| ast.children(t).first().copied()) {
+                        Some(tp) => tp,
+                        None => continue,
+                    },
+                    None => path,
+                };
+                let names: Vec<&str> = ast.children(path).iter().filter(|&&c| ast.kind(c) == Kind::Segment).filter_map(|&s| ast.child(s, Kind::Name)).map(|n| ast.token(n).ident_name()).collect();
+                let Some((&first, rest)) = names.split_first() else { continue };
+                // The first name, from the module around the impl outwards.
+                let mut at = Some(m);
+                let mut res = None;
+                while let Some(x) = at {
+                    res = self.lookup(x, first, Ns::Type, m);
+                    if res.is_some() {
+                        break;
+                    }
+                    at = self.modules[x.0 as usize].parent;
+                }
+                let mut res = res;
+                for n in rest {
+                    res = res.and_then(|r| self.module_of_res(&r)).and_then(|mm| self.lookup(mm, n, Ns::Type, m));
+                }
+                let Some(Res::Def(td)) = res else { continue };
+                if self.defs[td.0 as usize].kind != DefKind::Trait {
+                    continue;
+                }
+                let Some(tm) = self.defs[td.0 as usize].module else { continue };
+                let mut fns: Vec<&'s str> = self.modules[tm.0 as usize]
+                    .names
+                    .iter()
+                    .filter(|((_, ns), b)| *ns == Ns::Value && matches!(&b.res, Res::Def(d) if self.defs[d.0 as usize].kind == DefKind::AssocFn))
+                    .map(|((n, _), _)| *n)
+                    .collect();
+                fns.sort();
+                for n in fns {
+                    if self.modules[sub.0 as usize].names.contains_key(&(n, Ns::Value)) {
+                        continue;
+                    }
+                    let d = self.new_def(DefKind::AssocFn, n, k, Some(sub), f, g, Vis::Public, None);
+                    self.bind(sub, n, Ns::Value, Res::Def(d), Vis::Public);
+                }
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -210,6 +285,7 @@ impl<'s> Resolver<'s> {
         } else {
             if names.contains_key(&(name, ns)) {
                 self.dup_names.insert((m, name, ns));
+                module.alt.entry((name, ns)).or_insert((name, Binding { res: res.clone(), vis }));
             }
             names.entry((name, ns)).or_insert(Binding { res, vis });
         }
@@ -487,7 +563,17 @@ impl<'c, 'r, 's> Collector<'c, 'r, 's> {
                 // one a macro made is text of that macro's body, whose
                 // context it shares (and spans of copied tokens would not
                 // be one piece of text).
-                let written = self.ast.is_original(item);
+                let written = self.ast.is_original(item) || {
+                    // (Text a proc macro made, in one piece: its tokens follow each other.)
+                    let all = self.ast.tokens_of(item);
+                    !all.is_empty()
+                        && all.iter().all(|t| self.r.ctx_of(t.0) == 0 || self.r.ctx_of(t.0) >= super::PROC_CTX)
+                        && !self.ast.is_original(item) && self.r.proc_output(all[0].0)
+                        && all.windows(2).all(|w| {
+                            let (a, b) = (w[0].0.as_ptr() as usize + w[0].0.len(), w[1].0.as_ptr() as usize);
+                            b >= a && b - a < 64
+                        })
+                };
                 // `#[rustc_macro_transparency = "transparent"]`: its locals
                 // are the call site's.
                 let transparency = crate::session::attribute_value(self.ast, item, "rustc_macro_transparency");
@@ -507,6 +593,15 @@ impl<'c, 'r, 's> Collector<'c, 'r, 's> {
                             if opaque {
                                 self.r.opaque_bodies.push((start, end));
                             }
+                        }
+                    }
+                }
+                if !written && !transparent && let Some(&tt) = self.ast.children(item).iter().rev().find(|&&c| self.ast.kind(c) == Kind::TokenTree) {
+                    let toks = self.ast.tokens_of(tt);
+                    if let (Some(a), Some(b)) = (toks.first(), toks.last()) {
+                        let (start, end) = (a.0.as_ptr() as usize, b.0.as_ptr() as usize + b.0.len());
+                        if end > start {
+                            self.r.nested_bodies.push((start, end));
                         }
                     }
                 }

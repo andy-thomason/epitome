@@ -13,11 +13,13 @@ enum Outcome {
 
 pub(super) fn resolve_imports(r: &mut Resolver) {
     let mut pending: Vec<usize> = (0..r.imports.len()).collect();
+    let bound: crate::hash::FastSet<&str> = r.imports.iter().filter_map(|i| if let ImportKind::Single(n) = i.kind { Some(n).filter(|&n| n != "_" && n != "{}") } else { None }).collect();
+    let bound: &crate::hash::FastSet<&str> = &bound;
     loop {
         let before = pending.len();
         let mut still = Vec::new();
         for i in pending {
-            match try_import(r, i) {
+            match try_import(r, i, bound) {
                 Outcome::Done => {}
                 Outcome::Wait => still.push(i),
             }
@@ -172,10 +174,23 @@ impl<'s> Resolver<'s> {
     }
 }
 
-fn try_import(r: &mut Resolver, i: usize) -> Outcome {
+fn try_import(r: &mut Resolver, i: usize, bound: &crate::hash::FastSet<&str>) -> Outcome {
     // A path written in a macro 2.0's body names things where the macro is
     // defined; failing that, where it was called (what its own expansion defines).
     let m = r.imports[i].module;
+    // 2018: a first segment another import of the module is to bind (it may
+    // be that one's, so not yet known): they wait for each other, in a cycle.
+    let imp = &r.imports[i];
+    if imp.edition >= Edition::E2018
+        && !imp.rooted
+        && let Some(&first) = imp.path.first()
+        && !matches!(first, "crate" | "self" | "super" | "Self")
+        && bound.contains(first)
+        && [Ns::Type, Ns::Value, Ns::Macro].iter().all(|&ns| r.modules[m.0 as usize].names.get(&(first, ns)).is_none())
+        && r.imports.iter().enumerate().any(|(j, o)| j != i && o.module == m && o.path.first() != Some(&first) && matches!(o.kind, ImportKind::Single(n) if n == first))
+    {
+        return Outcome::Wait;
+    }
     if let Some(from) = r.imports[i].path.first().and_then(|&p| r.def_site_module(p))
         && from != m
         && matches!(try_import_in(r, i, from), Outcome::Done)
@@ -210,6 +225,9 @@ fn try_import_in(r: &mut Resolver, i: usize, look: ModId) -> Outcome {
                     }
                     None => globs.push((target, vis)),
                 }
+            }
+            if target != home && path.first().is_some_and(|p| r.ctx_of(p) == 0) {
+                r.plain_globs.insert((home, target));
             }
             Outcome::Done
         }

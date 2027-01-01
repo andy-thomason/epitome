@@ -183,6 +183,7 @@ impl Session {
         let mut emitted_errors: Vec<(usize, Error<'s>)> = Vec::new();
         let procs = self.list_proc_macros(crates);
         let mut defs_of_files = FileDefs::default();
+        let mut strict = false;
         for round in 0..MAX_ROUNDS {
             stats.rounds = round + 1;
             let (mut macros, def_errors) = self.collect_macros(crates, &crate_index, &crate_path, &mut defs_of_files);
@@ -193,6 +194,7 @@ impl Session {
                     crates[k].errors.extend(errors);
                 }
             }
+            let deferred = std::sync::atomic::AtomicBool::new(false);
             let results: Mutex<Vec<(usize, FileResult<'s>)>> = Mutex::new(Vec::new());
             let resolver = crate::resolve::module_tree(self, crates);
             let lookups = Lookups::default();
@@ -239,6 +241,8 @@ impl Session {
                     edition: editions[k],
                     editions: &editions,
                     features: &features,
+                    deferred: &deferred,
+                    strict,
                     result: FileResult::default(),
                 };
                 x.expand_file(file);
@@ -273,9 +277,15 @@ impl Session {
             // The same number again and again: calls whose expansions
             // bring the same calls back, which more rounds will not end.
             let stuck = stats.per_round.len() > 12 && stats.per_round.iter().rev().take(8).all(|&n| n == expanded);
+            if expanded == 0 && loaded == 0 && !strict && deferred.load(std::sync::atomic::Ordering::Relaxed) {
+                // Nothing left but names waiting for an expansion that is not to come.
+                strict = true;
+                continue;
+            }
             if expanded == 0 && loaded == 0 || stuck && loaded == 0 {
                 break;
             }
+            strict = false;
             // Calls left over are counted again next round; keep only the
             // last round's.
             stats.builtins_left = 0;
@@ -628,6 +638,10 @@ struct Expander<'x, 's> {
     editions: &'x [Edition],
     /// Every crate's enabled features (`None`: the library's own).
     features: &'x [Option<Vec<String>>],
+    /// A macro 2.0's own name is waited for (the round after its expansion defines it): set when one was.
+    deferred: &'x std::sync::atomic::AtomicBool,
+    /// No round is left to wait for.
+    strict: bool,
     result: FileResult<'s>,
 }
 
@@ -1094,6 +1108,70 @@ impl<'x, 's> Expander<'x, 's> {
                 && self.features[self.krate].as_ref().is_some_and(|f| !f.iter().any(|w| *w == "macro_attr"))
             {
                 self.result.emitted.push(Error::new(file.ast.token(a).0, ErrorKind::Unstable));
+            }
+            // `#[requires(c)]` and `#[ensures(c)]` of `core::contracts`: the contract is type
+            // checked, as dead code at the start of the body (it is not run).
+            if let MacroKind::Builtin(b) = &self.macros.defs[d].kind
+                && matches!(*b, "contracts_requires" | "contracts_ensures")
+                && file.ast.kind(item) == Kind::Fn
+            {
+                let ensures = *b == "contracts_ensures";
+                // (Tokens that touch stay so: `->` is two.)
+                let join = |ws: &[&str]| {
+                    let mut out = String::new();
+                    for (i, w) in ws.iter().enumerate() {
+                        if i > 0 && ws[i - 1].as_ptr().wrapping_add(ws[i - 1].len()) != w.as_ptr() {
+                            out.push(' ');
+                        }
+                        out.push_str(w);
+                    }
+                    out
+                };
+                let args: Vec<&'s str> = file.ast.child(a, Kind::TokenTree).map_or(Vec::new(), |tt| inner(&file.ast, tt).iter().map(|t| t.0).collect());
+                let Some(toks) = self.item_tokens(file, item, &[a]) else { continue };
+                let words: Vec<&str> = toks.iter().map(|t| t.0).filter(|w| !(w.starts_with("///") || w.starts_with("//!") || w.starts_with("/**") || w.starts_with("/*!"))).collect();
+                // The body: the last block.
+                let Some(close) = words.len().checked_sub(1).filter(|&c| words[c] == "}") else { continue };
+                let mut depth = 0i32;
+                let mut open = None;
+                for j in (0..=close).rev() {
+                    depth += i32::from(words[j] == "}") - i32::from(words[j] == "{");
+                    if depth == 0 {
+                        open = Some(j);
+                        break;
+                    }
+                }
+                let Some(open) = open else { continue };
+                // The result type, if written, for `ensures`.
+                let mut ret = String::from("_");
+                if let Some(arrow) = words[..open].iter().position(|w| *w == "->") {
+                    let end = words[arrow..open].iter().position(|w| *w == "where").map_or(open, |e| arrow + e);
+                    let text = join(&words[arrow + 1..end]);
+                    if !text.contains("impl") {
+                        ret = text;
+                    }
+                }
+                let cond = join(&args);
+                // (A contract that declares variables (`requires(let y = 1; true)`) shares them with the others: none is checked.)
+                let generic = words.iter().position(|w| *w == "fn").and_then(|i| words.get(i + 2)) == Some(&"<");
+                let declares = cond.contains(';') || cond.starts_with("let ") || words[..open].contains(&"let") || words.contains(&"_contract_declared");
+                let check = if declares || generic {
+                    if cond.starts_with("let ") { "let _contract_declared = ();".to_string() } else { String::new() }
+                } else if ensures {
+                    format!("if false {{ fn __ensures<R, C: ::std::ops::Fn(&R) -> bool + ::std::marker::Copy + 'static>(c: C) -> C {{ c }} let _ = __ensures::<{ret}, _>({{ {cond} }}); }}")
+                } else {
+                    format!("if false {{ let _: bool = {{ {cond} }}; }}")
+                };
+                let mut text = join(&words[..=open]);
+                text.push(' ');
+                text.push_str(&check);
+                text.push(' ');
+                text.push_str(&join(&words[open + 1..]));
+                let Ok(tokens) = lex_builtin_text(self.session, "<contract>", text) else { continue };
+                let call_tok = file.ast.node(item).first as usize;
+                let nodes = self.splice(file, item, call_tok, &tokens, place, "contracts", self.edition)?;
+                self.result.expanded += 1;
+                return Some(nodes);
             }
             let MacroKind::Proc(lib, crate::proc_macro::ProcMacroKind::Attr) = &self.macros.defs[d].kind else {
                 continue;
@@ -1569,13 +1647,27 @@ impl<'x, 's> Expander<'x, 's> {
         // (A name a proc macro wrote with `Span::def_site()` is not seen
         // from the call's block: it resolves from the crate root.)
         let call_site = if def_site_name { self.resolver.roots[self.krate] } else { call_site };
+        let mut first = None;
+        let ctx = if segs.len() == 1 { self.resolver.ctx_of(segs[0]) } else { 0 };
         for here in def_site.into_iter().chain([call_site]) {
             if let Some(d) = self.resolve_in(here, segs, root) {
                 let def = &self.resolver.defs[d.0 as usize];
                 if let Some(&i) = m.by_node.get(&(def.krate as usize, def.file, def.node)) {
-                    return Some(i);
+                    // A name a macro 2.0's body writes finds first what an expansion
+                    // of that body defined by it, where it is called.
+                    if ctx == 0 || self.resolver.ctx_of(m.defs[i].name) == ctx {
+                        return Some(i);
+                    }
+                    first.get_or_insert(i);
                 }
             }
+        }
+        if let Some(i) = first {
+            if !self.strict && !self.mods.is_empty() && def_site.is_some() {
+                self.deferred.store(true, std::sync::atomic::Ordering::Relaxed);
+                return None;
+            }
+            return Some(i);
         }
         // Proc macros of crates outside the session (`hello::echo!`, or
         // `echo!` after `use hello::echo`) are found by name.

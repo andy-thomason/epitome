@@ -669,7 +669,11 @@ impl FnCtxt<'_, '_> {
         let s = self.probe();
         // `T: PartialEq` is `T: PartialEq<T>`.
         let targs: Vec<Ty> = self.full_trait_args(tr, t, targs.to_vec()).into_iter().map(|a| self.normalize(a, 1)).collect();
+        // (Deeper than elsewhere: a chain of references, each an impl needing the next, `&mut &mut V: Iterator`.)
+        let deeper = self.where_depth.max(6);
+        let saved_depth = std::mem::replace(&mut self.where_depth, deeper);
         let no = matches!(self.select(t, tr, &targs, 0), super::traits::Select::No);
+        self.where_depth = saved_depth;
         self.rollback(s);
         no
     }
@@ -683,7 +687,7 @@ impl FnCtxt<'_, '_> {
             TyKind::Bool | TyKind::Str | TyKind::Param(_) => true,
             TyKind::Tuple(l) | TyKind::Adt(_, l) => tcx.tys(l).into_iter().all(|x| self.is_judged(x)),
             TyKind::Ref(_, x) | TyKind::Slice(x) | TyKind::Array(x, _) => self.is_judged(x),
-            TyKind::Projection(_, l) => tcx.tys(l).into_iter().all(|x| matches!(tcx.kind(x), TyKind::Param(_))),
+            TyKind::Projection(_, l) => tcx.tys(l).into_iter().all(|x| matches!(tcx.kind(x), TyKind::Param(_)) || matches!(tcx.kind(x), TyKind::Projection(..)) && self.is_judged(x)),
             TyKind::Opaque(..) => true,
             TyKind::Closure(..) => true,
             TyKind::Dyn(_) | TyKind::FnDef(..) | TyKind::FnPtr(_) => true,

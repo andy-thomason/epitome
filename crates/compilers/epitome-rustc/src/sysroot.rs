@@ -75,6 +75,23 @@ pub fn std_crates(library: &Path, unwind: bool) -> Result<Vec<CrateRoot>, String
     Ok(out)
 }
 
+/// The vendored `hashbrown`, built as `std` has it, for a test that names a
+/// hash map or set: the batch loads only `core`, `alloc` and `std`, so
+/// without it the contents of `HashMap` are of no type (and `Send` and the
+/// like are not judged by them).
+pub fn hashbrown_root() -> Option<CrateRoot> {
+    let dir = vendored(&rust_src()?, "hashbrown").ok()?;
+    let edition = edition(&dir.join("Cargo.toml"));
+    let mut cfg = crate::cfg::CfgSet::host();
+    for (n, v) in std_cfg() {
+        match v {
+            Some(v) => cfg.set_value(n, v),
+            None => cfg.set(n),
+        };
+    }
+    Some(CrateRoot::new("hashbrown", dir.join("src/lib.rs")).edition(edition).cfg(cfg))
+}
+
 /// The crates the core tests (`library/coretests`) use besides `std`:
 /// their random numbers (`rand` without its default features,
 /// `rand_xorshift`), each before those that use it.

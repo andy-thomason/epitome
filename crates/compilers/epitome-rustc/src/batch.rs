@@ -825,10 +825,25 @@ pub fn check<'s>(session: &'s Session, library: &Path, tests: &[&Test], want: Wa
     if !standalone && tests.iter().any(|t| names_pm(&t.path) || t.aux.iter().any(|a| names_pm(&a.path))) {
         std_crates.push("proc_macro");
     }
-    let mut roots: Vec<CrateRoot> = std_crates
-        .iter()
-        .map(|n| CrateRoot::new(*n, library.join(n).join("src/lib.rs")).edition(Edition::E2024))
-        .collect();
+    // `test` too, for `extern crate test;`.
+    let names_test = |p: &Path| std::fs::read_to_string(p).is_ok_and(|t| t.contains("extern crate test;"));
+    if !standalone && tests.iter().any(|t| names_test(&t.path) || t.aux.iter().any(|a| names_test(&a.path))) {
+        std_crates.push("test");
+    }
+    // `std_detect` too, for the macros `std` re-exports (`is_x86_feature_detected!`).
+    let names_detect = |p: &Path| std::fs::read_to_string(p).is_ok_and(|t| t.contains("feature_detected"));
+    if !standalone && tests.iter().any(|t| names_detect(&t.path) || t.aux.iter().any(|a| names_detect(&a.path))) {
+        std_crates.insert(2, "std_detect");
+    }
+    let names_hash = |p: &Path| std::fs::read_to_string(p).is_ok_and(|t| t.contains("HashMap") || t.contains("HashSet") || t.contains("hash_map") || t.contains("hash_set"));
+    let with_hash = !standalone && tests.iter().any(|t| names_hash(&t.path) || t.aux.iter().any(|a| names_hash(&a.path)));
+    let mut roots: Vec<CrateRoot> = Vec::new();
+    for n in &std_crates {
+        if *n == "std" && with_hash {
+            roots.extend(crate::sysroot::hashbrown_root());
+        }
+        roots.push(CrateRoot::new(*n, library.join(n).join("src/lib.rs")).edition(Edition::E2024));
+    }
     let mut aux_index: BTreeMap<String, usize> = BTreeMap::new();
     for a in tests.iter().flat_map(|t| &t.aux) {
         if !aux_index.contains_key(a.name.as_str()) {
@@ -881,6 +896,8 @@ pub fn check<'s>(session: &'s Session, library: &Path, tests: &[&Test], want: Wa
             v.extend(session.main_diagnostics(&crates, &r, &only));
             v.extend(session.early_diagnostics(&crates, &only));
             crate::typeck::quiet_ambiguity(&session, &crates, &only, &mut v);
+            // (`-Zno-analysis` stops before `main` is looked for.)
+            v.retain(|d| d.code != crate::error::Code::E0601 || !std::fs::read_to_string(&d.file).is_ok_and(|t| t.contains("-Zno-analysis")));
             // (A binding that may not be one says nothing of coverage.)
             let shadowing: std::collections::HashSet<_> = v.iter().filter(|d| d.code == crate::error::Code::E0530).map(|d| (d.file.clone(), d.line)).collect();
             v.retain(|d| d.code != crate::error::Code::E0005 || !shadowing.contains(&(d.file.clone(), d.line)));

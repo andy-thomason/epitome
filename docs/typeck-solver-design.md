@@ -211,13 +211,28 @@ result). Errors are produced from the tree lazily:
 
 ## 5. Interface to the existing checker
 
-`FnCtxt` gets an `ObligationCtxt`:
+`FnCtxt` gets an `ObligationCtxt` (`typeck/obligations.rs`, stage 1). It is a
+thin view over the body's four queues and keeps no state of its own. The real
+API (not the single `register(cause, goal)` first drafted):
 
 ```text
-register(cause: NodeId, goal: Goal)
-select_where_possible()          // run the fixpoint; apply var values
-select_all_or_error() -> Vec<Error>   // at the end of the body
+register(cause, ty, tr, args, why)   // -> needed: the only queue that carries a `why`
+require(cause, ty, tr, args)         // register with why = E0277
+register_late(ty, tr, args)          // -> late_traits: tried only once the rest is settled
+flush_late_traits()                  // late_traits -> pending_traits (called mid-fallback)
+select_where_possible()              // process_pending over pending / pending_traits
+select_all_or_error()                // judge_required over needed: end of body
 ```
+
+The four queues are `needed` (goals with a cause node and an error kind),
+`late_traits`, `pending` and `pending_traits` (goals without one). Because the
+late-trait flush happens in the middle of the inference-variable fallback,
+`select_all_or_error` is not one step: the body calls `select_where_possible`,
+fallback, `flush_late_traits`, `select_where_possible` again, and only then
+`select_all_or_error`. `flush_late_traits` therefore stays a separate method.
+When the new solver replaces the queues, goals get a `Goal` and a cause
+(`register(cause, goal)`), and the late/pending distinction becomes a priority
+on the obligation.
 
 * `check.rs` stops calling `select`/`unmet`/`process_pending` directly; every
   place that today pushes to `pending`, `late_traits` or `required` registers a
@@ -226,8 +241,16 @@ select_all_or_error() -> Vec<Error>   // at the end of the body
   completion.
 * `infer.rs` keeps unification; `solve` takes snapshots through it
   (probes), and the canonicaliser reads its variable tables.
-* `settle_by_only_impl` disappears: a single applicable candidate is simply
-  the result of assembly and merge.
+* `settle_by_only_impl` cannot simply disappear: it also reads `compared`,
+  `wanted`, `methods` and the hidden types of opaques, not just the impls. What
+  replaces each: the single applicable impl is the result of assembly and merge
+  (the impl-selection part); `compared` (types already compared) becomes the
+  search graph's cache and provisional results; `wanted` (what the expected type
+  asks for) becomes the goals' inference variables, solved by the fixpoint in
+  `evaluate_added_goals`; `methods` (method-call candidates that pick an impl)
+  stays in method probing, which asks the solver `evaluate` per candidate;
+  the opaques' hidden types move into `OpaqueStorage` (`opaque.rs`), read through
+  the typing mode. Until those exist, the function stays.
 
 ## 6. The next solver and the classic solver
 
@@ -269,10 +292,11 @@ Each stage ends with: std typeck, std borrowck, check-pass, the typeck bless,
 variances, borrowck bless, and the valid-program guard. No stage merges with a
 new regression.
 
-0. **Guard for valid programs.** A test that runs typeck over every
+0. **Guard for valid programs. DONE (PR #626).** A test that runs typeck over every
    `//@ check-pass` program and fails on an unexpected code, with a todo file
    (about 217 runs today). Without it the solver cannot be measured.
-1. **`solve/` skeleton behind a flag.** Types (`Goal`, `Response`), canonicalizer,
+1. **`solve/` skeleton behind a flag. DONE (PR #626; with stage 1b, the
+   `ObligationCtxt` view over the body's queues, also DONE).** Types (`Goal`, `Response`), canonicalizer,
    `EvalCtxt`, search graph with cycle heads, trait goals for `Impl` and
    `ParamEnv` candidates only; a unit test harness that parses small
    `Goal`s from text (so the solver has tests that do not go through the whole
@@ -321,7 +345,11 @@ order 6,000 from `traits.rs`, `obligations.rs` and the filters, after stage 7.
 1. `solve/` unit tests on textual goals (no compiler driver).
 2. `--solver-diff`: a mode that logs every difference between old and new over a
    file list; the UI suite is the corpus.
-3. The four existing guards plus the valid-program guard (stage 0).
+3. The four existing guards plus the valid-program guard (stage 0):
+   `check_pass_programs_typeck_clean` (about 21 s; todo
+   `tests/ui_typeck_pass_todo.txt`). The typeck bless
+   (`EPITOME_UI_BLESS=1 ... typeck_expected_errors_are_found`) takes about 45 s
+   now; it took 16 min only because of one hung test (PR #625).
 4. The `#current` and `#next` revisions pair up: each policy switch lists the
    tests it flips, and the harness reports per revision.
 
@@ -330,6 +358,12 @@ order 6,000 from `traits.rs`, `obligations.rs` and the filters, after stage 7.
 New module `crates/compilers/epitome-rustc/src/solve/` (no dependency on
 `typeck/`; it depends on `ty/`, `resolve/` and a small `InferDelegate` trait
 that `typeck/infer.rs` implements, so the solver can be unit-tested with a fake).
+
+Correction from stage 1: the solver cannot be unit-tested on its own without a
+`TyCtxt`. `Ty` and `List` are `u32` indices into tables that live in `TyCtxt`, so
+`solve` depends on `ty/`'s tables (tests build a small `TyCtxt`), and
+`TyCtxt::new` became `pub(crate)` for that. The fake `InferDelegate` is still
+used, for the inference side only.
 
 ```text
 src/solve/
@@ -417,11 +451,15 @@ Types (`Ty`), lists (`List`) and predicates (`Pred`) are the existing interned
 handles from `ty/`. New structures are small, `Copy` where possible, and keyed
 by interned ids so they hash cheaply (`FastMap`/`FastSet`).
 
+Provenance of the names in this section (table in section 12): **[G]** from the
+developer guide, **[M]** from memory of rustc, **[O]** ours. Where a type has no
+tag below it is in the table.
+
 ### 11.1 Goals and responses
 
 ```rust
 #[derive(Copy, Clone, Eq, Hash)]
-pub struct Goal { pub env: EnvId, pub pred: PredId }   // both interned
+pub struct Goal { pub env: EnvId, pub pred: PredKind }   // as built (stage 1): see below
 
 pub enum PredKind {
     Trait { self_ty: Ty, tr: DefId, args: List },           // T: Tr<args>
@@ -429,7 +467,7 @@ pub enum PredKind {
     NormalizesTo { alias: AliasTy, term: Term },            // one-step, term unconstrained
     AliasRelate { a: Term, b: Term, dir: Dir },             // deferred alias equality
     WellFormed(Term),
-    Outlives(Region, Region),                               // recorded, not solved
+    Outlives(Region, Region),                               // NOT in the skeleton: `ty/` has no regions
     ConstEvaluatable(ConstId),
     Subtype(Ty, Ty), Coerce(Ty, Ty),
 }
@@ -443,8 +481,15 @@ pub struct Solution {
 }
 ```
 
-`EnvId` interns a sorted, elaborated list of clauses (supertraits expanded), so
-two goals with the same environment compare equal by one integer.
+`EnvId` interns a list of clauses (supertraits expanded) so that two goals with
+the same environment compare equal by one integer. As built it is in the order
+given with duplicates dropped, not sorted: `ty::Pred` has only `Trait` and
+`Projection` and no `Ord`. `Goal` holds a `PredKind` directly: interning it as a
+`PredId` is not needed yet because `PredKind` is `Copy` and small.
+
+`ty/` has no regions, so `Outlives`, `fresh_region` and `record_region_obligation`
+have nothing to attach to and were left out of the skeleton; they come with a
+region representation.
 
 ### 11.2 Canonical forms
 
@@ -544,7 +589,8 @@ Plain data with no behaviour, read at the decision points in `prefer.rs`,
 
 ```rust
 pub trait InferDelegate {
-    fn fresh_ty(&mut self, u: Universe) -> Ty;   fn fresh_region(&mut self, u: Universe) -> Region;
+    fn fresh_ty(&mut self, u: Universe) -> Ty;   fn fresh_region(&mut self, u: Universe) -> Region;  // region: not built
+    fn var_of(&self, t: Ty) -> Option<u32>;      // added: the variable a type is, if it is one
     fn unify(&mut self, a: Term, b: Term) -> Result<Vec<Goal>, NoSolution>;
     fn snapshot(&mut self) -> Snap;  fn rollback(&mut self, s: Snap);  fn commit(&mut self, s: Snap);
     fn resolve(&self, t: Ty) -> Ty;  fn shallow(&self, t: Ty) -> Ty;
@@ -552,6 +598,11 @@ pub trait InferDelegate {
     fn record_region_obligation(&mut self, c: RegionConstraint);
 }
 ```
+
+`unify` returns `Result<Vec<Goal>, NoSolution>` (the nested goals a successful
+unification leaves). `TyKind::Infer(u32)` is the only variable form, so `var_of`
+is all the canonicaliser needs. The region methods (`fresh_region`,
+`record_region_obligation`) are left out as above.
 
 `typeck/infer.rs` implements it over the existing variable tables; a
 `FakeInfer` in `solve/tests` implements it for unit tests.
@@ -574,6 +625,10 @@ Read after the first draft: `/solve/proof-trees.html`, `/typing-parameter-envs.h
 | `Pred::Trait` and `Pred::Projection` kept separate | guide: separate-projection-bounds explains why | confirmed: keep them separate |
 | const-trait goals | guide: `HostEffectPredicate { trait_ref, constness: Maybe | Const }`, `const_conditions`, `explicit_implied_const_bounds` | add `PredKind::HostEffect`, not an ad hoc `[const]` rule |
 | `SolverPolicy`, `AliasState`, `Solution`, `PredId`, `OpaqueStorage`, `StackEntry`, `CacheEntry` | not in the guide | ours |
+| `Certainty`, `MaybeCause`, `NoSolution`, `CanonicalVarValues`, `Universe`, `Term`, `AliasTy` | yes (solve/canonicalization, invariants) | from the guide |
+| `Response`, `CanonicalGoal`, `CanonicalVarInfos`, `CanonicalVarKind`, `PlaceholderTy`/`PlaceholderRegion`, `Region`, `ConstId` | canonicalization page names the concepts, not these types | from memory of rustc (`Response` is ours for the guide's `QueryResult`) |
+| `EnvId`, `Provisional`, `Snap`, `Node`, `Obligation`, `ProofId`, `Dir`, `ImplId`, `ItemBound`, `BuiltinKind`, `OpaqueKey`, `MemberConstraint`, `RegionConstraint`, `Normalize`/`AliasEq`/`CycleRule`/`OverflowRule`/`PrefRule`/`OpaqueRule` | no | ours (`OpaqueKey`, `MemberConstraint` echo rustc's opaque-type storage, from memory) |
+| `PredKind` variants `NormalizesTo`, `AliasRelate`, `WellFormed`, `ConstEvaluatable`, `Subtype`, `Coerce`; `Outlives` | yes for the first four (solve/*); `Subtype`/`Coerce` and `Outlives` from memory | `Outlives` not built (no regions in `ty/`) |
 
 ### What the new pages change in the design
 
